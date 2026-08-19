@@ -1,0 +1,430 @@
+package com.example.ui.screens
+
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.data.database.ProductEntity
+import com.example.data.database.ReelEntity
+import com.example.ui.components.*
+import com.example.ui.theme.*
+import com.example.ui.viewmodel.ProductViewModel
+import com.example.ui.viewmodel.ReelViewModel
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ContentManagementScreen(
+    productViewModel: ProductViewModel,
+    reelViewModel: ReelViewModel,
+    onBack: () -> Unit,
+    onNavigateToReelEditor: () -> Unit,
+    initialOpenAddProduct: Boolean = false,
+    onPublishSuccess: () -> Unit = {},
+    onNavigateToAddProduct: () -> Unit = {}
+) {
+    val products by productViewModel.products.collectAsState()
+    val reels by reelViewModel.reels.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var selectedTab by remember { mutableStateOf(0) }
+    var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var showAddProductSheet by remember { mutableStateOf(false) }
+
+    val animProgress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        animProgress.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 200f))
+    }
+
+    LaunchedEffect(initialOpenAddProduct) {
+        if (initialOpenAddProduct) {
+            onNavigateToAddProduct()
+        }
+    }
+
+    Scaffold(
+        containerColor = LocalAppColors.current.background,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Storefront, contentDescription = null, tint = BrandLight, modifier = Modifier.size(22.dp))
+                        Text("إدارة المحتوى", fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, fontSize = 18.sp)
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "رجوع", tint = LocalAppColors.current.onBackground)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = LocalAppColors.current.background)
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
+        ) {
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LocalAppColors.current.surfaceVariant).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf("المنتجات (${products.size})", "الريلز (${reels.size})").forEachIndexed { i, label ->
+                    val isSelected = selectedTab == i
+                    Box(
+                        modifier = Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp)).then(
+                            if (isSelected) Modifier.background(Brush.linearGradient(GradientBrand))
+                            else Modifier.background(Color.Transparent)
+                        ).clickable { selectedTab = i },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 13.sp, color = if (isSelected) Color.White else LocalAppColors.current.onSurfaceMuted)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            if (selectedTab == 0) {
+                ProductsList(products = products,
+                    onEdit = { editingProduct = it },
+                    onDelete = { product ->
+                        scope.launch { productViewModel.deleteProduct(product.id) }
+                        Toast.makeText(context, "تم حذف المنتج", Toast.LENGTH_SHORT).show()
+                        onPublishSuccess()
+                    },
+                    onAdd = { onNavigateToAddProduct() },
+                    animProgress = animProgress.value)
+            } else {
+                ReelsList(reels = reels,
+                    onDelete = { reel ->
+                        scope.launch { reelViewModel.softDeleteReel(reel.id) }
+                        Toast.makeText(context, "تم حذف الريلز", Toast.LENGTH_SHORT).show()
+                        onPublishSuccess()
+                    },
+                    animProgress = animProgress.value)
+            }
+        }
+    }
+
+    if (showAddProductSheet) {
+        SimpleAddProductSheet(
+            productViewModel = productViewModel,
+            onDismiss = { showAddProductSheet = false },
+            onNavigateToReelEditor = onNavigateToReelEditor
+        )
+    }
+
+    editingProduct?.let { product ->
+        EditProductDialog(
+            product = product,
+            onDismiss = { editingProduct = null },
+            onSave = { updated ->
+                scope.launch { productViewModel.updateProduct(updated) }
+                editingProduct = null
+                Toast.makeText(context, "تم تحديث المنتج", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProductsList(
+    products: List<ProductEntity>,
+    onEdit: (ProductEntity) -> Unit,
+    onDelete: (ProductEntity) -> Unit,
+    onAdd: () -> Unit,
+    animProgress: Float
+) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Box(
+                modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp))
+                    .background(Brush.linearGradient(GradientBrand)).clickable { onAdd() },
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Text("إضافة منتج جديد", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
+            }
+        }
+        items(products) { product ->
+            ProductManagementCard(product = product, onEdit = { onEdit(product) }, onDelete = { onDelete(product) }, animProgress = animProgress)
+        }
+        item { Spacer(Modifier.height(80.dp)) }
+    }
+}
+
+@Composable
+private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, onDelete: () -> Unit, animProgress: Float) {
+    Card(
+        modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = animProgress; translationY = (1f - animProgress) * 30f },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant)
+    ) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (product.logoUri.isNotBlank() && product.logoUri != "default_logo") {
+                AsyncImage(model = product.logoUri, contentDescription = null, modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
+            } else {
+                Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(BrandLight.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Inventory, contentDescription = null, tint = BrandLight, modifier = Modifier.size(24.dp))
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(product.title, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${product.price} ${product.currency}", color = BrandLight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("${product.category} · المخزون: ${product.quantity}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconButton(modifier = Modifier.size(32.dp), onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = BrandLight, modifier = Modifier.size(18.dp)) }
+                IconButton(modifier = Modifier.size(32.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = Color(0xFFEF4444), modifier = Modifier.size(18.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReelsList(reels: List<ReelEntity>, onDelete: (ReelEntity) -> Unit, animProgress: Float) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(reels) { reel ->
+            ReelManagementCard(reel = reel, onDelete = { onDelete(reel) }, animProgress = animProgress)
+        }
+        item { Spacer(Modifier.height(80.dp)) }
+    }
+}
+
+@Composable
+private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgress: Float) {
+    Card(
+        modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = animProgress; translationY = (1f - animProgress) * 30f },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant)
+    ) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(Color.DarkGray), contentAlignment = Alignment.Center) {
+                if (reel.thumbnailUri.isNotBlank()) {
+                    AsyncImage(model = reel.thumbnailUri, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                } else {
+                    Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(reel.description, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Icon(Icons.Default.Visibility, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(12.dp))
+                        Text("${reel.viewsCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Icon(Icons.Default.Favorite, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(12.dp))
+                        Text("${reel.likesCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+                    }
+                }
+            }
+            IconButton(modifier = Modifier.size(32.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = Color(0xFFEF4444), modifier = Modifier.size(18.dp)) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SimpleAddProductSheet(
+    productViewModel: ProductViewModel,
+    onDismiss: () -> Unit,
+    onNavigateToReelEditor: () -> Unit
+) {
+    val context = LocalContext.current
+    var title by remember { mutableStateOf("") }
+    var price by remember { mutableStateOf("") }
+    var stock by remember { mutableStateOf("10") }
+    var category by remember { mutableStateOf("إلكترونيات") }
+    var currency by remember { mutableStateOf("MAD") }
+    var description by remember { mutableStateOf("") }
+    var whatsappNumber by remember { mutableStateOf("+212") }
+    var categoryExpanded by remember { mutableStateOf(false) }
+    var currencyExpanded by remember { mutableStateOf(false) }
+    var productImages by remember { mutableStateOf(listOf<String>()) }
+    val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) productImages = productImages + uris.map { it.toString() }
+    }
+
+    val categories = listOf("إلكترونيات", "سيارات", "ملابس", "منازل", "هواتف", "حواسيب", "ساعات", "عقارات", "أدوات", "صحة وجمال", "رياضة", "كتب", "ألعاب", "خدمات", "أخرى")
+    val currencies = listOf("MAD", "USD", "EUR", "GBP", "SAR")
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = LocalAppColors.current.surfaceVariant,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = LocalAppColors.current.borderBright) }
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = AppSpacing.lg).padding(bottom = AppSpacing.xxxl),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
+        ) {
+            Text("إضافة منتج جديد", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = LocalAppColors.current.onBackground)
+
+            GsTextField(value = title, onValueChange = { title = it }, label = "اسم المنتج *", placeholder = "مثال: iPhone 15", leadingIcon = Icons.Default.ShoppingBag, modifier = Modifier.fillMaxWidth())
+
+            ExposedDropdownMenuBox(expanded = categoryExpanded, onExpandedChange = { categoryExpanded = it }) {
+                OutlinedTextField(value = category, onValueChange = {}, readOnly = true, label = { Text("الفئة") }, leadingIcon = { Icon(Icons.Default.Category, null, tint = BrandLight) },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) }, modifier = Modifier.fillMaxWidth().menuAnchor(), shape = RoundedCornerShape(AppRadius.md), colors = gsTextFieldColors())
+                ExposedDropdownMenu(expanded = categoryExpanded, onDismissRequest = { categoryExpanded = false }, containerColor = LocalAppColors.current.surfaceHigh) {
+                    categories.forEach { cat -> DropdownMenuItem(text = { Text(cat, color = LocalAppColors.current.onBackground) }, onClick = { category = cat; categoryExpanded = false }) }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm), modifier = Modifier.fillMaxWidth()) {
+                GsTextField(value = price, onValueChange = { price = it }, label = "السعر *", leadingIcon = Icons.Default.AttachMoney, modifier = Modifier.weight(1f))
+                ExposedDropdownMenuBox(expanded = currencyExpanded, onExpandedChange = { currencyExpanded = it }, modifier = Modifier.width(110.dp)) {
+                    OutlinedTextField(value = currency, onValueChange = {}, readOnly = true, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = currencyExpanded) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(), shape = RoundedCornerShape(AppRadius.md), colors = gsTextFieldColors())
+                    ExposedDropdownMenu(expanded = currencyExpanded, onDismissRequest = { currencyExpanded = false }, containerColor = LocalAppColors.current.surfaceHigh) {
+                        currencies.forEach { curr -> DropdownMenuItem(text = { Text(curr, color = LocalAppColors.current.onBackground) }, onClick = { currency = curr; currencyExpanded = false }) }
+                    }
+                }
+            }
+
+            GsTextField(value = stock, onValueChange = { stock = it }, label = "الكمية المتاحة", leadingIcon = Icons.Default.Inventory, modifier = Modifier.fillMaxWidth())
+            GsTextField(value = description, onValueChange = { description = it }, label = "الوصف التسويقي", placeholder = "اكتب وصفاً جذاباً...", modifier = Modifier.fillMaxWidth().height(100.dp), singleLine = false)
+
+            Text("صور المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
+                item {
+                    Box(modifier = Modifier.size(100.dp).clip(RoundedCornerShape(AppRadius.md)).background(LocalAppColors.current.surface).border(1.dp, BrandLight, RoundedCornerShape(AppRadius.md))
+                        .clickable { multiplePhotoPickerLauncher.launch("image/*") }, contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = BrandLight)
+                            Text("إضافة صورة", style = MaterialTheme.typography.labelSmall, color = BrandLight)
+                        }
+                    }
+                }
+                items(productImages.size) { index ->
+                    Box(modifier = Modifier.size(100.dp).clip(RoundedCornerShape(AppRadius.md)).background(LocalAppColors.current.surfaceVariant)) {
+                        AsyncImage(model = productImages[index], contentDescription = "Image $index", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        IconButton(onClick = { productImages = productImages.toMutableList().also { it.removeAt(index) } }, modifier = Modifier.align(Alignment.TopEnd).size(28.dp).padding(4.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape)) {
+                            Icon(Icons.Default.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Button(
+                onClick = {
+                    val p = price.toDoubleOrNull()
+                    when {
+                        title.isBlank() -> Toast.makeText(context, "اكتب اسم المنتج", Toast.LENGTH_SHORT).show()
+                        p == null || p <= 0 -> Toast.makeText(context, "أدخل سعراً صحيحاً", Toast.LENGTH_SHORT).show()
+                        else -> {
+                            productViewModel.addProduct(title, description, category, stock.toIntOrNull() ?: 10, p, currency, productImages.firstOrNull() ?: "", productImages.joinToString(","), "", whatsappNumber)
+                            onDismiss()
+                            Toast.makeText(context, "تم نشر المنتج بنجاح", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BrandLight),
+                shape = RoundedCornerShape(AppRadius.sm)
+            ) { Text("نشر المنتج في المتجر", color = Color.White, fontWeight = FontWeight.Bold) }
+
+            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("إلغاء", color = LocalAppColors.current.onSurfaceMuted) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EditProductDialog(
+    product: ProductEntity,
+    onDismiss: () -> Unit,
+    onSave: (ProductEntity) -> Unit
+) {
+    var title by remember { mutableStateOf(product.title) }
+    var price by remember { mutableStateOf(product.price.toString()) }
+    var stock by remember { mutableStateOf(product.quantity.toString()) }
+    var description by remember { mutableStateOf(product.description) }
+    var productImages by remember {
+        mutableStateOf(
+            if (product.imagesUris.isNotBlank()) product.imagesUris.split(",")
+            else if (product.logoUri.isNotBlank() && product.logoUri != "default_logo") listOf(product.logoUri)
+            else listOf()
+        )
+    }
+    val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) productImages = productImages + uris.map { it.toString() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LocalAppColors.current.surfaceVariant,
+        title = { Text("تعديل المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                GsTextField(value = title, onValueChange = { title = it }, label = "اسم المنتج", modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                    GsTextField(value = price, onValueChange = { price = it }, label = "السعر", modifier = Modifier.weight(1f))
+                    GsTextField(value = stock, onValueChange = { stock = it }, label = "الكمية", modifier = Modifier.weight(1f))
+                }
+                GsTextField(value = description, onValueChange = { description = it }, label = "الوصف", modifier = Modifier.fillMaxWidth().height(80.dp), singleLine = false)
+
+                Text("صور المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
+                    item {
+                        Box(modifier = Modifier.size(80.dp).clip(RoundedCornerShape(AppRadius.sm)).background(LocalAppColors.current.surfaceHigh).border(1.dp, BrandLight, RoundedCornerShape(AppRadius.sm))
+                            .clickable { multiplePhotoPickerLauncher.launch("image/*") }, contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = BrandLight)
+                        }
+                    }
+                    items(productImages.size) { index ->
+                        Box(modifier = Modifier.size(80.dp).clip(RoundedCornerShape(AppRadius.sm)).background(LocalAppColors.current.surfaceVariant)) {
+                            AsyncImage(model = productImages[index], contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            IconButton(onClick = { productImages = productImages.toMutableList().also { it.removeAt(index) } }, modifier = Modifier.align(Alignment.TopEnd).size(24.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape)) {
+                                Icon(Icons.Default.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val newPrice = price.toDoubleOrNull() ?: product.price
+                val newStock = stock.toIntOrNull() ?: product.quantity
+                onSave(product.copy(title = title, price = newPrice, quantity = newStock, description = description, imagesUris = productImages.joinToString(","), logoUri = productImages.firstOrNull() ?: ""))
+            }, colors = ButtonDefaults.buttonColors(containerColor = BrandLight)) { Text("حفظ", color = Color.White) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء", color = LocalAppColors.current.onSurfaceMuted) } }
+    )
+}

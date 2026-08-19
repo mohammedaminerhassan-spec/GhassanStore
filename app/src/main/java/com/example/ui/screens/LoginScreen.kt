@@ -1,0 +1,864 @@
+package com.example.ui.screens
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.core.localization.AppLanguage
+import com.example.core.localization.Localization
+import com.example.ui.viewmodel.AuthViewModel
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.example.data.repository.LoginResult
+import com.example.data.repository.SignupResult
+import com.example.R
+import com.example.data.auth.FacebookAuth
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
+
+// ── Brand colours ─────────────────────────────────────────────────────────────
+private val PurpleMain = Color(0xFF8B5CF6)
+private val PurpleDeep = Color(0xFF7C3AED)
+private val PurpleLight = Color(0xFFC084FC)
+private val GlassBg = Color(0x450D0A20)
+private val FieldContainerBg = Color(0x35000000)
+
+@Composable
+fun LoginScreen(
+    authViewModel: AuthViewModel = hiltViewModel(),
+    onLoginSuccess: () -> Unit = {},
+    onNavigateToSignup: () -> Unit = {}
+) {
+    val lang by authViewModel.appLanguage.collectAsState()
+    val isLoading by authViewModel.isLoading.collectAsState()
+    val loginResult by authViewModel.loginResult.collectAsState()
+    val error by authViewModel.error.collectAsState()
+
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var isSignupMode by remember { mutableStateOf(true) } // Default to Signup mode as in screenshot
+    var name by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showConfirmPassword by remember { mutableStateOf(false) }
+    var showForgotPassword by remember { mutableStateOf(false) }
+    var forgotPasswordStep by remember { mutableIntStateOf(1) }
+    var forgotPasswordEmail by remember { mutableStateOf("") }
+    var agreedToPolicy by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+
+    // ── Real Google Sign-In (Firebase) ────────────────────────────────────
+    val googleSignInClient = remember {
+        GoogleSignIn.getClient(
+            context,
+            GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestIdToken(context.getString(R.string.default_web_client_id))
+                .requestEmail()
+                .build()
+        )
+    }
+    val googleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        try {
+            val account = GoogleSignIn.getSignedInAccountFromIntent(result.data).getResult(ApiException::class.java)
+            val idToken = account.idToken
+            if (idToken != null) {
+                authViewModel.googleSignIn(
+                    idToken = idToken,
+                    email = account.email ?: "",
+                    name = account.displayName ?: account.email?.substringBefore("@") ?: "",
+                    avatarUrl = account.photoUrl?.toString() ?: ""
+                )
+            } else {
+                Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
+            }
+        } catch (e: ApiException) {
+            Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(loginResult) {
+        if (loginResult == LoginResult.SUCCESS) onLoginSuccess()
+    }
+    LaunchedEffect(authViewModel.signupResult.value) {
+        if (authViewModel.signupResult.value == SignupResult.SUCCESS) onLoginSuccess()
+    }
+
+    // ── Facebook Sign-In ──────────────────────────────────────────────
+    DisposableEffect(Unit) {
+        FacebookAuth.registerCallback(
+            onSuccess = { token -> authViewModel.facebookSignIn(token) },
+            onError = { msg ->
+                if (msg != "cancelled") {
+                    Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+        onDispose { }
+    }
+
+    val currentError = error ?: when (loginResult) {
+        LoginResult.INVALID_GMAIL -> Localization.getString("error_invalid_email", lang)
+        LoginResult.USER_NOT_FOUND -> Localization.getString("error_user_not_found", lang)
+        LoginResult.WRONG_PASSWORD -> Localization.getString("error_wrong_password", lang)
+        else -> null
+    }
+
+    val scrollState = rememberScrollState()
+
+    // ── Fullscreen Root Container ─────────────────────────────────────────────
+    Box(modifier = Modifier.fillMaxSize()) {
+
+        // 1. Background image (auth_background.png)
+        Image(
+            painter = painterResource(id = R.drawable.auth_background),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 2. Translucent Scrim for contrast & readability
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0x33000000),
+                            Color(0x55050210),
+                            Color(0x77070118)
+                        )
+                    )
+                )
+        )
+
+        // 3. Main Content Wrapper
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 20.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+
+                Spacer(modifier = Modifier.height(140.dp)) // Space for Ghassanstore storefront in background
+
+                // ── Centered Glassmorphic Card ─────────────────────────────────
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(GlassBg)
+                        .border(
+                            width = 1.2.dp,
+                            brush = Brush.linearGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.40f),
+                                    PurpleMain.copy(alpha = 0.45f),
+                                    Color.White.copy(alpha = 0.15f)
+                                )
+                            ),
+                            shape = RoundedCornerShape(26.dp)
+                        )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+
+                        // ── Top Segmented Tab Switcher ─────────────────────────
+                        if (!showForgotPassword) {
+                            AuthSegmentedTabs(
+                                isSignupMode = isSignupMode,
+                                lang = lang,
+                                onTabSelected = { isSignupMode = it }
+                            )
+                            Spacer(Modifier.height(18.dp))
+                        }
+
+                        // ── Form Area / Forgot Password Flow ──────────────────
+                        if (showForgotPassword) {
+                            ForgotPasswordFlow(
+                                step = forgotPasswordStep,
+                                email = forgotPasswordEmail,
+                                onEmailChange = { forgotPasswordEmail = it },
+                                onStepChange = { forgotPasswordStep = it },
+                                authViewModel = authViewModel,
+                                onBackToLogin = {
+                                    showForgotPassword = false
+                                    forgotPasswordStep = 1
+                                    forgotPasswordEmail = ""
+                                }
+                            )
+                        } else {
+                            AnimatedContent(
+                                targetState = isSignupMode,
+                                transitionSpec = {
+                                    fadeIn(animationSpec = tween(300)) togetherWith fadeOut(animationSpec = tween(300))
+                                },
+                                label = "auth_form_switch"
+                            ) { signup ->
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    if (signup) {
+                                        // ── REGISTER FIELDS ───────────────────
+                                        AuthTextField(
+                                            value = email,
+                                            onValueChange = { email = it },
+                                            placeholder = Localization.getString("email_hint", lang),
+                                            leadingIcon = Icons.Outlined.Email,
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Email,
+                                                imeAction = ImeAction.Next
+                                            )
+                                        )
+                                        AuthTextField(
+                                            value = phone,
+                                            onValueChange = { phone = it },
+                                            placeholder = Localization.getString("phone_hint", lang),
+                                            leadingIcon = Icons.Outlined.Phone,
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Phone,
+                                                imeAction = ImeAction.Next
+                                            )
+                                        )
+                                        AuthTextField(
+                                            value = password,
+                                            onValueChange = { password = it },
+                                            placeholder = Localization.getString("password_hint", lang),
+                                            leadingIcon = Icons.Outlined.Lock,
+                                            trailingIcon = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                            onTrailingIconClick = { showPassword = !showPassword },
+                                            isPassword = !showPassword,
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
+                                        )
+                                        AuthTextField(
+                                            value = confirmPassword,
+                                            onValueChange = { confirmPassword = it },
+                                            placeholder = Localization.getString("confirm_password", lang),
+                                            leadingIcon = Icons.Outlined.VisibilityOff,
+                                            trailingIcon = if (showConfirmPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                            onTrailingIconClick = { showConfirmPassword = !showConfirmPassword },
+                                            isPassword = !showConfirmPassword,
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
+                                        )
+                                        LoginErrorText(currentError)
+                                        AuthPrimaryButton(
+                                            text = Localization.getString("create_account", lang),
+                                            isLoading = isLoading
+                                        ) {
+                                            if (agreedToPolicy) {
+                                                authViewModel.signupWithEmail(
+                                                    email,
+                                                    name.ifBlank { email.substringBefore("@") },
+                                                    phone,
+                                                    password
+                                                )
+                                            } else {
+                                                Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    } else {
+                                        // ── LOGIN FIELDS (email OR phone) ──────
+                                        AuthTextField(
+                                            value = email,
+                                            onValueChange = { email = it },
+                                            placeholder = Localization.getString("login_hint", lang),
+                                            leadingIcon = Icons.Outlined.Email,
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Text,
+                                                imeAction = ImeAction.Next
+                                            )
+                                        )
+                                        AuthTextField(
+                                            value = password,
+                                            onValueChange = { password = it },
+                                            placeholder = Localization.getString("password_hint", lang),
+                                            leadingIcon = Icons.Outlined.Lock,
+                                            trailingIcon = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                            onTrailingIconClick = { showPassword = !showPassword },
+                                            isPassword = !showPassword,
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
+                                        )
+                                        LoginErrorText(currentError)
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End
+                                        ) {
+                                            Text(
+                                                text = Localization.getString("forgot_password", lang),
+                                                color = PurpleLight,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.clickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null
+                                                ) {
+                                                    showForgotPassword = true
+                                                    forgotPasswordStep = 1
+                                                    forgotPasswordEmail = email
+                                                }
+                                            )
+                                        }
+
+                                        AuthPrimaryButton(
+                                            text = Localization.getString("login_btn", lang),
+                                            isLoading = isLoading
+                                        ) {
+                                            if (agreedToPolicy) {
+                                                authViewModel.loginWithEmail(email, password)
+                                            } else {
+                                                Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ── Divider "Or continue with" ──────────────────────
+                            Spacer(Modifier.height(14.dp))
+                            SocialDivider(lang = lang)
+                            Spacer(Modifier.height(14.dp))
+
+                            // ── Social Buttons Row ──────────────────────────────
+                            SocialButtonsRow(
+                                onGoogleClick = {
+                                    if (!agreedToPolicy) {
+                                        Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        googleLauncher.launch(googleSignInClient.signInIntent)
+                                    }
+                                },
+                                onFacebookClick = {
+                                    if (!agreedToPolicy) {
+                                        Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val activity = context as? Activity
+                                        if (activity != null) {
+                                            FacebookAuth.login(activity)
+                                        } else {
+                                            Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                onComingSoon = {
+                                    Toast.makeText(context, "قريباً / Coming soon", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                            Spacer(Modifier.height(16.dp))
+
+                            // ── Language Selector Row ───────────────────────────
+                            LanguageSelectorRow(
+                                currentLang = lang,
+                                onSelectLanguage = { authViewModel.setLanguage(it) }
+                            )
+                            Spacer(Modifier.height(14.dp))
+
+                            // ── Terms & Privacy Agreement ───────────────────────
+                            AgreementRow(
+                                lang = lang,
+                                agreed = agreedToPolicy,
+                                onAgreeChange = { agreedToPolicy = it },
+                                onOpenPolicy = {
+                                    try {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(context.getString(R.string.privacy_policy_url)))
+                                        )
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(30.dp))
+            }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Segmented Tabs: "تسجيل الدخول" & "حساب جديد"
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun AuthSegmentedTabs(
+    isSignupMode: Boolean,
+    lang: AppLanguage,
+    onTabSelected: (Boolean) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0x44000000))
+            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
+            .padding(4.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            // Left Tab: "حساب جديد" (Signup)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        if (isSignupMode)
+                            Brush.horizontalGradient(listOf(Color(0xFF9333EA), PurpleDeep))
+                        else
+                            Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onTabSelected(true) }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = Localization.getString("create_account", lang),
+                    color = if (isSignupMode) Color.White else Color.White.copy(alpha = 0.7f),
+                    fontWeight = if (isSignupMode) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 14.sp
+                )
+            }
+
+            // Right Tab: "تسجيل الدخول" (Login)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        if (!isSignupMode)
+                            Brush.horizontalGradient(listOf(Color(0xFF9333EA), PurpleDeep))
+                        else
+                            Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onTabSelected(false) }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = Localization.getString("login_btn", lang),
+                    color = if (!isSignupMode) Color.White else Color.White.copy(alpha = 0.7f),
+                    fontWeight = if (!isSignupMode) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 14.sp
+                )
+            }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Divider Line
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun SocialDivider(lang: AppLanguage) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(1.dp)
+                .background(Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.35f))))
+        )
+        Text(
+            text = "  ${Localization.getString("or_sign_in_with", lang)}  ",
+            color = Color.White.copy(alpha = 0.85f),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(1.dp)
+                .background(Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.35f), Color.Transparent)))
+        )
+    }
+}
+
+@Composable
+private fun SocialButtonsRow(
+    onGoogleClick: () -> Unit,
+    onFacebookClick: () -> Unit,
+    onComingSoon: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        SocialCardButton(
+            iconRes = R.drawable.ic_google,
+            text = "Google",
+            modifier = Modifier.weight(1f),
+            onClick = onGoogleClick
+        )
+        SocialCardButton(
+            iconRes = R.drawable.ic_facebook,
+            text = "Facebook",
+            modifier = Modifier.weight(1f),
+            onClick = onFacebookClick
+        )
+        SocialCardButton(
+            iconRes = R.drawable.ic_x_twitter,
+            text = "X / Twitter",
+            modifier = Modifier.weight(1f),
+            onClick = onComingSoon
+        )
+    }
+}
+
+@Composable
+private fun SocialCardButton(
+    iconRes: Int,
+    text: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit = {}
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .height(64.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.12f))
+            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+            .clickable(interactionSource, null) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Image(
+                painter = painterResource(id = iconRes),
+                contentDescription = text,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = text,
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Language Selector Row (Bottom of Card)
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun LanguageSelectorRow(
+    currentLang: AppLanguage,
+    onSelectLanguage: (AppLanguage) -> Unit
+) {
+    val languages = AppLanguage.values().toList()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        languages.forEach { appLang ->
+            val isSelected = appLang == currentLang
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (isSelected)
+                            Brush.linearGradient(
+                                listOf(
+                                    PurpleMain.copy(alpha = 0.45f),
+                                    PurpleDeep.copy(alpha = 0.35f)
+                                )
+                            )
+                        else
+                            Brush.linearGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.06f),
+                                    Color.White.copy(alpha = 0.04f)
+                                )
+                            )
+                    )
+                    .border(
+                        width = if (isSelected) 1.5.dp else 0.8.dp,
+                        color = if (isSelected) PurpleLight else Color.White.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onSelectLanguage(appLang) }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = appLang.displayName,
+                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.75f),
+                    fontSize = 12.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Terms & Privacy Policy Agreement Row
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun AgreementRow(
+    lang: AppLanguage,
+    agreed: Boolean,
+    onAgreeChange: (Boolean) -> Unit,
+    onOpenPolicy: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onAgreeChange(!agreed) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(
+            checked = agreed,
+            onCheckedChange = { onAgreeChange(it) },
+            colors = CheckboxDefaults.colors(
+                checkedColor = PurpleMain,
+                uncheckedColor = Color.White.copy(alpha = 0.6f),
+                checkmarkColor = Color.White
+            ),
+            modifier = Modifier.size(30.dp)
+        )
+        Text(
+            text = Localization.getString("agree_terms", lang),
+            color = Color.White.copy(alpha = 0.9f),
+            fontSize = 12.sp,
+            lineHeight = 17.sp
+        )
+        Text(
+            text = Localization.getString("terms_and_policy", lang),
+            color = Color(0xFF60A5FA),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = 17.sp,
+            modifier = Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onOpenPolicy() }
+        )
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Error Message Display
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun LoginErrorText(currentError: String?) {
+    AnimatedVisibility(
+        visible = currentError != null,
+        enter = fadeIn(tween(300)) + expandVertically(tween(300)),
+        exit = fadeOut(tween(200)) + shrinkVertically(tween(200))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFFEF4444).copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+                .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.ErrorOutline, null, tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(text = currentError ?: "", color = Color.White, fontSize = 12.sp)
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Primary Action Button (Gradient Purple)
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun AuthPrimaryButton(text: String, isLoading: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .shadow(
+                elevation = 14.dp,
+                shape = RoundedCornerShape(16.dp),
+                ambientColor = PurpleMain.copy(alpha = 0.5f),
+                spotColor = PurpleDeep.copy(alpha = 0.4f)
+            )
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                Brush.horizontalGradient(
+                    colors = if (isLoading)
+                        listOf(Color(0xFF4C3A7A), Color(0xFF3D2D6B))
+                    else
+                        listOf(Color(0xFFAB3CF7), PurpleDeep, Color(0xFF6366F1))
+                )
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = !isLoading
+            ) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(24.dp)
+            )
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = text,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp
+                )
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Styled Translucent Input Field
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun AuthTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    leadingIcon: ImageVector,
+    trailingIcon: ImageVector? = null,
+    onTrailingIconClick: (() -> Unit)? = null,
+    isPassword: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp),
+        placeholder = {
+            Text(
+                text = placeholder,
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 14.sp
+            )
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(20.dp)
+            )
+        },
+        trailingIcon = trailingIcon?.let {
+            {
+                Icon(
+                    imageVector = it,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onTrailingIconClick?.invoke() }
+                )
+            }
+        },
+        singleLine = true,
+        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = keyboardOptions,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = PurpleLight,
+            unfocusedBorderColor = Color.White.copy(alpha = 0.28f),
+            focusedTextColor = Color.White,
+            unfocusedTextColor = Color.White,
+            cursorColor = PurpleLight,
+            focusedContainerColor = FieldContainerBg,
+            unfocusedContainerColor = FieldContainerBg,
+            focusedPlaceholderColor = Color.White.copy(alpha = 0.65f),
+            unfocusedPlaceholderColor = Color.White.copy(alpha = 0.65f)
+        ),
+        shape = RoundedCornerShape(16.dp)
+    )
+}

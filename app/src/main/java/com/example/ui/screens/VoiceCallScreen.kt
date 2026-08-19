@@ -1,0 +1,506 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.example.core.localization.AppLanguage
+import com.example.data.calls.CallRepository
+import com.example.data.calls.CallSessionManager
+import com.example.data.calls.CallSessionManager.CallSignalEvent
+import com.example.data.media.AgoraCallManager
+import com.example.ui.components.AudioWaveformVisualizer
+import com.example.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+// ═══════════════════════════════════════════════════════════════
+//  VOICE CALL SCREEN — Premium UI + Agora RTC
+// ═══════════════════════════════════════════════════════════════
+
+@Composable
+fun VoiceCallScreen(
+    callerName: String,
+    callerInitial: String,
+    userId: String,
+    lang: AppLanguage,
+    onEndCall: () -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isMuted by remember { mutableStateOf(false) }
+    var isSpeakerOn by remember { mutableStateOf(false) }
+    var callDuration by remember { mutableIntStateOf(0) }
+    var isCallActive by remember { mutableStateOf(false) }
+    var finished by remember { mutableStateOf(false) }
+    var permissionReady by remember { mutableStateOf(false) }
+    var agoraManager by remember { mutableStateOf<AgoraCallManager?>(null) }
+
+    val session by CallSessionManager.session.collectAsState()
+
+    fun endCallLocally(notifyBackend: Boolean, showToast: String? = null) {
+        if (finished) return
+        finished = true
+        if (showToast != null) {
+            Toast.makeText(context, showToast, Toast.LENGTH_SHORT).show()
+        }
+        val callId = session?.callId
+        if (notifyBackend && callId != null && callId > 0) {
+            scope.launch { CallRepository.endCall(callId) }
+        }
+        agoraManager?.leave()
+        CallSessionManager.clear()
+        dismissCallNotification(context, callId)
+        onEndCall()
+    }
+
+    fun startJoin() {
+        val s = session ?: return
+        scope.launch {
+            val tokenInfo = CallRepository.fetchAgoraToken(s.channel)
+            if (tokenInfo == null || tokenInfo.token.isBlank() || tokenInfo.app_id.isBlank()) {
+                endCallLocally(true, "تعذر الاتصال بخادم المكالمات")
+                return@launch
+            }
+            val manager = AgoraCallManager(context, tokenInfo.app_id, s.channel, tokenInfo.token, isVideo = false)
+            manager.listener = object : AgoraCallManager.Listener {
+                override fun onJoined() {
+                    isCallActive = true
+                    CallSessionManager.markConnected()
+                }
+
+                override fun onRemoteUserJoined(uid: Int) {
+                    isCallActive = true
+                    CallSessionManager.markConnected()
+                }
+
+                override fun onRemoteUserOffline(uid: Int) {
+                    endCallLocally(false, "انتهت المكالمة")
+                }
+
+                override fun onError(code: Int) {
+                    endCallLocally(true, "خطأ في المكالمة ($code)")
+                }
+            }
+            agoraManager = manager
+            manager.join()
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        permissionReady = granted
+        if (granted) {
+            val s = CallSessionManager.session.value
+            if (s != null && !s.isOutgoing) startJoin()
+        } else {
+            endCallLocally(false, "مطلوب إذن الميكروفون لإجراء المكالمة")
+        }
+    }
+
+    fun ensureAudioPermission() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            permissionReady = true
+            val s = CallSessionManager.session.value
+            if (s != null && !s.isOutgoing) startJoin()
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    // ── Call lifecycle: create (outgoing) or join (incoming) ─────────────
+    LaunchedEffect(Unit) {
+        val existing = CallSessionManager.session.value
+        if (existing != null) {
+            // Incoming call already accepted by the overlay → join directly.
+            ensureAudioPermission()
+        } else {
+            // Outgoing call: create it on the backend.
+            val calleeId = userId.toLongOrNull()
+            if (calleeId == null) {
+                Toast.makeText(context, "لا يمكن الاتصال بهذا المستخدم", Toast.LENGTH_SHORT).show()
+                onEndCall()
+                return@LaunchedEffect
+            }
+            val call = CallRepository.createCall(calleeId, "voice")
+            if (call == null || call.channel.isBlank()) {
+                Toast.makeText(context, "تعذر بدء المكالمة", Toast.LENGTH_SHORT).show()
+                onEndCall()
+                return@LaunchedEffect
+            }
+            CallSessionManager.startOutgoing(
+                CallSessionManager.Session(
+                    callId = call.id,
+                    channel = call.channel,
+                    callType = "voice",
+                    peerId = calleeId,
+                    peerName = callerName,
+                    peerInitial = callerInitial,
+                    isOutgoing = true
+                )
+            )
+            ensureAudioPermission()
+        }
+    }
+
+    // ── Signaling events (accepted / declined / ended) ───────────────────
+    LaunchedEffect(Unit) {
+        CallSessionManager.events.collect { event ->
+            when (event) {
+                is CallSignalEvent.PeerAccepted -> {
+                    if (event.callId == CallSessionManager.session.value?.callId) {
+                        isCallActive = true
+                        CallSessionManager.markConnected()
+                        if (permissionReady) startJoin()
+                        else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+                is CallSignalEvent.PeerDeclined -> {
+                    if (event.callId == CallSessionManager.session.value?.callId) {
+                        endCallLocally(true, "رفض الطرف الآخر المكالمة")
+                    }
+                }
+                is CallSignalEvent.PeerEnded -> {
+                    if (event.callId == CallSessionManager.session.value?.callId) {
+                        endCallLocally(false, "انتهت المكالمة")
+                    }
+                }
+                is CallSignalEvent.CallFailed -> {
+                    endCallLocally(true, "فشلت المكالمة")
+                }
+                else -> {}
+            }
+        }
+    }
+
+    // ── Ringing timeout (outgoing, 60s) ──────────────────────────────────
+    LaunchedEffect(session) {
+        val s = session
+        if (s != null && s.isOutgoing && !isCallActive) {
+            delay(60_000)
+            if (!finished && !isCallActive) {
+                endCallLocally(true, "لا يوجد رد")
+            }
+        }
+    }
+
+    // ── Timer ────────────────────────────────────────────────────────────
+    LaunchedEffect(isCallActive) {
+        while (isCallActive) {
+            delay(1000)
+            callDuration++
+        }
+    }
+
+    val minutes = callDuration / 60
+    val seconds = callDuration % 60
+    val durationText = "%02d:%02d".format(minutes, seconds)
+
+    // ── Animations ───────────────────────────────────────────────────────
+    val infiniteTransition = rememberInfiniteTransition(label = "voice_call")
+    val pulse by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "avatar_pulse"
+    )
+    val rippleScales = (0..2).map { i ->
+        infiniteTransition.animateFloat(
+            initialValue = 0.8f,
+            targetValue = 1.7f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1800),
+                repeatMode = RepeatMode.Restart,
+                initialStartOffset = StartOffset(i * 600)
+            ),
+            label = "ripple_$i"
+        )
+    }
+    val rippleAlphas = (0..2).map { i ->
+        infiniteTransition.animateFloat(
+            initialValue = 0.4f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1800),
+                repeatMode = RepeatMode.Restart,
+                initialStartOffset = StartOffset(i * 600)
+            ),
+            label = "ripple_alpha_$i"
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF040412))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF1A0050),
+                            Color(0xFF0D0030),
+                            Color(0xFF040412)
+                        ),
+                        radius = 1400f
+                    )
+                )
+        )
+
+        Box(
+            modifier = Modifier
+                .size(300.dp)
+                .align(Alignment.TopEnd)
+                .offset(x = 70.dp, y = (-70).dp)
+                .background(
+                    Brush.radialGradient(listOf(Brand.copy(alpha = 0.2f), Color.Transparent)),
+                    CircleShape
+                )
+        )
+        Box(
+            modifier = Modifier
+                .size(220.dp)
+                .align(Alignment.BottomStart)
+                .offset(x = (-50).dp, y = 50.dp)
+                .background(
+                    Brush.radialGradient(listOf(Accent.copy(alpha = 0.14f), Color.Transparent)),
+                    CircleShape
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(24.dp))
+
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.1f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { endCallLocally(true) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            Box(contentAlignment = Alignment.Center) {
+                if (isCallActive) {
+                    rippleScales.zip(rippleAlphas).forEach { (scale, alpha) ->
+                        Box(
+                            modifier = Modifier
+                                .size(160.dp)
+                                .scale(scale.value)
+                                .alpha(alpha.value)
+                                .background(BrandLight.copy(alpha = 0.2f), CircleShape)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .scale(if (isCallActive) pulse else 1f)
+                        .size(140.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(GradientBrandExtended)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = callerInitial,
+                        color = Color.White,
+                        fontSize = 52.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+
+            Text(
+                text = callerName,
+                color = Color.White,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(8.dp))
+
+            AnimatedContent(
+                targetState = isCallActive,
+                transitionSpec = { fadeIn(tween(400)) togetherWith fadeOut(tween(400)) },
+                label = "call_status"
+            ) { active ->
+                Text(
+                    text = if (active) durationText else "جاري الاتصال...",
+                    color = if (active) Success.copy(alpha = 0.9f) else BrandLight.copy(alpha = 0.8f),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            Spacer(Modifier.height(36.dp))
+
+            AudioWaveformVisualizer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp),
+                isActive = isCallActive && !isMuted,
+                barColor = BrandLight.copy(alpha = 0.75f),
+                barCount = 24,
+                barWidth = 3.5.dp,
+                barGap = 4.dp
+            )
+
+            Spacer(Modifier.weight(1f))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                CallControlButton(
+                    icon = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                    label = if (isMuted) "تشغيل" else "كتم",
+                    isActive = isMuted,
+                    activeColor = Error,
+                    onClick = {
+                        isMuted = !isMuted
+                        agoraManager?.setMuted(isMuted)
+                    }
+                )
+                CallControlButton(
+                    icon = if (isSpeakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeDown,
+                    label = if (isSpeakerOn) "سماعة" else "مكبر",
+                    isActive = isSpeakerOn,
+                    activeColor = BrandLight,
+                    onClick = {
+                        isSpeakerOn = !isSpeakerOn
+                        agoraManager?.setSpeakerphone(isSpeakerOn)
+                    }
+                )
+                CallControlButton(
+                    icon = Icons.Default.PersonAdd,
+                    label = "إضافة",
+                    isActive = false,
+                    activeColor = Gold,
+                    onClick = { /* Future: group call */ }
+                )
+            }
+
+            Spacer(Modifier.height(32.dp))
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                listOf(Color(0xFFFF4D4D), Color(0xFFCC0000))
+                            )
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { endCallLocally(true) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.CallEnd,
+                        contentDescription = "إنهاء المكالمة",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("إنهاء", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+            }
+
+            Spacer(Modifier.height(40.dp))
+        }
+    }
+}
+
+@Composable
+private fun CallControlButton(
+    icon: ImageVector,
+    label: String,
+    isActive: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onClick
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .size(60.dp)
+                .clip(CircleShape)
+                .background(
+                    if (isActive) activeColor.copy(alpha = 0.25f)
+                    else Color.White.copy(alpha = 0.12f)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                icon,
+                contentDescription = label,
+                tint = if (isActive) activeColor else Color.White,
+                modifier = Modifier.size(26.dp)
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(label, color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, textAlign = TextAlign.Center)
+    }
+}
