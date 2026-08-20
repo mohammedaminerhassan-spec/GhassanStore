@@ -43,34 +43,38 @@ val Gold = Color(0xFFD97706)
 val GoldLight = Color(0xFFFBBF24)
 val GoldContainer = Color(0xFF1C1400)
 
-// ── STATIC DARK VALUES (used in Theme.kt colorScheme) ────
-val DarkBackground = Color(0xFF09090B) // Premium very dark gray/blue
-val DarkSurface = Color(0xFF141417)
-val DarkSurfaceVariant = Color(0xFF1E1E24)
-val DarkSurfaceHigh = Color(0xFF27272F)
-val DarkBorder = Color(0xFF2C2C35)
-val DarkBorderBright = Color(0xFF3F3F4A)
+// ── STATIC DARK VALUES (used in Theme.kt colorScheme) — Premium refined ────
+val DarkBackground = Color(0xFF0A0A0F) // deeper premium navy-black
+val DarkSurface = Color(0xFF14141C) // subtle blue tint for depth
+val DarkSurfaceVariant = Color(0xFF1E1E2A) // elevated card
+val DarkSurfaceHigh = Color(0xFF282836) // highest elevation
+val DarkBorder = Color(0xFF2E2E42) // soft border with blue tint
+val DarkBorderBright = Color(0xFF3F3F5A) // bright border for focus
 val DarkOnBackground = Color(0xFFFFFFFF)
-val DarkOnSurface = Color(0xFFF0F0F0)
-val DarkOnSurfaceMuted = Color(0xFF888888)
-val DarkOnSurfaceDim = Color(0xFF555555)
+val DarkOnSurface = Color(0xFFF2F2F7) // system gray 6
+val DarkOnSurfaceMuted = Color(0xFF9A9AAF) // muted with blue tint
+val DarkOnSurfaceDim = Color(0xFF6A6A7A)
 
-val LightBackground = Color(0xFFFFFFFF)
+val LightBackground = Color(0xFFF8F8FB) // warm light with slight blue
 val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFF5F5F5)
-val LightOnBackground = Color(0xFF000000)
-val LightOnSurface = Color(0xFF111111)
-val LightOnSurfaceMuted = Color(0xFF666666)
+val LightSurfaceVariant = Color(0xFFF0F0F5)
+val LightOnBackground = Color(0xFF0A0A0F)
+val LightOnSurface = Color(0xFF14141C)
+val LightOnSurfaceMuted = Color(0xFF6A6A7A)
 
-// ── GRADIENT PRESETS ─────────────────────────────────────
+// ── GRADIENT PRESETS — Premium refined with subtle glow ─────────────────
 val GradientBrand = listOf(Color(0xFF7C3AED), Color(0xFF6366F1))
+val GradientBrandSoft = listOf(Color(0xFF8B5CF6), Color(0xFF6366F1), Color(0xFF4F46E5))
 val GradientBrandExtended = listOf(Color(0xFF9333EA), Color(0xFF7C3AED), Color(0xFF6366F1))
-val GradientDark = listOf(Color(0xFF000000), Color(0xFF0A0A0A))
-val GradientCard = listOf(Color(0xFF1A1A25), Color(0xFF22222F))
+val GradientBrandGlow = listOf(Color(0xFF7C3AED).copy(alpha=0.25f), Color.Transparent)
+val GradientDark = listOf(Color(0xFF0A0A0F), Color(0xFF14141C))
+val GradientCard = listOf(Color(0xFF1C1C28), Color(0xFF23233A)) // subtle premium card
+val GradientCardHover = listOf(Color(0xFF23233A), Color(0xFF2A2A44))
 val GradientSuccess = listOf(Color(0xFF059669), Color(0xFF10B981))
 val GradientGold = listOf(Color(0xFFB45309), Color(0xFFD97706), Color(0xFFFBBF24))
 val GradientMoroccan = listOf(Color(0xFF7C3AED), Color(0xFF4338CA))
 val GradientCool = listOf(Color(0xFF1E3A5F), Color(0xFF0F2A44))
+val GradientReels = listOf(Color(0xFFF59E0B), Color(0xFFEC4899), Color(0xFF8B5CF6)) // for reels shimmer
 
 // ── NEON / GLOW ACCENTS ───────────────────────────────────
 val NeonPurple = Color(0xFFBF5FFF)

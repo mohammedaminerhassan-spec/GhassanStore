@@ -37,8 +37,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.example.data.database.MerchantEntity
 import com.example.data.database.ProductEntity
 import com.example.ui.components.PrimaryButton
+import com.example.ui.components.OsmMapView
 import com.example.ui.theme.BrandLight
 import com.example.ui.theme.LocalAppColors
 import com.google.mlkit.vision.barcode.BarcodeScanner
@@ -46,6 +48,7 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import org.osmdroid.util.GeoPoint
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -53,13 +56,21 @@ import java.util.concurrent.atomic.AtomicBoolean
  * QR / barcode scanner.
  * Scans a product QR code (camera) or an image picked from the gallery,
  * then shows the found product in a nice card. "عرض المنتج" opens it organized.
+ * Also scans user QR codes (ghassanstore://user/{id}): following them instantly
+ * and showing their shop location on the map.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QrScannerScreen(
     products: List<ProductEntity>,
+    merchants: List<MerchantEntity> = emptyList(),
+    currentUserId: String = "",
+    followingIds: Set<String> = emptySet(),
+    onFollowToggle: (String) -> Unit = {},
     onBack: () -> Unit,
-    onOpenProduct: (String) -> Unit
+    onOpenProduct: (String) -> Unit,
+    onOpenMerchant: (String) -> Unit = {},
+    onQrCaptured: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -79,7 +90,11 @@ fun QrScannerScreen(
 
     val handleRaw: (String) -> Unit = { raw ->
         if (scanLock.compareAndSet(false, true)) {
-            detectedRaw = raw
+            if (onQrCaptured != null) {
+                onQrCaptured(raw)
+            } else {
+                detectedRaw = raw
+            }
         }
     }
 
@@ -177,11 +192,26 @@ fun QrScannerScreen(
         }
     }
 
-    // ── Parse result → product ──────────────────────────────
+    // ── Parse result → product / user ──────────────────────────────
     val parsedProduct = remember(detectedRaw, products) {
         val raw = detectedRaw ?: return@remember null
         val id = parseProductId(raw)
         if (id != null) products.find { it.id == id } else null
+    }
+    val parsedUserId = remember(detectedRaw) {
+        val raw = detectedRaw ?: return@remember null
+        com.example.core.util.QrCodeUtils.parseUserQrValue(raw)
+    }
+    val parsedUser = remember(parsedUserId, merchants) {
+        val id = parsedUserId ?: return@remember null
+        merchants.find { it.id == id }
+    }
+    // The scanned user's shop location (from their products), else Casablanca center.
+    val userLocation = remember(parsedUserId, products) {
+        val id = parsedUserId ?: return@remember GeoPoint(33.5731, -7.5898)
+        val located = products.firstOrNull { it.merchantId == id && (it.latitude != 0.0 || it.longitude != 0.0) }
+        if (located != null) GeoPoint(located.latitude, located.longitude)
+        else GeoPoint(33.5731, -7.5898)
     }
 
     Scaffold(
@@ -332,7 +362,172 @@ fun QrScannerScreen(
                     modifier = Modifier.padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (parsedProduct == null) {
+                    if (parsedUserId != null && parsedUser == null) {
+                        // User QR, but this user is not in the local database yet.
+                        Icon(
+                            Icons.Default.PersonOff,
+                            contentDescription = null,
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .align(Alignment.CenterHorizontally)
+                        )
+                        Text(
+                            "المستخدم غير موجود",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "هذا الرمز لا يتوافق مع أي حساب في التطبيق. تأكد من تحديث المنتجات والمتاجر ثم حاول مجددًا.",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 14.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        PrimaryButton(
+                            text = "مسح رمز آخر",
+                            onClick = {
+                                detectedRaw = null
+                                scanLock.set(false)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else if (parsedUserId != null && parsedUser != null) {
+                        // ── User found: follow + see them on the map ──
+                        val target = parsedUser
+                        val isFollowed = target.id in followingIds
+                        val isSelf = target.id == currentUserId
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (isFollowed) "أنت تتابع هذا المتجر ✓" else "تم العثور على المستخدم",
+                                color = if (isFollowed) Color(0xFF4CAF50) else Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                if (isFollowed) Icons.Default.CheckCircle else Icons.Default.QrCodeScanner,
+                                null,
+                                tint = if (isFollowed) Color(0xFF4CAF50) else BrandLight,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (target.avatarUri.isNotBlank()) {
+                                AsyncImage(
+                                    model = target.avatarUri,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(RoundedCornerShape(50))
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(BrandLight),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        target.name.take(1).uppercase(),
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 24.sp
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    target.name,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "${target.followersCount} متابع",
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                        if (!isSelf) {
+                            Button(
+                                onClick = { onFollowToggle(target.id) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isFollowed) Color(0xFF374151) else BrandLight
+                                )
+                            ) {
+                                Icon(
+                                    if (isFollowed) Icons.Default.Check else Icons.Default.PersonAdd,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (isFollowed) "متابَع ✓" else "متابعة",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        // ── Mini map: scanned user's shop location ──
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        ) {
+                            OsmMapView(
+                                center = userLocation,
+                                markers = listOf(userLocation),
+                                enabled = false
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    "موقع المتجر على الخريطة",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    detectedRaw = null
+                                    scanLock.set(false)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.3f))
+                            ) {
+                                Text("مسح آخر", color = Color.White)
+                            }
+                            Button(
+                                onClick = { onOpenMerchant(target.id) },
+                                modifier = Modifier.weight(1.5f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = BrandLight)
+                            ) {
+                                Text("عرض الحساب", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else if (parsedProduct == null) {
                         Icon(
                             Icons.Default.Info,
                             contentDescription = null,

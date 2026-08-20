@@ -57,6 +57,7 @@ fun HomeScreen(
     onNavigateToTab: (Int) -> Unit,
     onProductClick: (String) -> Unit,
     onOpenDrawer: () -> Unit,
+    onOpenQrScanner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsState()
@@ -68,16 +69,8 @@ fun HomeScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var activeCategory by remember { mutableStateOf("الكل") }
-    var isSearchFocused by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
-    val categorySuggestions = listOf("إلكترونيات", "ملابس", "سيارات", "منازل", "ساعات")
-    val filteredSuggestions by remember(searchQuery, categorySuggestions) {
-        derivedStateOf {
-            if (searchQuery.isBlank()) categorySuggestions
-            else categorySuggestions.filter { it.contains(searchQuery, ignoreCase = true) }
-        }
-    }
 
     val filteredProducts by remember(products, activeCategory, searchQuery, showOnlyFavorites, favoriteProductIds) {
         derivedStateOf {
@@ -98,34 +91,11 @@ fun HomeScreen(
             .background(LocalAppColors.current.background)
     ) {
         HomeAppBar(
-            searchQuery = searchQuery,
-            onSearchChange = { searchQuery = it },
-            onSearchFocusChange = { isSearchFocused = it },
-            onClearSearch = { searchQuery = ""; isSearchFocused = false },
             onOpenDrawer = onOpenDrawer,
+            onOpenQrScanner = onOpenQrScanner,
             lang = lang
         )
 
-        if (isSearchFocused) {
-            SearchSuggestionsDropdown(
-                filteredSuggestions = filteredSuggestions,
-                searchHistory = searchHistory,
-                onSuggestionClick = { suggestion ->
-                    searchQuery = suggestion
-                    isSearchFocused = false
-                    productViewModel.addSearchQuery(suggestion)
-                },
-                onHistoryClick = { query ->
-                    searchQuery = query
-                    isSearchFocused = false
-                },
-                onHistoryRemove = { query ->
-                    productViewModel.removeSearchQuery(query)
-                },
-                onClearHistory = { productViewModel.clearSearchHistory() },
-                lang = lang
-            )
-        }
 
         Column(
             modifier = Modifier
@@ -368,11 +338,8 @@ private fun BannerCard(banner: BannerData, context: Context) {
 
 @Composable
 fun HomeAppBar(
-    searchQuery: String,
-    onSearchChange: (String) -> Unit,
-    onSearchFocusChange: (Boolean) -> Unit,
-    onClearSearch: () -> Unit,
     onOpenDrawer: () -> Unit,
+    onOpenQrScanner: () -> Unit = {},
     lang: AppLanguage
 ) {
     Row(
@@ -391,33 +358,39 @@ fun HomeAppBar(
             Icon(Icons.Default.Menu, contentDescription = "Drawer", tint = LocalAppColors.current.onBackground, modifier = Modifier.size(24.dp))
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Spacer(Modifier.weight(1f))
 
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(Brush.linearGradient(GradientBrand), RoundedCornerShape(12.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.LocalMall, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-            }
-        }
+        Text(
+            text = "Ghassanstore",
+            fontSize = 26.sp,
+            fontWeight = FontWeight.ExtraBold,
+            style = androidx.compose.ui.text.TextStyle(
+                brush = Brush.linearGradient(GradientBrand)
+            ),
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
 
         Spacer(Modifier.weight(1f))
 
-        GsTextField(
-            value = searchQuery,
-            onValueChange = onSearchChange,
-            modifier = Modifier.width(280.dp),
-            placeholder = "ابحث عن منتج...",
-            leadingIcon = Icons.Default.Search,
-            trailingIcon = if (searchQuery.isNotEmpty()) Icons.Default.Close else null,
-            trailingIconOnClick = onClearSearch,
-            singleLine = true
-        )
+        IconButton(
+            onClick = onOpenQrScanner,
+            modifier = Modifier
+                .size(40.dp)
+                .background(LocalAppColors.current.surfaceVariant, CircleShape)
+        ) {
+            Icon(Icons.Default.QrCodeScanner, contentDescription = "مسح QR", tint = BrandLight, modifier = Modifier.size(22.dp))
+        }
+
+        Spacer(Modifier.width(8.dp))
+
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .background(Brush.linearGradient(GradientBrand), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.LocalMall, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+        }
     }
 }
 
@@ -798,7 +771,6 @@ fun ProductItemCard(
     onFavoriteToggle: () -> Unit,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
     GsCard(
         modifier = Modifier
             .width(165.dp)
@@ -882,45 +854,14 @@ fun ProductItemCard(
                     Text(text = "المغرب", fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted, maxLines = 1)
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .background(Brush.linearGradient(GradientBrand), CircleShape)
-                            .clickable { launchWhatsAppIntent(context, product) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.Chat, contentDescription = "WhatsApp", tint = Color.White, modifier = Modifier.size(16.dp))
-                    }
-                }
+Spacer(modifier = Modifier.height(10.dp))
             }
         }
     }
 }
 
-fun launchWhatsAppIntent(context: Context, product: ProductEntity) {
-    val phone = product.merchantPhone.takeIf { it.isNotBlank() } ?: product.whatsappNumber
-    if (phone.isBlank()) return
-    val msg = "مرحباً، أود الاستفسار عن: ${product.title}"
-    try {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            data = Uri.parse(
-                "https://api.whatsapp.com/send?phone=$phone&text=${java.net.URLEncoder.encode(msg, "UTF-8")}"
-            )
-        }
-        context.startActivity(intent)
-    } catch (_: Exception) {
-        // WhatsApp not installed, ignore silently
-    }
-}
-
+// ═══════════════════════════════════════════════════════════════
+// FEATURED REELS SECTION
 // ═══════════════════════════════════════════════════════════════
 // FEATURED REELS SECTION
 

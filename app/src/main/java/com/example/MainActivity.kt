@@ -1,13 +1,18 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.core.security.SecureStorage
 import com.example.data.calls.CallRepository
@@ -35,14 +40,26 @@ class MainActivity : ComponentActivity() {
 
     private var callIntentState = mutableStateOf<Intent?>(null)
 
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        // Android 13+: without POST_NOTIFICATIONS no call notification can be
+        // shown, so the callee would never know about the call.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
         // Call signaling + FCM token registration on app start.
         CallSignaling.init(secureStorage)
         CallSignaling.start()
+        MyFirebaseMessagingService.ensureChannels(this)
         FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
             if (task.isSuccessful) {
                 task.result?.let { token ->
@@ -54,9 +71,7 @@ class MainActivity : ComponentActivity() {
         }
 
         callIntentState.value = intent
-        if (intent.action == "OPEN_CALL") {
-            handleOpenCall(intent)
-        }
+        handleOpenCall(intent)
 
         setContent {
             val authViewModel: AuthViewModel = hiltViewModel()
@@ -68,10 +83,8 @@ class MainActivity : ComponentActivity() {
             }
             LaunchedEffect(callIntentState.value) {
                 callIntentState.value?.let { callIntent ->
-                    if (callIntent.action == "OPEN_CALL") {
-                        handleOpenCall(callIntent)
-                        callIntentState.value = null
-                    }
+                    handleOpenCall(callIntent)
+                    callIntentState.value = null
                 }
             }
 
@@ -90,9 +103,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == "OPEN_CALL") {
-            callIntentState.value = intent
-        }
+        callIntentState.value = intent
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -111,14 +122,28 @@ class MainActivity : ComponentActivity() {
     }
 
     // Opens the incoming-call UI from an FCM notification tap.
+    // Supports two formats:
+    //  - our own call notification: EXTRA_* extras + action "OPEN_CALL"
+    //  - the system notification (app killed/background, raw FCM data keys)
+    //    merged into the launcher intent by the FCM SDK.
     private fun handleOpenCall(intent: Intent) {
-        val callId = intent.getLongExtra(MyFirebaseMessagingService.EXTRA_CALL_ID, 0L)
-        val channel = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_CHANNEL) ?: ""
-        val callType = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_CALL_TYPE) ?: "voice"
-        val peerId = intent.getLongExtra(MyFirebaseMessagingService.EXTRA_PEER_ID, 0L)
-        val peerName = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_NAME) ?: ""
-        val peerAvatar = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_AVATAR) ?: ""
-        val autoAccept = intent.getBooleanExtra(MyFirebaseMessagingService.EXTRA_AUTO_ACCEPT, false)
+        var callId = intent.getLongExtra(MyFirebaseMessagingService.EXTRA_CALL_ID, 0L)
+        var channel = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_CHANNEL) ?: ""
+        var callType = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_CALL_TYPE) ?: "voice"
+        var peerId = intent.getLongExtra(MyFirebaseMessagingService.EXTRA_PEER_ID, 0L)
+        var peerName = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_NAME) ?: ""
+        var peerAvatar = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_AVATAR) ?: ""
+
+        if (callId <= 0 || channel.isBlank()) {
+            if (intent.getStringExtra("type") == "call_incoming") {
+                callId = intent.getStringExtra("call_id")?.toLongOrNull() ?: 0L
+                channel = intent.getStringExtra("channel") ?: ""
+                callType = intent.getStringExtra("call_type") ?: "voice"
+                peerId = intent.getStringExtra("actor_id")?.toLongOrNull() ?: 0L
+                peerName = intent.getStringExtra("actor_name") ?: ""
+                peerAvatar = intent.getStringExtra("actor_avatar") ?: ""
+            }
+        }
         if (callId <= 0 || channel.isBlank()) return
 
         CallSessionManager.startIncoming(
@@ -130,7 +155,7 @@ class MainActivity : ComponentActivity() {
                 peerName = peerName,
                 peerAvatar = peerAvatar,
                 peerInitial = peerName.firstOrNull()?.toString() ?: "?",
-                autoAccept = autoAccept
+                autoAccept = intent.getBooleanExtra(MyFirebaseMessagingService.EXTRA_AUTO_ACCEPT, false)
             )
         )
     }

@@ -13,14 +13,14 @@ android {
     namespace = "com.example"
     compileSdk = 36
 
-    // Dynamic version code based on timestamp + build number
+    // Deterministic version code — Play Console requires monotonic increase.
+    // BUILD_NUMBER env (CI) + local base 1, no timestamp (timestamp broke ordering).
+    val baseVersion = 1
     val computedVersionCode: Int = try {
-        val buildNumber = project.findProperty("BUILD_NUMBER")?.toString()?.toIntOrNull() ?: 0
-        val timestamp = System.currentTimeMillis() / 1000
-        (timestamp.toInt() + buildNumber)
-    } catch (e: Exception) {
-        (System.currentTimeMillis() / 1000).toInt()
-    }
+        val buildNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull()
+            ?: project.findProperty("BUILD_NUMBER")?.toString()?.toIntOrNull() ?: 0
+        baseVersion + buildNumber
+    } catch (e: Exception) { baseVersion }
 
     defaultConfig {
         applicationId = "com.example.ghassanstore"
@@ -51,12 +51,18 @@ android {
                 "proguard-rules.pro"
             )
             signingConfig = signingConfigs.getByName("release")
-            buildConfigField("String", "BASE_URL", "\"https://api.ghassanstore.ma/\"")
+            val releaseUrl = System.getenv("RELEASE_BASE_URL")
+                ?: project.findProperty("RELEASE_BASE_URL")?.toString()
+                ?: "https://api.ghassanstore.ma/"
+            buildConfigField("String", "BASE_URL", "\"$releaseUrl\"")
         }
         debug {
             // Use the Android Gradle Plugin's standard debug signing.
             // The debug keystore is generated/managed automatically.
-            buildConfigField("String", "BASE_URL", "\"http://192.168.1.134:8080/\"")
+            val debugUrl = System.getenv("DEBUG_BASE_URL")
+                ?: project.findProperty("DEBUG_BASE_URL")?.toString()
+                ?: "http://192.168.1.134:8080/"
+            buildConfigField("String", "BASE_URL", "\"$debugUrl\"")
         }
     }
 
@@ -154,6 +160,7 @@ dependencies {
   implementation(libs.camera.lifecycle)
   implementation(libs.camera.view)
   implementation(libs.mlkit.barcode.scanning)
+  implementation(libs.zxing.core)
   implementation(libs.osmdroid)
   implementation(libs.play.services.location)
   implementation(libs.androidx.work.runtime.ktx)

@@ -1,0 +1,57 @@
+#include "GeminiService.h"
+#include <json/json.h>
+#include <sstream>
+
+namespace services {
+
+GeminiService::GeminiService(std::string apiKey) : apiKey_(std::move(apiKey)), http_(std::make_unique<utils::HttpClient>()) {}
+
+std::string GeminiService::callGemini(const std::string& prompt) {
+    if (apiKey_.empty() || apiKey_=="YOUR_GEMINI_API_KEY_HERE") return "";
+    std::string url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey_;
+    Json::Value req;
+    req["contents"][0]["parts"][0]["text"]=prompt;
+    Json::StreamWriterBuilder wb; wb["indentation"]="";
+    std::string body = Json::writeString(wb, req);
+    auto resp = http_->postJson(url, body, apiKey_, false); // x-goog-api-key handled inside postJson when isBearer=false
+    // Actually postJson with isBearer=false sends x-goog-api-key, but Gemini expects ?key= query, so we already have it — just send normal
+    // Re-send with proper header if failed
+    if (resp.code != 200) {
+        // try with Authorization bypass — already query param, so just check
+        return "";
+    }
+    Json::Value j; std::string errs; std::istringstream iss(resp.body);
+    if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) return "";
+    try {
+        return j["candidates"][0]["content"]["parts"][0]["text"].asString();
+    } catch (...) { return ""; }
+}
+
+ModerationResult GeminiService::moderate(const std::string& title, const std::string& category,
+                                         const std::string& description, const std::string& lang) {
+    std::string prompt = "You are content moderator for Moroccan marketplace. Title: '" + title + "' Category: '" + category + "' Description: '" + description + "' Language: " + lang + ". Reply JSON: {\"is_safe\":bool, \"reason\":string, \"generated_description\":string} . Safe if not spam/illegal/sexual. Generated_description is improved Arabic marketing description (max 200 chars) if safe.";
+    std::string out = callGemini(prompt);
+    ModerationResult r;
+    if (out.empty()) { r.isSafe=true; r.reason="fallback safe (no key)"; r.generatedDescription=description; return r; }
+    // try parse JSON from out (may be ```json)
+    size_t s = out.find('{'); size_t e = out.rfind('}');
+    if (s!=std::string::npos && e!=std::string::npos) out = out.substr(s, e-s+1);
+    Json::Value j; std::string errs; std::istringstream iss(out);
+    if (Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) {
+        r.isSafe = j.get("is_safe", true).asBool();
+        r.reason = j.get("reason","").asString();
+        r.generatedDescription = j.get("generated_description", description).asString();
+    } else {
+        r.isSafe = true; r.reason = out; r.generatedDescription = description;
+    }
+    return r;
+}
+
+std::string GeminiService::chatSalesCoach(const std::string& merchantName, int products, int reels,
+                                          const std::string& userMessage, const std::string& historyJson) {
+    std::string prompt = "You are Ghassanstore sales coach. Merchant: " + merchantName + " products:" + std::to_string(products) + " reels:" + std::to_string(reels) + " history:" + historyJson + " User: " + userMessage + " Answer in Moroccan Arabic/Darija, concise.";
+    std::string out = callGemini(prompt);
+    return out.empty() ? "عذراً، خدمة الذكاء الاصطناعي غير متوفرة حالياً." : out;
+}
+
+} // namespace services

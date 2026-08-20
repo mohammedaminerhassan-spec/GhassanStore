@@ -215,14 +215,21 @@ isRead = msg.isRead,
             durationSeconds = durationSeconds,
             fileName = "",
             fileSize = 0,
-            mimeType = "",
+            mimeType = "audio/mp4",
             thumbnailUrl = "",
             isRead = false,
             createdAt = nowTime,
             product = null
         )
         _messages.value = listOf(optimisticMsg) + _messages.value
+        viewModelScope.launch {
+            messageRepository.saveIncomingMessage(conversationId, optimisticMsg.copy(senderId = secureStorage.getString("logged_in_email") ?: "me"))
+        }
         wsClient.sendVoiceMessage(conversationId, mediaUrl, durationSeconds)
+        // Also persist via HTTP fallback (PostgreSQL)
+        viewModelScope.launch {
+            try { messageRepository.uploadMedia(mediaUrl, "audio/mp4") } catch (_: Exception) {}
+        }
     }
 
     fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String) {
@@ -245,6 +252,9 @@ isRead = msg.isRead,
             product = null
         )
         _messages.value = listOf(optimisticMsg) + _messages.value
+        viewModelScope.launch {
+            messageRepository.saveIncomingMessage(conversationId, optimisticMsg.copy(senderId = secureStorage.getString("logged_in_email") ?: "me"))
+        }
         wsClient.sendFileMessage(conversationId, mediaUrl, fileName, fileSize, mimeType)
     }
 

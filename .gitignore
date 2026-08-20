@@ -14,3 +14,6 @@ build/
 *.jks
 *.keystore
 google-services.json
+firebase-service-account.json
+backend/.env
+app/firebase-service-account.json

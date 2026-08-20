@@ -1,0 +1,45 @@
+version: '3.8'
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: ghassanstore_db
+    environment:
+      POSTGRES_DB: ghassanstore
+      POSTGRES_USER: ghassan
+      POSTGRES_PASSWORD: ghassan_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
+      interval: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ghassanstore_backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgresql://ghassan:ghassan_pass@db:5432/ghassanstore"
+      # Override config.json db host via env — Drogon reads config, but we patch via entrypoint
+      JWT_SECRET: "change_this_to_32_random_chars_in_prod!"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GROQ_API_KEY: "${GROQ_API_KEY:-}"
+      AGORA_APP_ID: "${AGORA_APP_ID:-}"
+      AGORA_APP_CERTIFICATE: "${AGORA_APP_CERTIFICATE:-}"
+      FCM_PROJECT_ID: "ghassanstor-1f3cbk"
+      FCM_SERVICE_ACCOUNT_JSON: "${FCM_SERVICE_ACCOUNT_JSON:-}"
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    # Smart pointers + no leaks — backed by Drogon + libcurl RAII
+    # FFmpeg NOT here — Android only
+
+volumes:
+  pgdata:

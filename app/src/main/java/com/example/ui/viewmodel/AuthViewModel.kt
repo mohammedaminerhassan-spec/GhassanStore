@@ -111,7 +111,25 @@ class AuthViewModel @Inject constructor(
                 }
             } else {
                 com.example.data.calls.CallSignaling.start()
+                registerPushTokenForCurrentUser()
             }
+        }
+    }
+
+    private fun registerPushTokenForCurrentUser() {
+        viewModelScope.launch {
+            try {
+                com.google.firebase.messaging.FirebaseMessaging.getInstance().token
+                    .addOnCompleteListener { task ->
+                        if (task.isSuccessful) {
+                            task.result?.let { token ->
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                    com.example.data.calls.CallRepository.registerPushToken(token)
+                                }
+                            }
+                        }
+                    }
+            } catch (_: Exception) {}
         }
     }
 
@@ -124,6 +142,7 @@ class AuthViewModel @Inject constructor(
             if (ok) {
                 _loginResult.value = LoginResult.SUCCESS
                 com.example.data.calls.CallSignaling.start()
+                registerPushTokenForCurrentUser()
             } else {
                 _error.value = Localization.getString("error_login", _appLanguage.value)
             }
@@ -139,6 +158,7 @@ class AuthViewModel @Inject constructor(
             if (ok) {
                 _loginResult.value = LoginResult.SUCCESS
                 com.example.data.calls.CallSignaling.start()
+                registerPushTokenForCurrentUser()
             } else {
                 _error.value = Localization.getString("error_login", _appLanguage.value)
             }
@@ -161,6 +181,7 @@ class AuthViewModel @Inject constructor(
                 }
             } else {
                 com.example.data.calls.CallSignaling.start()
+                registerPushTokenForCurrentUser()
             }
         }
     }

@@ -41,7 +41,9 @@ import kotlinx.coroutines.launch
 fun AddProductScreen(
     productViewModel: ProductViewModel,
     onBack: () -> Unit,
-    onSuccess: () -> Unit
+    onSuccess: () -> Unit,
+    scannedQrValue: String = "",
+    onOpenQrScanner: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val isLoading by productViewModel.isLoading.collectAsState()
@@ -57,6 +59,12 @@ fun AddProductScreen(
     var categoryExpanded by remember { mutableStateOf(false) }
     var currencyExpanded by remember { mutableStateOf(false) }
     var productImages by remember { mutableStateOf(listOf<String>()) }
+    var qrCodeText by remember { mutableStateOf(scannedQrValue) }
+    var useDelivery by remember { mutableStateOf(false) }
+
+    LaunchedEffect(scannedQrValue) {
+        if (scannedQrValue.isNotBlank()) qrCodeText = scannedQrValue
+    }
 
     val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) productImages = productImages + uris.map { it.toString() }
@@ -123,6 +131,30 @@ fun AddProductScreen(
                         Spacer(Modifier.height(8.dp))
                         Text("اضغط لإضافة صورة", color = BrandLight, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
+                }
+            }
+
+            // QR Code Scanner Input
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                GsTextField(
+                    value = qrCodeText,
+                    onValueChange = { qrCodeText = it },
+                    label = "رمز QR (اختياري)",
+                    placeholder = "امسح أو اكتب الرمز",
+                    leadingIcon = Icons.Default.QrCode2,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onOpenQrScanner,
+                    modifier = Modifier
+                        .size(50.dp)
+                        .background(BrandLight.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                ) {
+                    Icon(Icons.Default.CameraAlt, contentDescription = "مسح عبر الكاميرا", tint = BrandLight)
                 }
             }
 
@@ -385,6 +417,42 @@ fun AddProductScreen(
                         leadingIcon = Icons.Default.Place,
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+            }
+            
+            // ── Delivery Companies ──────────────────────────────────────
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(LocalAppColors.current.surface)
+                    .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
+                    .padding(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("شركات التوصيل المعتمدة", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Switch(
+                            checked = useDelivery,
+                            onCheckedChange = { useDelivery = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = BrandLight, checkedTrackColor = BrandLight.copy(alpha = 0.5f))
+                        )
+                    }
+                    if (useDelivery) {
+                        GsTextField(
+                            value = "",
+                            onValueChange = {},
+                            label = "ابحث عن شركة التوصيل",
+                            leadingIcon = Icons.Default.Search,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(80.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("لا توجد شركات توصيل بعد", color = LocalAppColors.current.onSurfaceMuted, fontSize = 14.sp)
+                        }
+                    }
                 }
             }
 

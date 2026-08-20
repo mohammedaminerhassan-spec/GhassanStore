@@ -182,7 +182,15 @@ interface ShopDao {
         clearConversations()
         clearFollowers()
         clearNotifications()
+        clearCredentials()
+        clearAiCache()
     }
+
+    @Query("DELETE FROM local_credentials")
+    suspend fun clearCredentials()
+
+    @Query("DELETE FROM ai_cache")
+    suspend fun clearAiCache()
     // Products
     @Query("SELECT * FROM products ORDER BY dateAdded DESC")
     fun getAllProducts(): Flow<List<ProductEntity>>

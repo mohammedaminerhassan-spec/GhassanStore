@@ -38,7 +38,7 @@ fun GradientCard(
     )
 }
 
-// ─── STAT CARD ──────────────────────────────────────────
+// ─── STAT CARD — Premium glass + glow ─────────────────────
 @Composable
 fun StatCard(
     label: String,
@@ -47,9 +47,11 @@ fun StatCard(
     color: Color = BrandLight,
     modifier: Modifier = Modifier
 ) {
-    GsCard(
-        modifier = modifier,
-        containerColor = LocalAppColors.current.surface
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(AppRadius.lg))
+            .background(Brush.linearGradient(GradientCard))
+            .border(1.dp, Color.White.copy(alpha=0.06f), RoundedCornerShape(AppRadius.lg))
     ) {
         Column(
             modifier = Modifier.padding(AppSpacing.lg),
@@ -62,16 +64,12 @@ fun StatCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .background(color.copy(alpha = 0.15f), RoundedCornerShape(AppRadius.sm)),
+                        .size(38.dp)
+                        .background(color.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                        .border(1.dp, color.copy(alpha=0.18f), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = color,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
                 }
             }
             Text(

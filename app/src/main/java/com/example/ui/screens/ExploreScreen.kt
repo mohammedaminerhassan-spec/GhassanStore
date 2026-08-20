@@ -823,43 +823,7 @@ fun ReelFullScreenItem(
                 }
             )
 
-            // Spinning vinyl disc
-            val infiniteTransition = rememberInfiniteTransition(label = "vinyl_reel")
-            val vinylRotation by if (isPlaying) {
-                infiniteTransition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 360f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(4000, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart
-                    ),
-                    label = "vinyl"
-                )
-            } else {
-                remember { mutableStateOf(0f) }
-            }
 
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .graphicsLayer(rotationZ = vinylRotation)
-                    .background(Color(0xFF1E1E26), CircleShape)
-                    .border(1.5.dp, Color(0xFF8B5CF6), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .background(Color.Black, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .background(Color(0xFF8B5CF6), CircleShape)
-                    )
-                }
-            }
         }
 
         // ── Progress bar at bottom ────────────────────────────────────

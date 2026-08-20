@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,6 +45,7 @@ import com.example.ui.viewmodel.ProductViewModel
 import androidx.hilt.navigation.compose.hiltViewModel
 import org.osmdroid.util.GeoPoint
 import kotlinx.coroutines.launch
+import androidx.compose.ui.graphics.asImageBitmap
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,7 +53,7 @@ fun ProductDetailsScreen(
     productViewModel: ProductViewModel = hiltViewModel(),
     productId: String,
     onBack: () -> Unit,
-    onOpenQrScanner: (() -> Unit)? = null,
+    onNavigateToProfile: ((String) -> Unit)? = null,
     onOpenProduct: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -99,13 +102,6 @@ fun ProductDetailsScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = Color.White)
-                    }
-                },
-                actions = {
-                    if (onOpenQrScanner != null) {
-                        IconButton(onClick = onOpenQrScanner) {
-                            Icon(Icons.Default.QrCodeScanner, contentDescription = "مسح رمز QR", tint = Color.White)
-                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = LocalAppColors.current.background)
@@ -157,25 +153,37 @@ fun ProductDetailsScreen(
                     )
                 }
 
-                if (images.isNotEmpty()) {
-                    Row(
+                if (images.size > 1) {
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                val prev = if (pagerState.currentPage > 0) pagerState.currentPage - 1 else images.size - 1
+                                pagerState.animateScrollToPage(prev)
+                            }
+                        },
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 16.dp),
-                        horizontalArrangement = Arrangement.Center
+                            .align(Alignment.CenterStart)
+                            .padding(start = 8.dp)
+                            .size(36.dp)
+                            .background(Color.Black.copy(alpha = 0.4f), CircleShape)
                     ) {
-                        repeat(images.size) { iteration ->
-                            val color = if (pagerState.currentPage == iteration) BrandLight else Color.White.copy(alpha = 0.5f)
-                            val width = if (pagerState.currentPage == iteration) 20.dp else 8.dp
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 4.dp)
-                                    .clip(CircleShape)
-                                    .background(color)
-                                    .height(8.dp)
-                                    .width(width)
-                            )
-                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "السابق", tint = Color.White)
+                    }
+
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                val next = if (pagerState.currentPage < images.size - 1) pagerState.currentPage + 1 else 0
+                                pagerState.animateScrollToPage(next)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 8.dp)
+                            .size(36.dp)
+                            .background(Color.Black.copy(alpha = 0.4f), CircleShape)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "التالي", tint = Color.White)
                     }
                 }
             }
@@ -244,42 +252,123 @@ fun ProductDetailsScreen(
                 // ── Location section ────────────────────────────
                 if (hasLocation) {
                     Spacer(modifier = Modifier.height(24.dp))
-                    Text("الموقع الجغرافي", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("الموقع الجغرافي ورمز QR", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(LocalAppColors.current.surface)
-                            .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
-                            .clickable { showMapDialog = true }
-                            .padding(14.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Icon(Icons.Default.LocationOn, null, tint = BrandLight, modifier = Modifier.size(22.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = product.address.ifBlank { "عرض الموقع على الخريطة" },
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    if (product.commercialZone.isNotBlank()) {
+                        // Map Section
+                        Box(
+                            modifier = Modifier
+                                .weight(1.5f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(LocalAppColors.current.surface)
+                                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
+                                .clickable { showMapDialog = true }
+                                .padding(14.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Icon(Icons.Default.LocationOn, null, tint = BrandLight, modifier = Modifier.size(22.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "منطقة تجارية: ${product.commercialZone}",
-                                            color = BrandLight.copy(alpha = 0.9f),
-                                            fontSize = 12.sp
+                                            text = product.address.ifBlank { "عرض الموقع" },
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium
                                         )
+                                        if (product.commercialZone.isNotBlank()) {
+                                            Text(
+                                                text = product.commercialZone,
+                                                color = BrandLight.copy(alpha = 0.9f),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
-                                Icon(Icons.Default.ChevronRight, null, tint = Color.White.copy(alpha = 0.4f))
                             }
-                            Text(
-                                text = GeoUtils.formatCoordinates(product.latitude, product.longitude),
-                                color = Color.White.copy(alpha = 0.5f),
-                                fontSize = 11.sp
-                            )
+                        }
+
+                        // QR Section
+                        var showQrSheet by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(LocalAppColors.current.surface)
+                                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
+                                .padding(14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.QrCode2, contentDescription = "QR Code", tint = Color.White, modifier = Modifier.size(36.dp))
+                                Button(
+                                    onClick = { showQrSheet = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BrandLight),
+                                    modifier = Modifier.height(32.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                                ) {
+                                    Text("تجربة", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        
+                        if (showQrSheet) {
+                            ModalBottomSheet(
+                                onDismissRequest = { showQrSheet = false },
+                                containerColor = LocalAppColors.current.surface,
+                                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("رمز QR الخاص بالمنتج", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                        IconButton(onClick = { showQrSheet = false }) {
+                                            Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = Color.White)
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    val qrValue = "https://ghassanstore.ma/product/${product.id}"
+                                    val qrBitmap = remember(qrValue) { com.example.core.util.QrCodeUtils.generateQrBitmap(qrValue, 600) }
+                                    Box(
+                                        modifier = Modifier.size(200.dp).background(Color.White, RoundedCornerShape(12.dp)).padding(8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (qrBitmap != null) {
+                                            androidx.compose.foundation.Image(
+                                                bitmap = qrBitmap.asImageBitmap(),
+                                                contentDescription = "QR",
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.QrCode2, contentDescription = "QR", tint = Color.Black, modifier = Modifier.fillMaxSize())
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(24.dp))
+                                    
+                                    var showQrDetails by remember { mutableStateOf(false) }
+                                    if (showQrDetails) {
+                                        Text("معلومات المنتج:", color = BrandLight, fontWeight = FontWeight.Bold)
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text("الاسم: ${product.title}", color = Color.White)
+                                        Text("السعر: ${product.price} ${product.currency}", color = Color.White)
+                                        Text("معرف: ${product.id}", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                                    } else {
+                                        PrimaryButton(
+                                            text = "تشغيل (عرض المحتوى)",
+                                            onClick = { showQrDetails = true },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(24.dp))
+                                }
+                            }
                         }
                     }
                 }
@@ -337,13 +426,47 @@ fun ProductDetailsScreen(
 
                 // ── Seller ─────────────────────────────────────
                 Spacer(modifier = Modifier.height(24.dp))
-                Text("البائع", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("البائع", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { onNavigateToProfile?.invoke(product.merchantId) }) {
+                        Text("استكشاف المزيد", color = BrandLight, fontWeight = FontWeight.Bold)
+                    }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = product.merchantName,
-                    color = Color.LightGray,
-                    fontSize = 14.sp
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(LocalAppColors.current.surface)
+                        .clickable { onNavigateToProfile?.invoke(product.merchantId) }
+                        .padding(16.dp)
+                ) {
+                    AsyncImage(
+                        model = product.logoUri.ifBlank { "default" },
+                        contentDescription = "Avatar",
+                        modifier = Modifier.size(48.dp).clip(CircleShape).border(1.dp, BrandLight, CircleShape),
+                        contentScale = ContentScale.Crop
+                    )
+                    Column {
+                        Text(
+                            text = product.merchantName,
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "بائع معتمد",
+                            color = BrandLight,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(60.dp))
             }

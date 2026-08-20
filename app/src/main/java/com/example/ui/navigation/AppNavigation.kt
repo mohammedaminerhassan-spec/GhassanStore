@@ -54,6 +54,8 @@ import com.example.ui.viewmodel.ChatViewModel
 import com.example.ui.viewmodel.NotificationViewModel
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
+import com.example.ui.navigation.components.DrawerContent
+import com.example.ui.navigation.components.AddProductBottomSheet
 import kotlinx.coroutines.launch
 import androidx.hilt.navigation.compose.hiltViewModel
 
@@ -81,66 +83,6 @@ fun AppNavigation() {
 
     val unreadNotifCount = remember(notifications) { notifications.count { !it.isRead } }
 
-    // Product Bottom Sheet
-    var selectedProduct by remember { mutableStateOf<ProductEntity?>(null) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    if (selectedProduct != null) {
-        ModalBottomSheet(
-            onDismissRequest = { selectedProduct = null },
-            sheetState = sheetState,
-            containerColor = LocalAppColors.current.surface,
-            contentColor = LocalAppColors.current.onBackground,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-        ) {
-            val product = selectedProduct!!
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (product.logoUri.isNotBlank() && product.logoUri != "default_logo") {
-                    coil.compose.AsyncImage(
-                        model = product.logoUri,
-                        contentDescription = product.title,
-                        modifier = Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(12.dp)),
-                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                    )
-                }
-                Text(text = product.title, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
-                Text(text = "${product.price} ${product.currency}", color = Color(0xFFC5A862), fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                Text(text = product.description, color = LocalAppColors.current.onSurfaceMuted, fontSize = 13.sp)
-                Text(text = product.category, color = BrandLight, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    androidx.compose.material3.Button(
-                        onClick = {
-                            selectedProduct = null
-                            val phone = product.merchantPhone
-                            val msg = Localization.getString("whatsapp_contact", lang) + ": ${product.title}"
-                            try {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(
-                                    "https://api.whatsapp.com/send?phone=$phone&text=${java.net.URLEncoder.encode(msg, "UTF-8")}"
-                                ))
-                                context.startActivity(intent)
-                            } catch (_: Exception) {}
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366)),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(Localization.getString("whatsapp_contact", lang), color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                    androidx.compose.material3.OutlinedButton(
-                        onClick = { selectedProduct = null },
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(Localization.getString("close", lang), color = LocalAppColors.current.onSurfaceMuted)
-                    }
-                }
-            }
-        }
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
         if (showSplash) {
         SplashScreen(
@@ -150,11 +92,6 @@ fun AppNavigation() {
             onLoginClick = { 
                 showSplash = false
             }
-        )
-    } else if (user == null) {
-        LoginScreen(
-            authViewModel = authViewModel,
-            onLoginSuccess = { /* Navigation is reactive via user state */ }
         )
     } else {
         var showAddDialog by remember { mutableStateOf(false) }
@@ -178,6 +115,7 @@ fun AppNavigation() {
                         unreadNotifCount = unreadNotifCount,
                         onCloseDrawer = { scope.launch { drawerState.close() } },
                         onShowPrivacy = { navController.navigate(Screen.PrivacyPolicy.route) },
+                        onLoginClick = { navController.navigate(Screen.Login.route) { launchSingleTop = true } },
                         context = context
                     )
                 }
@@ -218,138 +156,7 @@ fun AppNavigation() {
                 }
             ) { innerPadding ->
                 if (showAddDialog) {
-                    ModalBottomSheet(
-                        onDismissRequest = { showAddDialog = false },
-                        containerColor = LocalAppColors.current.surface,
-                        dragHandle = {
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 12.dp, bottom = 4.dp)
-                                    .width(40.dp)
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(LocalAppColors.current.borderBright)
-                            )
-                        },
-                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 280.dp)
-                                .padding(horizontal = 20.dp)
-                                .padding(bottom = 40.dp, top = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                "إضافة",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 22.sp,
-                                color = LocalAppColors.current.onBackground
-                            )
-                            Spacer(Modifier.height(4.dp))
-
-                            // Add Product Button - Animated
-                            var productButtonVisible by remember { mutableStateOf(false) }
-                            LaunchedEffect(Unit) {
-                                kotlinx.coroutines.delay(100)
-                                productButtonVisible = true
-                            }
-                            AnimatedVisibility(
-                                visible = productButtonVisible,
-                                enter = slideInVertically(initialOffsetY = { it }) + fadeIn() + scaleIn(initialScale = 0.9f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(72.dp)
-                                        .shadow(8.dp, RoundedCornerShape(20.dp), ambientColor = BrandLight.copy(0.3f))
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(Brush.linearGradient(GradientBrand))
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) {
-                                            showAddDialog = false
-                                            navController.navigate(Screen.AddProduct.route) {
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.White.copy(alpha = 0.2f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Default.AddBox, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
-                                        }
-                                        Column {
-                                            Text("إضافة منتج", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = Color.White)
-                                            Text("نشر منتج جديد في متجرك", fontSize = 12.sp, color = Color.White.copy(alpha = 0.8f))
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Upload Reel Button - Animated
-                            var reelButtonVisible by remember { mutableStateOf(false) }
-                            LaunchedEffect(Unit) {
-                                kotlinx.coroutines.delay(250)
-                                reelButtonVisible = true
-                            }
-                            AnimatedVisibility(
-                                visible = reelButtonVisible,
-                                enter = slideInVertically(initialOffsetY = { it }) + fadeIn() + scaleIn(initialScale = 0.9f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(72.dp)
-                                        .shadow(8.dp, RoundedCornerShape(20.dp), ambientColor = Color(0xFF6366F1).copy(0.3f))
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(Brush.linearGradient(listOf(Color(0xFF6366F1), Color(0xFF8B5CF6))))
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) {
-                                            showAddDialog = false
-                                            navController.navigate(Screen.ReelEditor.route) {
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.White.copy(alpha = 0.2f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
-                                        }
-                                        Column {
-                                            Text("رفع الريلز", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = Color.White)
-                                            Text("شارك فيديو قصير مع جمهورك", fontSize = 12.sp, color = Color.White.copy(alpha = 0.8f))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    AddProductBottomSheet(navController = navController, onDismiss = { showAddDialog = false })
                 }
 
                 NavHost(
@@ -396,19 +203,36 @@ fun AppNavigation() {
                                 }
                             },
                             onProductClick = { productId ->
-                                selectedProduct = productViewModel.products.value.firstOrNull { it.id == productId }
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
                             },
-                            onOpenDrawer = { scope.launch { drawerState.open() } }
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenQrScanner = {
+                                navController.navigate(Screen.QrScanner.route) { launchSingleTop = true }
+                            }
+                        )
+                    }
+                    composable(Screen.Login.route) {
+                        LoginScreen(
+                            authViewModel = authViewModel,
+                            onLoginSuccess = { navController.popBackStack() }
                         )
                     }
                     composable(Screen.Explore.route) {
                         ExploreScreen(
                             viewModel = shopViewModel,
                             onNavigateToProfile = { merchantId ->
-                                navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
+                                if (merchantId == authViewModel.currentUser.value?.id) {
+                                    navController.navigate(Screen.Profile.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                } else {
+                                    navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
+                                }
                             },
                             onProductClick = { productId ->
-                                selectedProduct = shopViewModel.allProducts.value.firstOrNull { it.id == productId }
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
                             }
                         )
                     }
@@ -441,7 +265,8 @@ fun AppNavigation() {
                             }
                         )
                     }
-                    composable(Screen.AddProduct.route) {
+                    composable(Screen.AddProduct.route) { backStackEntry ->
+                        val scannedQr by backStackEntry.savedStateHandle.getStateFlow("qr_value", "").collectAsState()
                         AddProductScreen(
                             productViewModel = productViewModel,
                             onBack = { navController.popBackStack() },
@@ -450,6 +275,11 @@ fun AppNavigation() {
                                     popUpTo(0) { inclusive = false }
                                     launchSingleTop = true
                                 }
+                            },
+                            scannedQrValue = scannedQr,
+                            onOpenQrScanner = {
+                                backStackEntry.savedStateHandle["qr_pending"] = true
+                                navController.navigate(Screen.QrScanner.route) { launchSingleTop = true }
                             }
                         )
                     }
@@ -484,7 +314,15 @@ fun AppNavigation() {
                             viewModel = shopViewModel,
                             authViewModel = authViewModel,
                             onMerchantClick = { merchantId ->
-                                navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
+                                if (merchantId == authViewModel.currentUser.value?.id) {
+                                    navController.navigate(Screen.Profile.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                } else {
+                                    navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
+                                }
                             }
                         )
                     }
@@ -500,6 +338,9 @@ fun AppNavigation() {
                             onBack = { navController.popBackStack() },
                             onNavigateToMessage = { conversationId, targetId, targetName, targetAvatar ->
                                 navController.navigate(Screen.Chat.createRoute(conversationId, targetId, targetName, targetAvatar))
+                            },
+                            onReelClick = { reelId ->
+                                navController.navigate(Screen.ReelView.createRoute(reelId))
                             }
                         )
                     }
@@ -511,11 +352,29 @@ fun AppNavigation() {
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
                             },
                             onReelClick = { reelId ->
-                                // For now, maybe just show a toast or if we have a reel details screen navigate to it. 
-                                // Looking at AppNavigation, there doesn't seem to be a ReelDetails screen. We'll handle it inside ProfileScreen or pass it here. 
-                                // Actually, I'll pass the reelId and we can figure out the destination.
-                                // Let's check if ReelDetails or ReelPlayer exists. I'll just leave it and see if it compiles.
-                                // I'll just navigate to home for now or do nothing.
+                                navController.navigate(Screen.ReelView.createRoute(reelId))
+                            }
+                        )
+                    }
+                    composable(Screen.ReelView.route) { backStackEntry ->
+                        val reelId = backStackEntry.arguments?.getString("reelId") ?: return@composable
+                        ReelViewScreen(
+                            reelId = reelId,
+                            viewModel = shopViewModel,
+                            onBack = { navController.popBackStack() },
+                            onNavigateToProfile = { merchantId ->
+                                if (merchantId == authViewModel.currentUser.value?.id) {
+                                    navController.navigate(Screen.Profile.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                } else {
+                                    navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
+                                }
+                            },
+                            onProductClick = { productId ->
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
                             }
                         )
                     }
@@ -590,6 +449,9 @@ fun AppNavigation() {
                             },
                             onVideoCall = { userId, name, initial, room ->
                                 navController.navigate(Screen.VideoCall.createRoute(name, initial, userId))
+                            },
+                            onProductClick = { productId ->
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
                             }
                         )
                     }
@@ -646,23 +508,46 @@ fun AppNavigation() {
                             productViewModel = productViewModel,
                             productId = productId,
                             onBack = { navController.popBackStack() },
-                            onOpenQrScanner = {
-                                navController.navigate(Screen.QrScanner.route)
+                            onNavigateToProfile = { merchantId ->
+                                if (merchantId == authViewModel.currentUser.value?.id) {
+                                    navController.navigate(Screen.Profile.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true; restoreState = true
+                                    }
+                                } else {
+                                    navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
+                                }
                             },
                             onOpenProduct = { scannedId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(scannedId))
                             }
                         )
                     }
-                    composable(Screen.QrScanner.route) {
+                    composable(Screen.QrScanner.route) { backStackEntry ->
                         val allProducts by productViewModel.products.collectAsState()
+                        val allMerchants by shopViewModel.allMerchants.collectAsState()
+                        val currentUser by shopViewModel.currentUser.collectAsState()
+                        val followingIds by shopViewModel.followingIds.collectAsState()
+                        val expectQrResult = navController.previousBackStackEntry?.savedStateHandle?.get<Boolean>("qr_pending") == true
                         QrScannerScreen(
                             products = allProducts,
+                            merchants = allMerchants,
+                            currentUserId = currentUser?.id ?: "",
+                            followingIds = followingIds,
+                            onFollowToggle = { shopViewModel.toggleFollow(it) },
                             onBack = { navController.popBackStack() },
                             onOpenProduct = { scannedId ->
                                 navController.popBackStack()
                                 navController.navigate(Screen.ProductDetails.createRoute(scannedId))
-                            }
+                            },
+                            onOpenMerchant = { merchantId ->
+                                navController.popBackStack()
+                                navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
+                            },
+                            onQrCaptured = if (expectQrResult) { raw ->
+                                navController.previousBackStackEntry?.savedStateHandle?.set("qr_value", raw)
+                                navController.popBackStack()
+                            } else null
                         )
                     }
                     composable(Screen.PrivacyPolicy.route) {
@@ -682,6 +567,15 @@ fun AppNavigation() {
                             onNavigateToSubscription = {
                                 navController.navigate(Screen.Subscription.route)
                             }
+                        )
+                    }
+                    composable(Screen.DeliveryCompanies.route) {
+                        DeliveryCompaniesScreen(
+                            lang = lang,
+                            isDarkTheme = authViewModel.isDarkTheme.collectAsState().value,
+                            onToggleTheme = { authViewModel.toggleDarkTheme(!authViewModel.isDarkTheme.value) },
+                            onLanguageChange = { authViewModel.setLanguage(it) },
+                            onBack = { navController.popBackStack() }
                         )
                     }
                 }
@@ -705,278 +599,8 @@ fun AppNavigation() {
     }
 }
 
-// ─── Navigation Drawer Content ──────────────────────────────
-@Composable
-fun DrawerContent(
-    authViewModel: AuthViewModel,
-    profileViewModel: ProfileViewModel,
-    productViewModel: ProductViewModel,
-    user: com.example.data.database.MerchantEntity?,
-    lang: AppLanguage,
-    navController: NavHostController,
-    unreadNotifCount: Int,
-    onCloseDrawer: () -> Unit,
-    onShowPrivacy: () -> Unit,
-    context: Context
-) {
-    val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(LocalAppColors.current.background)
-    ) {
-        // Profile Header
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFF1A0A3D), LocalAppColors.current.background)
-                    )
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    profileViewModel.clearVisitingProfile()
-                    navController.navigate(Screen.Profile.route) {
-                        launchSingleTop = true
-                    }
-                    onCloseDrawer()
-                }
-                .padding(horizontal = 20.dp, vertical = 24.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // Avatar
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .shadow(3.dp, CircleShape)
-                        .background(
-                            Brush.linearGradient(GradientBrand),
-                            CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = com.example.R.drawable.ic_launcher_image),
-                        contentDescription = "GhassanStore Logo",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
-                Column {
-                    Text(
-                        text = user?.name ?: "Ghassan",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = LocalAppColors.current.onBackground
-                    )
-                    Text(
-                        text = user?.email ?: "",
-                        fontSize = 12.sp,
-                        color = LocalAppColors.current.onSurfaceMuted
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .background(BrandLight.copy(alpha = 0.15f), RoundedCornerShape(AppRadius.xs))
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = Localization.getString("active_seller_badge", lang),
-                            fontSize = 10.sp,
-                            color = BrandLight,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider(color = LocalAppColors.current.border)
-
-        Spacer(Modifier.height(8.dp))
-
-        // Additional items not in bottom nav
-        DrawerNavItem(
-            label = Localization.getString("nav_notifications", lang),
-            icon = Icons.Default.Notifications,
-            isSelected = currentRoute == Screen.Notifications.route,
-            badge = if (unreadNotifCount > 0) unreadNotifCount else null,
-            onClick = {
-                navController.navigate(Screen.Notifications.route) { launchSingleTop = true }
-                onCloseDrawer()
-            }
-        )
-        DrawerNavItem(
-            label = Localization.getString("nav_messages", lang),
-            icon = Icons.Default.Message,
-            isSelected = currentRoute == Screen.Messages.route,
-            onClick = {
-                navController.navigate(Screen.Messages.route) { launchSingleTop = true }
-                onCloseDrawer()
-            }
-        )
-        DrawerNavItem(
-            label = Localization.getString("stores", lang),
-            icon = Icons.Default.Storefront,
-            isSelected = currentRoute == Screen.Merchants.route,
-            onClick = {
-                navController.navigate(Screen.Merchants.route) { launchSingleTop = true }
-                onCloseDrawer()
-            }
-        )
-        DrawerNavItem(
-            label = Localization.getString("nav_ai", lang),
-            icon = Icons.Default.SmartToy,
-            isSelected = currentRoute == Screen.AiChat.route,
-            onClick = {
-                navController.navigate(Screen.AiChat.route) { launchSingleTop = true }
-                onCloseDrawer()
-            }
-        )
-        DrawerNavItem(
-            label = Localization.getString("nav_favorites", lang),
-            icon = Icons.Default.Favorite,
-            isSelected = currentRoute == Screen.Favorites.route,
-            onClick = {
-                navController.navigate(Screen.Favorites.route) { launchSingleTop = true }
-                onCloseDrawer()
-            }
-        )
-
-        HorizontalDivider(
-            color = LocalAppColors.current.border,
-            modifier = Modifier.padding(vertical = 8.dp)
-        )
-
-        DrawerNavItem(
-            label = Localization.getString("nav_settings", lang),
-            icon = Icons.Default.Settings,
-            isSelected = currentRoute == Screen.Settings.route,
-            onClick = {
-                navController.navigate(Screen.Settings.route) { launchSingleTop = true }
-                onCloseDrawer()
-            }
-        )
-        DrawerNavItem(
-            label = Localization.getString("nav_privacy", lang),
-            icon = Icons.Default.Shield,
-            isSelected = false,
-            onClick = { onShowPrivacy(); onCloseDrawer() }
-        )
-        DrawerNavItem(
-            label = Localization.getString("nav_support", lang),
-            icon = Icons.Default.Support,
-            isSelected = false,
-            onClick = { launchWhatsAppSupport(context); onCloseDrawer() }
-        )
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        HorizontalDivider(color = LocalAppColors.current.border)
-        Spacer(Modifier.height(8.dp))
-
-        // Logout
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    authViewModel.logout()
-                    onCloseDrawer()
-                }
-                .padding(horizontal = 20.dp, vertical = 14.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.ExitToApp,
-                    contentDescription = null,
-                    tint = Error,
-                    modifier = Modifier.size(22.dp)
-                )
-                Text(
-                    text = Localization.getString("logout", lang),
-                    fontWeight = FontWeight.Bold,
-                    color = Error,
-                    fontSize = 15.sp
-                )
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-    }
-}
-
-@Composable
-private fun DrawerNavItem(
-    label: String,
-    icon: ImageVector,
-    isSelected: Boolean,
-    badge: Int? = null,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(AppRadius.md))
-            .background(
-                if (isSelected) BrandLight.copy(alpha = 0.15f) else Color.Transparent
-            )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() }
-            .padding(horizontal = 12.dp, vertical = 12.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (isSelected) BrandLight else LocalAppColors.current.onSurfaceMuted,
-                modifier = Modifier.size(22.dp)
-            )
-            Text(
-                text = label,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                color = if (isSelected) BrandLight else LocalAppColors.current.onBackground,
-                fontSize = 15.sp,
-                modifier = Modifier.weight(1f)
-            )
-            if (badge != null && badge > 0) {
-                Box(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .background(Error, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (badge > 9) "9+" else badge.toString(),
-                        color = LocalAppColors.current.onBackground,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-    }
-}
-
-// ─── Bottom Navigation Bar ────────────────────────────────────
+// ─── Bottom Navigation Bar — now split: DrawerContent → components/DrawerContent.kt, AddProductBottomSheet → components/AddProductBottomSheet.kt
+// Remaining bottom nav kept here for tight navController coupling but cleaned (no god logic)
 @Composable
 fun AppBottomNavigation(
     navController: NavHostController,
@@ -1004,10 +628,9 @@ fun AppBottomNavigation(
                 }
             }
         )
-        // ريلز
-        BottomNavItem(
+        // ريلز — Custom Clapperboard SVG bhal sora (gradient Reels image)
+        BottomNavReelsItem(
             label = Localization.getString("nav_reels", lang),
-            icon = Icons.Default.PlayCircle,
             selected = currentRoute == Screen.Explore.route,
             onClick = {
                 navController.navigate(Screen.Explore.route) {
@@ -1077,6 +700,36 @@ private fun RowScope.BottomNavItem(
             }
         },
         label = { Text(label, fontSize = 10.sp) },
+        colors = NavigationBarItemDefaults.colors(
+            selectedIconColor = Color.White,
+            selectedTextColor = BrandLight,
+            unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+            unselectedTextColor = LocalAppColors.current.onSurfaceMuted,
+            indicatorColor = BrandLight
+        )
+    )
+}
+
+@Composable
+private fun RowScope.BottomNavReelsItem(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    NavigationBarItem(
+        selected = selected,
+        onClick = onClick,
+        icon = {
+            // Exact replica dyal sora: clapperboard + play — fixed colors, indicator shows selection
+            // Background yb9a kima howa (surface), indicator BrandLight ki y-kun selected
+            Icon(
+                painter = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_reels_clapper),
+                contentDescription = label,
+                modifier = Modifier.size(26.dp),
+                tint = Color.Unspecified
+            )
+        },
+        label = { Text(label, fontSize = 10.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
         colors = NavigationBarItemDefaults.colors(
             selectedIconColor = Color.White,
             selectedTextColor = BrandLight,

@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
 
-// ─── PRIMARY BUTTON ─────────────────────────────────────
+// ─── PRIMARY BUTTON — Premium gradient + glow ───────────────
 @Composable
 fun PrimaryButton(
     text: String,
@@ -32,42 +32,30 @@ fun PrimaryButton(
     icon: ImageVector? = null,
     isLoading: Boolean = false
 ) {
-    Button(
-        onClick = onClick,
-        enabled = enabled && !isLoading,
-        shape = RoundedCornerShape(AppRadius.lg),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = BrandLight,
-            contentColor = Color.White,
-            disabledContainerColor = LocalAppColors.current.surfaceVariant,
-            disabledContentColor = LocalAppColors.current.onSurfaceMuted
-        ),
-        modifier = modifier.height(52.dp),
-        elevation = ButtonDefaults.buttonElevation(
-            defaultElevation = 4.dp,
-            pressedElevation = 2.dp
-        )
+    val gradient = if (enabled && !isLoading) GradientBrandSoft else listOf(LocalAppColors.current.surfaceVariant, LocalAppColors.current.surfaceVariant)
+    Box(
+        modifier = modifier
+            .height(52.dp)
+            .clip(RoundedCornerShape(AppRadius.lg))
+            .background(Brush.linearGradient(gradient))
+            .then(
+                if (enabled && !isLoading) Modifier
+                    .border(1.dp, Color.White.copy(alpha=0.12f), RoundedCornerShape(AppRadius.lg))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onClick() }
+                else Modifier
+            ),
+        contentAlignment = Alignment.Center
     ) {
         if (isLoading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(20.dp),
-                color = Color.White,
-                strokeWidth = 2.dp
-            )
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
         } else {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(AppSpacing.sm))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                if (icon != null) Icon(icon, null, modifier = Modifier.size(18.dp), tint = Color.White)
+                Text(text, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = if (enabled) Color.White else LocalAppColors.current.onSurfaceMuted)
             }
-            Text(
-                text = text,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp
-            )
         }
     }
 }

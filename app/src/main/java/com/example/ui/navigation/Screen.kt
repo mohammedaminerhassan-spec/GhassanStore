@@ -8,6 +8,9 @@ sealed class Screen(val route: String) {
     object Dashboard : Screen("dashboard")
     object Settings : Screen("settings")
     object Profile : Screen("profile")
+    object ReelView : Screen("reel_view/{reelId}") {
+        fun createRoute(reelId: String) = "reel_view/$reelId"
+    }
     object ReelEditor : Screen("reel_editor")
     object Notifications : Screen("notifications")
     object Messages : Screen("messages")
@@ -44,5 +47,6 @@ sealed class Screen(val route: String) {
     }
     object ContentManagement : Screen("content_management")
     object AddProduct : Screen("add_product")
+    object DeliveryCompanies : Screen("delivery_companies")
 }
 

@@ -78,43 +78,7 @@ class ShopRepository @Inject constructor(
                 if (existing != null) _currentUser.value = existing
             }
         }
-        scope.launch {
-            seedDemoDataIfEmpty()
-        }
-    }
-
-    // ── Demo seed data (offline-first: app is fully usable without a server) ──
-    private suspend fun seedDemoDataIfEmpty() {
-        try {
-            if (shopDao.getMerchantsCount() == 0) {
-                val demoMerchants = listOf(
-                    MerchantEntity("demo.electronics.ma@gmail.com", "إلكترونيات المغرب", "0661234567", "demo.electronics.ma@gmail.com", "", "", followersCount = 1240, isVerified = true),
-                    MerchantEntity("demo.fashion.ma@gmail.com", "دار الأزياء", "0662345678", "demo.fashion.ma@gmail.com", "", "", followersCount = 860, isVerified = true),
-                    MerchantEntity("demo.tech.ma@gmail.com", "تيك ستور", "0663456789", "demo.tech.ma@gmail.com", "", "", followersCount = 1520, isVerified = true),
-                    MerchantEntity("demo.decor.ma@gmail.com", "ديكور المنزل", "0664567890", "demo.decor.ma@gmail.com", "", "", followersCount = 430, isVerified = true),
-                    MerchantEntity("demo.beauty.ma@gmail.com", "جمالك", "0665678901", "demo.beauty.ma@gmail.com", "", "", followersCount = 2100, isVerified = true),
-                    MerchantEntity("demo.sport.ma@gmail.com", "رياضة المغرب", "0666789012", "demo.sport.ma@gmail.com", "", "", followersCount = 330, isVerified = true)
-                )
-                demoMerchants.forEach { shopDao.insertMerchant(it) }
-            }
-            if (shopDao.getProductsCount() == 0) {
-                val demoProducts = listOf(
-                    ProductEntity("demo-p1", "آيفون 15 برو", "هاتف ذكي أحدث إصدار، حالة ممتازة", "إلكترونيات", 5, 8900.0, "MAD", "", "", "", "demo.electronics.ma@gmail.com", "إلكترونيات المغرب", "0661234567", likes = 34, rating = 4.9f),
-                    ProductEntity("demo-p2", "شاشة سامسونج 55 بوصة", "شاشة 4K عالية الجودة", "إلكترونيات", 3, 4899.0, "MAD", "", "", "", "demo.electronics.ma@gmail.com", "إلكترونيات المغرب", "0661234567", likes = 21, rating = 4.8f),
-                    ProductEntity("demo-p3", "قفطان عصري", "قفطان مغربي فاخر بتطريز يدوي", "أزياء", 10, 2400.0, "MAD", "", "", "", "demo.fashion.ma@gmail.com", "دار الأزياء", "0662345678", likes = 52, rating = 4.9f),
-                    ProductEntity("demo-p4", "جاكيت جلد نسائي", "جاكيت جلد طبيعي", "أزياء", 7, 1199.0, "MAD", "", "", "", "demo.fashion.ma@gmail.com", "دار الأزياء", "0662345678", likes = 18, rating = 4.7f),
-                    ProductEntity("demo-p5", "سماعات بلوتوث", "سماعات لاسلكية مع علبة شحن", "إلكترونيات", 25, 299.0, "MAD", "", "", "", "demo.tech.ma@gmail.com", "تيك ستور", "0663456789", likes = 63, rating = 4.8f),
-                    ProductEntity("demo-p6", "ساعة ذكية", "ساعة ذكية مقاومة للماء", "إلكترونيات", 15, 699.0, "MAD", "", "", "", "demo.tech.ma@gmail.com", "تيك ستور", "0663456789", likes = 29, rating = 4.6f),
-                    ProductEntity("demo-p7", "طاولة خشب مغربية", "طاولة منزلية مصنوعة يدوياً", "ديكور", 4, 1550.0, "MAD", "", "", "", "demo.decor.ma@gmail.com", "ديكور المنزل", "0664567890", likes = 11, rating = 4.7f),
-                    ProductEntity("demo-p8", "إضاءة ديكورية", "مصباح LED بتصميم عصري", "ديكور", 20, 249.0, "MAD", "", "", "", "demo.decor.ma@gmail.com", "ديكور المنزل", "0664567890", likes = 9, rating = 4.5f),
-                    ProductEntity("demo-p9", "مجموعة عناية بالبشرة", "مجموعة كاملة من ماركة معروفة", "تجميل", 30, 349.0, "MAD", "", "", "", "demo.beauty.ma@gmail.com", "جمالك", "0665678901", likes = 74, rating = 4.9f),
-                    ProductEntity("demo-p10", "عطر شرقي 100مل", "عطر فاخر يدوم طويلاً", "تجميل", 12, 520.0, "MAD", "", "", "", "demo.beauty.ma@gmail.com", "جمالك", "0665678901", likes = 41, rating = 4.8f),
-                    ProductEntity("demo-p11", "حذاء الجري", "حذاء رياضي مريح", "رياضة", 18, 799.0, "MAD", "", "", "", "demo.sport.ma@gmail.com", "رياضة المغرب", "0666789012", likes = 16, rating = 4.6f),
-                    ProductEntity("demo-p12", "حقيبة رياضية", "حقيبة جيم عملية", "رياضة", 22, 399.0, "MAD", "", "", "", "demo.sport.ma@gmail.com", "رياضة المغرب", "0666789012", likes = 8, rating = 4.4f)
-                )
-                demoProducts.forEach { shopDao.insertProduct(it) }
-            }
-        } catch (_: Exception) {}
+        // No demo data — only real DB (PostgreSQL) users via JWT. Room is kept only for favorites cache.
     }
 
     fun isValidEmail(email: String): Boolean {

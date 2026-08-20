@@ -69,7 +69,8 @@ fun ChatScreen(
     onBack: () -> Unit,
     onProfile: (String) -> Unit,
     onVoiceCall: (String, String, String, String) -> Unit,
-    onVideoCall: (String, String, String, String) -> Unit
+    onVideoCall: (String, String, String, String) -> Unit,
+    onProductClick: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -282,7 +283,7 @@ fun ChatScreen(
                     reverseLayout = true
                 ) {
                     items(messages, key = { it.id }) { msg ->
-                        MessageBubble(msg, otherUserId, otherUserName)
+                        MessageBubble(msg, otherUserId, otherUserName, onProductClick)
                     }
                 }
             }
@@ -450,7 +451,7 @@ fun ChatScreen(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessageDto, otherUserId: String, otherUserName: String) {
+private fun MessageBubble(message: ChatMessageDto, otherUserId: String, otherUserName: String, onProductClick: ((String) -> Unit)? = null) {
     val isMine = message.senderId != otherUserId
     val textColor = Color.White
     val shape = if (isMine) RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp)
@@ -460,7 +461,7 @@ private fun MessageBubble(message: ChatMessageDto, otherUserId: String, otherUse
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = if (isMine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(horizontalAlignment = if (isMine) Alignment.End else Alignment.Start) {
             when (message.messageType) {
-                "product" -> ProductBubble(message, bubbleColor, shape)
+                "product" -> ProductBubble(message, bubbleColor, shape, onProductClick)
                 "voice" -> VoiceBubble(message, bubbleColor, shape, textColor)
                 "file" -> FileBubble(message, bubbleColor, shape, textColor)
                 else -> TextBubble(message, shape, textColor, isMine, bubbleColor)
@@ -503,13 +504,15 @@ private fun TextBubble(msg: ChatMessageDto, shape: RoundedCornerShape, textColor
 }
 
 @Composable
-private fun ProductBubble(msg: ChatMessageDto, color: Color, shape: RoundedCornerShape) {
+private fun ProductBubble(msg: ChatMessageDto, color: Color, shape: RoundedCornerShape, onProductClick: ((String) -> Unit)? = null) {
+    val productId = msg.product?.id ?: msg.text.removePrefix("Product: ").trim()
     Box(
         modifier = Modifier
             .width(220.dp)
             .shadow(1.dp, shape, spotColor = Color.Black.copy(alpha = 0.2f))
             .clip(shape)
             .background(color)
+            .then(if (onProductClick != null && productId.isNotBlank()) Modifier.clickable { onProductClick(productId) } else Modifier)
     ) {
         Column {
             if (msg.product?.image?.isNotEmpty() == true) {
@@ -631,19 +634,20 @@ private fun formatFileSize(bytes: Long): String {
 }
 
 private fun uploadAndSendFile(conversationId: String, uri: Uri, context: android.content.Context, chatViewModel: ChatViewModel) {
-    val fileName = uri.lastPathSegment ?: "file"
+    val fileName = uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "file_${System.currentTimeMillis()}"
     val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
     chatViewModel.uploadMedia(uri.toString(), mimeType) { cdnUrl ->
-        if (cdnUrl != null) {
-            chatViewModel.sendFileMessage(conversationId, cdnUrl, fileName, 0, mimeType)
-        }
+        val finalUrl = cdnUrl ?: uri.toString() // fallback to local URI so message still appears (offline-first)
+        // try to get file size
+        var size = 0L
+        try { context.contentResolver.openFileDescriptor(uri, "r")?.use { size = it.statSize } } catch (_: Exception) {}
+        chatViewModel.sendFileMessage(conversationId, finalUrl, fileName, size, mimeType)
     }
 }
 
 private fun uploadVoice(file: File, conversationId: String, duration: Int, context: android.content.Context, chatViewModel: ChatViewModel) {
     chatViewModel.uploadMedia(Uri.fromFile(file).toString(), "audio/mp4") { cdnUrl ->
-        if (cdnUrl != null) {
-            chatViewModel.sendVoiceMessage(conversationId, cdnUrl, duration)
-        }
+        val finalUrl = cdnUrl ?: Uri.fromFile(file).toString()
+        chatViewModel.sendVoiceMessage(conversationId, finalUrl, duration)
     }
 }

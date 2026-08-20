@@ -10,6 +10,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -27,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -34,6 +36,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ProductViewModel
@@ -77,6 +80,7 @@ fun ProfileScreen(
     var selectedSubTab by remember { mutableIntStateOf(0) }
     var isFollowing    by remember { mutableStateOf(false) }
     var showEditSheet  by remember { mutableStateOf(false) }
+    var showMyQr       by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
 
@@ -227,6 +231,18 @@ fun ProfileScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(if (lang == AppLanguage.ENGLISH) "Edit Profile" else "تعديل الحساب", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
+            // My QR code — others scan it to follow me (WhatsApp-style)
+            OutlinedButton(
+                onClick = { showMyQr = true },
+                modifier = Modifier.height(42.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = BrandLight
+                ),
+                border = androidx.compose.foundation.BorderStroke(1.dp, BrandLight.copy(alpha = 0.6f))
+            ) {
+                Icon(Icons.Default.QrCode2, contentDescription = "My QR", modifier = Modifier.size(20.dp))
+            }
         }
 
 
@@ -343,6 +359,83 @@ fun ProfileScreen(
                 Toast.makeText(context, "✓ تم حفظ التغييرات", Toast.LENGTH_SHORT).show()
             }
         )
+    }
+
+    // ── My QR dialog (scan → follow me + see me on the map) ────────────
+    if (showMyQr && user != null) {
+        val qrValue = com.example.core.util.QrCodeUtils.buildUserQrValue(user!!.id)
+        val qrBitmap = remember(qrValue) { com.example.core.util.QrCodeUtils.generateQrBitmap(qrValue, 512) }
+        Dialog(onDismissRequest = { showMyQr = false }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = LocalAppColors.current.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (lang == AppLanguage.ENGLISH) "My QR Code" else "رمز QR الخاص بي",
+                            color = LocalAppColors.current.onBackground,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { showMyQr = false }) {
+                            Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = LocalAppColors.current.onBackground)
+                        }
+                    }
+                    if (qrBitmap != null) {
+                        Image(
+                            bitmap = qrBitmap.asImageBitmap(),
+                            contentDescription = "My QR Code",
+                            modifier = Modifier
+                                .size(220.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White, RoundedCornerShape(16.dp))
+                                .padding(8.dp)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier.size(220.dp).background(LocalAppColors.current.surfaceVariant, RoundedCornerShape(16.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = BrandLight)
+                        }
+                    }
+                    Text(
+                        verifiedMerchantName,
+                        color = LocalAppColors.current.onBackground,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                    Text(
+                        if (lang == AppLanguage.ENGLISH)
+                            "Anyone who scans this QR follows you instantly and finds your shop on the map."
+                        else
+                            "أي شخص يمسح هذا الرمز يتابعك فورًا ويجد متجرك على الخريطة.",
+                        color = LocalAppColors.current.onSurfaceMuted,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    PrimaryButton(
+                        text = if (lang == AppLanguage.ENGLISH) "Share" else "مشاركة الرمز",
+                        icon = Icons.Default.Share,
+                        onClick = {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, qrValue)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "GhassanStore QR"))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
     }
 }
 
