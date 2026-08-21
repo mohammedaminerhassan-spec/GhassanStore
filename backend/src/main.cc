@@ -1,4 +1,6 @@
 ﻿#include <drogon/drogon.h>
+#include <drogon/orm/DbClient.h>
+#include <drogon/orm/DbConfig.h>
 #include "services/AuthService.h"
 #include "services/FcmService.h"
 #include "services/GeminiService.h"
@@ -14,6 +16,7 @@
 
 // ── Global smart pointers — no raw new/delete, no leaks ──
 std::shared_ptr<apputils::JwtUtil>         g_jwt;
+std::shared_ptr<drogon::orm::DbClient>     g_db;
 std::shared_ptr<services::AuthService>  g_authService;
 std::shared_ptr<services::FcmService>   g_fcm;
 std::shared_ptr<services::GeminiService> g_gemini;
@@ -195,25 +198,23 @@ int main() {
     }
 
     // ── Attach DB client → AuthService ──
-    try {
-        auto db = drogon::app().getDbClient();
-        g_authService = std::make_shared<services::AuthService>(db, g_jwt);
-        // Test DB connectivity
-        db->execSqlSync("SELECT 1");
-        LOG_INFO << "Database connection OK (Neon)";
-    } catch (const std::exception& e) {
-        LOG_ERROR << "Database connection FAILED: " << e.what();
-        LOG_ERROR << "Check DATABASE_URL and config.json. Server will continue but DB calls will fail.";
-        // Still create service with nullptr to allow health check? but we need db
-        // Create dummy to avoid crash — will fail on queries
+    // NOTE: we create ONE global client directly from DATABASE_URL.
+    // Controllers use g_db (utils/Globals.h) instead of app().getDbClient().
+    std::string dbUrl = env("DATABASE_URL", "");
+    if (!dbUrl.empty()) {
         try {
-            auto db = drogon::app().getDbClient();
-            g_authService = std::make_shared<services::AuthService>(db, g_jwt);
-        } catch (...) {
-            LOG_FATAL << "No DB client available — exiting";
-            return 1;
+            g_db = drogon::orm::DbClient::newPgClient(dbUrl, 5, false);
+            g_db->execSqlSync("SELECT 1");
+            LOG_INFO << "Database connection OK (Neon)";
+        } catch (const std::exception& e) {
+            LOG_WARN << "Startup DB check failed (will retry per-query): " << e.what();
         }
     }
+    if (!g_db) {
+        LOG_FATAL << "No database client available — check DATABASE_URL. Exiting.";
+        return 1;
+    }
+    g_authService = std::make_shared<services::AuthService>(g_db, g_jwt);
 
     // ── CORS — strict allowlist; no Origin header (native mobile) → no CORS headers needed ──
     drogon::app().registerPostHandlingAdvice(

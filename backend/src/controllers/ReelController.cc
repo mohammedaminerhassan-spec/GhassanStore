@@ -1,5 +1,6 @@
 #include "ReelController.h"
 #include "../utils/JwtUtil.h"
+#include "../utils/Globals.h"
 #include <json/json.h>
 #include <drogon/utils/Utilities.h>
 #include "../services/GeminiService.h"
@@ -26,8 +27,11 @@ void ReelController::list(const HttpRequestPtr& req, std::function<void(const Ht
     if (limit > 100) limit = 100;
     int off=(page-1)*limit;
     try {
-        auto db = drogon::app().getDbClient();
-        auto res = db->execSqlSync("SELECT * FROM reels WHERE is_deleted=false AND is_visible=true ORDER BY date_added DESC LIMIT $1 OFFSET $2", limit, off);
+        auto db = g_db;
+        // NOTE: limit/offset inlined as sanitized ints — libpq int params
+        // caused "insufficient data left in message" errors.
+        std::string q = "SELECT * FROM reels WHERE is_deleted=false AND is_visible=true ORDER BY date_added DESC LIMIT " + std::to_string(limit) + " OFFSET " + std::to_string(off);
+        auto res = db->execSqlSync(q);
         Json::Value arr(Json::arrayValue);
         for (auto &r: res) {
             Json::Value j;
@@ -85,14 +89,14 @@ void ReelController::create(const HttpRequestPtr& req, std::function<void(const 
         std::string merchant_name = (*j).get("merchant_name","").asString();
         if (merchant_name.empty()) {
             try {
-                auto db0 = drogon::app().getDbClient();
+                auto db0 = g_db;
                 auto mres = db0->execSqlSync("SELECT name FROM merchants WHERE id=$1", merchant_id);
                 if (!mres.empty()) merchant_name = mres[0]["name"].as<std::string>();
                 else merchant_name = merchant_id;
             } catch (...) { merchant_name = merchant_id; }
         }
         std::string finalDesc = mod.generatedDescription.empty() ? desc : mod.generatedDescription;
-        auto db = drogon::app().getDbClient();
+        auto db = g_db;
         db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,description,merchant_id,merchant_name,is_visible) VALUES ($1,'',$2,$3,$4,$5,true)",
                         id, video_uri, finalDesc, merchant_id, merchant_name);
         Json::Value out; out["id"]=id; out["message"]="created"; out["moderation"]=mod.reason;

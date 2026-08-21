@@ -1,5 +1,6 @@
 #include "ProductController.h"
 #include "../utils/JwtUtil.h"
+#include "../utils/Globals.h"
 #include <json/json.h>
 #include <drogon/utils/Utilities.h>
 #include <drogon/drogon.h>
@@ -26,8 +27,11 @@ void ProductController::list(const HttpRequestPtr& req, std::function<void(const
     if (limit > 100) limit = 100;
     int offset = (page-1)*limit;
     try {
-        auto db = drogon::app().getDbClient();
-        auto res = db->execSqlSync("SELECT * FROM products WHERE is_deleted=false ORDER BY date_added DESC LIMIT $1 OFFSET $2", limit, offset);
+        auto db = g_db;
+        // NOTE: limit/offset inlined as sanitized ints — libpq int params
+        // caused "insufficient data left in message" errors.
+        std::string q = "SELECT * FROM products WHERE is_deleted=false ORDER BY date_added DESC LIMIT " + std::to_string(limit) + " OFFSET " + std::to_string(offset);
+        auto res = db->execSqlSync(q);
         Json::Value arr(Json::arrayValue);
         for (auto &row : res) {
             Json::Value p;
@@ -83,7 +87,7 @@ void ProductController::create(const HttpRequestPtr& req, std::function<void(con
     }
     // Validate merchant exists
     try {
-        auto db = drogon::app().getDbClient();
+        auto db = g_db;
         // Get merchant name for denormalized field
         std::string merchantName = userId;
         try {
@@ -102,7 +106,7 @@ void ProductController::create(const HttpRequestPtr& req, std::function<void(con
 
 void ProductController::getOne(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     try {
-        auto db = drogon::app().getDbClient();
+        auto db = g_db;
         auto res = db->execSqlSync("SELECT * FROM products WHERE id=$1 AND is_deleted=false", id);
         if (res.empty()) { Json::Value e; e["error"]="not found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         auto row = res[0];
@@ -127,7 +131,7 @@ void ProductController::remove(const HttpRequestPtr& req, std::function<void(con
         auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     try {
-        auto db = drogon::app().getDbClient();
+        auto db = g_db;
         // Verify ownership (merchant_id must match userId or allow admin)
         auto res = db->execSqlSync("SELECT merchant_id FROM products WHERE id=$1", id);
         if (!res.empty()) {

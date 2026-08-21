@@ -1,5 +1,6 @@
 #include "ChatWsController.h"
 #include "../utils/JwtUtil.h"
+#include "../utils/Globals.h"
 #include <json/json.h>
 #include <sstream>
 #include <chrono>
@@ -49,7 +50,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn, st
     std::string senderId = (ctx && !ctx->empty()) ? *ctx : "anon";
 
     try {
-        auto db = drogon::app().getDbClient();
+        auto db = g_db;
         std::string text     = j.get("text", "").asString();
         if (text.empty()) text = j.get("message", "").asString();
         std::string mediaUrl = j.get("media_url", "").asString();

@@ -2,6 +2,7 @@
 #include "../services/FcmService.h"
 #include "../services/AgoraService.h"
 #include "../utils/JwtUtil.h"
+#include "../utils/Globals.h"
 #include <json/json.h>
 #include <chrono>
 
@@ -24,7 +25,7 @@ void CallController::create(const HttpRequestPtr& req, std::function<void(const 
         if (callerId.empty()) callerId = "0";
     }
     try {
-        auto db = drogon::app().getDbClient();
+        auto db = g_db;
         std::string channel = "call_" + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()) + "_" + std::to_string(rand()%10000);
         auto res = db->execSqlSync("INSERT INTO calls (channel,caller_id,callee_id,call_type,status) VALUES ($1,$2,$3,$4,'ringing') RETURNING id", channel, callerId, std::to_string(callee), callType);
         long callId = res[0]["id"].as<long>();
@@ -55,7 +56,7 @@ void CallController::respond(const HttpRequestPtr& req, std::function<void(const
     if (action.empty()) action = j ? (*j)["status"].asString() : "accept";
     if (action.empty()) action = "accept";
     try {
-        auto db = drogon::app().getDbClient();
+        auto db = g_db;
         std::string status = (action=="accept" ? "accepted" : "declined");
         db->execSqlSync("UPDATE calls SET status=$1 WHERE id=$2", status, std::stol(id));
         Json::Value out; out["message"] = status;
@@ -68,7 +69,7 @@ void CallController::respond(const HttpRequestPtr& req, std::function<void(const
 
 void CallController::end(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     try {
-        auto db = drogon::app().getDbClient();
+        auto db = g_db;
         db->execSqlSync("UPDATE calls SET status='ended', ended_at=NOW() WHERE id=$1", std::stol(id));
         Json::Value out; out["message"] = "ended";
         cb(HttpResponse::newHttpJsonResponse(out));
@@ -85,7 +86,7 @@ void CallController::history(const HttpRequestPtr& req, std::function<void(const
         userId = g_jwt->verifyAccessToken(auth.substr(7));
     }
     try {
-        auto db = drogon::app().getDbClient();
+        auto db = g_db;
         auto res = db->execSqlSync("SELECT * FROM calls WHERE caller_id=$1 OR callee_id=$1 ORDER BY created_at DESC LIMIT 50", userId);
         Json::Value arr(Json::arrayValue);
         for (auto& r: res) {

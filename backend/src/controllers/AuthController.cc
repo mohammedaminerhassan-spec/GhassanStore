@@ -2,6 +2,7 @@
 #include <drogon/drogon.h>
 #include <json/json.h>
 #include "../utils/JwtUtil.h"
+#include "../utils/Globals.h"
 
 extern std::shared_ptr<services::AuthService>  g_authService;
 extern std::shared_ptr<services::AgoraService> g_agora;
@@ -139,7 +140,7 @@ void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(co
     std::string email = req->getParameter("email");
     bool exists = false;
     try {
-        auto db  = drogon::app().getDbClient();
+        auto db  = g_db;
         auto res = db->execSqlSync("SELECT 1 FROM merchants WHERE email=$1", email);
         exists   = !res.empty();
     } catch (...) {}
@@ -167,7 +168,7 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
     std::string userId = extractUserId(req);
     if (!userId.empty() && !token.empty()) {
         try {
-            auto db = drogon::app().getDbClient();
+            auto db = g_db;
             db->execSqlSync(
                 "INSERT INTO push_tokens (id,token,platform) VALUES ($1,$2,'android') "
                 "ON CONFLICT (id) DO UPDATE SET token=$2, updated_at=NOW()",
@@ -202,7 +203,7 @@ void AuthController::getMe(const HttpRequestPtr& req, std::function<void(const H
         cb(r); return;
     }
     try {
-        auto db = drogon::app().getDbClient();
+        auto db = g_db;
         // Use COALESCE for bio to handle old DB without column (migration will add)
         auto res = db->execSqlSync(
             "SELECT id,name,email,phone,avatar_uri,cover_uri, COALESCE(bio,'') as bio FROM merchants WHERE id=$1",
