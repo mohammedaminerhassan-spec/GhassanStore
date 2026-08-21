@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <string>
 #include <memory>
 #include "../utils/HttpClient.h"
@@ -28,7 +28,7 @@ private:
     std::string serviceAccountJson_;
     std::string cachedToken_;
     long tokenExpiry_ = 0;
-    std::unique_ptr<utils::HttpClient> http_;
+    std::unique_ptr<::apputils::HttpClient> http_;
 };
 
 } // namespace services

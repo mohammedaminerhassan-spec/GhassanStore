@@ -42,8 +42,9 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideOkHttpClient(secureStorage: SecureStorage): OkHttpClient {
+        // FIX: HEADERS logs Authorization — use BASIC to avoid leaking token in logcat
         val loggingInterceptor = HttpLoggingInterceptor().apply {
-            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.HEADERS else HttpLoggingInterceptor.Level.NONE
+            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
         }
         return OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)

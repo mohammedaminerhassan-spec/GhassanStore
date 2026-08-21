@@ -1,6 +1,6 @@
-#include "HttpClient.h"
+﻿#include "HttpClient.h"
 
-namespace utils {
+namespace apputils {
 
 HttpClient::HttpClient() {
     curl_ = curl_easy_init();
@@ -79,4 +79,4 @@ HttpClient::Response HttpClient::get(const std::string& url, const std::string& 
     return res;
 }
 
-} // namespace utils
+} // namespace apputils

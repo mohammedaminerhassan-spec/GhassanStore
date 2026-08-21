@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS merchants (
     is_banned BOOLEAN NOT NULL DEFAULT FALSE,
     is_verified BOOLEAN NOT NULL DEFAULT FALSE,
     has_subscription BOOLEAN NOT NULL DEFAULT FALSE,
+    bio TEXT NOT NULL DEFAULT '',
     -- auth
     password_hash TEXT,                     -- PBKDF2 600k iterations (mobile) or bcrypt (backend)
     fcm_token TEXT,
@@ -300,5 +301,12 @@ CREATE OR REPLACE VIEW v_products_full AS
 SELECT p.*, m.name AS merchant_verified_name, m.is_verified, m.has_subscription
 FROM products p JOIN merchants m ON m.id = p.merchant_id
 WHERE p.is_deleted = FALSE;
+
+-- ── Migration: add bio column if missing (for existing Neon DB) ──
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='merchants' AND column_name='bio') THEN
+    ALTER TABLE merchants ADD COLUMN bio TEXT NOT NULL DEFAULT '';
+  END IF;
+END $$;
 
 -- End

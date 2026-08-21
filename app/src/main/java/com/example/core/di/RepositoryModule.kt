@@ -48,8 +48,9 @@ object RepositoryModule {
         @ApplicationContext context: Context,
         shopDao: ShopDao,
         secureStorage: SecureStorage,
-        passwordHasher: PasswordHasher
-    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, passwordHasher)
+        passwordHasher: PasswordHasher,
+        @com.example.core.common.ApplicationScope scope: kotlinx.coroutines.CoroutineScope
+    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, passwordHasher, scope)
 
     @Provides
     @Singleton
@@ -111,7 +112,8 @@ object RepositoryModule {
         shopDao: ShopDao
     ): com.example.domain.repository.ai.ISemanticSearchRepository =
         SemanticSearchRepositoryImpl(aiCacheDao) {
-            shopDao.getProductsSync(limit = 10_000, offset = 0)
+            // Offline fallback only — cap to recent products to bound memory usage
+            shopDao.getProductsSync(limit = 1_000, offset = 0)
         }
 
     @Provides
@@ -149,7 +151,8 @@ object RepositoryModule {
         shopDao: ShopDao
     ): com.example.domain.repository.ai.IRecommendationRepository =
         RecommendationRepositoryImpl(aiCacheDao) {
-            shopDao.getProductsSync(limit = 10_000, offset = 0)
+            // Offline fallback only — cap to recent products to bound memory usage
+            shopDao.getProductsSync(limit = 1_000, offset = 0)
         }
 
     @Provides
@@ -163,7 +166,8 @@ object RepositoryModule {
             aiCacheDao,
             aiProductAnalysisRepository
         ) {
-            shopDao.getProductsSync(limit = 10_000, offset = 0)
+            // Offline fallback only — cap to recent products to bound memory usage
+            shopDao.getProductsSync(limit = 1_000, offset = 0)
         }
 
     @Provides

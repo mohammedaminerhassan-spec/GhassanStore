@@ -23,7 +23,6 @@ import com.example.data.ai.remote.RegisterRequestDto
 import com.example.data.ai.remote.UserDto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.data.database.MerchantEntity
@@ -48,9 +47,9 @@ class ShopRepository @Inject constructor(
     private val context: Context,
     private val shopDao: ShopDao,
     private val secureStorage: SecureStorage,
-    private val passwordHasher: PasswordHasher
+    private val passwordHasher: PasswordHasher,
+    @com.example.core.common.ApplicationScope private val scope: CoroutineScope
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _currentUser = MutableStateFlow<MerchantEntity?>(null)
     val currentUser: StateFlow<MerchantEntity?> = _currentUser.asStateFlow()
 

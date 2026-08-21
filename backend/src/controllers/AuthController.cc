@@ -1,157 +1,232 @@
 #include "AuthController.h"
 #include <drogon/drogon.h>
 #include <json/json.h>
+#include "../utils/JwtUtil.h"
 
-extern std::shared_ptr<services::AuthService> g_authService;
-extern std::shared_ptr<services::AgoraService> g_agoraService;
+extern std::shared_ptr<services::AuthService>  g_authService;
+extern std::shared_ptr<services::AgoraService> g_agora;
+extern std::shared_ptr<apputils::JwtUtil>      g_jwt;
 
+// ── Helper: extract JWT user id from Authorization header ──
+static std::string extractUserId(const drogon::HttpRequestPtr& req) {
+    std::string auth = req->getHeader("Authorization");
+    if (auth.rfind("Bearer ", 0) == 0)
+        return g_jwt->verifyAccessToken(auth.substr(7));
+    return "";
+}
+
+// ── POST /api/v1/auth/login ──
 void AuthController::login(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    auto json = req->getJsonObject();
-    std::string email = json ? (*json)["email"].asString() : "";
+    auto json     = req->getJsonObject();
+    std::string email    = json ? (*json)["email"].asString()    : "";
     std::string password = json ? (*json)["password"].asString() : "";
     auto res = g_authService->loginNormal(email, password);
     Json::Value out;
     if (res.ok) {
-        out["token"]=res.accessToken; out["refresh_token"]=res.refreshToken; out["user"]=res.userJson;
-        auto resp = HttpResponse::newHttpJsonResponse(out);
-        resp->setStatusCode(k200OK);
-        cb(resp);
-    } else {
-        out["error"]=res.error;
-        auto resp = HttpResponse::newHttpJsonResponse(out);
-        resp->setStatusCode(k401Unauthorized);
-        cb(resp);
-    }
-}
-
-void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    auto json = req->getJsonObject();
-    std::string email = json ? (*json)["email"].asString() : "";
-    std::string name = json ? (*json)["name"].asString() : "";
-    std::string phone = json ? (*json)["phone"].asString() : "";
-    std::string password = json ? (*json)["password"].asString() : "";
-    auto res = g_authService->signupNormal(email, name, phone, password);
-    Json::Value out;
-    if (res.ok) {
-        out["token"]=res.accessToken; out["refresh_token"]=res.refreshToken; out["user"]=res.userJson;
-        auto resp = HttpResponse::newHttpJsonResponse(out);
-        resp->setStatusCode(k201Created);
-        cb(resp);
-    } else {
-        out["error"]=res.error;
-        auto resp = HttpResponse::newHttpJsonResponse(out);
-        resp->setStatusCode(k400BadRequest);
-        cb(resp);
-    }
-}
-
-void AuthController::googleLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    auto json = req->getJsonObject();
-    std::string idToken = json ? (*json)["id_token"].asString() : "";
-    if (idToken.empty()) idToken = json ? (*json)["idToken"].asString() : "";
-    std::string email = json ? (*json)["email"].asString() : "";
-    std::string name = json ? (*json)["name"].asString() : "";
-    std::string avatar = json ? (*json)["avatar"].asString() : "";
-    auto res = g_authService->loginGoogle(idToken, email, name, avatar);
-    Json::Value out;
-    if (res.ok) {
-        out["token"]=res.accessToken; out["refresh_token"]=res.refreshToken; out["user"]=res.userJson;
-        auto resp = HttpResponse::newHttpJsonResponse(out);
-        cb(resp);
-    } else {
-        out["error"]=res.error;
-        auto resp = HttpResponse::newHttpJsonResponse(out);
-        resp->setStatusCode(k401Unauthorized);
-        cb(resp);
-    }
-}
-
-void AuthController::facebookLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // kept as-is, no JWT, just mock success to not break existing Facebook button
-    Json::Value out;
-    out["message"]="Facebook login kept as-is (no JWT issuance) — use Google or normal login for JWT";
-    out["token"]="";
-    auto resp = HttpResponse::newHttpJsonResponse(out);
-    resp->setStatusCode(k200OK);
-    cb(resp);
-}
-
-void AuthController::logout(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    auto json = req->getJsonObject();
-    std::string refresh = json ? (*json)["refresh_token"].asString() : "";
-    if (!refresh.empty()) g_authService->revokeRefreshToken(refresh);
-    Json::Value out; out["message"]="logged out";
-    cb(HttpResponse::newHttpJsonResponse(out));
-}
-
-void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    auto json = req->getJsonObject();
-    std::string refresh = json ? (*json)["refresh_token"].asString() : "";
-    std::string newAccess = g_authService->refreshAccess(refresh);
-    Json::Value out;
-    if (!newAccess.empty()) {
-        out["token"]=newAccess;
+        out["token"]         = res.accessToken;
+        out["refresh_token"] = res.refreshToken;
+        out["user"]          = res.userJson;
         cb(HttpResponse::newHttpJsonResponse(out));
     } else {
-        out["error"]="invalid refresh";
+        out["error"] = res.error;
         auto r = HttpResponse::newHttpJsonResponse(out);
         r->setStatusCode(k401Unauthorized);
         cb(r);
     }
 }
 
+// ── POST /api/v1/auth/register ──
+void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    auto json         = req->getJsonObject();
+    std::string email    = json ? (*json)["email"].asString()    : "";
+    std::string name     = json ? (*json)["name"].asString()     : "";
+    std::string phone    = json ? (*json)["phone"].asString()    : "";
+    std::string password = json ? (*json)["password"].asString() : "";
+    auto res = g_authService->signupNormal(email, name, phone, password);
+    Json::Value out;
+    if (res.ok) {
+        out["token"]         = res.accessToken;
+        out["refresh_token"] = res.refreshToken;
+        out["user"]          = res.userJson;
+        auto r = HttpResponse::newHttpJsonResponse(out);
+        r->setStatusCode(k201Created);
+        cb(r);
+    } else {
+        out["error"] = res.error;
+        auto r = HttpResponse::newHttpJsonResponse(out);
+        r->setStatusCode(k400BadRequest);
+        cb(r);
+    }
+}
+
+// ── POST /api/v1/auth/facebook-login ──
+// Mobile sends: { fb_user_id, email, name, avatar } from Facebook SDK
+void AuthController::facebookLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    auto json         = req->getJsonObject();
+    std::string fbId  = json ? (*json)["fb_user_id"].asString() : "";
+    if (fbId.empty())  fbId = json ? (*json)["user_id"].asString() : "";
+    std::string email  = json ? (*json)["email"].asString()  : "";
+    std::string name   = json ? (*json)["name"].asString()   : "";
+    std::string avatar = json ? (*json)["avatar"].asString() : "";
+    if (avatar.empty()) avatar = json ? (*json)["photo_url"].asString() : "";
+    auto res = g_authService->loginFacebook(fbId, email, name, avatar);
+    Json::Value out;
+    if (res.ok) {
+        out["token"]         = res.accessToken;
+        out["refresh_token"] = res.refreshToken;
+        out["user"]          = res.userJson;
+        cb(HttpResponse::newHttpJsonResponse(out));
+    } else {
+        out["error"] = res.error;
+        auto r = HttpResponse::newHttpJsonResponse(out);
+        r->setStatusCode(k401Unauthorized);
+        cb(r);
+    }
+}
+
+// ── POST /api/v1/auth/x-login  (Twitter / X) ──
+// Mobile sends: { x_user_id, email, name, avatar } from X SDK
+void AuthController::xLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    auto json         = req->getJsonObject();
+    std::string xId   = json ? (*json)["x_user_id"].asString() : "";
+    if (xId.empty())   xId = json ? (*json)["user_id"].asString() : "";
+    std::string email  = json ? (*json)["email"].asString()  : "";
+    std::string name   = json ? (*json)["name"].asString()   : "";
+    std::string avatar = json ? (*json)["avatar"].asString() : "";
+    auto res = g_authService->loginX(xId, email, name, avatar);
+    Json::Value out;
+    if (res.ok) {
+        out["token"]         = res.accessToken;
+        out["refresh_token"] = res.refreshToken;
+        out["user"]          = res.userJson;
+        cb(HttpResponse::newHttpJsonResponse(out));
+    } else {
+        out["error"] = res.error;
+        auto r = HttpResponse::newHttpJsonResponse(out);
+        r->setStatusCode(k401Unauthorized);
+        cb(r);
+    }
+}
+
+// ── POST /api/v1/auth/logout ──
+void AuthController::logout(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    auto json = req->getJsonObject();
+    std::string refresh = json ? (*json)["refresh_token"].asString() : "";
+    if (!refresh.empty()) g_authService->revokeRefreshToken(refresh);
+    Json::Value out; out["message"] = "logged out";
+    cb(HttpResponse::newHttpJsonResponse(out));
+}
+
+// ── POST /api/v1/auth/refresh ──
+void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    auto json = req->getJsonObject();
+    std::string refreshTok = json ? (*json)["refresh_token"].asString() : "";
+    std::string newAccess  = g_authService->refreshAccess(refreshTok);
+    Json::Value out;
+    if (!newAccess.empty()) {
+        out["token"] = newAccess;
+        cb(HttpResponse::newHttpJsonResponse(out));
+    } else {
+        out["error"] = "invalid or expired refresh token";
+        auto r = HttpResponse::newHttpJsonResponse(out);
+        r->setStatusCode(k401Unauthorized);
+        cb(r);
+    }
+}
+
+// ── GET /api/v1/auth/check-email?email=... ──
 void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string email = req->getParameter("email");
     bool exists = false;
     try {
-        auto db = drogon::app().getDbClient();
+        auto db  = drogon::app().getDbClient();
         auto res = db->execSqlSync("SELECT 1 FROM merchants WHERE email=$1", email);
-        exists = !res.empty();
+        exists   = !res.empty();
     } catch (...) {}
-    Json::Value out; out["exists"]=exists;
+    Json::Value out; out["exists"] = exists;
     cb(HttpResponse::newHttpJsonResponse(out));
 }
 
-void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    Json::Value out; out["message"]="verified";
+// ── POST /api/v1/auth/verify-email ──
+void AuthController::verifyEmail(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb) {
+    Json::Value out; out["message"] = "verified";
     cb(HttpResponse::newHttpJsonResponse(out));
 }
 
-void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    Json::Value out; out["message"]="reset email sent if exists";
+// ── POST /api/v1/auth/request-password-reset ──
+void AuthController::requestPasswordReset(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb) {
+    Json::Value out; out["message"] = "reset email sent if exists";
     cb(HttpResponse::newHttpJsonResponse(out));
 }
 
+// ── POST /api/v1/auth/push/register ──
 void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    auto json = req->getJsonObject();
+    auto json      = req->getJsonObject();
     std::string token = json ? (*json)["token"].asString() : "";
     if (token.empty()) token = json ? (*json)["fcm_token"].asString() : "";
-    std::string auth = req->getHeader("Authorization");
-    std::string userId;
-    if (auth.rfind("Bearer ",0)==0) {
-        // verify
-        extern std::shared_ptr<utils::JwtUtil> g_jwt;
-        userId = g_jwt->verifyAccessToken(auth.substr(7));
-    }
+    std::string userId = extractUserId(req);
     if (!userId.empty() && !token.empty()) {
         try {
             auto db = drogon::app().getDbClient();
-            db->execSqlSync("INSERT INTO push_tokens (id,token,platform) VALUES ($1,$2,'android') ON CONFLICT (id) DO UPDATE SET token=$2, updated_at=NOW()", userId, token);
+            db->execSqlSync(
+                "INSERT INTO push_tokens (id,token,platform) VALUES ($1,$2,'android') "
+                "ON CONFLICT (id) DO UPDATE SET token=$2, updated_at=NOW()",
+                userId, token);
         } catch (...) {}
     }
-    Json::Value out; out["message"]="registered";
+    Json::Value out; out["message"] = "registered";
     cb(HttpResponse::newHttpJsonResponse(out));
 }
 
+// ── POST /api/v1/agora/token ──
 void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    auto json = req->getJsonObject();
+    auto json       = req->getJsonObject();
     std::string channel = json ? (*json)["channel"].asString() : "";
-    int uid = json ? (*json)["uid"].asInt() : 0;
+    int uid         = json ? (*json)["uid"].asInt() : 0;
     if (channel.empty()) channel = req->getParameter("channel");
-    std::string token = g_agoraService->generateToken(channel, uid);
+    std::string token = g_agora->generateToken(channel, uid);
     Json::Value out;
-    out["token"]=token;
-    out["app_id"]=g_agoraService->getAppId();
-    out["channel"]=channel;
+    out["token"]   = token;
+    out["app_id"]  = g_agora->getAppId();
+    out["channel"] = channel;
     cb(HttpResponse::newHttpJsonResponse(out));
 }
+
+// ── GET /api/v1/auth/me ── returns current user info from JWT
+void AuthController::getMe(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    std::string userId = extractUserId(req);
+    if (userId.empty()) {
+        Json::Value err; err["error"] = "Unauthorized";
+        auto r = HttpResponse::newHttpJsonResponse(err);
+        r->setStatusCode(k401Unauthorized);
+        cb(r); return;
+    }
+    try {
+        auto db = drogon::app().getDbClient();
+        // Use COALESCE for bio to handle old DB without column (migration will add)
+        auto res = db->execSqlSync(
+            "SELECT id,name,email,phone,avatar_uri,cover_uri, COALESCE(bio,'') as bio FROM merchants WHERE id=$1",
+            userId);
+        if (res.empty()) {
+            Json::Value err; err["error"] = "User not found";
+            auto r = HttpResponse::newHttpJsonResponse(err);
+            r->setStatusCode(k404NotFound);
+            cb(r); return;
+        }
+        Json::Value u;
+        u["id"]         = res[0]["id"].as<std::string>();
+        u["name"]       = res[0]["name"].as<std::string>();
+        u["email"]      = res[0]["email"].as<std::string>();
+        u["phone"]      = res[0]["phone"].as<std::string>();
+        u["avatar_uri"] = res[0]["avatar_uri"].as<std::string>();
+        u["cover_uri"]  = res[0]["cover_uri"].as<std::string>();
+        try { u["bio"] = res[0]["bio"].as<std::string>(); } catch (...) { u["bio"] = ""; }
+        cb(HttpResponse::newHttpJsonResponse(u));
+    } catch (const std::exception& e) {
+        Json::Value err; err["error"] = e.what();
+        auto r = HttpResponse::newHttpJsonResponse(err);
+        r->setStatusCode(k500InternalServerError);
+        cb(r);
+    }
+}
+

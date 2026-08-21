@@ -1,13 +1,14 @@
 #pragma once
 #include <string>
 #include <memory>
+#include <vector>
 #include <curl/curl.h>
 
 /**
  * Thin RAII wrapper around libcurl — smart pointers, no leaks.
  * Used for FCM, Gemini 2.5 Flash, Groq.
  */
-namespace utils {
+namespace apputils {
 
 class HttpClient {
 public:
@@ -34,4 +35,4 @@ private:
     static size_t writeCb(char* ptr, size_t size, size_t nmemb, void* userdata);
 };
 
-} // namespace utils
+} // namespace apputils

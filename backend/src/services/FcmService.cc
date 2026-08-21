@@ -1,4 +1,4 @@
-#include "FcmService.h"
+﻿#include "FcmService.h"
 #include "../utils/JwtUtil.h"
 #include <json/json.h>
 #include <openssl/evp.h>
@@ -12,7 +12,7 @@ namespace services {
 
 FcmService::FcmService(std::string projectId, std::string serviceAccountJson)
     : projectId_(std::move(projectId)), serviceAccountJson_(std::move(serviceAccountJson)),
-      http_(std::make_unique<utils::HttpClient>()) {}
+      http_(std::make_unique<apputils::HttpClient>()) {}
 
 std::string FcmService::getAccessToken() {
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -44,8 +44,8 @@ std::string FcmService::getAccessToken() {
     payload["iat"]=Json::Value::Int64(now);
     payload["exp"]=Json::Value::Int64(now + 3600);
     Json::StreamWriterBuilder wb; wb["indentation"]="";
-    std::string encH = utils::JwtUtil::base64UrlEncode(Json::writeString(wb, header));
-    std::string encP = utils::JwtUtil::base64UrlEncode(Json::writeString(wb, payload));
+    std::string encH = apputils::JwtUtil::base64UrlEncode(Json::writeString(wb, header));
+    std::string encP = apputils::JwtUtil::base64UrlEncode(Json::writeString(wb, payload));
     std::string signing = encH + "." + encP;
 
     // RS256 sign with private_key (simplified: use EVP)
@@ -63,7 +63,7 @@ std::string FcmService::getAccessToken() {
     sig.resize(sigLen);
     EVP_MD_CTX_free(ctx);
     EVP_PKEY_free(pkey);
-    std::string encSig = utils::JwtUtil::base64UrlEncode(sig);
+    std::string encSig = apputils::JwtUtil::base64UrlEncode(sig);
     std::string jwt = signing + "." + encSig;
 
     // Exchange for access token

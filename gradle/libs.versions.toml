@@ -152,6 +152,7 @@ androidx-material = { group = "com.google.android.material", name = "material", 
 
 androidx-core = { group = "androidx.test", name = "core", version = "1.6.1" }
 androidx-runner = { group = "androidx.test", name = "runner", version = "1.6.2" }
+androidx-arch-core-testing = { group = "androidx.arch.core", name = "core-testing", version = "2.2.0" }
 
 timber = { group = "com.jakewharton.timber", name = "timber", version.ref = "timber" }
 

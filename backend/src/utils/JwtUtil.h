@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <string>
 #include <memory>
 #include <chrono>
@@ -8,7 +8,7 @@
  * Generates tokens for normal login + Google login.
  * Facebook/X are kept as-is (no JWT issuance).
  */
-namespace utils {
+namespace apputils {
 
 class JwtUtil {
 public:
@@ -25,4 +25,4 @@ private:
     std::string secret_;
 };
 
-} // namespace utils
+} // namespace apputils

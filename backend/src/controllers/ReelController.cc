@@ -1,23 +1,50 @@
 #include "ReelController.h"
+#include "../utils/JwtUtil.h"
 #include <json/json.h>
+#include <drogon/utils/Utilities.h>
 #include "../services/GeminiService.h"
 
 extern std::shared_ptr<services::GeminiService> g_gemini;
+extern std::shared_ptr<apputils::JwtUtil> g_jwt;
+
+static std::string extractUserIdReel(const drogon::HttpRequestPtr& req) {
+    std::string auth = req->getHeader("Authorization");
+    if (auth.rfind("Bearer ", 0) == 0) return g_jwt->verifyAccessToken(auth.substr(7));
+    std::string token = req->getParameter("token");
+    if (!token.empty()) return g_jwt->verifyAccessToken(token);
+    return "";
+}
 
 void ReelController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    int page = req->getParameter("page").empty()?1:std::stoi(req->getParameter("page"));
-    int limit = req->getParameter("limit").empty()?50:std::stoi(req->getParameter("limit"));
+    int page = 1, limit = 50;
+    try {
+        if (!req->getParameter("page").empty()) page = std::stoi(req->getParameter("page"));
+        if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
+    } catch (...) {}
+    if (page < 1) page = 1;
+    if (limit < 1) limit = 10;
+    if (limit > 100) limit = 100;
     int off=(page-1)*limit;
     try {
         auto db = drogon::app().getDbClient();
         auto res = db->execSqlSync("SELECT * FROM reels WHERE is_deleted=false AND is_visible=true ORDER BY date_added DESC LIMIT $1 OFFSET $2", limit, off);
         Json::Value arr(Json::arrayValue);
         for (auto &r: res) {
-            Json::Value j; j["id"]=r["id"].as<std::string>(); j["description"]=r["description"].as<std::string>();
-            j["merchant_id"]=r["merchant_id"].as<std::string>();
+            Json::Value j;
+            try {
+                j["id"]=r["id"].as<std::string>();
+                j["description"]=r["description"].as<std::string>();
+                j["merchant_id"]=r["merchant_id"].as<std::string>();
+                try { j["video_uri"]=r["video_uri"].as<std::string>(); } catch (...) {}
+                try { j["merchant_name"]=r["merchant_name"].as<std::string>(); } catch (...) {}
+            } catch (...) { continue; }
             arr.append(j);
         }
-        cb(HttpResponse::newHttpJsonResponse(arr));
+        Json::Value out;
+        out["reels"] = arr;
+        out["page"] = page;
+        out["count"] = (int)arr.size();
+        cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
         Json::Value err; err["error"]=e.what();
         auto resp=HttpResponse::newHttpJsonResponse(err); resp->setStatusCode(k500InternalServerError); cb(resp);
@@ -25,12 +52,25 @@ void ReelController::list(const HttpRequestPtr& req, std::function<void(const Ht
 }
 
 void ReelController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    // Require auth for reel creation
+    std::string userId = extractUserIdReel(req);
+    if (userId.empty()) {
+        Json::Value err; err["error"]="Unauthorized — Bearer token required";
+        auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k401Unauthorized); cb(r); return;
+    }
+
     auto j = req->getJsonObject();
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string title = (*j).get("title","").asString();
     std::string desc = (*j).get("description","").asString();
     std::string cat = (*j).get("category","").asString();
     std::string lang = (*j).get("language","ar").asString();
+    std::string video_uri = (*j).get("video_uri","").asString();
+
+    if (video_uri.empty()) {
+        Json::Value e; e["error"]="video_uri required"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+
     // Gemini moderation before insert — if not safe, reject
     auto mod = g_gemini->moderate(title, cat, desc, lang);
     if (!mod.isSafe) {
@@ -38,13 +78,23 @@ void ReelController::create(const HttpRequestPtr& req, std::function<void(const 
         auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
-        std::string id = (*j).get("id", std::to_string(rand())).asString();
+        std::string id = (*j).get("id", drogon::utils::getUuid()).asString();
+        if (id.empty()) id = drogon::utils::getUuid();
         std::string merchant_id = (*j).get("merchant_id","").asString();
+        if (merchant_id.empty()) merchant_id = userId;
         std::string merchant_name = (*j).get("merchant_name","").asString();
-        std::string video_uri = (*j).get("video_uri","").asString();
+        if (merchant_name.empty()) {
+            try {
+                auto db0 = drogon::app().getDbClient();
+                auto mres = db0->execSqlSync("SELECT name FROM merchants WHERE id=$1", merchant_id);
+                if (!mres.empty()) merchant_name = mres[0]["name"].as<std::string>();
+                else merchant_name = merchant_id;
+            } catch (...) { merchant_name = merchant_id; }
+        }
+        std::string finalDesc = mod.generatedDescription.empty() ? desc : mod.generatedDescription;
         auto db = drogon::app().getDbClient();
-        db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,description,merchant_id,merchant_name) VALUES ($1,'',$2,$3,$4,$5)",
-                        id, video_uri, mod.generatedDescription.empty()?desc:mod.generatedDescription, merchant_id, merchant_name);
+        db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,description,merchant_id,merchant_name,is_visible) VALUES ($1,'',$2,$3,$4,$5,true)",
+                        id, video_uri, finalDesc, merchant_id, merchant_name);
         Json::Value out; out["id"]=id; out["message"]="created"; out["moderation"]=mod.reason;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {

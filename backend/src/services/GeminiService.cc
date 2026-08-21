@@ -1,10 +1,10 @@
-#include "GeminiService.h"
+﻿#include "GeminiService.h"
 #include <json/json.h>
 #include <sstream>
 
 namespace services {
 
-GeminiService::GeminiService(std::string apiKey) : apiKey_(std::move(apiKey)), http_(std::make_unique<utils::HttpClient>()) {}
+GeminiService::GeminiService(std::string apiKey) : apiKey_(std::move(apiKey)), http_(std::make_unique<apputils::HttpClient>()) {}
 
 std::string GeminiService::callGemini(const std::string& prompt) {
     if (apiKey_.empty() || apiKey_=="YOUR_GEMINI_API_KEY_HERE") return "";

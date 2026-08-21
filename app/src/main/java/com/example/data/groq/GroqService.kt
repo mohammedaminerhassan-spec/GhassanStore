@@ -47,11 +47,51 @@ object GroqService {
         chatHistory: List<Pair<String, String>> = emptyList(),
         storeContext: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
+        // 1) Try backend proxy first (secure — key stays on server, works with Neon + Docker + Cloudflare)
+        try {
+            val backendUrl = try { BuildConfig.BASE_URL.trimEnd('/') + "/api/v1/ai/groq/chat" } catch (e: Exception) { "" }
+            if (backendUrl.isNotBlank() && backendUrl.startsWith("http")) {
+                Log.d(TAG, "Trying backend Groq proxy: $backendUrl")
+                val historyJson = JSONArray().apply {
+                    chatHistory.takeLast(10).forEach { (role, content) ->
+                        put(JSONObject().apply { put("role", role); put("content", content) })
+                    }
+                }.toString()
+                val backendBody = JSONObject().apply {
+                    put("message", userMessage)
+                    put("store_context", storeContext)
+                    put("history", historyJson)
+                }.toString().toRequestBody("application/json".toMediaType())
+                val backendReq = Request.Builder().url(backendUrl).header("Content-Type", "application/json").post(backendBody).build()
+                val backendResp = client.newCall(backendReq).execute()
+                val backendRespBody = backendResp.body?.string() ?: ""
+                if (backendResp.isSuccessful) {
+                    val bj = JSONObject(backendRespBody)
+                    // Backend returns { "content": "...", "response": "..." } or similar
+                    val content = when {
+                        bj.has("content") -> bj.getString("content")
+                        bj.has("response") -> bj.getString("response")
+                        bj.has("message") -> bj.getString("message")
+                        else -> ""
+                    }
+                    if (content.isNotBlank()) {
+                        Log.d(TAG, "Backend Groq proxy succeeded")
+                        return@withContext Result.success(content.trim())
+                    }
+                } else {
+                    Log.w(TAG, "Backend Groq proxy failed ${backendResp.code}: $backendRespBody — falling back to direct")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Backend proxy exception: ${e.message} — fallback to direct Groq", e)
+        }
+
+        // 2) Fallback: direct Groq (requires GROQ_API_KEY in .env — leaks in APK, use only for local testing)
         val apiKey = try { BuildConfig.GROQ_API_KEY } catch (e: Exception) { "" }
 
         if (apiKey.isBlank() || apiKey == "YOUR_GROQ_API_KEY_HERE") {
-            Log.e(TAG, "GROQ_API_KEY not configured")
-            return@withContext Result.failure(Exception("مفتاح API غير مكون، يرجى إضافة GROQ_API_KEY في ملف .env"))
+            Log.e(TAG, "GROQ_API_KEY not configured and backend proxy unavailable")
+            return@withContext Result.failure(Exception("خدمة الذكاء الاصطناعي غير مكونة — تأكد من تشغيل backend Docker أو إضافة GROQ_API_KEY في .env"))
         }
 
         try {

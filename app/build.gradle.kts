@@ -61,7 +61,7 @@ android {
             // The debug keystore is generated/managed automatically.
             val debugUrl = System.getenv("DEBUG_BASE_URL")
                 ?: project.findProperty("DEBUG_BASE_URL")?.toString()
-                ?: "http://192.168.1.134:8080/"
+                ?: "https://sheriff-est-example-contain.trycloudflare.com/"
             buildConfigField("String", "BASE_URL", "\"$debugUrl\"")
         }
     }
@@ -102,6 +102,7 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
+  ignoreList.add("FCM_SERVICE_ACCOUNT_JSON")
 }
 
 
@@ -169,7 +170,8 @@ dependencies {
   implementation(libs.androidx.splashscreen)
   implementation(libs.timber)
   testImplementation(libs.androidx.compose.ui.test.junit4)
-  testImplementation(libs.androidx.core)
+    testImplementation(libs.androidx.core)
+    testImplementation(libs.androidx.arch.core.testing)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)

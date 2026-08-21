@@ -1,4 +1,4 @@
-#include "AgoraService.h"
+﻿#include "AgoraService.h"
 #include "../utils/JwtUtil.h"
 #include <openssl/hmac.h>
 #include <openssl/evp.h>
@@ -31,7 +31,7 @@ std::string AgoraService::buildToken(const std::string& appId, const std::string
     HMAC(EVP_sha256(), cert.data(), (int)cert.size(),
          reinterpret_cast<const unsigned char*>(data.data()), data.size(), md, &len);
     std::string sig(reinterpret_cast<char*>(md), len);
-    std::string b64 = utils::JwtUtil::base64UrlEncode(sig);
+    std::string b64 = apputils::JwtUtil::base64UrlEncode(sig);
     return "007eJxT" + b64 + channel; // prefix mimics real token
 }
 

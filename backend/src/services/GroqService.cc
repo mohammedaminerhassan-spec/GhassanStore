@@ -1,10 +1,10 @@
-#include "GroqService.h"
+﻿#include "GroqService.h"
 #include <json/json.h>
 #include <sstream>
 
 namespace services {
 
-GroqService::GroqService(std::string apiKey) : apiKey_(std::move(apiKey)), http_(std::make_unique<utils::HttpClient>()) {}
+GroqService::GroqService(std::string apiKey) : apiKey_(std::move(apiKey)), http_(std::make_unique<apputils::HttpClient>()) {}
 
 std::string GroqService::chat(const std::string& userMessage, const std::string& historyJson, const std::string& storeContext) {
     if (apiKey_.empty() || apiKey_=="YOUR_GROQ_API_KEY_HERE") return "مفتاح GROQ غير مكون.";

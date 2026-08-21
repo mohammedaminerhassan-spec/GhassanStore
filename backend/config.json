@@ -7,7 +7,8 @@
     "port": 5432,
     "dbname": "neondb",
     "user": "neondb_owner",
-    "passwd": "npg_F1Rh2qkSQwDu",
+    "passwd": "REPLACE_WITH_DATABASE_URL_ENV__SEE_main.cc",
+    "connection_info": "sslmode=require",
     "is_fast": true,
     "number_of_connections": 5,
     "timeout": 30
@@ -16,6 +17,11 @@
     "number_of_threads": 0,
     "document_root": "./",
     "enable_session": false,
-    "log": { "log_path": "./", "logfile_base_name": "ghassanstore", "log_size_limit": 10000000, "log_level": "INFO" }
+    "log": {
+      "log_path": "./",
+      "logfile_base_name": "ghassanstore",
+      "log_size_limit": 10000000,
+      "log_level": "INFO"
+    }
   }
 }

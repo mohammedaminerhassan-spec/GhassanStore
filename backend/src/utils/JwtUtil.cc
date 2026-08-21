@@ -1,12 +1,13 @@
-#include "JwtUtil.h"
+﻿#include "JwtUtil.h"
 #include <openssl/hmac.h>
 #include <openssl/evp.h>
+#include <openssl/crypto.h>
 #include <json/json.h>
 #include <chrono>
 #include <sstream>
 #include <iomanip>
 
-namespace utils {
+namespace apputils {
 
 JwtUtil::JwtUtil(std::string secret) : secret_(std::move(secret)) {}
 
@@ -98,7 +99,9 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     std::string sig = token.substr(p2+1);
     std::string signing = encH + "." + encP;
     std::string expected = base64UrlEncode(hmacSha256(secret_, signing));
-    if (expected != sig) return "";
+    // Timing-safe compare to prevent timing attacks
+    if (expected.size() != sig.size()) return "";
+    if (CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return "";
     std::string payloadJson = base64UrlDecode(encP);
     Json::CharReaderBuilder r;
     Json::Value payload;
@@ -112,4 +115,4 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     return payload.get("sub","").asString();
 }
 
-} // namespace utils
+} // namespace apputils

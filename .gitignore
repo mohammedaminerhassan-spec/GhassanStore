@@ -17,3 +17,14 @@ google-services.json
 firebase-service-account.json
 backend/.env
 app/firebase-service-account.json
+# ── GhassanStore — ignore leaked service-account copies + binaries ──
+app/ghassanstor-*.json
+backend/cloudflared.exe
+backend/tunnel.log
+backend/*.log
+*.log
+uploads/
+backend/build/
+backend/.cmake/
+# Local AI prompt file — contains real secrets, never commit
+PROMPT_BACKEND_AR.md

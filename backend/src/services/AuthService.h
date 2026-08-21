@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <string>
 #include <memory>
 #include <drogon/orm/DbClient.h>
@@ -6,8 +6,8 @@
 #include <json/json.h>
 
 /**
- * Auth with JWT — normal login (email/pass) + Google login.
- * Facebook/X are kept as-is without JWT (no issuance), as requested.
+ * Auth with JWT — normal login (email/pass) + Facebook/X social login.
+ * Google Sign-In REMOVED — FCM service account used only for push notifications.
  * Refresh tokens stored in DB (refresh_tokens table).
  */
 namespace services {
@@ -23,20 +23,31 @@ struct AuthResult {
 
 class AuthService {
 public:
-    AuthService(std::shared_ptr<drogon::orm::DbClient> db, std::shared_ptr<utils::JwtUtil> jwt);
-    // Normal: verify PBKDF2 hash (mobile) — backend expects bcrypt but fallback to direct compare for demo
+    AuthService(std::shared_ptr<drogon::orm::DbClient> db, std::shared_ptr<apputils::JwtUtil> jwt);
+
+    // Normal auth: email + PBKDF2 password hash (sent by mobile, stored as-is)
     AuthResult loginNormal(const std::string& email, const std::string& password);
-    AuthResult signupNormal(const std::string& email, const std::string& name, const std::string& phone, const std::string& passwordHash);
-    // Google: verify id_token via Google certs (simplified: trust email from client, re-check in prod)
-    AuthResult loginGoogle(const std::string& idToken, const std::string& email, const std::string& name, const std::string& avatar);
+    AuthResult signupNormal(const std::string& email, const std::string& name,
+                            const std::string& phone, const std::string& passwordHash);
+
+    // Facebook login — trusts fb_user_id + email from SDK, issues our JWT
+    AuthResult loginFacebook(const std::string& fbUserId, const std::string& email,
+                             const std::string& name, const std::string& avatar);
+
+    // X (Twitter) login — trusts x_user_id + email from SDK, issues our JWT
+    AuthResult loginX(const std::string& xUserId, const std::string& email,
+                      const std::string& name, const std::string& avatar);
+
     bool storeRefreshToken(const std::string& userId, const std::string& token);
     bool revokeRefreshToken(const std::string& token);
     std::string refreshAccess(const std::string& refreshToken);
-    bool verifyGoogleIdToken(const std::string& idToken, std::string& outEmail);
+
 private:
     std::shared_ptr<drogon::orm::DbClient> db_;
-    std::shared_ptr<utils::JwtUtil> jwt_;
+    std::shared_ptr<apputils::JwtUtil> jwt_;
     AuthResult buildSuccess(const std::string& userId, const Json::Value& user);
+    AuthResult loginSocial(const std::string& providerId, const std::string& providerType,
+                           const std::string& email, const std::string& name, const std::string& avatar);
 };
 
 } // namespace services
