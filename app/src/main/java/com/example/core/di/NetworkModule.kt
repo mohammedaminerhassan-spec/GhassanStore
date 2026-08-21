@@ -59,11 +59,15 @@ object NetworkModule {
                         .header("Authorization", "Bearer $token")
                         .header("X-App-Version", "1.0")
                         .header("X-Platform", "android")
+                        // Bypasses ngrok free-tier browser warning page
+                        .header("ngrok-skip-browser-warning", "true")
                         .build()
                 } else {
                     original.newBuilder()
                         .header("X-App-Version", "1.0")
                         .header("X-Platform", "android")
+                        // Bypasses ngrok free-tier browser warning page
+                        .header("ngrok-skip-browser-warning", "true")
                         .build()
                 }
                 chain.proceed(request)
