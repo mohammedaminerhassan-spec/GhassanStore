@@ -656,6 +656,12 @@ fun ReelEditorScreen(
                                         merchantAvatar = user?.avatarUri ?: ""
                                     )
                                     viewModel.repository.insertReel(newReel)
+                                    // Sync to Neon: upload media → CDN → create reel on server
+                                    viewModel.updateReelUploadProgress(reelId, 0.9f)
+                                    val synced = try { viewModel.repository.publishReelToServer(newReel) } catch (_: Exception) { false }
+                                    if (!synced) {
+                                        Log.w("ReelEditorScreen", "Reel saved locally only — server sync failed (will retry on next sync)")
+                                    }
                                     viewModel.finishReelUpload()
                                     delay(300)
                                     isPublishing = false

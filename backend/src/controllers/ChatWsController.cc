@@ -1,12 +1,14 @@
 #include "ChatWsController.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/Globals.h"
+#include "../services/FcmService.h"
 #include <json/json.h>
 #include <sstream>
 #include <chrono>
 
 // Global JWT instance declared in main.cc
 extern std::shared_ptr<apputils::JwtUtil> g_jwt;
+extern std::shared_ptr<services::FcmService> g_fcm;
 
 std::unordered_map<std::string, WebSocketConnectionPtr> ChatWsController::conns_;
 std::mutex ChatWsController::mtx_;
@@ -95,8 +97,32 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn, st
         std::lock_guard<std::mutex> lk(mtx_);
         auto itSender = conns_.find(senderId);
         if (itSender != conns_.end() && itSender->second->connected()) itSender->second->send(jsonStr);
+        bool targetOnline = false;
         auto itTarget = conns_.find(targetId);
-        if (itTarget != conns_.end() && itTarget->second->connected()) itTarget->second->send(jsonStr);
+        if (itTarget != conns_.end() && itTarget->second->connected()) {
+            itTarget->second->send(jsonStr);
+            targetOnline = true;
+        }
+
+        // Offline → FCM push notification (WhatsApp-style)
+        if (!targetOnline && !targetId.empty() && g_fcm) {
+            std::string body = text.empty() ? "📎 مرفق" : text.substr(0, 100);
+            try {
+                std::string senderName = senderId;
+                std::string tok;
+                auto mres = db->execSqlSync("SELECT name, COALESCE(fcm_token,'') AS fcm_token FROM merchants WHERE id=$1", targetId);
+                if (!mres.empty()) tok = mres[0]["fcm_token"].as<std::string>();
+                auto sres = db->execSqlSync("SELECT name FROM merchants WHERE id=$1", senderId);
+                if (!sres.empty()) senderName = sres[0]["name"].as<std::string>();
+                if (!tok.empty()) {
+                    g_fcm->sendToToken(tok, "رسالة من " + senderName, body, "MESSAGE");
+                }
+                // Persist notification row
+                db->execSqlSync(
+                    "INSERT INTO notifications (id,user_id,title,body,type,is_read) VALUES ($1,$2,$3,$4,'MESSAGE',FALSE)",
+                    drogon::utils::getUuid(), targetId, "رسالة جديدة", body);
+            } catch (...) {}
+        }
 
         if (msgType == "typing") {
             Json::Value t;

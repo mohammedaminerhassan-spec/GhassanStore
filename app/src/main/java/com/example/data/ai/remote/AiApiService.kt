@@ -121,6 +121,13 @@ interface AiApiService {
         @Part file: okhttp3.MultipartBody.Part
     ): Response<MediaUploadResponseDto>
 
+    // Raw bytes upload (videos/audio) — backend reads raw body, ?filename= sets extension
+    @POST("api/v1/media/upload")
+    suspend fun uploadMediaRaw(
+        @Query("filename") filename: String,
+        @Body body: okhttp3.RequestBody
+    ): Response<MediaUploadResponseDto>
+
     @POST("api/v1/conversations/{conversationId}/messages")
     suspend fun sendConversationMessage(
         @Path("conversationId") conversationId: String,
@@ -223,6 +230,14 @@ interface AiApiService {
     // ── Messages ────────────────────────────────────────
     @GET("api/v1/messages")
     suspend fun getMessages(): Response<List<com.example.data.ai.dto.MessageConversationDto>>
+
+    // ── Commercial Zones (المناطق التجارية) ──────────────
+    @GET("api/v1/zones")
+    suspend fun getZones(): Response<com.example.data.ai.dto.ZonesResponseDto>
+
+    // ── Merchant discovery — all registered users ─────────
+    @GET("api/v1/users")
+    suspend fun getUsers(): Response<com.example.data.ai.dto.UsersResponseDto>
 
     // ── Email Verification ──────────────────────────────
     @POST("api/v1/auth/verify-email")

@@ -33,14 +33,9 @@ std::string JwtUtil::base64UrlDecode(const std::string& input) {
     out.resize(b64.size());
     int len = EVP_DecodeBlock(reinterpret_cast<unsigned char*>(out.data()),
                               reinterpret_cast<const unsigned char*>(b64.data()), static_cast<int>(b64.size()));
-    // EVP_DecodeBlock includes padding bytes — trim
-    while (len > 0 && out[len-1] == '\0') --len;
-    // remove padding added
-    int pad = 0;
-    if (!b64.empty() && b64.back() == '=') pad++;
-    if (b64.size() >= 2 && b64[b64.size()-2] == '=') pad++;
-    // actually count '=' in original b64 before conversion? simplified
-    out.resize(len - pad);
+    if (len < 0) return "";
+    out.resize(len);
+    while (!out.empty() && out.back() == '\0') out.pop_back();
     return out;
 }
 

@@ -109,7 +109,8 @@ class ChatViewModel @Inject constructor(
     }
 
     fun connectWebSocket() {
-        val wsUrl = "wss://api.ghassanstore.ma/api/v1/ws/chat"
+        val base = com.example.BuildConfig.BASE_URL.trimEnd('/')
+        val wsUrl = base.replace("https://", "wss://").replace("http://", "ws://") + "/api/v1/ws/chat"
         wsClient.connect(wsUrl, viewModelScope)
     }
 

@@ -24,6 +24,10 @@
         <domain includeSubdomains="true">openrouter.ai</domain>
         <domain includeSubdomains="true">api-m.sandbox.paypal.com</domain>
         <domain includeSubdomains="true">api-m.paypal.com</domain>
+        <domain includeSubdomains="true">ngrok-free.dev</domain>
+        <domain includeSubdomains="true">ngrok-free.app</domain>
+        <domain includeSubdomains="true">ngrok.io</domain>
+        <domain includeSubdomains="true">trycloudflare.com</domain>
         
         <trust-anchors>
             <certificates src="system" />

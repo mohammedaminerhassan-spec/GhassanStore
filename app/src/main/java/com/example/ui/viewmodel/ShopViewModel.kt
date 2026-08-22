@@ -144,10 +144,11 @@ class ShopViewModel @Inject constructor(
     val messages: StateFlow<List<com.example.data.ai.dto.MessageConversationDto>> = _messages
 
     init {
-        // Sync products & reels from backend server on startup
+        // Sync products & reels & merchants from backend server on startup
         viewModelScope.launch {
             repository.syncProductsFromServer()
             repository.syncReelsFromServer()
+            repository.syncMerchantsFromServer()
         }
         // Load followed merchants from local DB
         viewModelScope.launch {

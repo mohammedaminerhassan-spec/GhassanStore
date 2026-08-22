@@ -333,7 +333,16 @@ data class CreateProductRequest(
     @Json(name = "currency") val currency: String = "MAD",
     @Json(name = "category") val category: String,
     @Json(name = "quantity") val quantity: Int = 0,
-    @Json(name = "logo_uri") val logoUri: String = ""
+    @Json(name = "logo_uri") val logoUri: String = "",
+    @Json(name = "images_uris") val imagesUris: String = "",
+    @Json(name = "merchant_phone") val merchantPhone: String = "",
+    @Json(name = "latitude") val latitude: Double = 0.0,
+    @Json(name = "longitude") val longitude: Double = 0.0,
+    @Json(name = "address") val address: String = "",
+    @Json(name = "commercial_zone") val commercialZone: String = "",
+    @Json(name = "facebook_link") val facebookLink: String = "",
+    @Json(name = "instagram_link") val instagramLink: String = "",
+    @Json(name = "whatsapp_number") val whatsappNumber: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -356,6 +365,8 @@ data class ReelSyncDto(
     @Json(name = "id") val id: String,
     @Json(name = "product_id") val productId: String = "",
     @Json(name = "video_uri") val videoUri: String,
+    @Json(name = "thumbnail_uri") val thumbnailUri: String = "",
+    @Json(name = "audio_uri") val audioUri: String = "",
     @Json(name = "description") val description: String = "",
     @Json(name = "views_count") val viewsCount: Int = 0,
     @Json(name = "likes_count") val likesCount: Int = 0,
@@ -367,9 +378,51 @@ data class ReelSyncDto(
 
 @JsonClass(generateAdapter = true)
 data class CreateReelRequest(
+    @Json(name = "id") val id: String = "",
     @Json(name = "product_id") val productId: String = "",
     @Json(name = "video_uri") val videoUri: String,
-    @Json(name = "description") val description: String = ""
+    @Json(name = "thumbnail_uri") val thumbnailUri: String = "",
+    @Json(name = "audio_uri") val audioUri: String = "",
+    @Json(name = "description") val description: String = "",
+    @Json(name = "merchant_name") val merchantName: String = "",
+    @Json(name = "merchant_avatar") val merchantAvatar: String = ""
+)
+
+// ── Commercial Zones (المناطق التجارية) ──────────────────
+@JsonClass(generateAdapter = true)
+data class ZoneDto(
+    @Json(name = "name") val name: String,
+    @Json(name = "region") val region: String,
+    @Json(name = "latitude") val latitude: Double = 0.0,
+    @Json(name = "longitude") val longitude: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class ZonesResponseDto(
+    @Json(name = "zones") val zones: List<ZoneDto> = emptyList(),
+    @Json(name = "count") val count: Int = 0
+)
+
+// ── Merchant discovery (GET /api/v1/users) ──────────────
+@JsonClass(generateAdapter = true)
+data class MerchantSyncDto(
+    @Json(name = "id") val id: String,
+    @Json(name = "name") val name: String = "",
+    @Json(name = "email") val email: String = "",
+    @Json(name = "phone") val phone: String = "",
+    @Json(name = "avatar_uri") val avatarUri: String = "",
+    @Json(name = "cover_uri") val coverUri: String = "",
+    @Json(name = "followers_count") val followersCount: Int = 0,
+    @Json(name = "products_count") val productsCount: Int = 0,
+    @Json(name = "reels_count") val reelsCount: Int = 0,
+    @Json(name = "is_verified") val isVerified: Boolean = false,
+    @Json(name = "has_subscription") val hasSubscription: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class UsersResponseDto(
+    @Json(name = "users") val users: List<MerchantSyncDto> = emptyList(),
+    @Json(name = "count") val count: Int = 0
 )
 
 @JsonClass(generateAdapter = true)

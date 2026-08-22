@@ -36,7 +36,7 @@ android {
             val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
             storeFile = file(keystorePath)
             storePassword = System.getenv("STORE_PASSWORD") ?: ""
-            keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
+            keyAlias = System.getenv("KEY_ALIAS") ?: "ghassanstor"
             keyPassword = System.getenv("KEY_PASSWORD") ?: ""
         }
     }
@@ -103,6 +103,8 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FCM_SERVICE_ACCOUNT_JSON")
+  ignoreList.add("DATABASE_URL")
+  ignoreList.add("JWT_SECRET")
 }
 
 

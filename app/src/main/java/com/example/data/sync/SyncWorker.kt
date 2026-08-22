@@ -21,7 +21,7 @@ class SyncWorker(
             when (syncType) {
                 "products" -> syncProducts()
                 "reels" -> syncReels()
-                else -> { syncProducts(); syncReels() }
+                else -> { syncProducts(); syncReels(); syncMerchants() }
             }
             Result.success()
         } catch (e: Exception) {
@@ -77,6 +77,35 @@ class SyncWorker(
                 )
             }
             Timber.i("Synced ${serverReels.size} reels from server")
+        }
+    }
+
+    private suspend fun syncMerchants() {
+        try {
+            val response = AiApiClient.service.getUsers()
+            if (response.isSuccessful) {
+                val users = response.body()?.users ?: return
+                for (u in users) {
+                    shopDao.insertMerchant(
+                        com.example.data.database.MerchantEntity(
+                            id = u.id,
+                            name = u.name,
+                            phone = u.phone,
+                            email = u.email,
+                            avatarUri = u.avatarUri,
+                            coverUri = u.coverUri,
+                            followersCount = u.followersCount,
+                            productsCount = u.productsCount,
+                            reelsCount = u.reelsCount,
+                            isVerified = u.isVerified,
+                            hasSubscription = u.hasSubscription
+                        )
+                    )
+                }
+                Timber.i("Synced ${users.size} merchants from server")
+            }
+        } catch (e: Exception) {
+            Timber.e(e, "syncMerchants failed")
         }
     }
 }

@@ -231,3 +231,49 @@ void AuthController::getMe(const HttpRequestPtr& req, std::function<void(const H
     }
 }
 
+// ── PUT /api/v1/auth/me ── update current user profile
+void AuthController::updateMe(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    std::string userId = extractUserId(req);
+    if (userId.empty()) {
+        Json::Value err; err["error"] = "Unauthorized";
+        auto r = HttpResponse::newHttpJsonResponse(err);
+        r->setStatusCode(k401Unauthorized);
+        cb(r); return;
+    }
+    auto j = req->getJsonObject();
+    if (!j) { Json::Value e; e["error"]="invalid json"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    std::string name = (*j).get("name","").asString();
+    std::string phone = (*j).get("phone","").asString();
+    std::string avatar = (*j).get("avatar_uri","").asString();
+    std::string cover = (*j).get("cover_uri","").asString();
+    std::string bio = (*j).get("bio","").asString();
+    try {
+        auto db = g_db;
+        // Only update fields that are provided (non-empty)
+        if (!name.empty()) db->execSqlSync("UPDATE merchants SET name=$1, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$2", name, userId);
+        if (!phone.empty()) db->execSqlSync("UPDATE merchants SET phone=$1, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$2", phone, userId);
+        if (!avatar.empty()) db->execSqlSync("UPDATE merchants SET avatar_uri=$1, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$2", avatar, userId);
+        if (!cover.empty()) db->execSqlSync("UPDATE merchants SET cover_uri=$1, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$2", cover, userId);
+        if (!bio.empty()) {
+            // handle bio column missing on old DB gracefully
+            try { db->execSqlSync("UPDATE merchants SET bio=$1, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$2", bio, userId); } catch (...) {}
+        }
+        // Return updated user
+        auto res = db->execSqlSync("SELECT id,name,email,phone,avatar_uri,cover_uri, COALESCE(bio,'') as bio FROM merchants WHERE id=$1", userId);
+        Json::Value u;
+        u["id"] = res[0]["id"].as<std::string>();
+        u["name"] = res[0]["name"].as<std::string>();
+        u["email"] = res[0]["email"].as<std::string>();
+        u["phone"] = res[0]["phone"].as<std::string>();
+        u["avatar_uri"] = res[0]["avatar_uri"].as<std::string>();
+        u["cover_uri"] = res[0]["cover_uri"].as<std::string>();
+        try { u["bio"] = res[0]["bio"].as<std::string>(); } catch (...) { u["bio"] = ""; }
+        cb(HttpResponse::newHttpJsonResponse(u));
+    } catch (const std::exception& e) {
+        Json::Value err; err["error"] = e.what();
+        auto r = HttpResponse::newHttpJsonResponse(err);
+        r->setStatusCode(k500InternalServerError);
+        cb(r);
+    }
+}
+

@@ -40,7 +40,13 @@ void ReelController::list(const HttpRequestPtr& req, std::function<void(const Ht
                 j["description"]=r["description"].as<std::string>();
                 j["merchant_id"]=r["merchant_id"].as<std::string>();
                 try { j["video_uri"]=r["video_uri"].as<std::string>(); } catch (...) {}
+                try { j["thumbnail_uri"]=r["thumbnail_uri"].as<std::string>(); } catch (...) {}
+                try { j["audio_uri"]=r["audio_uri"].as<std::string>(); } catch (...) {}
+                try { j["product_id"]=r["product_id"].as<std::string>(); } catch (...) {}
                 try { j["merchant_name"]=r["merchant_name"].as<std::string>(); } catch (...) {}
+                try { j["merchant_avatar"]=r["merchant_avatar"].as<std::string>(); } catch (...) {}
+                try { j["views_count"]=r["views_count"].as<int>(); } catch (...) {}
+                try { j["likes_count"]=r["likes_count"].as<int>(); } catch (...) {}
             } catch (...) { continue; }
             arr.append(j);
         }
@@ -86,6 +92,9 @@ void ReelController::create(const HttpRequestPtr& req, std::function<void(const 
         if (id.empty()) id = drogon::utils::getUuid();
         std::string merchant_id = (*j).get("merchant_id","").asString();
         if (merchant_id.empty()) merchant_id = userId;
+        std::string product_id = (*j).get("product_id","").asString();
+        std::string thumbnail_uri = (*j).get("thumbnail_uri","").asString();
+        std::string audio_uri = (*j).get("audio_uri","").asString();
         std::string merchant_name = (*j).get("merchant_name","").asString();
         if (merchant_name.empty()) {
             try {
@@ -95,10 +104,17 @@ void ReelController::create(const HttpRequestPtr& req, std::function<void(const 
                 else merchant_name = merchant_id;
             } catch (...) { merchant_name = merchant_id; }
         }
+        std::string merchant_avatar = (*j).get("merchant_avatar","").asString();
         std::string finalDesc = mod.generatedDescription.empty() ? desc : mod.generatedDescription;
         auto db = g_db;
-        db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,description,merchant_id,merchant_name,is_visible) VALUES ($1,'',$2,$3,$4,$5,true)",
-                        id, video_uri, finalDesc, merchant_id, merchant_name);
+        // product_id='' violates FK (reels_product_id_fkey) — insert NULL instead when unlinked
+        if (product_id.empty()) {
+            db->execSqlSync("INSERT INTO reels (id,video_uri,thumbnail_uri,audio_uri,description,merchant_id,merchant_name,merchant_avatar,is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,true)",
+                            id, video_uri, thumbnail_uri, audio_uri, finalDesc, merchant_id, merchant_name, merchant_avatar);
+        } else {
+            db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,audio_uri,description,merchant_id,merchant_name,merchant_avatar,is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true)",
+                            id, product_id, video_uri, thumbnail_uri, audio_uri, finalDesc, merchant_id, merchant_name, merchant_avatar);
+        }
         Json::Value out; out["id"]=id; out["message"]="created"; out["moderation"]=mod.reason;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {

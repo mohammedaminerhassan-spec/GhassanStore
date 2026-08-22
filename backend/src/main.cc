@@ -232,6 +232,25 @@ int main() {
             }
         });
 
+    // ── Static media serving — explicit handler (document_root static router is unreliable here) ──
+    drogon::app().registerHandler(
+        "/uploads/{filename}",
+        [](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string filename) {
+            if (filename.empty() || filename.find('/') != std::string::npos ||
+                filename.find('\\') != std::string::npos || filename.find("..") != std::string::npos) {
+                auto r = drogon::HttpResponse::newHttpResponse();
+                r->setStatusCode(drogon::k400BadRequest);
+                cb(r);
+                return;
+            }
+            const std::string path = std::string("./uploads/") + filename;
+            // newFileResponse sets Content-Type from extension + supports range requests
+            auto resp = drogon::HttpResponse::newFileResponse(path);
+            resp->addHeader("Access-Control-Allow-Origin", "*");
+            cb(resp);
+        },
+        {drogon::Get});
+
     LOG_INFO << "GhassanStore Backend starting on port 8080";
     LOG_INFO << "Auth: email/pass + Facebook + X (Twitter)";
     LOG_INFO << "FCM project: " << fcmProject;

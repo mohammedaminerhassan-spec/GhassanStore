@@ -136,8 +136,44 @@ class ShopRepository @Inject constructor(
     suspend fun performEmailPasswordLogin(login: String, password: String): LoginResult {
         val clean = login.trim()
         if (clean.isEmpty() || password.isEmpty()) return LoginResult.INVALID_GMAIL
+
+        // 1) Try backend JWT first (online path)
+        try {
+            val resp = AiApiClient.authService.login(LoginRequestDto(email = clean, password = password))
+            if (resp.isSuccessful && !resp.body()?.token.isNullOrEmpty()) {
+                applyBackendSession(resp.body()!!)
+                // Keep local credential for offline fallback
+                try {
+                    shopDao.upsertLocalCredential(
+                        com.example.data.database.LocalCredentialEntity(
+                            userId = clean.lowercase(),
+                            passwordHash = passwordHasher.hash(password)
+                        )
+                    )
+                } catch (_: Exception) {}
+                return LoginResult.SUCCESS
+            } else if (resp.code() != 0) {
+                // Backend answered definitively – map error, don't fall back to local
+                val err = parseErrorCode(resp).lowercase()
+                return when {
+                    resp.code() == 404 || err.contains("not_found") || err.contains("not found") -> LoginResult.USER_NOT_FOUND
+                    resp.code() == 401 || err.contains("wrong") || err.contains("invalid credentials") || err.contains("password") -> LoginResult.WRONG_PASSWORD
+                    resp.code() == 400 && (err.contains("invalid") || err.contains("email")) -> LoginResult.INVALID_GMAIL
+                    resp.code() == 400 -> LoginResult.INVALID_GMAIL
+                    else -> LoginResult.NETWORK_ERROR
+                }
+            }
+        } catch (e: Exception) {
+            // Network error – fall through to local offline auth
+            if (e is java.net.UnknownHostException || e is java.net.ConnectException || e is java.io.IOException) {
+                // will try local
+            } else {
+                // For other exceptions, also try local as offline fallback
+            }
+        }
+
+        // 2) Offline fallback: local credential store
         val userId = clean.lowercase()
-        // Local-only authentication: verify against the on-device credential store.
         val credential = shopDao.getLocalCredential(userId)
         if (credential == null) {
             val exists = shopDao.getMerchantById(userId) != null || shopDao.getMerchantById(clean) != null
@@ -170,6 +206,42 @@ class ShopRepository @Inject constructor(
         if (!isValidEmail(cleanEmail)) {
             return SignupResult.INVALID_GMAIL
         }
+        // 1) Try backend first
+        try {
+            val resp = AiApiClient.authService.register(RegisterRequestDto(name = name, email = cleanEmail, phone = phone, password = password))
+            if (resp.isSuccessful && resp.body() != null) {
+                val body = resp.body()!!
+                // Some backends return token directly, some return user without token – handle both
+                if (!body.token.isNullOrEmpty()) {
+                    applyBackendSession(LoginResponseDto(token = body.token!!, user = body.user))
+                } else if (body.user != null) {
+                    // Create local session from user returned
+                    val u = body.user!!
+                    val mid = u.id.ifBlank { cleanEmail.lowercase() }
+                    val m = MerchantEntity(id = mid, name = u.name.ifBlank { name }, phone = u.phone.ifBlank { phone }, email = u.email.ifBlank { cleanEmail }, avatarUri = u.avatar_url, coverUri = "", followersCount = 0, productsCount = 0, reelsCount = 0, isGoogleAccount = false)
+                    shopDao.insertMerchant(m)
+                    persistUserSession(m)
+                    _currentUser.value = m
+                    shopDao.upsertLocalCredential(com.example.data.database.LocalCredentialEntity(userId = cleanEmail.lowercase(), passwordHash = passwordHasher.hash(password)))
+                }
+                return SignupResult.SUCCESS
+            } else if (resp.code() != 0) {
+                val err = parseErrorCode(resp).lowercase()
+                if (resp.code() == 400 && (err.contains("already") || err.contains("exists") || err.contains("taken"))) {
+                    return SignupResult.ALREADY_EXISTS
+                }
+                if (resp.code() == 400 && err.contains("invalid")) return SignupResult.INVALID_GMAIL
+                // For 4xx definitive errors, don't fall back
+                if (resp.code() in 400..499) return SignupResult.INVALID_GMAIL
+            }
+        } catch (e: Exception) {
+            // Network error – fall back to local
+            if (e !is java.io.IOException && e !is java.net.UnknownHostException && e !is java.net.ConnectException) {
+                // still fall back
+            }
+        }
+
+        // 2) Offline/local fallback
         val userId = cleanEmail.lowercase()
         val alreadyExists = shopDao.getLocalCredential(userId) != null ||
             shopDao.getMerchantById(userId) != null ||
@@ -313,7 +385,7 @@ class ShopRepository @Inject constructor(
         return try {
             val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) ?: return null
             val response = AiApiClient.authService.getMe("Bearer $token")
-            if (response.isSuccessful) response.body()?.user else null
+            if (response.isSuccessful) response.body() else null
         } catch (e: Exception) {
             null
         }
@@ -396,6 +468,40 @@ class ShopRepository @Inject constructor(
         shopDao.insertMerchant(updated)
         persistUserSession(updated)
         _currentUser.value = updated
+
+        // Best-effort backend sync so Neon persists and other devices see it
+        scope.launch(Dispatchers.IO) {
+            try {
+                val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) ?: return@launch
+                var avatarToSend: String? = persistentAvatar.takeIf { it.isNotBlank() }
+                var coverToSend: String? = persistentCover.takeIf { it.isNotBlank() }
+
+                // If avatar is a local file path, try to upload to backend and use returned URL
+                suspend fun tryUpload(localPath: String): String? {
+                    return try {
+                        if (localPath.startsWith("http://") || localPath.startsWith("https://")) return localPath
+                        val f = java.io.File(localPath.removePrefix("file://"))
+                        if (!f.exists() || f.length() == 0L) return localPath
+                        val reqFile = f.asRequestBody("image/*".toMediaTypeOrNull())
+                        val part = okhttp3.MultipartBody.Part.createFormData("file", f.name, reqFile)
+                        val resp = com.example.data.ai.remote.AiApiClient.service.uploadMedia(part)
+                        if (resp.isSuccessful) resp.body()?.cdn_url?.takeIf { it.isNotBlank() } ?: localPath else localPath
+                    } catch (_: Exception) { localPath }
+                }
+                avatarToSend = avatarToSend?.let { tryUpload(it) }
+                coverToSend = coverToSend?.let { tryUpload(it) }
+
+                com.example.data.ai.remote.AiApiClient.authService.updateMe(
+                    "Bearer $token",
+                    com.example.data.ai.remote.UpdateProfileRequestDto(
+                        name = name.takeIf { it.isNotBlank() },
+                        phone = phone.takeIf { it.isNotBlank() },
+                        avatar_uri = avatarToSend,
+                        cover_uri = coverToSend
+                    )
+                )
+            } catch (_: Exception) { }
+        }
     }
 
     // --- Products ---
@@ -469,7 +575,7 @@ class ShopRepository @Inject constructor(
         )
         shopDao.insertProduct(product)
 
-        // Push to backend server (fire-and-forget)
+        // Push to backend server (fire-and-forget) – send ALL fields so Neon persists them
         scope.launch(Dispatchers.IO) {
             try {
                 com.example.data.ai.remote.AiApiClient.service.createProductOnServer(
@@ -480,11 +586,20 @@ class ShopRepository @Inject constructor(
                         currency = currency,
                         category = category,
                         quantity = quantity,
-                        logoUri = persistentLogoUri
+                        logoUri = persistentLogoUri,
+                        imagesUris = persistentImages,
+                        merchantPhone = merchantPhone?.takeIf { it.isNotBlank() } ?: user.phone,
+                        latitude = latitude,
+                        longitude = longitude,
+                        address = address,
+                        commercialZone = commercialZone,
+                        facebookLink = facebookLink,
+                        instagramLink = instagramLink,
+                        whatsappNumber = whatsappNumber
                     )
                 )
             } catch (_: Exception) { }
-}
+        }
         
         val updatedUser = user.copy(productsCount = user.productsCount + 1)
         shopDao.insertMerchant(updatedUser)
@@ -955,6 +1070,8 @@ class ShopRepository @Inject constructor(
                                 id = dto.id,
                                 productId = dto.productId,
                                 videoUri = dto.videoUri,
+                                thumbnailUri = dto.thumbnailUri,
+                                audioUri = dto.audioUri,
                                 description = dto.description,
                                 viewsCount = dto.viewsCount,
                                 likesCount = dto.likesCount,
@@ -967,5 +1084,76 @@ class ShopRepository @Inject constructor(
                 }
             }
         } catch (_: Exception) { }
+    }
+
+    // ── Merchant discovery sync: fetch all registered users from Neon → Room ──
+    // Makes every new signup visible in the Merchants screen on every device.
+    suspend fun syncMerchantsFromServer() = withContext(Dispatchers.IO) {
+        try {
+            val response = com.example.data.ai.remote.AiApiClient.service.getUsers()
+            if (response.isSuccessful) {
+                val users = response.body()?.users ?: return@withContext
+                val myId = _currentUser.value?.id
+                for (u in users) {
+                    if (u.id == myId) continue // my own row comes from session, skip
+                    shopDao.insertMerchant(
+                        MerchantEntity(
+                            id = u.id,
+                            name = u.name,
+                            phone = u.phone,
+                            email = u.email,
+                            avatarUri = u.avatarUri,
+                            coverUri = u.coverUri,
+                            followersCount = u.followersCount,
+                            productsCount = u.productsCount,
+                            reelsCount = u.reelsCount,
+                            isVerified = u.isVerified,
+                            hasSubscription = u.hasSubscription
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) { }
+    }
+
+    // ── Reels: upload media then create on server (Neon) ──
+    // Uploads local video/thumbnail/audio files via /media/upload (raw bytes),
+    // replaces URIs with CDN URLs, and creates the reel in PostgreSQL.
+    suspend fun publishReelToServer(reel: ReelEntity): Boolean = withContext(Dispatchers.IO) {
+        suspend fun toRemoteUrl(localPath: String?, mimeHint: String): String? {
+            val p = localPath?.takeIf { it.isNotBlank() } ?: return null
+            if (p.startsWith("http://") || p.startsWith("https://")) return p
+            return try {
+                val path = p.removePrefix("file://")
+                val f = java.io.File(path)
+                if (!f.exists() || f.length() == 0L) return null
+                val reqFile = f.asRequestBody(mimeHint.toMediaTypeOrNull())
+                val resp = AiApiClient.service.uploadMediaRaw(filename = f.name, body = reqFile)
+                if (resp.isSuccessful) resp.body()?.cdn_url?.takeIf { it.isNotBlank() } else null
+            } catch (_: Exception) { null }
+        }
+
+        return@withContext try {
+            val remoteVideo = toRemoteUrl(reel.videoUri, "video/mp4")
+                ?: reel.videoUri.takeIf { it.startsWith("http") }
+                ?: return@withContext false
+            val remoteThumb = toRemoteUrl(reel.thumbnailUri, "image/jpeg") ?: ""
+            val remoteAudio = toRemoteUrl(reel.audioUri, "audio/mp4") ?: ""
+
+            val response = AiApiClient.service.createReelOnServer(
+                com.example.data.ai.dto.CreateReelRequest(
+                    id = reel.id.removePrefix("reel_"),
+                    productId = reel.productId,
+                    videoUri = remoteVideo,
+                    thumbnailUri = remoteThumb,
+                    audioUri = remoteAudio,
+                    description = reel.description,
+                    merchantName = reel.merchantName
+                )
+            )
+            response.isSuccessful
+        } catch (_: Exception) {
+            false
+        }
     }
 }

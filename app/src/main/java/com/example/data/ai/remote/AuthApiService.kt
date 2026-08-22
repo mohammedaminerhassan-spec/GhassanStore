@@ -6,15 +6,16 @@ import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 
 // ── DTOs (matching the C++ backend) ──────────────────────────────────────────
 
-data class LoginRequestDto(val login: String, val password: String)
+data class LoginRequestDto(val email: String, val password: String)
 
 data class UserDto(
-    val id: Long = 0,
+    val id: String = "",
     val email: String = "",
     val phone: String = "",
     val name: String = "",
@@ -74,6 +75,14 @@ data class VerifyResetCodeRequestDto(val email: String = "", val code: String = 
 data class ResetPasswordRequestDto(val email: String = "", val code: String = "", val new_password: String = "")
 data class SubscriptionStatusDto(val premium: Boolean = false, val plan: String = "", val expires_at: String = "")
 
+data class UpdateProfileRequestDto(
+    val name: String? = null,
+    val phone: String? = null,
+    val avatar_uri: String? = null,
+    val cover_uri: String? = null,
+    val bio: String? = null
+)
+
 interface AuthApiService {
 
     @POST("api/v1/auth/login")
@@ -89,7 +98,10 @@ interface AuthApiService {
     suspend fun facebookLogin(@Body request: FacebookLoginRequestDto): Response<LoginResponseDto>
 
     @GET("api/v1/auth/me")
-    suspend fun getMe(@Header("Authorization") auth: String): Response<LoginResponseDto>
+    suspend fun getMe(@Header("Authorization") auth: String): Response<UserDto>
+
+    @PUT("api/v1/auth/me")
+    suspend fun updateMe(@Header("Authorization") auth: String, @Body request: UpdateProfileRequestDto): Response<UserDto>
 
     @POST("api/v1/auth/logout")
     suspend fun logout(@Header("Authorization") auth: String): Response<Unit>

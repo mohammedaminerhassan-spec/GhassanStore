@@ -79,7 +79,19 @@ void ProductController::create(const HttpRequestPtr& req, std::function<void(con
     std::string category = (*j).get("category","").asString();
     double price = (*j).get("price",0).asDouble();
     std::string merchant_id = (*j).get("merchant_id","").asString();
-    if (merchant_id.empty()) merchant_id = userId; // default to authenticated user
+    if (merchant_id.empty()) merchant_id = userId;
+    std::string currency = (*j).get("currency","MAD").asString();
+    int quantity = (*j).get("quantity",1).asInt();
+    std::string logo_uri = (*j).get("logo_uri","").asString();
+    std::string images_uris = (*j).get("images_uris","").asString();
+    std::string merchant_phone = (*j).get("merchant_phone","").asString();
+    double latitude = (*j).get("latitude",0).asDouble();
+    double longitude = (*j).get("longitude",0).asDouble();
+    std::string address = (*j).get("address","").asString();
+    std::string commercial_zone = (*j).get("commercial_zone","").asString();
+    std::string facebook_link = (*j).get("facebook_link","").asString();
+    std::string instagram_link = (*j).get("instagram_link","").asString();
+    std::string whatsapp_number = (*j).get("whatsapp_number","").asString();
 
     if (title.empty() || category.empty() || price < 0) {
         Json::Value e; e["error"]="title, category and valid price required";
@@ -94,8 +106,8 @@ void ProductController::create(const HttpRequestPtr& req, std::function<void(con
             auto mres = db->execSqlSync("SELECT name FROM merchants WHERE id=$1", merchant_id);
             if (!mres.empty()) merchantName = mres[0]["name"].as<std::string>();
         } catch (...) {}
-        db->execSqlSync("INSERT INTO products (id,title,description,category,price,merchant_id,merchant_name,quantity,currency,logo_uri) VALUES ($1,$2,$3,$4,$5,$6,$7,1,'MAD','') ON CONFLICT (id) DO NOTHING",
-                        id, title, description, category, price, merchant_id, merchantName);
+        db->execSqlSync("INSERT INTO products (id,title,description,category,price,merchant_id,merchant_name,quantity,currency,logo_uri,images_uris,merchant_phone,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) ON CONFLICT (id) DO NOTHING",
+                        id, title, description, category, price, merchant_id, merchantName, quantity, currency, logo_uri, images_uris, merchant_phone, latitude, longitude, address, commercial_zone, facebook_link, instagram_link, whatsapp_number);
         Json::Value out; out["id"]=id; out["message"]="created";
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
@@ -144,6 +156,30 @@ void ProductController::remove(const HttpRequestPtr& req, std::function<void(con
         }
         db->execSqlSync("UPDATE products SET is_deleted=true WHERE id=$1", id);
         Json::Value out; out["message"]="deleted";
+        cb(HttpResponse::newHttpJsonResponse(out));
+    } catch (const std::exception& e) {
+        Json::Value err; err["error"]=e.what();
+        auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+    }
+}
+
+// ── GET /api/v1/zones — commercial zones list (from Neon, seeded) ──
+void ProductController::zones(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb) {
+    try {
+        auto db = g_db;
+        auto res = db->execSqlSync("SELECT name, region, latitude, longitude FROM commercial_zones ORDER BY region, name");
+        Json::Value arr(Json::arrayValue);
+        for (auto &row : res) {
+            Json::Value z;
+            z["name"] = row["name"].as<std::string>();
+            z["region"] = row["region"].as<std::string>();
+            try { z["latitude"] = row["latitude"].as<double>(); } catch (...) { z["latitude"] = 0.0; }
+            try { z["longitude"] = row["longitude"].as<double>(); } catch (...) { z["longitude"] = 0.0; }
+            arr.append(z);
+        }
+        Json::Value out;
+        out["zones"] = arr;
+        out["count"] = (int)arr.size();
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
         Json::Value err; err["error"]=e.what();

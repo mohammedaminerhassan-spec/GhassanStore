@@ -310,3 +310,15 @@ DO $$ BEGIN
 END $$;
 
 -- End
+
+-- ── 16. Commercial zones (المعاريف التجارية — seeded from app GeoUtils) ──
+CREATE TABLE IF NOT EXISTS commercial_zones (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    region TEXT NOT NULL,
+    latitude DOUBLE PRECISION NOT NULL DEFAULT 0,
+    longitude DOUBLE PRECISION NOT NULL DEFAULT 0,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(name, region)
+);

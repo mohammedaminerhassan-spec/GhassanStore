@@ -29,8 +29,8 @@ void MediaController::upload(const HttpRequestPtr& req, std::function<void(const
     //     auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k401Unauthorized); cb(r); return;
     // }
 
-    // Size limit 10 MB
-    const size_t MAX_SIZE = 10 * 1024 * 1024;
+    // Size limit 150 MB (reels videos compressed to 720p by FFmpeg on device)
+    const size_t MAX_SIZE = 150 * 1024 * 1024;
     std::string body(req->body());
     if (body.empty()) {
         // Try drogon multipart API if available (fallback)
@@ -58,6 +58,9 @@ void MediaController::upload(const HttpRequestPtr& req, std::function<void(const
     // Guess extension from Content-Type strictly
     std::string ext = ".bin";
     std::string ct = req->getHeader("Content-Type");
+    // Strip multipart boundary — we only want the base type (e.g. "video/mp4; boundary=..." → "video/mp4")
+    size_t semi = ct.find(';');
+    if (semi != std::string::npos) ct = ct.substr(0, semi);
     // Lowercase check
     std::string lowerCt = ct;
     std::transform(lowerCt.begin(), lowerCt.end(), lowerCt.begin(), ::tolower);
@@ -66,6 +69,17 @@ void MediaController::upload(const HttpRequestPtr& req, std::function<void(const
     else if (lowerCt.find("mp4")  != std::string::npos) ext = ".mp4";
     else if (lowerCt.find("webm") != std::string::npos) ext = ".webm";
     else if (lowerCt.find("webp") != std::string::npos) ext = ".webp";
+    // Optional filename query param overrides extension detection (?filename=reel.mp4)
+    std::string fnParam = req->getParameter("filename");
+    if (!fnParam.empty()) {
+        size_t dot = fnParam.rfind('.');
+        if (dot != std::string::npos && fnParam.size() - dot <= 7) {
+            std::string e2 = fnParam.substr(dot);
+            bool safeExt = true;
+            for (char c : e2) { if (!(isalnum(static_cast<unsigned char>(c)) || c=='.')) { safeExt=false; break; } }
+            if (safeExt) ext = e2;
+        }
+    }
     else if (lowerCt.find("pdf")  != std::string::npos) ext = ".pdf";
 
     // Use UUID for filename — prevent collisions and path traversal
@@ -87,11 +101,16 @@ void MediaController::upload(const HttpRequestPtr& req, std::function<void(const
     ofs.write(body.data(), static_cast<std::streamsize>(body.size()));
     ofs.close();
 
-    const char* baseEnv = std::getenv("BASE_URL");
-    std::string base = baseEnv ? std::string(baseEnv) : "https://api.ghassanstore.ma";
-    // Ensure base ends without slash
-    if (!base.empty() && base.back() == '/') base.pop_back();
-    std::string cdnUrl = base + "/uploads/" + newName;
+    // Build public URL from request Host so tunnels (ngrok) and prod both work
+    std::string host = req->getHeader("Host");
+    if (host.empty()) host = "api.ghassanstore.ma";
+    std::string proto = req->getHeader("X-Forwarded-Proto");
+    if (proto.empty()) {
+        proto = (host.find("localhost") != std::string::npos ||
+                 host.find("127.0.0.1") != std::string::npos ||
+                 host.find("192.168.") == 0 || host.find("10.0.") == 0) ? "http" : "https";
+    }
+    std::string cdnUrl = proto + "://" + host + "/uploads/" + newName;
 
     Json::Value out;
     out["cdn_url"] = cdnUrl;
