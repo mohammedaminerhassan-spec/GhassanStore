@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <string>
 #include <memory>
+#include <mutex>
 #include "../utils/HttpClient.h"
 
 /**
@@ -28,6 +29,7 @@ private:
     std::string serviceAccountJson_;
     std::string cachedToken_;
     long tokenExpiry_ = 0;
+    std::mutex tokenMtx_;
     std::unique_ptr<::apputils::HttpClient> http_;
 };
 

@@ -303,6 +303,9 @@ interface ShopDao {
     @Query("SELECT * FROM conversations WHERE user1Id = :userId OR user2Id = :userId ORDER BY lastMessageAt DESC")
     fun getConversations(userId: String): Flow<List<ConversationEntity>>
 
+    @Query("SELECT * FROM conversations WHERE id = :conversationId LIMIT 1")
+    fun getConversationById(conversationId: String): Flow<ConversationEntity?>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertConversation(conversation: ConversationEntity)
 

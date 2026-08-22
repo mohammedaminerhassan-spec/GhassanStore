@@ -33,50 +33,64 @@ class SyncWorker(
     private suspend fun syncProducts() {
         val response = AiApiClient.service.getProducts(page = 1, limit = 200)
         if (response.isSuccessful) {
-            val serverProducts = response.body() ?: emptyList()
+            val serverProducts = response.body()?.products ?: emptyList()
+            // Guard: never overwrite richer local rows (images, phone, location…).
+            // Only insert products that don't exist locally yet.
+            val localIds = shopDao.getProductsSync(limit = 10_000, offset = 0)
+                .mapTo(mutableSetOf()) { it.id }
+            var inserted = 0
             for (dto in serverProducts) {
-                shopDao.insertProduct(
-                    com.example.data.database.ProductEntity(
-                        id = dto.id,
-                        title = dto.title,
-                        description = dto.description,
-                        price = dto.price,
-                        currency = dto.currency,
-                        category = dto.category,
-                        quantity = dto.quantity,
-                        logoUri = dto.logoUri,
-                        imagesUris = "",
-                        reelsUri = "",
-                        merchantId = dto.merchantId,
-                        merchantName = dto.merchantName,
-                        merchantPhone = ""
+                if (dto.id !in localIds) {
+                    shopDao.insertProduct(
+                        com.example.data.database.ProductEntity(
+                            id = dto.id,
+                            title = dto.title,
+                            description = dto.description,
+                            price = dto.price,
+                            currency = dto.currency,
+                            category = dto.category,
+                            quantity = dto.quantity,
+                            logoUri = dto.logoUri,
+                            imagesUris = "",
+                            reelsUri = "",
+                            merchantId = dto.merchantId,
+                            merchantName = dto.merchantName,
+                            merchantPhone = ""
+                        )
                     )
-                )
+                    inserted++
+                }
             }
-            Timber.i("Synced ${serverProducts.size} products from server")
+            Timber.i("Synced ${serverProducts.size} products from server ($inserted new)")
         }
     }
 
     private suspend fun syncReels() {
         val response = AiApiClient.service.getReels(page = 1, limit = 200)
         if (response.isSuccessful) {
-            val serverReels = response.body() ?: emptyList()
+            val serverReels = response.body()?.reels ?: emptyList()
+            // Guard: REPLACE would resurrect soft-deleted reels and reset dates.
+            val localIds = shopDao.getAllReelsSync().mapTo(mutableSetOf()) { it.id }
+            var inserted = 0
             for (dto in serverReels) {
-                shopDao.insertReel(
-                    com.example.data.database.ReelEntity(
-                        id = dto.id,
-                        productId = dto.productId,
-                        videoUri = dto.videoUri,
-                        description = dto.description,
-                        viewsCount = dto.viewsCount,
-                        likesCount = dto.likesCount,
-                        merchantId = dto.merchantId,
-                        merchantName = dto.merchantName,
-                        merchantAvatar = dto.merchantAvatar
+                if (dto.id !in localIds) {
+                    shopDao.insertReel(
+                        com.example.data.database.ReelEntity(
+                            id = dto.id,
+                            productId = dto.productId,
+                            videoUri = dto.videoUri,
+                            description = dto.description,
+                            viewsCount = dto.viewsCount,
+                            likesCount = dto.likesCount,
+                            merchantId = dto.merchantId,
+                            merchantName = dto.merchantName,
+                            merchantAvatar = dto.merchantAvatar
+                        )
                     )
-                )
+                    inserted++
+                }
             }
-            Timber.i("Synced ${serverReels.size} reels from server")
+            Timber.i("Synced ${serverReels.size} reels from server ($inserted new)")
         }
     }
 
@@ -85,7 +99,11 @@ class SyncWorker(
             val response = AiApiClient.service.getUsers()
             if (response.isSuccessful) {
                 val users = response.body()?.users ?: return
+                // Never clobber the logged-in user's own richer local row.
+                val myUserId = com.example.core.security.SecureStorage(applicationContext)
+                    .getString(com.example.core.security.SecureStorage.KEY_USER_ID, null)
                 for (u in users) {
+                    if (!myUserId.isNullOrBlank() && u.id == myUserId) continue
                     shopDao.insertMerchant(
                         com.example.data.database.MerchantEntity(
                             id = u.id,

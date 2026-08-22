@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -117,9 +118,15 @@ class ProductViewModel @Inject constructor(
         loadAllProducts()
     }
 
+    // Managed collection: re-invoking loadAllProducts cancels the previous
+    // collector instead of stacking duplicates.
+    private var allProductsJob: Job? = null
+    private var merchantProductsJob: Job? = null
+
     fun loadAllProducts() {
         _isLoading.value = true
-        viewModelScope.launch {
+        allProductsJob?.cancel()
+        allProductsJob = viewModelScope.launch {
             repository.getAllProducts().collect { products ->
                 _allProducts.value = products
                 _isLoading.value = false
@@ -128,7 +135,8 @@ class ProductViewModel @Inject constructor(
     }
 
     fun loadMerchantProducts(merchantId: String) {
-        viewModelScope.launch {
+        merchantProductsJob?.cancel()
+        merchantProductsJob = viewModelScope.launch {
             repository.getProductsByMerchant(merchantId).collect { products ->
                 _merchantProducts.value = products
             }
@@ -138,6 +146,7 @@ class ProductViewModel @Inject constructor(
     fun refreshProducts() {
         _isRefreshing.value = true
         viewModelScope.launch {
+            repository.syncProductsFromServer()
             loadAllProducts()
             _isRefreshing.value = false
         }

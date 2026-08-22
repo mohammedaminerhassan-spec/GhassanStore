@@ -13,7 +13,7 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.asRequestBody
 import com.example.data.media.MediaStorage
 import com.example.core.security.SecureStorage
-import com.example.core.security.PasswordHasher
+import com.example.core.util.ConnectivityUtil
 import com.example.data.ai.remote.AiApiClient
 import com.example.data.ai.remote.FacebookLoginRequestDto
 import com.example.data.ai.remote.GoogleLoginRequestDto
@@ -36,18 +36,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
-import javax.inject.Inject
-import javax.inject.Singleton
 
 enum class LoginResult { SUCCESS, INVALID_GMAIL, USER_NOT_FOUND, WRONG_PASSWORD, GOOGLE_ACCOUNT, NETWORK_ERROR }
 enum class SignupResult { SUCCESS, INVALID_GMAIL, ALREADY_EXISTS, NETWORK_ERROR }
 
-@Singleton
-class ShopRepository @Inject constructor(
+class ShopRepository(
     private val context: Context,
     private val shopDao: ShopDao,
     private val secureStorage: SecureStorage,
-    private val passwordHasher: PasswordHasher,
     @com.example.core.common.ApplicationScope private val scope: CoroutineScope
 ) {
     private val _currentUser = MutableStateFlow<MerchantEntity?>(null)
@@ -80,9 +76,11 @@ class ShopRepository @Inject constructor(
         // No demo data — only real DB (PostgreSQL) users via JWT. Room is kept only for favorites cache.
     }
 
+    private val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+
     fun isValidEmail(email: String): Boolean {
         val trimmed = email.trim()
-        return trimmed.contains("@") && trimmed.contains(".") && trimmed.length > 5
+        return trimmed.length in 6..254 && EMAIL_REGEX.matches(trimmed)
     }
 
     // --- Authentication ---
@@ -117,17 +115,20 @@ class ShopRepository @Inject constructor(
         return user != null
     }
 
-    suspend fun updatePassword(email: String, newPassword: String) {
-        // Production password changes are owned by the backend. Keep any local/demo
-        // credential material isolated from the merchant business entity.
+    suspend fun updatePassword(email: String, newPassword: String): Boolean {
+        // Password changes are owned by the backend (JWT-authenticated endpoint).
         val userId = email.trim().lowercase()
-        if (userId.isEmpty() || newPassword.isEmpty()) return
-        shopDao.upsertLocalCredential(
-            com.example.data.database.LocalCredentialEntity(
-                userId = userId,
-                passwordHash = passwordHasher.hash(newPassword)
+        if (userId.isEmpty() || newPassword.isEmpty()) return false
+        return try {
+            val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+            val resp = AiApiClient.authService.changePassword(
+                auth = token?.let { "Bearer $it" },
+                com.example.data.ai.remote.ChangePasswordRequestDto(new_password = newPassword)
             )
-        )
+            resp.isSuccessful
+        } catch (_: Exception) {
+            false
+        }
     }
 
     // ── Auth via the GhassanStore backend (JWT) ───────────────────────────
@@ -142,15 +143,6 @@ class ShopRepository @Inject constructor(
             val resp = AiApiClient.authService.login(LoginRequestDto(email = clean, password = password))
             if (resp.isSuccessful && !resp.body()?.token.isNullOrEmpty()) {
                 applyBackendSession(resp.body()!!)
-                // Keep local credential for offline fallback
-                try {
-                    shopDao.upsertLocalCredential(
-                        com.example.data.database.LocalCredentialEntity(
-                            userId = clean.lowercase(),
-                            passwordHash = passwordHasher.hash(password)
-                        )
-                    )
-                } catch (_: Exception) {}
                 return LoginResult.SUCCESS
             } else if (resp.code() != 0) {
                 // Backend answered definitively – map error, don't fall back to local
@@ -164,41 +156,12 @@ class ShopRepository @Inject constructor(
                 }
             }
         } catch (e: Exception) {
-            // Network error – fall through to local offline auth
-            if (e is java.net.UnknownHostException || e is java.net.ConnectException || e is java.io.IOException) {
-                // will try local
-            } else {
-                // For other exceptions, also try local as offline fallback
-            }
+            // Network error: authentication MUST be verified by the backend.
+            // Never fall back to local credential checks (security).
         }
 
-        // 2) Offline fallback: local credential store
-        val userId = clean.lowercase()
-        val credential = shopDao.getLocalCredential(userId)
-        if (credential == null) {
-            val exists = shopDao.getMerchantById(userId) != null || shopDao.getMerchantById(clean) != null
-            return if (exists) LoginResult.WRONG_PASSWORD else LoginResult.USER_NOT_FOUND
-        }
-        if (!passwordHasher.verify(password, credential.passwordHash)) {
-            return LoginResult.WRONG_PASSWORD
-        }
-        val existing = shopDao.getMerchantById(userId) ?: shopDao.getMerchantById(clean)
-        val merchant = existing ?: MerchantEntity(
-            id = userId,
-            name = clean.substringBefore("@").ifBlank { userId },
-            phone = "",
-            email = clean,
-            avatarUri = "",
-            coverUri = "",
-            followersCount = 0,
-            productsCount = 0,
-            reelsCount = 0,
-            isGoogleAccount = false
-        )
-        shopDao.insertMerchant(merchant)
-        persistUserSession(merchant)
-        _currentUser.value = merchant
-        return LoginResult.SUCCESS
+        // Offline or server error: no session is created locally.
+        return LoginResult.NETWORK_ERROR
     }
 
     suspend fun performEmailPasswordSignup(email: String, name: String, phone: String, password: String): SignupResult {
@@ -222,7 +185,6 @@ class ShopRepository @Inject constructor(
                     shopDao.insertMerchant(m)
                     persistUserSession(m)
                     _currentUser.value = m
-                    shopDao.upsertLocalCredential(com.example.data.database.LocalCredentialEntity(userId = cleanEmail.lowercase(), passwordHash = passwordHasher.hash(password)))
                 }
                 return SignupResult.SUCCESS
             } else if (resp.code() != 0) {
@@ -235,56 +197,26 @@ class ShopRepository @Inject constructor(
                 if (resp.code() in 400..499) return SignupResult.INVALID_GMAIL
             }
         } catch (e: Exception) {
-            // Network error – fall back to local
-            if (e !is java.io.IOException && e !is java.net.UnknownHostException && e !is java.net.ConnectException) {
-                // still fall back
-            }
+            // Network error: registration must be confirmed by the backend.
         }
 
-        // 2) Offline/local fallback
-        val userId = cleanEmail.lowercase()
-        val alreadyExists = shopDao.getLocalCredential(userId) != null ||
-            shopDao.getMerchantById(userId) != null ||
-            shopDao.getMerchantById(cleanEmail) != null
-        if (alreadyExists) {
-            return SignupResult.ALREADY_EXISTS
-        }
-        val merchant = MerchantEntity(
-            id = userId,
-            name = name.ifBlank { cleanEmail.substringBefore("@") },
-            phone = phone.trim(),
-            email = cleanEmail,
-            avatarUri = "",
-            coverUri = "",
-            followersCount = 0,
-            productsCount = 0,
-            reelsCount = 0,
-            isGoogleAccount = false
-        )
-        shopDao.insertMerchant(merchant)
-        shopDao.upsertLocalCredential(
-            com.example.data.database.LocalCredentialEntity(
-                userId = userId,
-                passwordHash = passwordHasher.hash(password)
-            )
-        )
-        persistUserSession(merchant)
-        _currentUser.value = merchant
-        return SignupResult.SUCCESS
+        // Offline: never fake a successful signup (the account would not exist server-side).
+        return SignupResult.NETWORK_ERROR
     }
 
     suspend fun performGoogleLogin(idToken: String, email: String, name: String, avatarUrl: String): Boolean {
         if (idToken.isBlank()) return false
         return try {
             val response = AiApiClient.authService.googleLogin(GoogleLoginRequestDto(idToken))
+            // Only a verified backend session may log the user in — no local forgery.
             if (response.isSuccessful && !response.body()?.token.isNullOrEmpty()) {
                 applyBackendSession(response.body()!!)
                 true
             } else {
-                createLocalSession(email, name, avatarUrl)
+                false
             }
         } catch (e: Exception) {
-            createLocalSession(email, name, avatarUrl)
+            false
         }
     }
 
@@ -303,28 +235,7 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    // Local fallback for social login when the backend is unavailable.
-    private suspend fun createLocalSession(email: String, name: String, avatarUrl: String): Boolean {
-        if (email.isBlank()) return false
-        val userId = email.trim().lowercase()
-        val existing = shopDao.getMerchantById(userId) ?: shopDao.getMerchantById(email.trim())
-        val merchant = existing ?: MerchantEntity(
-            id = userId,
-            name = name.ifBlank { email.trim().substringBefore("@") },
-            phone = "",
-            email = email.trim(),
-            avatarUri = avatarUrl,
-            coverUri = "",
-            followersCount = 0,
-            productsCount = 0,
-            reelsCount = 0,
-            isGoogleAccount = true
-        )
-        shopDao.insertMerchant(merchant)
-        persistUserSession(merchant)
-        _currentUser.value = merchant
-        return true
-    }
+    // Local session forgery removed: social logins require a verified backend JWT.
 
     private fun parseErrorCode(response: retrofit2.Response<*>): String {
         return try {
@@ -391,19 +302,21 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    // Deletes the account locally (works for local / Google / Facebook).
-    // Backend deletion is attempted best-effort; local wipe always happens.
+    // Deletes the account. Local wipe happens ONLY after the backend confirms
+    // deletion — otherwise local data would be lost while the account lives on.
     suspend fun deleteAccount(): Boolean {
-        try {
+        return try {
             val response = AiApiClient.authService.deleteAccount()
-            if (!response.isSuccessful) {
-                // Fall through to local wipe even if the backend refused.
+            if (response.isSuccessful) {
+                wipeLocalData()
+                true
+            } else {
+                false
             }
-        } catch (e: Exception) {
-            // Backend unreachable: still wipe locally.
+        } catch (_: Exception) {
+            // Backend unreachable: keep local data so the user can retry.
+            false
         }
-        wipeLocalData()
-        return true
     }
 
     private suspend fun wipeLocalData() {
@@ -440,6 +353,16 @@ class ShopRepository @Inject constructor(
         secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
         secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)
         secureStorage.remove(SecureStorage.KEY_USER_ID)
+        // Privacy on shared devices: drop per-user data (chats, follows, credentials).
+        // Public caches (products/reels) are kept for offline browsing.
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                try { shopDao.clearMessages() } catch (_: Exception) {}
+                try { shopDao.clearConversations() } catch (_: Exception) {}
+                try { shopDao.clearFollowers() } catch (_: Exception) {}
+            }
+        }
+        com.example.data.calls.CallSignaling.stop()
         _currentUser.value = null
     }
 
@@ -580,6 +503,7 @@ class ShopRepository @Inject constructor(
             try {
                 com.example.data.ai.remote.AiApiClient.service.createProductOnServer(
                     com.example.data.ai.dto.CreateProductRequest(
+                        id = productId,
                         title = title,
                         description = description,
                         price = price,
@@ -652,11 +576,23 @@ class ShopRepository @Inject constructor(
 
     suspend fun purchaseProduct(id: String, count: Int): Boolean {
         val product = shopDao.getProductById(id) ?: return false
-        if (product.quantity >= count) {
+        if (product.quantity < count) return false
+        // Server is the source of truth for stock; fall back to local decrement offline.
+        var serverConfirmed = false
+        try {
+            val resp = AiApiClient.service.purchaseProduct(
+                id,
+                com.example.data.ai.dto.PurchaseRequestDto(quantity = count)
+            )
+            serverConfirmed = resp.isSuccessful
+        } catch (_: Exception) { }
+        if (serverConfirmed || !ConnectivityUtil.isOnline(context)) {
             val updated = product.copy(quantity = product.quantity - count)
             shopDao.insertProduct(updated)
             return true
         }
+        // Server rejected the purchase (e.g. someone else bought the last unit) — refresh.
+        syncProductsFromServer()
         return false
     }
 
@@ -711,6 +647,7 @@ class ShopRepository @Inject constructor(
             try {
                 com.example.data.ai.remote.AiApiClient.service.createReelOnServer(
                     com.example.data.ai.dto.CreateReelRequest(
+                        id = reelId,
                         productId = productId,
                         videoUri = videoUri,
                         description = description
@@ -903,7 +840,22 @@ class ShopRepository @Inject constructor(
     }
 
     fun getConversation(conversationId: String): kotlinx.coroutines.flow.Flow<com.example.data.ai.dto.MessageConversationDto?> {
-        return kotlinx.coroutines.flow.flowOf(null) // Mocked for now, not critically used by ChatViewModel
+        val myId = _currentUser.value?.id ?: return kotlinx.coroutines.flow.flowOf(null)
+        return shopDao.getConversationById(conversationId).map { c ->
+            c ?: return@map null
+            com.example.data.ai.dto.MessageConversationDto(
+                id = c.id,
+                name = c.otherUserName.ifBlank { "محادثة" },
+                avatarInitial = "M",
+                avatarColor = "#7C3AED",
+                lastMessage = c.lastMessage,
+                time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(c.lastMessageAt)),
+                unreadCount = c.unreadCount,
+                isOnline = c.isOnline,
+                otherUserId = if (c.user1Id == myId) c.user2Id else c.user1Id,
+                otherUserAvatar = c.otherUserAvatar
+            )
+        }
     }
 
     suspend fun getOrCreateConversation(
@@ -955,6 +907,8 @@ class ShopRepository @Inject constructor(
 
     suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto) {
         val myId = _currentUser.value?.id
+        // Prefer the server's creation time so ordering matches across devices.
+        val ts = parseServerTimestamp(message.createdAt) ?: System.currentTimeMillis()
         val msgEntity = com.example.data.database.MessageEntity(
             id = message.id.ifBlank { java.util.UUID.randomUUID().toString() },
             conversationId = conversationId,
@@ -963,7 +917,7 @@ class ShopRepository @Inject constructor(
             messageType = message.messageType,
             mediaUrl = message.mediaUrl,
             isRead = message.isRead || message.senderId == myId,
-            timestamp = System.currentTimeMillis()
+            timestamp = ts
         )
         shopDao.insertMessage(msgEntity)
         shopDao.updateConversationLastMessage(
@@ -973,6 +927,19 @@ class ShopRepository @Inject constructor(
         )
         if (message.senderId != myId) {
             shopDao.incrementConversationUnread(conversationId)
+        }
+    }
+
+    private fun parseServerTimestamp(raw: String): Long? {
+        if (raw.isBlank()) return null
+        return try {
+            // ISO-8601 e.g. 2026-01-01T12:00:00Z (optionally with millis)
+            val clean = raw.removeSuffix("Z").replaceFirst("T", " ")
+            val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+            fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
+            (fmt.parse(clean.take(19))?.time) ?: raw.toDoubleOrNull()?.toLong()
+        } catch (_: Exception) {
+            raw.toDoubleOrNull()?.toLong()
         }
     }
 
@@ -1026,10 +993,11 @@ class ShopRepository @Inject constructor(
         try {
             val response = com.example.data.ai.remote.AiApiClient.service.getProducts(page = 1, limit = 200)
             if (response.isSuccessful) {
-                val serverProducts = response.body() ?: emptyList()
+                val serverProducts = response.body()?.products ?: emptyList()
                 val localProducts = shopDao.getProductsSync(limit = 10000, offset = 0)
                 val localIds = localProducts.map { it.id }.toSet()
 
+                var inserted = 0
                 for (dto in serverProducts) {
                     if (dto.id !in localIds) {
                         shopDao.insertProduct(
@@ -1049,20 +1017,27 @@ class ShopRepository @Inject constructor(
                                 merchantPhone = ""
                             )
                         )
+                        inserted++
                     }
                 }
+                timber.log.Timber.i("syncProductsFromServer: ${serverProducts.size} from server, $inserted new")
+            } else {
+                timber.log.Timber.e("syncProductsFromServer failed: HTTP ${response.code()}")
             }
-        } catch (_: Exception) { }
+        } catch (e: Exception) {
+            timber.log.Timber.e(e, "syncProductsFromServer error")
+        }
     }
 
     suspend fun syncReelsFromServer() = withContext(Dispatchers.IO) {
         try {
             val response = com.example.data.ai.remote.AiApiClient.service.getReels(page = 1, limit = 200)
             if (response.isSuccessful) {
-                val serverReels = response.body() ?: emptyList()
+                val serverReels = response.body()?.reels ?: emptyList()
                 val localReels = shopDao.getAllReelsSync()
                 val localIds = localReels.map { it.id }.toSet()
 
+                var inserted = 0
                 for (dto in serverReels) {
                     if (dto.id !in localIds) {
                         shopDao.insertReel(
@@ -1080,10 +1055,16 @@ class ShopRepository @Inject constructor(
                                 merchantAvatar = dto.merchantAvatar
                             )
                         )
+                        inserted++
                     }
                 }
+                timber.log.Timber.i("syncReelsFromServer: ${serverReels.size} from server, $inserted new")
+            } else {
+                timber.log.Timber.e("syncReelsFromServer failed: HTTP ${response.code()}")
             }
-        } catch (_: Exception) { }
+        } catch (e: Exception) {
+            timber.log.Timber.e(e, "syncReelsFromServer error")
+        }
     }
 
     // ── Merchant discovery sync: fetch all registered users from Neon → Room ──

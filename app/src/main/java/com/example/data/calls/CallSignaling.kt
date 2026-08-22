@@ -57,16 +57,25 @@ object CallSignaling {
 
     private fun connect() {
         if (!shouldRun) return
-        val token = secureStorage?.getString(SecureStorage.KEY_AUTH_TOKEN)
-        if (token.isNullOrEmpty()) return
+        val token = secureStorage?.getAuthToken()
+        if (token.isNullOrEmpty()) {
+            // Not logged in yet: retry later so we connect right after login
+            // instead of dying silently.
+            scheduleReconnect()
+            return
+        }
 
         val base = BuildConfig.BASE_URL
             .replace("https://", "wss://")
             .replace("http://", "ws://")
             .trimEnd('/')
-        val url = "$base/v1/ws?token=$token"
 
-        val request = Request.Builder().url(url).build()
+        // JWT travels in the Authorization header — never in the URL, where it
+        // would be recorded by proxies and tunnel access logs.
+        val request = Request.Builder()
+            .url("$base/v1/ws")
+            .header("Authorization", "Bearer $token")
+            .build()
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 backoffMs = 2_000L

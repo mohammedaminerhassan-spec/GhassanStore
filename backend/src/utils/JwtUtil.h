@@ -18,6 +18,8 @@ public:
     std::string generateRefreshToken(const std::string& userId);
     // verify access token, returns userId or empty
     std::string verifyAccessToken(const std::string& token) const;
+    // verify refresh token, returns userId or empty (P0 fix)
+    std::string verifyRefreshToken(const std::string& token) const;
     static std::string base64UrlEncode(const std::string& input);
     static std::string base64UrlDecode(const std::string& input);
     static std::string hmacSha256(const std::string& key, const std::string& data);

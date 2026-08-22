@@ -32,6 +32,8 @@ public:
         ADD_METHOD_TO(AuthController::agoraToken,           "/api/v1/agora/token",                  Post);
         ADD_METHOD_TO(AuthController::updateMe,             "/api/v1/auth/me",                      Put);
         ADD_METHOD_TO(AuthController::updateMe,             "/api/v1/auth/me",                      Patch);
+        ADD_METHOD_TO(AuthController::changePassword,       "/api/v1/auth/password",                Put);
+        ADD_METHOD_TO(AuthController::changePassword,       "/api/v1/auth/password",                Post);
     METHOD_LIST_END
 
     void login(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
@@ -42,6 +44,7 @@ public:
     void refresh(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void getMe(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void updateMe(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
+    void changePassword(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void checkEmail(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void verifyEmail(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void requestPasswordReset(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);

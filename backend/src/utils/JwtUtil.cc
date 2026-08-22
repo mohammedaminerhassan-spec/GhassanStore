@@ -110,4 +110,28 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     return payload.get("sub","").asString();
 }
 
+std::string JwtUtil::verifyRefreshToken(const std::string& token) const {
+    size_t p1 = token.find('.');
+    size_t p2 = token.find('.', p1+1);
+    if (p1==std::string::npos || p2==std::string::npos) return "";
+    std::string encH = token.substr(0,p1);
+    std::string encP = token.substr(p1+1, p2-p1-1);
+    std::string sig = token.substr(p2+1);
+    std::string signing = encH + "." + encP;
+    std::string expected = base64UrlEncode(hmacSha256(secret_, signing));
+    if (expected.size() != sig.size()) return "";
+    if (CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return "";
+    std::string payloadJson = base64UrlDecode(encP);
+    Json::CharReaderBuilder r;
+    Json::Value payload;
+    std::string errs;
+    std::istringstream iss(payloadJson);
+    if (!Json::parseFromStream(r, iss, &payload, &errs)) return "";
+    long exp = payload.get("exp", 0).asInt64();
+    long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    if (exp < now) return "";
+    if (payload.get("type","").asString() != "refresh") return "";
+    return payload.get("sub","").asString();
+}
+
 } // namespace apputils

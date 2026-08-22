@@ -28,3 +28,11 @@ backend/build/
 backend/.cmake/
 # Local AI prompt file — contains real secrets, never commit
 PROMPT_BACKEND_AR.md
+
+# Backend runtime config (regenerated from DATABASE_URL at container start) + binaries
+backend/config.json
+backend/ngrok.exe
+
+# Local backup archives (user-made)
+*.zip
+New folder/

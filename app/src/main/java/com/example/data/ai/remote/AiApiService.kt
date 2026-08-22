@@ -199,7 +199,7 @@ interface AiApiService {
     suspend fun getProducts(
         @Query("page") page: Int = 1,
         @Query("limit") limit: Int = 50
-    ): Response<List<com.example.data.ai.dto.ProductSyncDto>>
+    ): Response<com.example.data.ai.dto.ProductsListResponseDto>
 
     @POST("api/v1/products")
     suspend fun createProductOnServer(
@@ -216,11 +216,17 @@ interface AiApiService {
         @Path("id") productId: String
     ): Response<Map<String, Any>>
 
+    @POST("api/v1/products/{id}/purchase")
+    suspend fun purchaseProduct(
+        @Path("id") productId: String,
+        @Body request: com.example.data.ai.dto.PurchaseRequestDto
+    ): Response<com.example.data.ai.dto.PurchaseResponseDto>
+
     @GET("api/v1/reels")
     suspend fun getReels(
         @Query("page") page: Int = 1,
         @Query("limit") limit: Int = 50
-    ): Response<List<com.example.data.ai.dto.ReelSyncDto>>
+    ): Response<com.example.data.ai.dto.ReelsListResponseDto>
 
     @POST("api/v1/reels")
     suspend fun createReelOnServer(

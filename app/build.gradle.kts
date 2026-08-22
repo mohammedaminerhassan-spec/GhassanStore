@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.android)
@@ -57,11 +59,17 @@ android {
             buildConfigField("String", "BASE_URL", "\"$releaseUrl\"")
         }
         debug {
-            // Use the Android Gradle Plugin's standard debug signing.
-            // The debug keystore is generated/managed automatically.
+            // Resolution order: env var → -P flag → local.properties → emulator fallback.
+            // NOTE: local.properties is NOT exposed via findProperty — read it directly.
+            fun rootLocalProp(key: String): String? =
+                rootProject.file("local.properties").takeIf { it.exists() }
+                    ?.readLines()
+                    ?.firstOrNull { it.trim().startsWith("$key=") }
+                    ?.substringAfter('=')?.trim()?.removeSurrounding("\"")
             val debugUrl = System.getenv("DEBUG_BASE_URL")
                 ?: project.findProperty("DEBUG_BASE_URL")?.toString()
-                ?: "https://sheriff-est-example-contain.trycloudflare.com/"
+                ?: rootLocalProp("DEBUG_BASE_URL")
+                ?: "http://10.0.2.2:8080/"
             buildConfigField("String", "BASE_URL", "\"$debugUrl\"")
         }
     }

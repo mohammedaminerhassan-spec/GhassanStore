@@ -324,9 +324,38 @@ data class SubscriptionPlan(
     val features: List<String>
 )
 
+// ── Server list response wrappers ────────────────────────
+// Backend returns {"products":[...]} and {"reels":[...]}, not a raw JSON array.
+@JsonClass(generateAdapter = true)
+data class ProductsListResponseDto(
+    @Json(name = "products") val products: List<ProductSyncDto> = emptyList(),
+    @Json(name = "page") val page: Int = 1,
+    @Json(name = "limit") val limit: Int = 0,
+    @Json(name = "count") val count: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class ReelsListResponseDto(
+    @Json(name = "reels") val reels: List<ReelSyncDto> = emptyList(),
+    @Json(name = "page") val page: Int = 1,
+    @Json(name = "count") val count: Int = 0
+)
+
 // ── Product Sync DTOs ─────────────────────────────────
 @JsonClass(generateAdapter = true)
+data class PurchaseRequestDto(
+    @Json(name = "quantity") val quantity: Int = 1
+)
+
+@JsonClass(generateAdapter = true)
+data class PurchaseResponseDto(
+    @Json(name = "remaining") val remaining: Int = 0,
+    @Json(name = "success") val success: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
 data class CreateProductRequest(
+    @Json(name = "id") val id: String = "",
     @Json(name = "title") val title: String,
     @Json(name = "description") val description: String = "",
     @Json(name = "price") val price: Double,

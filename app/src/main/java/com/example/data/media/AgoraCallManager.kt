@@ -67,6 +67,12 @@ class AgoraCallManager(
         } catch (e: Exception) {
             listener?.onError(Constants.ERR_INVALID_APP_ID)
             null
+        } catch (e: UnsatisfiedLinkError) {
+            // Native .so load failure throws an Error, not an Exception — must be
+            // caught separately or it crashes the whole process.
+            android.util.Log.e("AgoraCallManager", "Native RTC library failed to load", e)
+            listener?.onError(Constants.ERR_INVALID_APP_ID)
+            null
         } ?: return
 
         engine?.enableAudio()

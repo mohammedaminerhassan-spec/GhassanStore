@@ -42,6 +42,9 @@ public:
     bool revokeRefreshToken(const std::string& token);
     std::string refreshAccess(const std::string& refreshToken);
 
+    // Change password for a JWT-authenticated user (server-side peppered hash).
+    bool changePassword(const std::string& userId, const std::string& newPassword);
+
 private:
     std::shared_ptr<drogon::orm::DbClient> db_;
     std::shared_ptr<apputils::JwtUtil> jwt_;

@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -74,11 +75,15 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
+    private var visitorFollowersJob: Job? = null
+
     fun visitMerchantProfile(merchantId: String) {
         _isProfileLoading.value = true
         // Refresh premium state from storage (may have changed on the subscription screen)
         _isPremium.value = secureStorage.getBoolean("is_premium", false)
         _subscriptionPlan.value = secureStorage.getString("subscription_plan", "") ?: ""
+        // Cancel the previous merchant's collector — never stack them.
+        visitorFollowersJob?.cancel()
         viewModelScope.launch {
             val profileResult = merchantRepository.getMerchantProfile(merchantId)
             when (profileResult) {
@@ -90,7 +95,7 @@ class ProfileViewModel @Inject constructor(
             }
             _isProfileLoading.value = false
         }
-        viewModelScope.launch {
+        visitorFollowersJob = viewModelScope.launch {
             shopRepository.getFollowerCount(merchantId).collect { count ->
                 _visitorFollowers.value = count
             }
@@ -98,6 +103,7 @@ class ProfileViewModel @Inject constructor(
     }
 
     fun clearVisitingProfile() {
+        visitorFollowersJob?.cancel()
         _visitingProfile.value = null
         _visitingProducts.value = emptyList()
         _visitingReels.value = emptyList()

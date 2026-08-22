@@ -78,8 +78,12 @@ void ProductController::create(const HttpRequestPtr& req, std::function<void(con
     std::string description = (*j).get("description","").asString();
     std::string category = (*j).get("category","").asString();
     double price = (*j).get("price",0).asDouble();
-    std::string merchant_id = (*j).get("merchant_id","").asString();
-    if (merchant_id.empty()) merchant_id = userId;
+    // P1 fix: enforce server-side ownership — ignore client merchant_id (prevent spoof)
+    std::string merchant_id = userId;
+    std::string clientMid = (*j).get("merchant_id","").asString();
+    if (!clientMid.empty() && clientMid != userId) {
+        LOG_WARN << "Product create: client merchant_id mismatch ignored client=" << clientMid << " real=" << userId;
+    }
     std::string currency = (*j).get("currency","MAD").asString();
     int quantity = (*j).get("quantity",1).asInt();
     std::string logo_uri = (*j).get("logo_uri","").asString();
@@ -144,15 +148,17 @@ void ProductController::remove(const HttpRequestPtr& req, std::function<void(con
     }
     try {
         auto db = g_db;
-        // Verify ownership (merchant_id must match userId or allow admin)
-        auto res = db->execSqlSync("SELECT merchant_id FROM products WHERE id=$1", id);
-        if (!res.empty()) {
-            std::string owner = res[0]["merchant_id"].as<std::string>();
-            if (owner != userId) {
-                // For now allow but log — strict: return 403
-                // We'll allow delete but warn
-                LOG_WARN << "Product delete by non-owner: " << userId << " owner=" << owner;
-            }
+        // Verify ownership — strict 403 if not owner
+        auto res = db->execSqlSync("SELECT merchant_id FROM products WHERE id=$1 AND is_deleted=false", id);
+        if (res.empty()) {
+            Json::Value e; e["error"]="product not found";
+            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+        }
+        std::string owner = res[0]["merchant_id"].as<std::string>();
+        if (owner != userId) {
+            LOG_WARN << "Product delete forbidden: " << userId << " owner=" << owner << " product=" << id;
+            Json::Value e; e["error"]="forbidden — not your product";
+            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
         }
         db->execSqlSync("UPDATE products SET is_deleted=true WHERE id=$1", id);
         Json::Value out; out["message"]="deleted";
@@ -163,7 +169,7 @@ void ProductController::remove(const HttpRequestPtr& req, std::function<void(con
     }
 }
 
-// ── GET /api/v1/zones — commercial zones list (from Neon, seeded) ──
+// ── GET /api/v1/zones — commercial zones list (from Neon, seeded) ── P3 fix: return empty if table missing
 void ProductController::zones(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb) {
     try {
         auto db = g_db;
@@ -182,6 +188,12 @@ void ProductController::zones(const HttpRequestPtr&, std::function<void(const Ht
         out["count"] = (int)arr.size();
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
+        std::string msg = e.what();
+        if (msg.find("does not exist") != std::string::npos || msg.find("commercial_zones") != std::string::npos) {
+            Json::Value out; out["zones"]=Json::Value(Json::arrayValue); out["count"]=0;
+            cb(HttpResponse::newHttpJsonResponse(out));
+            return;
+        }
         Json::Value err; err["error"]=e.what();
         auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }

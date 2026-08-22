@@ -48,9 +48,8 @@ object RepositoryModule {
         @ApplicationContext context: Context,
         shopDao: ShopDao,
         secureStorage: SecureStorage,
-        passwordHasher: PasswordHasher,
         @com.example.core.common.ApplicationScope scope: kotlinx.coroutines.CoroutineScope
-    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, passwordHasher, scope)
+    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, scope)
 
     @Provides
     @Singleton
@@ -126,9 +125,10 @@ object RepositoryModule {
     @Provides
     @Singleton
     fun providePayPalRepository(
-        apiService: com.example.data.ai.remote.PayPalApiService
+        apiService: com.example.data.ai.remote.PayPalApiService,
+        secureStorage: SecureStorage
     ): com.example.domain.repository.PayPalRepository =
-        PayPalRepositoryImpl(apiService)
+        PayPalRepositoryImpl(apiService, secureStorage)
 
     @Provides
     @Singleton
@@ -180,7 +180,8 @@ object RepositoryModule {
     @Singleton
     fun provideVisionAiRepository(
         aiCacheDao: AiCacheDao,
+        @ApplicationContext context: Context,
         @Named("gemini_api_key") geminiApiKey: String
     ): com.example.domain.repository.ai.IVisionAiRepository =
-        VisionAiRepositoryImpl(aiCacheDao, geminiApiKey)
+        VisionAiRepositoryImpl(aiCacheDao, geminiApiKey, context)
 }

@@ -20,7 +20,6 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.util.concurrent.TimeUnit
-import javax.inject.Named
 import javax.inject.Singleton
 
 @Module
@@ -46,6 +45,7 @@ object NetworkModule {
         val loggingInterceptor = HttpLoggingInterceptor().apply {
             level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
         }
+        // Fast token accessor: cached in memory, invalidated by SecureStorage on write/remove.
         return OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
@@ -53,36 +53,17 @@ object NetworkModule {
             .addInterceptor(loggingInterceptor)
             .addInterceptor { chain ->
                 val original = chain.request()
-                val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
-                val request = if (token != null) {
-                    original.newBuilder()
-                        .header("Authorization", "Bearer $token")
-                        .header("X-App-Version", "1.0")
-                        .header("X-Platform", "android")
-                        // Bypasses ngrok free-tier browser warning page
-                        .header("ngrok-skip-browser-warning", "true")
-                        .build()
-                } else {
-                    original.newBuilder()
-                        .header("X-App-Version", "1.0")
-                        .header("X-Platform", "android")
-                        // Bypasses ngrok free-tier browser warning page
-                        .header("ngrok-skip-browser-warning", "true")
-                        .build()
+                val builder = original.newBuilder()
+                    .header("X-App-Version", BuildConfig.VERSION_NAME)
+                    .header("X-Platform", "android")
+                if (BuildConfig.DEBUG) {
+                    // Debug-only: bypasses the ngrok free-tier browser warning page.
+                    builder.header("ngrok-skip-browser-warning", "true")
                 }
-                chain.proceed(request)
+                val token = secureStorage.getAuthToken()
+                if (token != null) builder.header("Authorization", "Bearer $token")
+                chain.proceed(builder.build())
             }
-            .build()
-    }
-
-    @Provides
-    @Singleton
-    @Named("ws_client")
-    fun provideWsOkHttpClient(): OkHttpClient {
-        return OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .pingInterval(15, TimeUnit.SECONDS)
             .build()
     }
 

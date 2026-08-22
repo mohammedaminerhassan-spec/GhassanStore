@@ -90,7 +90,7 @@ static void ensureConfigFromEnv() {
     db["passwd"] = passwd;
     db["connection_info"] = "sslmode=" + sslmode;
     db["is_fast"] = true;
-    db["number_of_connections"] = 5;
+    db["number_of_connections"] = 20;
     db["timeout"] = 30;
     cfg["db_clients"] = Json::Value(Json::arrayValue);
     cfg["db_clients"].append(db);
@@ -203,9 +203,9 @@ int main() {
     std::string dbUrl = env("DATABASE_URL", "");
     if (!dbUrl.empty()) {
         try {
-            g_db = drogon::orm::DbClient::newPgClient(dbUrl, 5, false);
+            g_db = drogon::orm::DbClient::newPgClient(dbUrl, 20, false);
             g_db->execSqlSync("SELECT 1");
-            LOG_INFO << "Database connection OK (Neon)";
+            LOG_INFO << "Database connection OK (Neon) — pool=20";
         } catch (const std::exception& e) {
             LOG_WARN << "Startup DB check failed (will retry per-query): " << e.what();
         }

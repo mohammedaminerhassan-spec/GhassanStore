@@ -2,6 +2,7 @@
 #include <string>
 #include <memory>
 #include <vector>
+#include <mutex>
 #include <curl/curl.h>
 
 /**
@@ -28,10 +29,12 @@ public:
                                  const std::vector<std::string>& headers);
 
     Response get(const std::string& url, const std::string& bearer);
+    Response getSimple(const std::string& url);
 
 private:
     CURL* curl_;
     struct curl_slist* headers_ = nullptr;
+    mutable std::mutex mtx_;
     static size_t writeCb(char* ptr, size_t size, size_t nmemb, void* userdata);
 };
 

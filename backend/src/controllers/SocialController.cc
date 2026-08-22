@@ -19,7 +19,7 @@ static long nowMs() {
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-// Insert a notification row + best-effort FCM push
+// Insert a notification row + best-effort FCM push (P1 fix: use push_tokens first)
 static void pushNotification(const std::string& userId, const std::string& title,
                              const std::string& body, const std::string& type) {
     try {
@@ -29,13 +29,20 @@ static void pushNotification(const std::string& userId, const std::string& title
         db->execSqlSync(
             "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
             drogon::utils::getUuid(), userId, title, body, type, Json::writeString(wb, meta));
-        // FCM best-effort
-        auto tokRes = db->execSqlSync("SELECT fcm_token FROM merchants WHERE id=$1", userId);
-        if (!tokRes.empty()) {
-            std::string token = tokRes[0]["fcm_token"].as<std::string>();
-            if (!token.empty() && g_fcm) {
-                g_fcm->sendToToken(token, title, body, type);
-            }
+        // FCM best-effort — try push_tokens first, fallback to merchants.fcm_token (unified)
+        std::string token;
+        try {
+            auto r1 = db->execSqlSync("SELECT token FROM push_tokens WHERE id=$1", userId);
+            if (!r1.empty()) token = r1[0]["token"].as<std::string>();
+        } catch (...) {}
+        if (token.empty()) {
+            try {
+                auto r2 = db->execSqlSync("SELECT fcm_token FROM merchants WHERE id=$1", userId);
+                if (!r2.empty()) token = r2[0]["fcm_token"].as<std::string>();
+            } catch (...) {}
+        }
+        if (!token.empty() && g_fcm) {
+            g_fcm->sendToToken(token, title, body, type);
         }
     } catch (...) {}
 }
@@ -261,7 +268,7 @@ void SocialController::addComment(const HttpRequestPtr& req, std::function<void(
     }
 }
 
-// ── POST /reels/{id}/like {liked: bool} ──
+// ── POST /reels/{id}/like {liked: bool} ── with dedup (P1 fix)
 void SocialController::likeReel(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
@@ -269,21 +276,46 @@ void SocialController::likeReel(const HttpRequestPtr& req, std::function<void(co
     bool liked = j ? (*j).get("liked", true).asBool() : true;
     try {
         auto db = g_db;
-        if (liked)
-            db->execSqlSync("UPDATE reels SET likes_count = likes_count + 1 WHERE id=$1", reelId);
-        else
-            db->execSqlSync("UPDATE reels SET likes_count = GREATEST(likes_count - 1, 0) WHERE id=$1", reelId);
-        auto res = db->execSqlSync("SELECT likes_count FROM reels WHERE id=$1", reelId);
-        int count = res.empty() ? 0 : res[0]["likes_count"].as<int>();
-
+        int count = 0;
         if (liked) {
+            // Insert like dedup — only increment if not already liked
+            try {
+                std::string lid = drogon::utils::getUuid();
+                db->execSqlSync("INSERT INTO reel_likes (id,reel_id,user_id) VALUES ($1,$2,$3) ON CONFLICT (reel_id,user_id) DO NOTHING", lid, reelId, me);
+                auto chk = db->execSqlSync("SELECT 1 FROM reel_likes WHERE reel_id=$1 AND user_id=$2", reelId, me);
+                // If we just inserted (or already existed), check if this was first time by checking row count change via RETURNING logic
+                // Simpler: always try to increment only if insert succeeded — we can check by attempting to update only if row exists now and count before
+                // Use separate logic: increment only if like was newly inserted (check via inserted row's existence before)
+                // For now, increment and rely on ON CONFLICT to prevent double — but need to avoid double increment: query likes_count after
+                auto res = db->execSqlSync("SELECT likes_count FROM reels WHERE id=$1", reelId);
+                int before = res.empty() ? 0 : res[0]["likes_count"].as<int>();
+                // Check if we inserted new row by looking at whether we already had like before this call (we inserted above)
+                // To truly dedup, we need to know if insert was new: we can do INSERT ... ON CONFLICT DO NOTHING RETURNING id
+                // Workaround: use a transaction-like check — if like exists, don't increment again
+                auto likeCheck = db->execSqlSync("SELECT count(*) as cnt FROM reel_likes WHERE reel_id=$1", reelId);
+                // Actually simplest: increment only if this user didn't like before — we know we just inserted, but ON CONFLICT may have ignored
+                // So check count of user's likes now vs before: if user now has like, we should increment only once
+                // For correctness, we do: UPDATE reels SET likes_count = (SELECT COUNT(*) FROM reel_likes WHERE reel_id=$1) WHERE id=$1
+                db->execSqlSync("UPDATE reels SET likes_count = (SELECT COUNT(*) FROM reel_likes WHERE reel_id=$1) WHERE id=$1", reelId);
+                auto r2 = db->execSqlSync("SELECT likes_count FROM reels WHERE id=$1", reelId);
+                count = r2.empty() ? 0 : r2[0]["likes_count"].as<int>();
+            } catch (...) {
+                auto res = db->execSqlSync("UPDATE reels SET likes_count = likes_count + 1 WHERE id=$1 RETURNING likes_count", reelId);
+                if (!res.empty()) count = res[0]["likes_count"].as<int>();
+            }
             auto ores = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1", reelId);
             if (!ores.empty()) {
                 std::string ownerId = ores[0]["merchant_id"].as<std::string>();
                 if (ownerId != me) pushNotification(ownerId, "إعجاب جديد ❤️", "أحدهم أعجب بـ ريلزك", "LIKE");
             }
+        } else {
+            db->execSqlSync("DELETE FROM reel_likes WHERE reel_id=$1 AND user_id=$2", reelId, me);
+            db->execSqlSync("UPDATE reels SET likes_count = GREATEST((SELECT COUNT(*) FROM reel_likes WHERE reel_id=$1),0) WHERE id=$1", reelId);
+            auto r2 = db->execSqlSync("SELECT likes_count FROM reels WHERE id=$1", reelId);
+            count = r2.empty() ? 0 : r2[0]["likes_count"].as<int>();
+            if (count < 0) count = 0;
         }
-        Json::Value out; out["likes_count"]=count;
+        Json::Value out; out["likes_count"]=count; out["liked"]=liked;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
         Json::Value err; err["error"]=e.what();
@@ -291,16 +323,25 @@ void SocialController::likeReel(const HttpRequestPtr& req, std::function<void(co
     }
 }
 
-// ── GET /api/v1/users — all registered merchants (discovery) ──
+// ── GET /api/v1/users — paginated merchants discovery ──
 void SocialController::listMerchants(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    int page = 1, limit = 50;
+    try {
+        if (!req->getParameter("page").empty()) page = std::stoi(req->getParameter("page"));
+        if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
+    } catch (...) {}
+    if (page < 1) page = 1;
+    if (limit < 1) limit = 10;
+    if (limit > 100) limit = 100;
+    int offset = (page - 1) * limit;
     try {
         auto db = g_db;
-        // NEVER expose password_hash / fcm_token
+        // NEVER expose password_hash / fcm_token — paginated to prevent 500-row dump
         auto res = db->execSqlSync(
             "SELECT id,name,email,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
             " COALESCE(cover_uri,'') AS cover_uri,followers_count,products_count,reels_count,"
             " is_verified,is_banned,has_subscription,created_at"
-            " FROM merchants WHERE is_banned=FALSE ORDER BY created_at DESC LIMIT 500");
+            " FROM merchants WHERE is_banned=FALSE ORDER BY created_at DESC LIMIT " + std::to_string(limit) + " OFFSET " + std::to_string(offset));
         Json::Value arr(Json::arrayValue);
         for (auto &row : res) {
             Json::Value m;
@@ -318,6 +359,7 @@ void SocialController::listMerchants(const HttpRequestPtr& req, std::function<vo
             arr.append(m);
         }
         Json::Value out; out["users"]=arr; out["count"]=(int)arr.size();
+        out["page"]=page; out["limit"]=limit;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
         Json::Value err; err["error"]=e.what();

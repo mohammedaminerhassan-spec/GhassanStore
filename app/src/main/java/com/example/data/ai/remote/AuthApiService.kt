@@ -83,6 +83,8 @@ data class UpdateProfileRequestDto(
     val bio: String? = null
 )
 
+data class ChangePasswordRequestDto(val new_password: String = "")
+
 interface AuthApiService {
 
     @POST("api/v1/auth/login")
@@ -102,6 +104,12 @@ interface AuthApiService {
 
     @PUT("api/v1/auth/me")
     suspend fun updateMe(@Header("Authorization") auth: String, @Body request: UpdateProfileRequestDto): Response<UserDto>
+
+    @PUT("api/v1/auth/password")
+    suspend fun changePassword(
+        @Header("Authorization") auth: String?,
+        @Body request: ChangePasswordRequestDto
+    ): Response<Unit>
 
     @POST("api/v1/auth/logout")
     suspend fun logout(@Header("Authorization") auth: String): Response<Unit>

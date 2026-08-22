@@ -103,6 +103,17 @@ CREATE INDEX IF NOT EXISTS idx_reels_merchant ON reels(merchant_id);
 CREATE INDEX IF NOT EXISTS idx_reels_product ON reels(product_id);
 CREATE INDEX IF NOT EXISTS idx_reels_visible ON reels(is_deleted, is_visible, date_added DESC);
 
+-- ── 3b. Reel Likes — dedup (P1 fix: prevent infinite like)
+CREATE TABLE IF NOT EXISTS reel_likes (
+    id TEXT PRIMARY KEY,
+    reel_id TEXT NOT NULL REFERENCES reels(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(reel_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_reel_likes_reel ON reel_likes(reel_id);
+CREATE INDEX IF NOT EXISTS idx_reel_likes_user ON reel_likes(user_id);
+
 -- ── 4. Followers (FollowerEntity) ──
 CREATE TABLE IF NOT EXISTS followers (
     id TEXT PRIMARY KEY,                    -- followerId_followingId

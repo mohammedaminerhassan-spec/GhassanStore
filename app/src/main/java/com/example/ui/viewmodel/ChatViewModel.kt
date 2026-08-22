@@ -12,6 +12,7 @@ import com.example.data.websocket.ChatWsEvent
 import com.example.data.websocket.ProductShareDto
 import com.example.domain.repository.MessageRepositoryInterface
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +57,7 @@ class ChatViewModel @Inject constructor(
     val connectionState: StateFlow<Boolean> = _connectionState.asStateFlow()
 
     private var activeConversationId: String? = null
+    private var messagesJob: Job? = null
 
     val wsClient = ChatWebSocketClient(secureStorage)
 
@@ -143,14 +145,16 @@ class ChatViewModel @Inject constructor(
     fun fetchMessages(conversationId: String, limit: Int = 50) {
         _isLoading.value = true
         activeConversationId = conversationId
-        viewModelScope.launch {
+        // One collector at a time: switching chats cancels the previous one.
+        messagesJob?.cancel()
+        messagesJob = viewModelScope.launch {
             try {
                 // Reset unread badge when opening the conversation (WhatsApp behavior)
                 messageRepository.markAsRead(conversationId)
                 _conversations.value = _conversations.value.map {
                     if (it.id == conversationId) it.copy(unreadCount = 0) else it
                 }
-                _isLoading.value = false
+                _messages.value = emptyList()
                 messageRepository.getMessages(conversationId).collect { msgs ->
                     _messages.value = msgs.sortedByDescending { it.timestamp }.map { msg ->
                         com.example.data.websocket.ChatMessageDto(
@@ -179,9 +183,12 @@ isRead = msg.isRead,
                         } else null
                     )
                     }
+                    _isLoading.value = false
                 }
             } catch (e: Exception) {
                 _error.value = e.message
+            } finally {
+                _isLoading.value = false
             }
         }
     }

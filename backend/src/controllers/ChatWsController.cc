@@ -5,6 +5,7 @@
 #include <json/json.h>
 #include <sstream>
 #include <chrono>
+#include <drogon/utils/Utilities.h>
 
 // Global JWT instance declared in main.cc
 extern std::shared_ptr<apputils::JwtUtil> g_jwt;
@@ -15,18 +16,21 @@ std::mutex ChatWsController::mtx_;
 
 void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) {
     std::string auth = req->getHeader("Authorization");
-    std::string userId = "anon";
+    std::string userId;
     if (auth.rfind("Bearer ", 0) == 0) {
-        std::string uid = g_jwt->verifyAccessToken(auth.substr(7));
-        if (!uid.empty()) userId = uid;
+        userId = g_jwt->verifyAccessToken(auth.substr(7));
     }
-    // Also try query token
-    if (userId == "anon") {
+    if (userId.empty()) {
         std::string token = req->getParameter("token");
-        if (!token.empty()) {
-            std::string uid = g_jwt->verifyAccessToken(token);
-            if (!uid.empty()) userId = uid;
-        }
+        if (!token.empty()) userId = g_jwt->verifyAccessToken(token);
+    }
+    // P0 fix: reject anonymous connections — auth required
+    if (userId.empty()) {
+        Json::Value err; err["type"]="error"; err["error"]="Unauthorized — Bearer token required";
+        Json::StreamWriterBuilder wb; wb["indentation"]="";
+        wsConn->send(Json::writeString(wb, err));
+        wsConn->shutdown();
+        return;
     }
     wsConn->setContext(std::make_shared<std::string>(userId));
     {
@@ -42,14 +46,21 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
 
 void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn, std::string&& message, const WebSocketMessageType& type) {
     if (type != WebSocketMessageType::Text) return;
+    auto ctx = wsConn->getContext<std::string>();
+    std::string senderId = (ctx && !ctx->empty()) ? *ctx : "";
+    if (senderId.empty()) { wsConn->shutdown(); return; }
     Json::Value j; std::string errs;
     std::istringstream iss(message);
     if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) return;
     std::string msgType = j.get("type", "").asString();
     std::string convId  = j.get("conversation_id", "").asString();
     if (convId.empty()) convId = j.get("conversationId", "").asString();
-    auto ctx = wsConn->getContext<std::string>();
-    std::string senderId = (ctx && !ctx->empty()) ? *ctx : "anon";
+    if (convId.empty()) return;
+    // P0 fix: verify sender is participant of conversation
+    try {
+        auto chk = g_db->execSqlSync("SELECT 1 FROM conversations WHERE id=$1 AND (user1_id=$2 OR user2_id=$2)", convId, senderId);
+        if (chk.empty()) return; // not participant -> drop message
+    } catch (...) { return; }
 
     try {
         auto db = g_db;
@@ -63,7 +74,8 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn, st
 
         long nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
-        std::string msgId = std::to_string(nowMs) + "_" + std::to_string(rand() % 1000);
+        // Use UUID for message id — no collisions, no rand()
+        std::string msgId = drogon::utils::getUuid();
 
         db->execSqlSync(
             "INSERT INTO messages (id,conversation_id,sender_id,message_text,message_type,media_url) VALUES ($1,$2,$3,$4,$5,$6)",
@@ -104,14 +116,20 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn, st
             targetOnline = true;
         }
 
-        // Offline → FCM push notification (WhatsApp-style)
+        // Offline → FCM push notification (WhatsApp-style) — P1 fix: push_tokens first
         if (!targetOnline && !targetId.empty() && g_fcm) {
             std::string body = text.empty() ? "📎 مرفق" : text.substr(0, 100);
             try {
                 std::string senderName = senderId;
                 std::string tok;
-                auto mres = db->execSqlSync("SELECT name, COALESCE(fcm_token,'') AS fcm_token FROM merchants WHERE id=$1", targetId);
-                if (!mres.empty()) tok = mres[0]["fcm_token"].as<std::string>();
+                try {
+                    auto pr = db->execSqlSync("SELECT token FROM push_tokens WHERE id=$1", targetId);
+                    if (!pr.empty()) tok = pr[0]["token"].as<std::string>();
+                } catch (...) {}
+                if (tok.empty()) {
+                    auto mres = db->execSqlSync("SELECT COALESCE(fcm_token,'') AS fcm_token FROM merchants WHERE id=$1", targetId);
+                    if (!mres.empty()) tok = mres[0]["fcm_token"].as<std::string>();
+                }
                 auto sres = db->execSqlSync("SELECT name FROM merchants WHERE id=$1", senderId);
                 if (!sres.empty()) senderName = sres[0]["name"].as<std::string>();
                 if (!tok.empty()) {

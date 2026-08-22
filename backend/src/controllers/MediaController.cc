@@ -8,9 +8,14 @@
 #include <fstream>
 #include <algorithm>
 #include <cctype>
+#include <mutex>
+#include <unordered_map>
 #include <drogon/utils/Utilities.h>
 
 extern std::shared_ptr<apputils::JwtUtil> g_jwt;
+
+static std::mutex g_uploadMtx;
+static std::unordered_map<std::string, std::pair<long,int>> g_uploadCounts; // userId -> (windowStartMs, count)
 
 static std::string extractUserIdMedia(const drogon::HttpRequestPtr& req) {
     std::string auth = req->getHeader("Authorization");
@@ -21,13 +26,27 @@ static std::string extractUserIdMedia(const drogon::HttpRequestPtr& req) {
 }
 
 void MediaController::upload(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // ── Optional auth: require token but allow anonymous for testing if needed ──
-    // Uncomment to enforce auth:
-    // std::string userId = extractUserIdMedia(req);
-    // if (userId.empty()) {
-    //     Json::Value err; err["error"]="Unauthorized — Bearer token required";
-    //     auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k401Unauthorized); cb(r); return;
-    // }
+    // ── Auth required: prevent anonymous disk-filling ──
+    std::string userId = extractUserIdMedia(req);
+    if (userId.empty()) {
+        Json::Value err; err["error"]="Unauthorized — Bearer token required";
+        auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k401Unauthorized); cb(r); return;
+    }
+    // P2 fix: simple per-user rate limit — 20 uploads / 60s
+    {
+        long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        std::lock_guard<std::mutex> lk(g_uploadMtx);
+        auto it = g_uploadCounts.find(userId);
+        if (it==g_uploadCounts.end() || now - it->second.first > 60000) {
+            g_uploadCounts[userId]={now,1};
+        } else {
+            if (it->second.second >= 20) {
+                Json::Value err; err["error"]="rate limit — 20 uploads per minute";
+                auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k429TooManyRequests); cb(r); return;
+            }
+            it->second.second++;
+        }
+    }
 
     // Size limit 150 MB (reels videos compressed to 720p by FFmpeg on device)
     const size_t MAX_SIZE = 150 * 1024 * 1024;
@@ -42,7 +61,7 @@ void MediaController::upload(const HttpRequestPtr& req, std::function<void(const
         return;
     }
     if (body.size() > MAX_SIZE) {
-        Json::Value err; err["error"] = "file too large — max 10MB";
+        Json::Value err; err["error"] = "file too large — max 150MB";
         auto r = HttpResponse::newHttpJsonResponse(err);
         r->setStatusCode(k413RequestEntityTooLarge);
         cb(r);
@@ -101,9 +120,17 @@ void MediaController::upload(const HttpRequestPtr& req, std::function<void(const
     ofs.write(body.data(), static_cast<std::streamsize>(body.size()));
     ofs.close();
 
-    // Build public URL from request Host so tunnels (ngrok) and prod both work
+    // Build public URL — P1 fix: sanitize Host to prevent poisoning (use whitelist, else default)
     std::string host = req->getHeader("Host");
-    if (host.empty()) host = "api.ghassanstore.ma";
+    auto isAllowedHost = [](const std::string& h)->bool{
+        if (h=="api.ghassanstore.ma" || h=="ghassanstore.ma" || h=="www.ghassanstore.ma") return true;
+        if (h.find("localhost")!=std::string::npos || h.find("127.0.0.1")!=std::string::npos) return true;
+        if (h.rfind("192.168.",0)==0 || h.rfind("10.",0)==0) return true;
+        auto endsWith=[&h](const std::string& s){ return h.size()>=s.size() && h.compare(h.size()-s.size(),s.size(),s)==0; };
+        if (endsWith(".trycloudflare.com") || endsWith(".ghassanstore.ma")) return true;
+        return false;
+    };
+    if (host.empty() || !isAllowedHost(host)) host = "api.ghassanstore.ma";
     std::string proto = req->getHeader("X-Forwarded-Proto");
     if (proto.empty()) {
         proto = (host.find("localhost") != std::string::npos ||

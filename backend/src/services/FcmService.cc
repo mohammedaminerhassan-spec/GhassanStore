@@ -16,7 +16,10 @@ FcmService::FcmService(std::string projectId, std::string serviceAccountJson)
 
 std::string FcmService::getAccessToken() {
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    if (!cachedToken_.empty() && tokenExpiry_ > now + 60) return cachedToken_;
+    {
+        std::lock_guard<std::mutex> lk(tokenMtx_);
+        if (!cachedToken_.empty() && tokenExpiry_ > now + 60) return cachedToken_;
+    }
 
     // Parse service account JSON
     Json::CharReaderBuilder rb;
@@ -74,9 +77,12 @@ std::string FcmService::getAccessToken() {
     Json::Value j;
     std::istringstream iss2(resp.body);
     if (!Json::parseFromStream(Json::CharReaderBuilder(), iss2, &j, &errs)) return "";
-    cachedToken_ = j.get("access_token","").asString();
-    tokenExpiry_ = now + j.get("expires_in", 3600).asInt64();
-    return cachedToken_;
+    {
+        std::lock_guard<std::mutex> lk(tokenMtx_);
+        cachedToken_ = j.get("access_token","").asString();
+        tokenExpiry_ = now + j.get("expires_in", 3600).asInt64();
+        return cachedToken_;
+    }
 }
 
 bool FcmService::sendToToken(const std::string& token, const std::string& title,
