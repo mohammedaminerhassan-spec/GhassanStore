@@ -77,15 +77,17 @@ fun MerchantProfileScreen(
         }
         return
     }
-    // ── Real data from Room DB ────────────────────────────────
+    // ── Real data — نفضل بيانات السيرفر الخاصة بالبروفايل (تظهر فورا حتى لو الكاش المحلي فاضي)
     val allProducts by productViewModel.allProducts.collectAsState()
     val allReels by reelViewModel.reels.collectAsState()
+    val visitingProductsState by profileViewModel.visitingProducts.collectAsState()
+    val visitingReelsState by profileViewModel.visitingReels.collectAsState()
 
-    val activeProducts = remember(allProducts, merchant) {
-        allProducts.filter { it.merchantId == merchant?.id }
+    val activeProducts = remember(allProducts, visitingProductsState, merchant) {
+        if (visitingProductsState.isNotEmpty()) visitingProductsState else allProducts.filter { it.merchantId == merchant?.id }
     }
-    val activeReels = remember(allReels, merchant) {
-        allReels.filter { it.merchantId == merchant?.id }
+    val activeReels = remember(allReels, visitingReelsState, merchant) {
+        if (visitingReelsState.isNotEmpty()) visitingReelsState else allReels.filter { it.merchantId == merchant?.id }
     }
 
     var selectedSubTab by remember { mutableIntStateOf(0) }

@@ -63,15 +63,12 @@ data class ProductShareDto(
 
 @Singleton
 class ChatWebSocketClient @Inject constructor(
-    private val secureStorage: SecureStorage
-) {
-    // Dedicated client: WebSockets need ping frames to survive NAT timeouts.
-    // (An injected shared OkHttp would silently lack pingInterval.)
+    private val secureStorage: SecureStorage,
     private val client: OkHttpClient = OkHttpClient.Builder()
         .pingInterval(25, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
-
+) {
     private var webSocket: WebSocket? = null
     private var reconnectJob: Job? = null
     private var scope: CoroutineScope? = null
@@ -79,10 +76,8 @@ class ChatWebSocketClient @Inject constructor(
     private var reconnectAttempt = 0
     private val maxReconnectDelay = 30_000L
     private var subscribedConversations = mutableSetOf<String>()
-    @Volatile private var disconnectedByUser = false
 
-    // No replay: new collectors must not receive stale past events.
-    private val _events = MutableSharedFlow<ChatWsEvent>(replay = 0, extraBufferCapacity = 64)
+    private val _events = MutableSharedFlow<ChatWsEvent>(replay = 1, extraBufferCapacity = 64)
     val events: SharedFlow<ChatWsEvent> = _events.asSharedFlow()
 
     private val _connectionState = MutableStateFlow(false)
@@ -92,12 +87,10 @@ class ChatWebSocketClient @Inject constructor(
         targetUrl = url
         scope = coroutineScope
         reconnectAttempt = 0
-        disconnectedByUser = false
         doConnect()
     }
 
     private fun doConnect() {
-        reconnectJob?.cancel()
         webSocket?.close(1000, "Reconnecting")
         webSocket = null
         _connectionState.value = false
@@ -174,14 +167,14 @@ class ChatWebSocketClient @Inject constructor(
                 webSocket = null
                 _connectionState.value = false
                 _events.tryEmit(ChatWsEvent.Disconnected)
-                if (!disconnectedByUser) scheduleReconnect()
+                scheduleReconnect()
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 webSocket = null
                 _connectionState.value = false
                 _events.tryEmit(ChatWsEvent.Disconnected)
-                if (code != 1000 && !disconnectedByUser) scheduleReconnect()
+                if (code != 1000) scheduleReconnect()
             }
         })
     }
@@ -302,9 +295,7 @@ class ChatWebSocketClient @Inject constructor(
     }
 
     fun disconnect() {
-        disconnectedByUser = true
         reconnectJob?.cancel()
-        reconnectJob = null
         webSocket?.close(1000, "User disconnected")
         webSocket = null
         subscribedConversations.clear()

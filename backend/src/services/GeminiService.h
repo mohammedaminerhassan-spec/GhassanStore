@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <string>
 #include <memory>
 #include "../utils/HttpClient.h"
@@ -25,7 +25,7 @@ public:
                                const std::string& userMessage, const std::string& historyJson);
 private:
     std::string apiKey_;
-    std::unique_ptr<apputils::HttpClient> http_;
+    std::unique_ptr<::utils::HttpClient> http_;
     std::string callGemini(const std::string& prompt);
 };
 

@@ -127,14 +127,16 @@ fun QrScannerScreen(
             )
             scannerRef.value = scanner
             val frameCounter = java.util.concurrent.atomic.AtomicInteger(0)
-            analysis.setAnalyzer(Executors.newSingleThreadExecutor()) { imageProxy ->
+            val executor = Executors.newSingleThreadExecutor()
+            // keep executor to close on dispose
+            analysis.setAnalyzer(executor) { imageProxy ->
                 // Battery: stop scanning once a code was found, and only
-                // analyze 1 frame out of 3 to cut CPU/MLKit load.
+                // analyze 1 frame out of 2 to cut CPU/MLKit load (was 1/3 too slow - camera wa9fa)
                 if (scanLock.get()) {
                     imageProxy.close()
                     return@setAnalyzer
                 }
-                if (frameCounter.incrementAndGet() % 3 != 0) {
+                if (frameCounter.incrementAndGet() % 2 != 0) {
                     imageProxy.close()
                     return@setAnalyzer
                 }
@@ -149,7 +151,8 @@ fun QrScannerScreen(
                         val text = barcodes.firstOrNull()?.rawValue
                         if (text != null) handleRaw(text)
                     }
-                    .addOnCompleteListener { imageProxy.close() }
+                    .addOnFailureListener { imageProxy.close() }
+                    .addOnCompleteListener { try{ imageProxy.close() } catch(_:Exception){} }
             }
             try {
                 provider.unbindAll()

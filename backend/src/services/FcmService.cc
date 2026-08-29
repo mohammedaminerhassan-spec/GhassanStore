@@ -1,4 +1,4 @@
-﻿#include "FcmService.h"
+#include "FcmService.h"
 #include "../utils/JwtUtil.h"
 #include <json/json.h>
 #include <openssl/evp.h>
@@ -12,14 +12,11 @@ namespace services {
 
 FcmService::FcmService(std::string projectId, std::string serviceAccountJson)
     : projectId_(std::move(projectId)), serviceAccountJson_(std::move(serviceAccountJson)),
-      http_(std::make_unique<apputils::HttpClient>()) {}
+      http_(std::make_unique<::utils::HttpClient>()) {}
 
 std::string FcmService::getAccessToken() {
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    {
-        std::lock_guard<std::mutex> lk(tokenMtx_);
-        if (!cachedToken_.empty() && tokenExpiry_ > now + 60) return cachedToken_;
-    }
+    { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty() && tokenExpiry_ > now + 60) return cachedToken_; }
 
     // Parse service account JSON
     Json::CharReaderBuilder rb;
@@ -47,8 +44,8 @@ std::string FcmService::getAccessToken() {
     payload["iat"]=Json::Value::Int64(now);
     payload["exp"]=Json::Value::Int64(now + 3600);
     Json::StreamWriterBuilder wb; wb["indentation"]="";
-    std::string encH = apputils::JwtUtil::base64UrlEncode(Json::writeString(wb, header));
-    std::string encP = apputils::JwtUtil::base64UrlEncode(Json::writeString(wb, payload));
+    std::string encH = ::utils::JwtUtil::base64UrlEncode(Json::writeString(wb, header));
+    std::string encP = ::utils::JwtUtil::base64UrlEncode(Json::writeString(wb, payload));
     std::string signing = encH + "." + encP;
 
     // RS256 sign with private_key (simplified: use EVP)
@@ -66,7 +63,7 @@ std::string FcmService::getAccessToken() {
     sig.resize(sigLen);
     EVP_MD_CTX_free(ctx);
     EVP_PKEY_free(pkey);
-    std::string encSig = apputils::JwtUtil::base64UrlEncode(sig);
+    std::string encSig = ::utils::JwtUtil::base64UrlEncode(sig);
     std::string jwt = signing + "." + encSig;
 
     // Exchange for access token
@@ -77,12 +74,7 @@ std::string FcmService::getAccessToken() {
     Json::Value j;
     std::istringstream iss2(resp.body);
     if (!Json::parseFromStream(Json::CharReaderBuilder(), iss2, &j, &errs)) return "";
-    {
-        std::lock_guard<std::mutex> lk(tokenMtx_);
-        cachedToken_ = j.get("access_token","").asString();
-        tokenExpiry_ = now + j.get("expires_in", 3600).asInt64();
-        return cachedToken_;
-    }
+    { std::lock_guard<std::mutex> lk(tokenMtx_); cachedToken_ = j.get("access_token","").asString(); tokenExpiry_ = now + j.get("expires_in", 3600).asInt64(); return cachedToken_; }
 }
 
 bool FcmService::sendToToken(const std::string& token, const std::string& title,

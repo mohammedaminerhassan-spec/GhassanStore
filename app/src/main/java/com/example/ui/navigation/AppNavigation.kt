@@ -38,6 +38,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.database.ProductEntity
+import com.example.data.database.ReelEntity
 import com.example.ui.components.AppSpacing
 import com.example.ui.components.AppRadius
 import com.example.ui.components.GsBadge
@@ -203,7 +205,10 @@ fun AppNavigation() {
                             onProductClick = { productId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
                             },
-                            onOpenDrawer = { scope.launch { drawerState.open() } }
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenQrScanner = {
+                                navController.navigate(Screen.QrScanner.route) { launchSingleTop = true }
+                            }
                         )
                     }
                     composable(Screen.Login.route) {
@@ -422,7 +427,7 @@ fun AppNavigation() {
 
                         val currentConv = chatViewModel.conversations.value.find { it.id == convId }
                         val resolvedOtherUserId = if (currentConv?.otherUserId?.isNotBlank() == true) currentConv.otherUserId else argUserId
-                        val resolvedOtherUserName = if (currentConv?.name?.isNotBlank() == true) currentConv.name else if (argUserName.isNotBlank()) argUserName else Localization.getString("default_user_name", lang)
+                        val resolvedOtherUserName = if (currentConv?.name?.isNotBlank() == true) currentConv.name else if (argUserName.isNotBlank()) argUserName else "تاجر غسان ستور"
                         val resolvedOtherAvatar = if (currentConv?.otherUserAvatar?.isNotBlank() == true) currentConv.otherUserAvatar else argUserAvatar
 
                         ChatScreen(

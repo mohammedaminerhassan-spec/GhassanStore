@@ -16,8 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -75,15 +75,11 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    private var visitorFollowersJob: Job? = null
-
     fun visitMerchantProfile(merchantId: String) {
         _isProfileLoading.value = true
         // Refresh premium state from storage (may have changed on the subscription screen)
         _isPremium.value = secureStorage.getBoolean("is_premium", false)
         _subscriptionPlan.value = secureStorage.getString("subscription_plan", "") ?: ""
-        // Cancel the previous merchant's collector — never stack them.
-        visitorFollowersJob?.cancel()
         viewModelScope.launch {
             val profileResult = merchantRepository.getMerchantProfile(merchantId)
             when (profileResult) {
@@ -95,15 +91,65 @@ class ProfileViewModel @Inject constructor(
             }
             _isProfileLoading.value = false
         }
-        visitorFollowersJob = viewModelScope.launch {
+        viewModelScope.launch {
             shopRepository.getFollowerCount(merchantId).collect { count ->
                 _visitorFollowers.value = count
+            }
+        }
+        // جلب منتجات و ريلز التاجر من السيرفر مباشرة — يضمن ظهورها في البروفايل حتى لو لم تكن في الكاش المحلي
+        // هذا يحل مشكلة "reels لا تظهر في بروفايل شخص آخر"
+        viewModelScope.launch {
+            var serverOk = false
+            try {
+                val prodResp = com.example.data.ai.remote.AiApiClient.service.getProducts(page = 1, limit = 100, merchantId = merchantId)
+                if (prodResp.isSuccessful) {
+                    val dtos = prodResp.body() ?: emptyList()
+                    _visitingProducts.value = dtos.map { dto ->
+                        com.example.data.database.ProductEntity(
+                            id = dto.id, title = dto.title, description = dto.description,
+                            category = dto.category, quantity = dto.quantity, price = dto.price,
+                            currency = dto.currency, logoUri = dto.logoUri, imagesUris = "",
+                            reelsUri = "", merchantId = dto.merchantId, merchantName = dto.merchantName,
+                            merchantPhone = "", likes = 0, rating = 4.8f
+                        )
+                    }
+                    serverOk = true
+                }
+            } catch (_: Exception) {}
+            if (!serverOk) {
+                try {
+                    val local = shopRepository.getProductsByMerchant(merchantId).first()
+                    if (local.isNotEmpty()) _visitingProducts.value = local
+                } catch (_: Exception) {}
+            }
+        }
+        viewModelScope.launch {
+            var serverOk = false
+            try {
+                val reelResp = com.example.data.ai.remote.AiApiClient.service.getReels(page = 1, limit = 100, merchantId = merchantId)
+                if (reelResp.isSuccessful) {
+                    val dtos = reelResp.body() ?: emptyList()
+                    _visitingReels.value = dtos.map { dto ->
+                        com.example.data.database.ReelEntity(
+                            id = dto.id, productId = dto.productId, videoUri = dto.videoUri,
+                            description = dto.description, viewsCount = dto.viewsCount,
+                            likesCount = dto.likesCount, merchantId = dto.merchantId,
+                            merchantName = dto.merchantName, merchantAvatar = dto.merchantAvatar
+                        )
+                    }
+                    serverOk = true
+                }
+            } catch (_: Exception) {}
+            if (!serverOk) {
+                try {
+                    val local = shopRepository.getReelsByMerchant(merchantId).first()
+                    if (local.isNotEmpty()) _visitingReels.value = local
+                } catch (_: Exception) {}
             }
         }
     }
 
     fun clearVisitingProfile() {
-        visitorFollowersJob?.cancel()
         _visitingProfile.value = null
         _visitingProducts.value = emptyList()
         _visitingReels.value = emptyList()

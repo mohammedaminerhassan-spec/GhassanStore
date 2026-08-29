@@ -13,7 +13,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.core.security.SecureStorage
 import com.example.data.calls.CallRepository
@@ -40,7 +39,6 @@ class MainActivity : ComponentActivity() {
     lateinit var secureStorage: SecureStorage
 
     private var callIntentState = mutableStateOf<Intent?>(null)
-    private var viewIntentState = mutableStateOf<Intent?>(null)
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -65,27 +63,23 @@ class MainActivity : ComponentActivity() {
         FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
             if (task.isSuccessful) {
                 task.result?.let { token ->
-                    lifecycleScope.launch(Dispatchers.IO) {
+                    CoroutineScope(Dispatchers.IO).launch {
                         CallRepository.registerPushToken(token)
                     }
                 }
             }
         }
 
-        // Both handlers run exactly once per intent via composition effects below.
         callIntentState.value = intent
-        viewIntentState.value = intent
+        handleOpenCall(intent)
 
         setContent {
             val authViewModel: AuthViewModel = hiltViewModel()
 
             val shopViewModel: ShopViewModel = hiltViewModel()
 
-            LaunchedEffect(viewIntentState.value) {
-                viewIntentState.value?.let { pending ->
-                    handlePayPalDeepLink(pending, authViewModel, shopViewModel)
-                    viewIntentState.value = null
-                }
+            LaunchedEffect(intent) {
+                handlePayPalDeepLink(intent, authViewModel, shopViewModel)
             }
             LaunchedEffect(callIntentState.value) {
                 callIntentState.value?.let { callIntent ->
@@ -109,9 +103,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // State updates (not setIntent) are what trigger recomposition effects.
         callIntentState.value = intent
-        viewIntentState.value = intent
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

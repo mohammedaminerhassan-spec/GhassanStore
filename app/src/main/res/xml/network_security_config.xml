@@ -15,19 +15,20 @@
         </trust-anchors>
     </base-config>
 
-    <!-- Domain-specific configuration for API -->
+    <!-- Domain-specific configuration for API + OSM tiles -->
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="true">api.ghassanstore.ma</domain>
+        <domain includeSubdomains="true">ghassanstore.ma</domain>
         <domain includeSubdomains="true">generativelanguage.googleapis.com</domain>
         <domain includeSubdomains="true">api.openai.com</domain>
         <domain includeSubdomains="true">api.groq.com</domain>
         <domain includeSubdomains="true">openrouter.ai</domain>
         <domain includeSubdomains="true">api-m.sandbox.paypal.com</domain>
         <domain includeSubdomains="true">api-m.paypal.com</domain>
-        <domain includeSubdomains="true">ngrok-free.dev</domain>
-        <domain includeSubdomains="true">ngrok-free.app</domain>
-        <domain includeSubdomains="true">ngrok.io</domain>
-        <domain includeSubdomains="true">trycloudflare.com</domain>
+        <domain includeSubdomains="true">tile.openstreetmap.org</domain>
+        <domain includeSubdomains="true">a.tile.openstreetmap.org</domain>
+        <domain includeSubdomains="true">b.tile.openstreetmap.org</domain>
+        <domain includeSubdomains="true">c.tile.openstreetmap.org</domain>
         
         <trust-anchors>
             <certificates src="system" />
@@ -40,5 +41,6 @@
         <domain includeSubdomains="true">localhost</domain>
         <domain includeSubdomains="true">127.0.0.1</domain>
         <domain includeSubdomains="true">192.168.1.134</domain>
+        <domain includeSubdomains="true">192.168.1.102</domain>
     </domain-config>
 </network-security-config>

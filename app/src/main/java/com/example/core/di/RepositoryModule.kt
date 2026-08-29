@@ -48,8 +48,8 @@ object RepositoryModule {
         @ApplicationContext context: Context,
         shopDao: ShopDao,
         secureStorage: SecureStorage,
-        @com.example.core.common.ApplicationScope scope: kotlinx.coroutines.CoroutineScope
-    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, scope)
+        passwordHasher: PasswordHasher
+    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, passwordHasher)
 
     @Provides
     @Singleton
@@ -111,8 +111,7 @@ object RepositoryModule {
         shopDao: ShopDao
     ): com.example.domain.repository.ai.ISemanticSearchRepository =
         SemanticSearchRepositoryImpl(aiCacheDao) {
-            // Offline fallback only — cap to recent products to bound memory usage
-            shopDao.getProductsSync(limit = 1_000, offset = 0)
+            shopDao.getProductsSync(limit = 10_000, offset = 0)
         }
 
     @Provides
@@ -125,10 +124,9 @@ object RepositoryModule {
     @Provides
     @Singleton
     fun providePayPalRepository(
-        apiService: com.example.data.ai.remote.PayPalApiService,
-        secureStorage: SecureStorage
+        apiService: com.example.data.ai.remote.PayPalApiService
     ): com.example.domain.repository.PayPalRepository =
-        PayPalRepositoryImpl(apiService, secureStorage)
+        PayPalRepositoryImpl(apiService)
 
     @Provides
     @Singleton
@@ -151,8 +149,7 @@ object RepositoryModule {
         shopDao: ShopDao
     ): com.example.domain.repository.ai.IRecommendationRepository =
         RecommendationRepositoryImpl(aiCacheDao) {
-            // Offline fallback only — cap to recent products to bound memory usage
-            shopDao.getProductsSync(limit = 1_000, offset = 0)
+            shopDao.getProductsSync(limit = 10_000, offset = 0)
         }
 
     @Provides
@@ -166,8 +163,7 @@ object RepositoryModule {
             aiCacheDao,
             aiProductAnalysisRepository
         ) {
-            // Offline fallback only — cap to recent products to bound memory usage
-            shopDao.getProductsSync(limit = 1_000, offset = 0)
+            shopDao.getProductsSync(limit = 10_000, offset = 0)
         }
 
     @Provides
@@ -180,8 +176,7 @@ object RepositoryModule {
     @Singleton
     fun provideVisionAiRepository(
         aiCacheDao: AiCacheDao,
-        @ApplicationContext context: Context,
         @Named("gemini_api_key") geminiApiKey: String
     ): com.example.domain.repository.ai.IVisionAiRepository =
-        VisionAiRepositoryImpl(aiCacheDao, geminiApiKey, context)
+        VisionAiRepositoryImpl(aiCacheDao, geminiApiKey)
 }

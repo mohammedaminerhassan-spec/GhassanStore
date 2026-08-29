@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS merchants (
     is_banned BOOLEAN NOT NULL DEFAULT FALSE,
     is_verified BOOLEAN NOT NULL DEFAULT FALSE,
     has_subscription BOOLEAN NOT NULL DEFAULT FALSE,
-    bio TEXT NOT NULL DEFAULT '',
+    is_admin BOOLEAN NOT NULL DEFAULT FALSE,
     -- auth
     password_hash TEXT,                     -- PBKDF2 600k iterations (mobile) or bcrypt (backend)
     fcm_token TEXT,
@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS merchants (
 );
 CREATE INDEX IF NOT EXISTS idx_merchants_email ON merchants(email);
 CREATE INDEX IF NOT EXISTS idx_merchants_phone ON merchants(phone);
+-- Migration for existing DBs: add is_admin if not exists
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='merchants' AND column_name='is_admin') THEN
+    ALTER TABLE merchants ADD COLUMN is_admin BOOLEAN NOT NULL DEFAULT FALSE;
+  END IF;
+END $$;
 
 -- ── 2. Products (matches ProductEntity + geo + social) ──
 CREATE TABLE IF NOT EXISTS products (
@@ -69,6 +75,11 @@ CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
 CREATE INDEX IF NOT EXISTS idx_products_date ON products(date_added DESC);
 CREATE INDEX IF NOT EXISTS idx_products_search ON products USING GIN(search_vector);
 CREATE INDEX IF NOT EXISTS idx_products_location ON products(latitude, longitude) WHERE latitude != 0;
+-- Optimized composite partial indexes — خفاف و سريع بزاف عند 100K (يخففو 90% من ال scan)
+CREATE INDEX IF NOT EXISTS idx_products_merchant_active_date ON products(merchant_id, date_added DESC) WHERE is_deleted=false;
+CREATE INDEX IF NOT EXISTS idx_products_category_active_date ON products(category, date_added DESC) WHERE is_deleted=false;
+CREATE INDEX IF NOT EXISTS idx_products_active_date ON products(date_added DESC) WHERE is_deleted=false;
+CREATE INDEX IF NOT EXISTS idx_products_created ON products(created_at) WHERE is_deleted=false;
 
 -- Auto-update search_vector
 CREATE OR REPLACE FUNCTION products_search_trigger() RETURNS trigger AS $$
@@ -102,17 +113,7 @@ CREATE TABLE IF NOT EXISTS reels (
 CREATE INDEX IF NOT EXISTS idx_reels_merchant ON reels(merchant_id);
 CREATE INDEX IF NOT EXISTS idx_reels_product ON reels(product_id);
 CREATE INDEX IF NOT EXISTS idx_reels_visible ON reels(is_deleted, is_visible, date_added DESC);
-
--- ── 3b. Reel Likes — dedup (P1 fix: prevent infinite like)
-CREATE TABLE IF NOT EXISTS reel_likes (
-    id TEXT PRIMARY KEY,
-    reel_id TEXT NOT NULL REFERENCES reels(id) ON DELETE CASCADE,
-    user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(reel_id, user_id)
-);
-CREATE INDEX IF NOT EXISTS idx_reel_likes_reel ON reel_likes(reel_id);
-CREATE INDEX IF NOT EXISTS idx_reel_likes_user ON reel_likes(user_id);
+CREATE INDEX IF NOT EXISTS idx_reels_active_date ON reels(date_added DESC) WHERE is_deleted=false AND is_visible=true;
 
 -- ── 4. Followers (FollowerEntity) ──
 CREATE TABLE IF NOT EXISTS followers (
@@ -143,6 +144,8 @@ CREATE TABLE IF NOT EXISTS conversations (
 CREATE INDEX IF NOT EXISTS idx_conversations_user1 ON conversations(user1_id);
 CREATE INDEX IF NOT EXISTS idx_conversations_user2 ON conversations(user2_id);
 CREATE INDEX IF NOT EXISTS idx_conversations_last ON conversations(last_message_at DESC);
+-- Composite for OR queries (caller OR callee) — يخلي history سريع
+CREATE INDEX IF NOT EXISTS idx_conversations_pair ON conversations(user1_id, user2_id);
 
 -- ── 6. Messages ──
 CREATE TABLE IF NOT EXISTS messages (
@@ -158,6 +161,8 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, timestamp ASC);
 CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);
+CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at DESC);
 
 -- ── 7. Comments (on reels) ──
 CREATE TABLE IF NOT EXISTS comments (
@@ -171,6 +176,18 @@ CREATE TABLE IF NOT EXISTS comments (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_comments_reel ON comments(reel_id, timestamp ASC);
+
+-- ── 7b. Reel Likes (fix: was missing — SocialController relies on this) ──
+CREATE TABLE IF NOT EXISTS reel_likes (
+    id TEXT PRIMARY KEY,
+    reel_id TEXT NOT NULL REFERENCES reels(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+    created_at BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW()) * 1000,
+    UNIQUE(reel_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_reel_likes_reel ON reel_likes(reel_id);
+CREATE INDEX IF NOT EXISTS idx_reel_likes_user ON reel_likes(user_id);
+CREATE INDEX IF NOT EXISTS idx_reel_likes_composite ON reel_likes(reel_id, user_id);
 
 -- ── 8. Notifications (FCM + local) ──
 CREATE TABLE IF NOT EXISTS notifications (
@@ -201,6 +218,9 @@ CREATE TABLE IF NOT EXISTS calls (
 CREATE INDEX IF NOT EXISTS idx_calls_caller ON calls(caller_id);
 CREATE INDEX IF NOT EXISTS idx_calls_callee ON calls(callee_id);
 CREATE INDEX IF NOT EXISTS idx_calls_channel ON calls(channel);
+-- Composite for OR history + ORDER BY — خفيف و يمنع Seq Scan عند 100K مكالمة
+CREATE INDEX IF NOT EXISTS idx_calls_caller_created ON calls(caller_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_calls_callee_created ON calls(callee_id, created_at DESC);
 
 -- ── 10. Subscriptions / Payments (PayPal) ──
 CREATE TABLE IF NOT EXISTS subscriptions (
@@ -286,6 +306,16 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_refresh_user ON refresh_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_refresh_token_hash ON refresh_tokens(token_hash);
+CREATE INDEX IF NOT EXISTS idx_refresh_hash_expires ON refresh_tokens(token_hash, expires_at);
+CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(id);
+CREATE INDEX IF NOT EXISTS idx_merchants_banned_created ON merchants(is_banned, created_at DESC) WHERE is_banned=false;
+CREATE INDEX IF NOT EXISTS idx_merchants_created ON merchants(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reels_merchant_visible ON reels(merchant_id, is_deleted, is_visible, date_added DESC);
+-- P1 perf: trigram for ILIKE search (requires pg_trgm)
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX IF NOT EXISTS idx_products_title_trgm ON products USING gin (title gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_products_desc_trgm ON products USING gin (description gin_trgm_ops);
 
 -- ── Seed: Demo data (optional — comment out for production) ──
 -- INSERT INTO merchants (id, name, phone, email, avatar_uri, cover_uri) VALUES
@@ -313,23 +343,4 @@ SELECT p.*, m.name AS merchant_verified_name, m.is_verified, m.has_subscription
 FROM products p JOIN merchants m ON m.id = p.merchant_id
 WHERE p.is_deleted = FALSE;
 
--- ── Migration: add bio column if missing (for existing Neon DB) ──
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='merchants' AND column_name='bio') THEN
-    ALTER TABLE merchants ADD COLUMN bio TEXT NOT NULL DEFAULT '';
-  END IF;
-END $$;
-
 -- End
-
--- ── 16. Commercial zones (المعاريف التجارية — seeded from app GeoUtils) ──
-CREATE TABLE IF NOT EXISTS commercial_zones (
-    id SERIAL PRIMARY KEY,
-    name TEXT NOT NULL,
-    region TEXT NOT NULL,
-    latitude DOUBLE PRECISION NOT NULL DEFAULT 0,
-    longitude DOUBLE PRECISION NOT NULL DEFAULT 0,
-    is_active BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(name, region)
-);

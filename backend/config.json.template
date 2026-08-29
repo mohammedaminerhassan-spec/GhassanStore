@@ -1,0 +1,22 @@
+{
+  "listeners": [{ "address": "0.0.0.0", "port": 8080, "https": false }],
+  "db_clients": [{
+    "name": "default",
+    "rdbms": "postgresql",
+    "host": "${DB_HOST}",
+    "port": ${DB_PORT},
+    "dbname": "${DB_NAME}",
+    "user": "${DB_USER}",
+    "passwd": "${DB_PASS}",
+    "is_fast": true,
+    "number_of_connections": 10,
+    "timeout": 15,
+    "auto_batch": true
+  }],
+  "app": {
+    "number_of_threads": 8,
+    "document_root": "./",
+    "enable_session": false,
+    "log": { "log_path": "./", "logfile_base_name": "ghassanstore", "log_size_limit": 10000000, "log_level": "INFO" }
+  }
+}

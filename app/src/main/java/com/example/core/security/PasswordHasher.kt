@@ -16,6 +16,13 @@ class PasswordHasher @Inject constructor() {
         private const val KEY_BITS = 256
     }
 
+    suspend fun hashAsync(password: String): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        hash(password)
+    }
+    suspend fun verifyAsync(password: String, encoded: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        verify(password, encoded)
+    }
+
     fun hash(password: String): String {
         require(password.isNotEmpty()) { "Password must not be empty" }
         val salt = ByteArray(SALT_BYTES).also(SecureRandom()::nextBytes)
@@ -35,7 +42,7 @@ class PasswordHasher @Inject constructor() {
             MessageDigest.isEqual(expected, derive(password, salt))
         } catch (_: IllegalArgumentException) {
             false
-        }
+        } catch (_: Exception) { false }
     }
 
     private fun derive(password: String, salt: ByteArray): ByteArray {

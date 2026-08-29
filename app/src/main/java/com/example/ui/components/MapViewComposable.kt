@@ -62,21 +62,27 @@ fun OsmMapView(
     val updatedOnTap by rememberUpdatedState(onTap)
 
     val mapView = remember(context) {
+        // OSM config must have userAgent, else tiles return 403 and map stays blank (kharita ma katbanch)
+        Configuration.getInstance().userAgentValue = context.packageName
         Configuration.getInstance().load(context, android.preference.PreferenceManager.getDefaultSharedPreferences(context))
-        Configuration.getInstance().osmdroidBasePath = context.filesDir
-        Configuration.getInstance().osmdroidTileCache = context.filesDir
+        Configuration.getInstance().osmdroidBasePath = java.io.File(context.filesDir, "osmdroid")
+        Configuration.getInstance().osmdroidTileCache = java.io.File(context.filesDir, "osmdroid/tiles")
+        try { Configuration.getInstance().osmdroidBasePath.mkdirs(); Configuration.getInstance().osmdroidTileCache.mkdirs() } catch(_:Exception){}
         // Cap the tile cache so the map never eats the whole disk.
         Configuration.getInstance().tileFileSystemCacheMaxBytes = 64L * 1024 * 1024
         Configuration.getInstance().tileFileSystemCacheTrimBytes = 32L * 1024 * 1024
+        Configuration.getInstance().isDebugMapView = false
         MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             controller.setZoom(15.0)
             // Zoom limits + lower-DPI tiles save memory on high-res screens.
             setMinZoomLevel(3.0)
             setMaxZoomLevel(19.0)
-            setTilesScaledToDpi(false)
+            setTilesScaledToDpi(true)
             isEnabled = enabled
             setMultiTouchControls(true)
+            isTilesScaledToDpi = true
+            setUseDataConnection(true)
         }
     }
 

@@ -30,17 +30,9 @@ class VoiceRecorder(private val context: Context) {
     val duration: StateFlow<Int> = _duration.asStateFlow()
 
     fun startRecording(): File? {
-        if (_isRecording.value) return outputFile
         outputFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}.mp3")
-        var newRecorder: MediaRecorder? = null
         return try {
-            newRecorder = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                MediaRecorder(context)
-            } else {
-                @Suppress("DEPRECATION")
-                MediaRecorder()
-            }
-            newRecorder.apply {
+            recorder = MediaRecorder().apply {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -49,35 +41,27 @@ class VoiceRecorder(private val context: Context) {
                 prepare()
                 start()
             }
-            recorder = newRecorder
             _isRecording.value = true
             outputFile
         } catch (e: Exception) {
             Log.e("VoiceRecorder", "Start recording failed: ${e.message}")
-            // Never leak a half-initialised recorder.
-            try { newRecorder?.release() } catch (_: Exception) {}
-            recorder = null
             null
         }
     }
 
     fun stopRecording(): File? {
-        val current = recorder
-        recorder = null
-        if (current != null) {
-            try {
-                current.stop()
-            } catch (e: Exception) {
-                // Recording shorter than the minimum duration throws — still release.
-                Log.e("VoiceRecorder", "Stop recording failed: ${e.message}")
-                outputFile?.delete()
-                outputFile = null
-            } finally {
-                try { current.release() } catch (_: Exception) {}
+        return try {
+            recorder?.apply {
+                stop()
+                release()
             }
+            recorder = null
+            _isRecording.value = false
+            outputFile
+        } catch (e: Exception) {
+            Log.e("VoiceRecorder", "Stop recording failed: ${e.message}")
+            null
         }
-        _isRecording.value = false
-        return outputFile
     }
 
     fun startPlaying(filePath: String, onComplete: () -> Unit = {}) {
@@ -99,8 +83,6 @@ class VoiceRecorder(private val context: Context) {
             }
         } catch (e: Exception) {
             Log.e("VoiceRecorder", "Play failed: ${e.message}")
-            try { player?.release() } catch (_: Exception) {}
-            player = null
         }
     }
 
@@ -123,20 +105,15 @@ class VoiceRecorder(private val context: Context) {
             }
         } catch (e: Exception) {
             Log.e("VoiceRecorder", "Play URI failed: ${e.message}")
-            try { player?.release() } catch (_: Exception) {}
-            player = null
         }
     }
 
     fun stopPlaying() {
-        val current = player
+        try {
+            player?.stop()
+            player?.release()
+        } catch (_: Exception) {}
         player = null
-        try {
-            current?.stop()
-        } catch (_: Exception) {}
-        try {
-            current?.release()
-        } catch (_: Exception) {}
         _isPlaying.value = false
     }
 

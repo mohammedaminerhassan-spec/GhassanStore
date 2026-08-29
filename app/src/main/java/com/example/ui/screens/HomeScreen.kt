@@ -57,6 +57,7 @@ fun HomeScreen(
     onNavigateToTab: (Int) -> Unit,
     onProductClick: (String) -> Unit,
     onOpenDrawer: () -> Unit,
+    onOpenQrScanner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsState()
@@ -91,6 +92,7 @@ fun HomeScreen(
     ) {
         HomeAppBar(
             onOpenDrawer = onOpenDrawer,
+            onOpenQrScanner = onOpenQrScanner,
             lang = lang
         )
 
@@ -337,6 +339,7 @@ private fun BannerCard(banner: BannerData, context: Context) {
 @Composable
 fun HomeAppBar(
     onOpenDrawer: () -> Unit,
+    onOpenQrScanner: () -> Unit = {},
     lang: AppLanguage
 ) {
     Row(
@@ -368,6 +371,17 @@ fun HomeAppBar(
         )
 
         Spacer(Modifier.weight(1f))
+
+        IconButton(
+            onClick = onOpenQrScanner,
+            modifier = Modifier
+                .size(40.dp)
+                .background(LocalAppColors.current.surfaceVariant, CircleShape)
+        ) {
+            Icon(Icons.Default.QrCodeScanner, contentDescription = "مسح QR", tint = BrandLight, modifier = Modifier.size(22.dp))
+        }
+
+        Spacer(Modifier.width(8.dp))
 
         Box(
             modifier = Modifier

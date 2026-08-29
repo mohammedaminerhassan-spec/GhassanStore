@@ -30,8 +30,7 @@ class LiveAnalyticsViewModel @Inject constructor(
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
     init {
-        val base = com.example.BuildConfig.BASE_URL.trimEnd('/')
-        val wsUrl = base.replace("https://", "wss://").replace("http://", "ws://") + "/api/v1/ws/analytics"
+        val wsUrl = "wss://api.ghassanstore.ma/api/v1/ws/analytics"
         wsClient.connect(wsUrl, viewModelScope)
         
         viewModelScope.launch {

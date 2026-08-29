@@ -14,6 +14,14 @@ pkg_check_modules(JSONCPP REQUIRED jsoncpp)
 pkg_check_modules(LIBCURL REQUIRED libcurl)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
+# hiredis optional — if not found fallback to in-memory LRU (no RAM bloat)
+find_library(HIREDIS_LIB hiredis)
+if(HIREDIS_LIB)
+    message(STATUS "hiredis found: ${HIREDIS_LIB} -> Redis L2 enabled")
+    add_compile_definitions(HAVE_HIREDIS)
+else()
+    message(STATUS "hiredis not found -> using in-memory LRU only (lightweight)")
+endif()
 
 # PostgreSQL libpq for direct DB (also Drogon ORM uses it)
 find_library(PQ_LIB pq)
@@ -45,6 +53,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     ${PQ_LIB}
     Threads::Threads
     uuid
+    $<$<BOOL:${HIREDIS_LIB}>:${HIREDIS_LIB}>
 )
 
 # Copy config

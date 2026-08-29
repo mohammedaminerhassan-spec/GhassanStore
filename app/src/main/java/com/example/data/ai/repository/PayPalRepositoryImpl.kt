@@ -2,7 +2,6 @@ package com.example.data.ai.repository
 
 import com.example.core.domain.AppError
 import com.example.core.domain.Result
-import com.example.core.security.SecureStorage
 import com.example.data.ai.dto.PayPalCaptureResponse
 import com.example.data.ai.dto.PayPalCreateOrderResponse
 import com.example.data.ai.dto.SubscriptionPlansResponse
@@ -14,15 +13,8 @@ import javax.inject.Singleton
 
 @Singleton
 class PayPalRepositoryImpl @Inject constructor(
-    private val apiService: PayPalApiService,
-    private val secureStorage: SecureStorage
+    private val apiService: PayPalApiService
 ) : PayPalRepository {
-
-    // Resolve the real logged-in user id — never call with an empty path segment.
-    private fun currentUserId(): String =
-        secureStorage.getString("logged_in_email", null)
-            ?: secureStorage.getString(SecureStorage.KEY_USER_ID, null)
-            ?: ""
 
     override suspend fun createOrder(planId: String): Result<PayPalCreateOrderResponse> {
         return try {
@@ -55,10 +47,8 @@ class PayPalRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getSubscriptionStatus(): Result<SubscriptionStatusResponse> {
-        val userId = currentUserId()
-        if (userId.isBlank()) return Result.Error(AppError.NetworkError("Not logged in"))
         return try {
-            val response = apiService.getSubscriptionStatus(userId)
+            val response = apiService.getSubscriptionStatus()
             if (response.isSuccessful) {
                 response.body()?.let { Result.Success(it) } ?: Result.Error(AppError.NetworkError("Empty response"))
             } else {
@@ -70,10 +60,8 @@ class PayPalRepositoryImpl @Inject constructor(
     }
 
     override suspend fun cancelSubscription(): Result<SubscriptionStatusResponse> {
-        val userId = currentUserId()
-        if (userId.isBlank()) return Result.Error(AppError.NetworkError("Not logged in"))
         return try {
-            val response = apiService.cancelSubscription(userId)
+            val response = apiService.cancelSubscription()
             if (response.isSuccessful) {
                 response.body()?.let { Result.Success(it) } ?: Result.Error(AppError.NetworkError("Empty response"))
             } else {

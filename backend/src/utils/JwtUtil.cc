@@ -1,4 +1,4 @@
-﻿#include "JwtUtil.h"
+#include "JwtUtil.h"
 #include <openssl/hmac.h>
 #include <openssl/evp.h>
 #include <openssl/crypto.h>
@@ -7,7 +7,7 @@
 #include <sstream>
 #include <iomanip>
 
-namespace apputils {
+namespace utils {
 
 JwtUtil::JwtUtil(std::string secret) : secret_(std::move(secret)) {}
 
@@ -26,16 +26,23 @@ std::string JwtUtil::base64UrlEncode(const std::string& input) {
 }
 
 std::string JwtUtil::base64UrlDecode(const std::string& input) {
+    if (input.empty()) return "";
     std::string b64 = input;
     for (auto &c : b64) { if (c == '-') c = '+'; else if (c == '_') c = '/'; }
-    while (b64.size() % 4) b64 += '=';
+    // pad to multiple of 4
+    size_t mod = b64.size() % 4;
+    if (mod) b64.append(4 - mod, '=');
     std::string out;
-    out.resize(b64.size());
+    out.resize((b64.size()/4)*3);
     int len = EVP_DecodeBlock(reinterpret_cast<unsigned char*>(out.data()),
                               reinterpret_cast<const unsigned char*>(b64.data()), static_cast<int>(b64.size()));
     if (len < 0) return "";
+    // EVP_DecodeBlock counts padding as bytes - subtract padding chars in input
+    size_t padCount = 0;
+    if (!b64.empty() && b64.back() == '=') padCount++;
+    if (b64.size() >= 2 && b64[b64.size()-2] == '=') padCount++;
+    if ((size_t)len >= padCount) len -= (int)padCount;
     out.resize(len);
-    while (!out.empty() && out.back() == '\0') out.pop_back();
     return out;
 }
 
@@ -87,17 +94,25 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
 
 std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     size_t p1 = token.find('.');
-    size_t p2 = token.find('.', p1+1);
+    size_t p2 = std::string::npos;
+    if (p1 != std::string::npos) p2 = token.find('.', p1+1);
     if (p1==std::string::npos || p2==std::string::npos) return "";
     std::string encH = token.substr(0,p1);
     std::string encP = token.substr(p1+1, p2-p1-1);
     std::string sig = token.substr(p2+1);
+    // alg header check — reject none / !=HS256
+    std::string headerJson = base64UrlDecode(encH);
+    if (!headerJson.empty()) {
+        Json::Value h; std::string e; std::istringstream hs(headerJson);
+        if (Json::parseFromStream(Json::CharReaderBuilder(), hs, &h, &e)) {
+            if (h.get("alg","").asString() != "HS256") return "";
+        }
+    }
     std::string signing = encH + "." + encP;
     std::string expected = base64UrlEncode(hmacSha256(secret_, signing));
-    // Timing-safe compare to prevent timing attacks
-    if (expected.size() != sig.size()) return "";
-    if (CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return "";
+    if (expected.size() != sig.size() || CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return "";
     std::string payloadJson = base64UrlDecode(encP);
+    if (payloadJson.empty()) return "";
     Json::CharReaderBuilder r;
     Json::Value payload;
     std::string errs;
@@ -107,31 +122,9 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     if (exp < now) return "";
     if (payload.get("type","").asString() != "access") return "";
-    return payload.get("sub","").asString();
+    std::string sub = payload.get("sub","").asString();
+    if (sub.empty()) return "";
+    return sub;
 }
 
-std::string JwtUtil::verifyRefreshToken(const std::string& token) const {
-    size_t p1 = token.find('.');
-    size_t p2 = token.find('.', p1+1);
-    if (p1==std::string::npos || p2==std::string::npos) return "";
-    std::string encH = token.substr(0,p1);
-    std::string encP = token.substr(p1+1, p2-p1-1);
-    std::string sig = token.substr(p2+1);
-    std::string signing = encH + "." + encP;
-    std::string expected = base64UrlEncode(hmacSha256(secret_, signing));
-    if (expected.size() != sig.size()) return "";
-    if (CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return "";
-    std::string payloadJson = base64UrlDecode(encP);
-    Json::CharReaderBuilder r;
-    Json::Value payload;
-    std::string errs;
-    std::istringstream iss(payloadJson);
-    if (!Json::parseFromStream(r, iss, &payload, &errs)) return "";
-    long exp = payload.get("exp", 0).asInt64();
-    long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    if (exp < now) return "";
-    if (payload.get("type","").asString() != "refresh") return "";
-    return payload.get("sub","").asString();
-}
-
-} // namespace apputils
+} // namespace utils

@@ -63,7 +63,8 @@ private val Pink1 = Color(0xFFEC4899)
 enum class TimePeriod(val labelAr: String, val days: Int) {
     DAILY("اليوم", 1),
     WEEKLY("الأسبوع", 7),
-    MONTHLY("الشهر", 30)
+    MONTHLY("الشهر", 30),
+    YEARLY("السنة", 365)
 }
 
 @Composable
@@ -135,64 +136,24 @@ fun DashboardScreen(
             // Live Stats (unblurred)
             item { LiveStatsSection(liveViews, liveLikes, isConnected) }
             
-            // Subscription gated section (Charts and Overview)
+            // Charts and Overview - nadi bla 9fel (user request: 7aydo lock)
             item {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(if (!hasSubscription) Modifier.blur(12.dp) else Modifier),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        // Charts
-                        TimePeriodSelector(selectedPeriod = selectedPeriod, onPeriodChange = { selectedPeriod = it })
-                        
-                        SingleChartWithRatio(data = chartData, period = selectedPeriod, totalViews = totalViews, totalLikes = combinedLikes)
-
-                        // Overview stats
-                        OverviewSection(
-                            productsCount = allProducts.size,
-                            reelsCount = allReels.size,
-                            totalLikes = combinedLikes,
-                            totalRevenue = totalRevenue,
-                            currency = allProducts.firstOrNull()?.currency ?: "MAD"
-                        )
-
-                        // Top Reels
-                        if (allReels.isNotEmpty()) {
-                            TopPerformingReelsSection(allReels.sortedByDescending { it.viewsCount + it.likesCount * 2 }.take(5))
-                        }
-                    }
-
-                    // Lock Overlay
-                    if (!hasSubscription) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .matchParentSize()
-                                .background(Color.Black.copy(alpha = 0.3f))
-                                .clickable {
-                                    onNavigateToSubscription()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    Icons.Rounded.Lock,
-                                    contentDescription = "مقفول",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(64.dp)
-                                )
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .background(Brush.linearGradient(listOf(Purple1, Purple2)), RoundedCornerShape(24.dp))
-                                        .padding(horizontal = 24.dp, vertical = 12.dp)
-                                ) {
-                                    Text("ترقية لفتح الداشبورد", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                }
-                            }
-                        }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // Period selector with 4 options: day/week/month/year
+                    TimePeriodSelector(selectedPeriod = selectedPeriod, onPeriodChange = { selectedPeriod = it })
+                    SingleChartWithRatio(data = chartData, period = selectedPeriod, totalViews = totalViews, totalLikes = combinedLikes)
+                    OverviewSection(
+                        productsCount = allProducts.size,
+                        reelsCount = allReels.size,
+                        totalLikes = combinedLikes,
+                        totalRevenue = totalRevenue,
+                        currency = allProducts.firstOrNull()?.currency ?: "MAD"
+                    )
+                    if (allReels.isNotEmpty()) {
+                        TopPerformingReelsSection(allReels.sortedByDescending { it.viewsCount + it.likesCount * 2 }.take(5))
                     }
                 }
             }

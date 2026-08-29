@@ -1,18 +1,79 @@
-version: '3.8'
-
-# ── GhassanStore Backend — PC Local + Neon Cloud DB ──
-# Database: Neon (cloud) — ma3ndna postgres local hna
-# Run: docker-compose up --build
-# Tunnel: ./cloudflared.exe tunnel --url http://localhost:8080
-
 services:
+  db:
+    image: postgres:16-alpine
+    container_name: ghassanstore_db
+    environment:
+      POSTGRES_DB: ghassanstore
+      POSTGRES_USER: ghassan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ghassan_pass}
+    # ports exposed only for test on localhost; in Oracle remove ports and keep expose only
+    ports:
+      - "127.0.0.1:5432:5432"
+    expose:
+      - "5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
+      interval: 5s
+      retries: 15
+      timeout: 5s
+    # Tuned for خفة: 1GB Oracle Free — 200 conns enough for 8 threads *10 + manual 10 = 90
+    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=128MB", "-c", "effective_cache_size=512MB", "-c", "work_mem=4MB", "-c", "maintenance_work_mem=64MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200", "-c", "wal_buffers=16MB", "-c", "checkpoint_completion_target=0.9", "-c", "autovacuum=on", "-c", "log_min_duration_statement=500"]
+
+  redis:
+    image: redis:7-alpine
+    container_name: ghassanstore_redis
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    ports:
+      - "127.0.0.1:6379:6379"
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    container_name: ghassanstore_nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./uploads:/var/www/uploads:ro
+      - ./certs/selfsigned.crt:/etc/nginx/certs/selfsigned.crt:ro
+      - ./certs/selfsigned.key:/etc/nginx/certs/selfsigned.key:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
   backend:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: ghassanstore_backend
-    env_file:
-      - .env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgresql://ghassan:${POSTGRES_PASSWORD:-ghassan_pass}@db:5432/ghassanstore"
+      REDIS_URL: "redis://redis:6379"
+      # fail-closed: JWT_SECRET must be set (64 hex), no default fallback in prod
+      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET must be set - generate: openssl rand -hex 32}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GROQ_API_KEY: "${GROQ_API_KEY:-}"
+      AGORA_APP_ID: "${AGORA_APP_ID:-}"
+      AGORA_APP_CERTIFICATE: "${AGORA_APP_CERTIFICATE:-}"
+      FCM_PROJECT_ID: "${FCM_PROJECT_ID:-ghassanstor-1f3cbk}"
+      FCM_SERVICE_ACCOUNT_JSON: "${FCM_SERVICE_ACCOUNT_JSON:-}"
+      BASE_URL: "${BASE_URL:-https://finalize-broadcast-joyous.ngrok-free.dev}"
     ports:
       - "8080:8080"
     volumes:
@@ -20,8 +81,14 @@ services:
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/api/v1/health || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 15s
+      interval: 10s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 256M
 
+volumes:
+  pgdata:

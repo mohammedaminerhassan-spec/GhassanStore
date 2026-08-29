@@ -3,9 +3,9 @@ package com.example.data.websocket
 import android.util.Log
 import com.example.core.security.SecureStorage
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.*
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -22,37 +22,32 @@ sealed class AnalyticsWsEvent {
 
 @Singleton
 class AnalyticsWebSocketClient @Inject constructor(
-    private val secureStorage: SecureStorage
-) {
-    // Dedicated client: WebSockets need ping frames to survive NAT timeouts.
+    private val secureStorage: SecureStorage,
     private val client: OkHttpClient = OkHttpClient.Builder()
         .pingInterval(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
-
+) {
     private var webSocket: WebSocket? = null
     private var reconnectJob: Job? = null
     private var scope: CoroutineScope? = null
     private var targetUrl: String = ""
     private var reconnectAttempt = 0
     private val maxReconnectDelay = 30_000L
-    @Volatile private var disconnectedByUser = false
 
-    // SharedFlow (not StateFlow): consecutive identical LiveEvents must not be conflated away.
-    private val _events = MutableSharedFlow<AnalyticsWsEvent>(replay = 1, extraBufferCapacity = 64)
-    val events: SharedFlow<AnalyticsWsEvent> = _events.asSharedFlow()
+    private val _events = MutableStateFlow<AnalyticsWsEvent>(AnalyticsWsEvent.Disconnected)
+    val events: StateFlow<AnalyticsWsEvent> = _events.asStateFlow()
 
     fun connect(url: String, coroutineScope: CoroutineScope) {
         targetUrl = url
         scope = coroutineScope
         reconnectAttempt = 0
-        disconnectedByUser = false
         doConnect()
     }
 
     private fun doConnect() {
         if (webSocket != null) return
-        _events.tryEmit(AnalyticsWsEvent.Connecting)
+        _events.value = AnalyticsWsEvent.Connecting
 
         val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
         val request = Request.Builder()
@@ -65,7 +60,7 @@ class AnalyticsWebSocketClient @Inject constructor(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 Log.d("AnalyticsWS", "Connected to Live Analytics")
                 reconnectAttempt = 0
-                _events.tryEmit(AnalyticsWsEvent.Connected)
+                _events.value = AnalyticsWsEvent.Connected
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -75,7 +70,7 @@ class AnalyticsWebSocketClient @Inject constructor(
                         val eventType = json.optString("event")
                         val productId = json.optString("product_id")
                         val count = json.optInt("count_increment", 1)
-                        _events.tryEmit(AnalyticsWsEvent.LiveEvent(eventType, productId, count))
+                        _events.value = AnalyticsWsEvent.LiveEvent(eventType, productId, count)
                     }
                 } catch (e: Exception) {
                     Log.e("AnalyticsWS", "JSON Parse Error: ${e.message}")
@@ -85,15 +80,15 @@ class AnalyticsWebSocketClient @Inject constructor(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.e("AnalyticsWS", "Connection failed: ${t.message}")
                 this@AnalyticsWebSocketClient.webSocket = null
-                _events.tryEmit(AnalyticsWsEvent.Error(t.message ?: "Connection failed"))
-                if (!disconnectedByUser) scheduleReconnect()
+                _events.value = AnalyticsWsEvent.Error(t.message ?: "Connection failed")
+                scheduleReconnect()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 Log.d("AnalyticsWS", "Connection closed: $code $reason")
                 this@AnalyticsWebSocketClient.webSocket = null
-                _events.tryEmit(AnalyticsWsEvent.Disconnected)
-                if (code != 1000 && !disconnectedByUser) scheduleReconnect()
+                _events.value = AnalyticsWsEvent.Disconnected
+                if (code != 1000) scheduleReconnect()
             }
         }
 
@@ -118,12 +113,10 @@ class AnalyticsWebSocketClient @Inject constructor(
     }
 
     fun disconnect() {
-        disconnectedByUser = true
         reconnectJob?.cancel()
-        reconnectJob = null
         webSocket?.close(1000, "User disconnected")
         webSocket = null
         reconnectAttempt = 0
-        _events.tryEmit(AnalyticsWsEvent.Disconnected)
+        _events.value = AnalyticsWsEvent.Disconnected
     }
 }

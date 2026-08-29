@@ -121,13 +121,6 @@ interface AiApiService {
         @Part file: okhttp3.MultipartBody.Part
     ): Response<MediaUploadResponseDto>
 
-    // Raw bytes upload (videos/audio) — backend reads raw body, ?filename= sets extension
-    @POST("api/v1/media/upload")
-    suspend fun uploadMediaRaw(
-        @Query("filename") filename: String,
-        @Body body: okhttp3.RequestBody
-    ): Response<MediaUploadResponseDto>
-
     @POST("api/v1/conversations/{conversationId}/messages")
     suspend fun sendConversationMessage(
         @Path("conversationId") conversationId: String,
@@ -198,8 +191,11 @@ interface AiApiService {
     @GET("api/v1/products")
     suspend fun getProducts(
         @Query("page") page: Int = 1,
-        @Query("limit") limit: Int = 50
-    ): Response<com.example.data.ai.dto.ProductsListResponseDto>
+        @Query("limit") limit: Int = 50,
+        @Query("merchant_id") merchantId: String? = null,
+        @Query("category") category: String? = null,
+        @Query("search") search: String? = null
+    ): Response<List<com.example.data.ai.dto.ProductSyncDto>>
 
     @POST("api/v1/products")
     suspend fun createProductOnServer(
@@ -216,17 +212,12 @@ interface AiApiService {
         @Path("id") productId: String
     ): Response<Map<String, Any>>
 
-    @POST("api/v1/products/{id}/purchase")
-    suspend fun purchaseProduct(
-        @Path("id") productId: String,
-        @Body request: com.example.data.ai.dto.PurchaseRequestDto
-    ): Response<com.example.data.ai.dto.PurchaseResponseDto>
-
     @GET("api/v1/reels")
     suspend fun getReels(
         @Query("page") page: Int = 1,
-        @Query("limit") limit: Int = 50
-    ): Response<com.example.data.ai.dto.ReelsListResponseDto>
+        @Query("limit") limit: Int = 50,
+        @Query("merchant_id") merchantId: String? = null
+    ): Response<List<com.example.data.ai.dto.ReelSyncDto>>
 
     @POST("api/v1/reels")
     suspend fun createReelOnServer(
@@ -236,14 +227,6 @@ interface AiApiService {
     // ── Messages ────────────────────────────────────────
     @GET("api/v1/messages")
     suspend fun getMessages(): Response<List<com.example.data.ai.dto.MessageConversationDto>>
-
-    // ── Commercial Zones (المناطق التجارية) ──────────────
-    @GET("api/v1/zones")
-    suspend fun getZones(): Response<com.example.data.ai.dto.ZonesResponseDto>
-
-    // ── Merchant discovery — all registered users ─────────
-    @GET("api/v1/users")
-    suspend fun getUsers(): Response<com.example.data.ai.dto.UsersResponseDto>
 
     // ── Email Verification ──────────────────────────────
     @POST("api/v1/auth/verify-email")

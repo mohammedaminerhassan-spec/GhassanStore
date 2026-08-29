@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <string>
 #include <memory>
 #include <mutex>
@@ -30,7 +30,7 @@ private:
     std::string cachedToken_;
     long tokenExpiry_ = 0;
     std::mutex tokenMtx_;
-    std::unique_ptr<::apputils::HttpClient> http_;
+    std::unique_ptr<::utils::HttpClient> http_;
 };
 
 } // namespace services

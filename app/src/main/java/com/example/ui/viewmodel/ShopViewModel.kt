@@ -14,7 +14,6 @@ import com.example.core.localization.AppLanguage
 import com.example.domain.usecase.ai.GetSalesCoachResponseUseCase
 import com.example.ui.state.DraftState
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -145,11 +144,10 @@ class ShopViewModel @Inject constructor(
     val messages: StateFlow<List<com.example.data.ai.dto.MessageConversationDto>> = _messages
 
     init {
-        // Sync products & reels & merchants from backend server on startup
+        // Sync products & reels from backend server on startup
         viewModelScope.launch {
             repository.syncProductsFromServer()
             repository.syncReelsFromServer()
-            repository.syncMerchantsFromServer()
         }
         // Load followed merchants from local DB
         viewModelScope.launch {
@@ -638,30 +636,22 @@ class ShopViewModel @Inject constructor(
     }
 
     // Visit Profile Screen
-    private var viewingMerchantProductsJob: Job? = null
-    private var viewingMerchantReelsJob: Job? = null
-
     fun viewMerchantProfile(merchantId: String) {
-        // Cancel previous collections so repeated visits never stack collectors.
-        viewingMerchantProductsJob?.cancel()
-        viewingMerchantReelsJob?.cancel()
         _profileLoading.value = true
         viewModelScope.launch {
             val merchant = repository.getMerchantProfile(merchantId)
-            _viewingMerchant.value = merchant
             if (merchant != null) {
-                viewingMerchantProductsJob = launch {
-                    repository.getProductsByMerchant(merchantId).collect {
-                        _viewingMerchantProducts.value = it
-                    }
-                }
-                viewingMerchantReelsJob = launch {
-                    repository.getReelsByMerchant(merchantId).collect {
-                        _viewingMerchantReels.value = it
-                    }
+                _viewingMerchant.value = merchant
+                repository.getProductsByMerchant(merchantId).collect {
+                    _viewingMerchantProducts.value = it
                 }
             }
             _profileLoading.value = false
+        }
+        viewModelScope.launch {
+            repository.getReelsByMerchant(merchantId).collect {
+                _viewingMerchantReels.value = it
+            }
         }
         _currentScreen.value = "merchant_profile"
     }
@@ -893,8 +883,6 @@ class ShopViewModel @Inject constructor(
 
     // Clear Viewed Merchant Profile (for Back navigation)
     fun clearViewingMerchant() {
-        viewingMerchantProductsJob?.cancel()
-        viewingMerchantReelsJob?.cancel()
         _viewingMerchant.value = null
         _viewingMerchantProducts.value = emptyList()
         _viewingMerchantReels.value = emptyList()

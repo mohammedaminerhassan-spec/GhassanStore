@@ -6,28 +6,49 @@ import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
-import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 
 // ── DTOs (matching the C++ backend) ──────────────────────────────────────────
+// Backend returns user.id as a STRING (email or google-id), never a Long.
+// Backend returns "avatar_uri" (not "avatar_url").
 
-data class LoginRequestDto(val email: String, val password: String)
-
-data class UserDto(
-    val id: String = "",
-    val email: String = "",
-    val phone: String = "",
-    val name: String = "",
-    val avatar_url: String = "",
-    val auth_provider: String = ""
+data class LoginRequestDto(
+    @com.squareup.moshi.Json(name = "email") val email: String,
+    @com.squareup.moshi.Json(name = "password") val password: String
 )
 
-data class LoginResponseDto(val token: String = "", val user: UserDto? = null)
+data class UserDto(
+    @com.squareup.moshi.Json(name = "id") val id: String = "",
+    @com.squareup.moshi.Json(name = "email") val email: String = "",
+    @com.squareup.moshi.Json(name = "phone") val phone: String = "",
+    @com.squareup.moshi.Json(name = "name") val name: String = "",
+    @com.squareup.moshi.Json(name = "avatar_uri") val avatarUri: String = "",
+    @com.squareup.moshi.Json(name = "avatar_url") val avatarUrl: String = "",
+    @com.squareup.moshi.Json(name = "auth_provider") val authProvider: String = "",
+    @com.squareup.moshi.Json(name = "is_google_account") val isGoogleAccount: Boolean = false
+) {
+    val resolvedAvatar: String get() = avatarUri.ifBlank { avatarUrl }
+}
 
-data class RegisterRequestDto(val name: String = "", val email: String = "", val phone: String = "", val password: String = "")
+data class LoginResponseDto(
+    @com.squareup.moshi.Json(name = "token") val token: String = "",
+    @com.squareup.moshi.Json(name = "refresh_token") val refreshToken: String = "",
+    @com.squareup.moshi.Json(name = "user") val user: UserDto? = null
+)
 
-data class RegisterResponseDto(val token: String? = null, val user: UserDto? = null)
+data class RegisterRequestDto(
+    @com.squareup.moshi.Json(name = "name") val name: String = "",
+    @com.squareup.moshi.Json(name = "email") val email: String = "",
+    @com.squareup.moshi.Json(name = "phone") val phone: String = "",
+    @com.squareup.moshi.Json(name = "password") val password: String = ""
+)
+
+data class RegisterResponseDto(
+    @com.squareup.moshi.Json(name = "token") val token: String? = null,
+    @com.squareup.moshi.Json(name = "refresh_token") val refreshToken: String? = null,
+    @com.squareup.moshi.Json(name = "user") val user: UserDto? = null
+)
 
 data class GoogleLoginRequestDto(val id_token: String = "")
 
@@ -75,16 +96,6 @@ data class VerifyResetCodeRequestDto(val email: String = "", val code: String = 
 data class ResetPasswordRequestDto(val email: String = "", val code: String = "", val new_password: String = "")
 data class SubscriptionStatusDto(val premium: Boolean = false, val plan: String = "", val expires_at: String = "")
 
-data class UpdateProfileRequestDto(
-    val name: String? = null,
-    val phone: String? = null,
-    val avatar_uri: String? = null,
-    val cover_uri: String? = null,
-    val bio: String? = null
-)
-
-data class ChangePasswordRequestDto(val new_password: String = "")
-
 interface AuthApiService {
 
     @POST("api/v1/auth/login")
@@ -93,23 +104,14 @@ interface AuthApiService {
     @POST("api/v1/auth/register")
     suspend fun register(@Body request: RegisterRequestDto): Response<RegisterResponseDto>
 
-    @POST("api/v1/auth/google")
+    @POST("api/v1/auth/google-login")
     suspend fun googleLogin(@Body request: GoogleLoginRequestDto): Response<LoginResponseDto>
 
-    @POST("api/v1/auth/facebook")
+    @POST("api/v1/auth/facebook-login")
     suspend fun facebookLogin(@Body request: FacebookLoginRequestDto): Response<LoginResponseDto>
 
     @GET("api/v1/auth/me")
-    suspend fun getMe(@Header("Authorization") auth: String): Response<UserDto>
-
-    @PUT("api/v1/auth/me")
-    suspend fun updateMe(@Header("Authorization") auth: String, @Body request: UpdateProfileRequestDto): Response<UserDto>
-
-    @PUT("api/v1/auth/password")
-    suspend fun changePassword(
-        @Header("Authorization") auth: String?,
-        @Body request: ChangePasswordRequestDto
-    ): Response<Unit>
+    suspend fun getMe(@Header("Authorization") auth: String): Response<LoginResponseDto>
 
     @POST("api/v1/auth/logout")
     suspend fun logout(@Header("Authorization") auth: String): Response<Unit>
@@ -120,13 +122,13 @@ interface AuthApiService {
     @GET("api/v1/auth/check-email")
     suspend fun checkEmailExists(@Query("email") email: String): Response<EmailExistsResponseDto>
 
-    @POST("api/v1/push/register")
+    @POST("api/v1/auth/push/register")
     suspend fun registerPush(@Body request: PushRegisterRequestDto): Response<Unit>
 
     @POST("api/v1/agora/token")
     suspend fun agoraToken(@Body request: AgoraTokenRequestDto): Response<AgoraTokenResponseDto>
 
-    @POST("api/v1/calls/call")
+    @POST("api/v1/calls/initiate")
     suspend fun createCall(@Body request: CallCreateRequestDto): Response<CallCreateResponseDto>
 
     @POST("api/v1/calls/{id}/respond")

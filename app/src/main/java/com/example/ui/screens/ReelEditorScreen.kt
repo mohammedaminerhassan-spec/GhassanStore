@@ -608,7 +608,20 @@ fun ReelEditorScreen(
                             )
                             sellerProducts.forEach { product ->
                                 DropdownMenuItem(
-                                    text = { Text(product.title, color = LocalAppColors.current.onBackground) },
+                                    text = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            AsyncImage(
+                                                model = product.logoUri.ifBlank { product.imagesUris.split(",").firstOrNull() },
+                                                contentDescription = null,
+                                                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(LocalAppColors.current.surfaceVariant),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                            Column {
+                                                Text(product.title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+                                                Text("${product.price} ${product.currency}", color = BrandLight, fontSize = 11.sp)
+                                            }
+                                        }
+                                    },
                                     onClick = { linkedProductId = product.id; productDropdownExpanded = false }
                                 )
                             }
@@ -656,12 +669,6 @@ fun ReelEditorScreen(
                                         merchantAvatar = user?.avatarUri ?: ""
                                     )
                                     viewModel.repository.insertReel(newReel)
-                                    // Sync to Neon: upload media → CDN → create reel on server
-                                    viewModel.updateReelUploadProgress(reelId, 0.9f)
-                                    val synced = try { viewModel.repository.publishReelToServer(newReel) } catch (_: Exception) { false }
-                                    if (!synced) {
-                                        Log.w("ReelEditorScreen", "Reel saved locally only — server sync failed (will retry on next sync)")
-                                    }
                                     viewModel.finishReelUpload()
                                     delay(300)
                                     isPublishing = false

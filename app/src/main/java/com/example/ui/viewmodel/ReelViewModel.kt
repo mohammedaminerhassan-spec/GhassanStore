@@ -8,7 +8,6 @@ import com.example.data.database.ReelEntity
 import com.example.domain.repository.ReelRepositoryInterface
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -40,13 +39,9 @@ class ReelViewModel @Inject constructor(
         loadReactions()
     }
 
-    // Managed collection: only one reels collector writes to _reels at a time.
-    private var reelsJob: Job? = null
-
     fun loadReels() {
         _isLoading.value = true
-        reelsJob?.cancel()
-        reelsJob = viewModelScope.launch {
+        viewModelScope.launch {
             reelRepository.getAllReels().collect { reelList ->
                 _reels.value = reelList
                 _isLoading.value = false
@@ -56,8 +51,7 @@ class ReelViewModel @Inject constructor(
 
     fun loadReelsByMerchant(merchantId: String) {
         _isLoading.value = true
-        reelsJob?.cancel()
-        reelsJob = viewModelScope.launch {
+        viewModelScope.launch {
             reelRepository.getReelsByMerchant(merchantId).collect { reelList ->
                 _reels.value = reelList
                 _isLoading.value = false

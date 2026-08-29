@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <string>
 #include <memory>
 #include "../utils/HttpClient.h"
@@ -11,7 +11,7 @@ public:
     std::string chat(const std::string& userMessage, const std::string& historyJson, const std::string& storeContext);
 private:
     std::string apiKey_;
-    std::unique_ptr<apputils::HttpClient> http_;
+    std::unique_ptr<::utils::HttpClient> http_;
 };
 
 } // namespace services

@@ -80,14 +80,13 @@ class ProductViewModelTest {
     }
 
     @Test
-    fun `addProduct - delegates to repository with null merchant phone`() = kotlinx.coroutines.runBlocking {
+    fun `addProduct - delegates to repository with null merchant phone`() {
         viewModel.addProduct("title", "desc", "cat", 1, 100.0, "MAD", "logo", "", "", "212600000000")
 
         verify(repository).addProduct(
             "title", "desc", "cat", 1, 100.0, "MAD", "logo", "", "",
             null, 0.0, 0.0, "", "", "", "212600000000"
         )
-        Unit
     }
 
     @Test

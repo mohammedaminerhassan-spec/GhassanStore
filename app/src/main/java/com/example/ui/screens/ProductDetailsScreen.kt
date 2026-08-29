@@ -292,26 +292,31 @@ fun ProductDetailsScreen(
                             }
                         }
 
-                        // QR Section
+                        // QR Section - zwin w ihtirafi
                         var showQrSheet by remember { mutableStateOf(false) }
+                        val qrValue = "https://ghassanstore.ma/product/${product.id}"
+                        val qrThumb = remember(qrValue) { com.example.core.util.QrCodeUtils.generateQrBitmap(qrValue, 300) }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(LocalAppColors.current.surface)
-                                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
-                                .padding(14.dp),
+                                .background(Brush.linearGradient(listOf(BrandLight.copy(alpha=0.15f), LocalAppColors.current.surface)))
+                                .border(1.dp, BrandLight.copy(alpha=0.4f), RoundedCornerShape(16.dp))
+                                .clickable { showQrSheet = true }
+                                .padding(12.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Default.QrCode2, contentDescription = "QR Code", tint = Color.White, modifier = Modifier.size(36.dp))
-                                Button(
-                                    onClick = { showQrSheet = true },
-                                    colors = ButtonDefaults.buttonColors(containerColor = BrandLight),
-                                    modifier = Modifier.height(32.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-                                ) {
-                                    Text("تجربة", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(modifier = Modifier.size(56.dp).background(Color.White, RoundedCornerShape(10.dp)).padding(4.dp)) {
+                                    if (qrThumb != null) {
+                                        androidx.compose.foundation.Image(bitmap = qrThumb.asImageBitmap(), contentDescription = "QR", modifier = Modifier.fillMaxSize())
+                                    } else {
+                                        Icon(Icons.Default.QrCode2, contentDescription = "QR Code", tint = Color.Black, modifier = Modifier.fillMaxSize().padding(8.dp))
+                                    }
+                                }
+                                Text(product.title.take(12), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Box(modifier = Modifier.background(BrandLight, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                    Text("قراءة", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -324,25 +329,27 @@ fun ProductDetailsScreen(
                                 shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
                             ) {
                                 Column(
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("رمز QR الخاص بالمنتج", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                        Column {
+                                            Text("رمز QR", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                            Text(product.title, color = Color.White.copy(alpha=0.7f), fontSize = 12.sp, maxLines = 1)
+                                        }
                                         IconButton(onClick = { showQrSheet = false }) {
                                             Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = Color.White)
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    val qrValue = "https://ghassanstore.ma/product/${product.id}"
-                                    val qrBitmap = remember(qrValue) { com.example.core.util.QrCodeUtils.generateQrBitmap(qrValue, 600) }
+                                    val qrBitmapLarge = remember(qrValue) { com.example.core.util.QrCodeUtils.generateQrBitmap(qrValue, 600) }
                                     Box(
-                                        modifier = Modifier.size(200.dp).background(Color.White, RoundedCornerShape(12.dp)).padding(8.dp),
+                                        modifier = Modifier.size(220.dp).background(Color.White, RoundedCornerShape(16.dp)).padding(12.dp).border(2.dp, BrandLight, RoundedCornerShape(16.dp)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        if (qrBitmap != null) {
+                                        if (qrBitmapLarge != null) {
                                             androidx.compose.foundation.Image(
-                                                bitmap = qrBitmap.asImageBitmap(),
+                                                bitmap = qrBitmapLarge.asImageBitmap(),
                                                 contentDescription = "QR",
                                                 modifier = Modifier.fillMaxSize()
                                             )
@@ -350,23 +357,21 @@ fun ProductDetailsScreen(
                                             Icon(Icons.Default.QrCode2, contentDescription = "QR", tint = Color.Black, modifier = Modifier.fillMaxSize())
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(24.dp))
-                                    
-                                    var showQrDetails by remember { mutableStateOf(false) }
-                                    if (showQrDetails) {
-                                        Text("معلومات المنتج:", color = BrandLight, fontWeight = FontWeight.Bold)
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text("الاسم: ${product.title}", color = Color.White)
-                                        Text("السعر: ${product.price} ${product.currency}", color = Color.White)
-                                        Text("معرف: ${product.id}", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
-                                    } else {
-                                        PrimaryButton(
-                                            text = "تشغيل (عرض المحتوى)",
-                                            onClick = { showQrDetails = true },
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
+                                    // Info card - ihtirafi
+                                    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LocalAppColors.current.surfaceVariant).padding(14.dp)) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                AsyncImage(model = images.firstOrNull(), contentDescription = null, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(product.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                    Text("${product.price} ${product.currency} • ${product.category}", color = BrandLight, fontSize = 12.sp)
+                                                }
+                                            }
+                                            Text(product.description.take(120), color = Color.White.copy(alpha=0.8f), fontSize = 12.sp, lineHeight = 16.sp)
+                                        }
                                     }
-                                    Spacer(modifier = Modifier.height(24.dp))
+                                    PrimaryButton(text = "نسخ الرابط", onClick = { try{ val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("qr", qrValue)); android.widget.Toast.makeText(context, "تم النسخ ✓", android.widget.Toast.LENGTH_SHORT).show() }catch(_:Exception){} }, modifier = Modifier.fillMaxWidth())
+                                    Spacer(modifier = Modifier.height(8.dp))
                                 }
                             }
                         }

@@ -271,23 +271,6 @@ fun AddProductScreen(
             var geoZone by remember { mutableStateOf("") }
             var zoneExpanded by remember { mutableStateOf(false) }
             var isLocating by remember { mutableStateOf(false) }
-
-            // Zones from Neon (fallback to local GeoUtils offline)
-            var serverZones by remember {
-                mutableStateOf(com.example.core.util.GeoUtils.commercialZones)
-            }
-            LaunchedEffect(Unit) {
-                try {
-                    val resp = com.example.data.ai.remote.AiApiClient.service.getZones()
-                    val body = resp.body()
-                    if (resp.isSuccessful && !body?.zones.isNullOrEmpty()) {
-                        serverZones = body!!.zones.map { z ->
-                            com.example.core.util.GeoUtils.CommercialZone(z.name, z.region, z.latitude, z.longitude)
-                        }
-                    }
-                } catch (_: Exception) { /* keep local fallback */ }
-            }
-
             var hasLocationPermission by remember {
                 mutableStateOf(
                     android.content.pm.PackageManager.PERMISSION_GRANTED ==
@@ -378,7 +361,7 @@ fun AddProductScreen(
                                 text = { Text("بدون منطقة", color = LocalAppColors.current.onBackground) },
                                 onClick = { geoZone = ""; zoneExpanded = false }
                             )
-                            serverZones.forEach { zone ->
+                            com.example.core.util.GeoUtils.commercialZones.forEach { zone ->
                                 DropdownMenuItem(
                                     text = {
                                         Column {

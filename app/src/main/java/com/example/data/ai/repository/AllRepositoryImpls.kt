@@ -416,57 +416,13 @@ class NotificationIntelligenceRepositoryImpl(
 
 class VisionAiRepositoryImpl(
     private val cacheDao: AiCacheDao,
-    private val geminiApiKey: String,
-    private val appContext: android.content.Context? = null
+    private val geminiApiKey: String
 ) : com.example.domain.repository.ai.IVisionAiRepository {
 
     private var activeProvider = com.example.domain.repository.ai.VisionAiProvider.GEMINI_VISION
 
     override suspend fun analyzeImageFromUri(imageUri: android.net.Uri): Result<com.example.domain.model.ai.ImageAnalysis> {
-        // Load, downscale and encode the actual image — an empty payload used to
-        // be sent here, making the whole vision feature silently useless.
-        val base64 = encodeImageToBase64(imageUri)
-            ?: return Result.failure(IllegalArgumentException("Cannot read image: $imageUri"))
-        return analyzeImageFromBase64(base64, "image/jpeg")
-    }
-
-    private fun encodeImageToBase64(uri: android.net.Uri): String? {
-        val context = appContext ?: return null
-        return try {
-            val input = context.contentResolver.openInputStream(uri) ?: return null
-            val bitmap = android.graphics.BitmapFactory.decodeStream(
-                input.buffered(), null,
-                android.graphics.BitmapFactory.Options().apply { inSampleSize = computeSampleSize(context.contentResolver.openInputStream(uri)) }
-            )
-            input.close()
-            bitmap ?: return null
-            val scaled = scaleBitmap(bitmap, 1024)
-            val out = java.io.ByteArrayOutputStream()
-            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
-            if (scaled !== bitmap) bitmap.recycle()
-            android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun computeSampleSize(input: java.io.InputStream?): Int {
-        if (input == null) return 1
-        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        try { android.graphics.BitmapFactory.decodeStream(input, null, opts) } catch (_: Exception) { }
-        try { input.close() } catch (_: Exception) {}
-        var sample = 1
-        while ((opts.outWidth / (sample * 2)) >= 1280 || (opts.outHeight / (sample * 2)) >= 1280) sample *= 2
-        return sample
-    }
-
-    private fun scaleBitmap(bitmap: android.graphics.Bitmap, maxDim: Int): android.graphics.Bitmap {
-        val largest = maxOf(bitmap.width, bitmap.height)
-        if (largest <= maxDim) return bitmap
-        val ratio = maxDim.toFloat() / largest
-        return android.graphics.Bitmap.createScaledBitmap(
-            bitmap, (bitmap.width * ratio).toInt().coerceAtLeast(1), (bitmap.height * ratio).toInt().coerceAtLeast(1), true
-        )
+        return analyzeImageFromBase64("", "image/jpeg")
     }
 
     override suspend fun analyzeImageFromBase64(base64Image: String, mimeType: String): Result<com.example.domain.model.ai.ImageAnalysis> {

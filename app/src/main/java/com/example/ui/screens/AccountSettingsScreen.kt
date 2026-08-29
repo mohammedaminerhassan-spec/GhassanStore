@@ -48,7 +48,7 @@ fun AccountSettingsScreen(
         accountInfo = shopViewModel.fetchCurrentAccount()
     }
 
-    val provider = accountInfo?.auth_provider ?: "email"
+    val provider = accountInfo?.authProvider ?: "email"
     val providerLabel = when (provider) {
         "google" -> Localization.getString("login_method_google", lang)
         "facebook" -> Localization.getString("login_method_facebook", lang)

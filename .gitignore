@@ -36,3 +36,17 @@ backend/ngrok.exe
 # Local backup archives (user-made)
 *.zip
 New folder/
+
+# ── Local dev artefacts — never push build/logs/screenshots ──
+.vscode/
+.idea/
+**/.idea/
+backend/build_test/
+backend/certs/
+backend/cf*.txt
+backend/cf_*.txt
+backend/cloudflared*.txt
+backend/cloudflared_log.txt
+gradle_out.txt
+run_gradle.py
+app_phone_state.png

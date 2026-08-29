@@ -1,5 +1,3 @@
-import java.util.Properties
-
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.android)
@@ -59,17 +57,11 @@ android {
             buildConfigField("String", "BASE_URL", "\"$releaseUrl\"")
         }
         debug {
-            // Resolution order: env var → -P flag → local.properties → emulator fallback.
-            // NOTE: local.properties is NOT exposed via findProperty — read it directly.
-            fun rootLocalProp(key: String): String? =
-                rootProject.file("local.properties").takeIf { it.exists() }
-                    ?.readLines()
-                    ?.firstOrNull { it.trim().startsWith("$key=") }
-                    ?.substringAfter('=')?.trim()?.removeSurrounding("\"")
+            // Use the Android Gradle Plugin's standard debug signing.
+            // The debug keystore is generated/managed automatically.
             val debugUrl = System.getenv("DEBUG_BASE_URL")
                 ?: project.findProperty("DEBUG_BASE_URL")?.toString()
-                ?: rootLocalProp("DEBUG_BASE_URL")
-                ?: "http://10.0.2.2:8080/"
+                ?: "http://192.168.1.102:8080/"
             buildConfigField("String", "BASE_URL", "\"$debugUrl\"")
         }
     }
@@ -110,9 +102,6 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FCM_SERVICE_ACCOUNT_JSON")
-  ignoreList.add("DATABASE_URL")
-  ignoreList.add("JWT_SECRET")
 }
 
 
@@ -180,8 +169,7 @@ dependencies {
   implementation(libs.androidx.splashscreen)
   implementation(libs.timber)
   testImplementation(libs.androidx.compose.ui.test.junit4)
-    testImplementation(libs.androidx.core)
-    testImplementation(libs.androidx.arch.core.testing)
+  testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
