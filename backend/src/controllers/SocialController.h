@@ -21,6 +21,7 @@ public:
         ADD_METHOD_TO(SocialController::markRead,          "/api/v1/notifications/{id}/read",     Post);
         ADD_METHOD_TO(SocialController::markAllRead,       "/api/ai/notifications/read-all",      Post);
         ADD_METHOD_TO(SocialController::markAllRead,       "/api/v1/notifications/read-all",      Post);
+        ADD_METHOD_TO(SocialController::deleteNotification, "/api/v1/notifications/{id}",         Delete);
         // Comments
         ADD_METHOD_TO(SocialController::listComments,  "/api/ai/reels/{id}/comments",  Get);
         ADD_METHOD_TO(SocialController::addComment,    "/api/ai/reels/{id}/comments",  Post);
@@ -40,11 +41,24 @@ public:
     void notificationsList(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void markRead(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
     void markAllRead(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
+    void deleteNotification(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
     void listComments(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
     void addComment(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
     void likeReel(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
     void listMerchants(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
 
 private:
+    void followBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
+    void unfollowBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
+    void followingBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
+    void notificationsByIdBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
+    void notificationsListBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
+    void markReadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
+    void markAllReadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
+    void deleteNotificationBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
+    void listCommentsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId);
+    void addCommentBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId);
+    void likeReelBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId);
+    void listMerchantsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     static std::string extractUserId(const HttpRequestPtr& req);
 };

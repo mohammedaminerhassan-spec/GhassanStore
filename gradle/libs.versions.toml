@@ -21,11 +21,16 @@ retrofit = "2.11.0"
 okhttp = "4.12.0"
 moshi = "1.15.2"
 
-coil = "2.7.0"
+# Coil 3 (multiplatform rewrite): smaller, faster, modular. Artifacts moved to
+# io.coil-kt.coil3 — AsyncImage is now coil3.compose.AsyncImage.
+coil = "3.1.0"
 
 coroutines = "1.10.2"
 
 firebaseBom = "34.2.0"
+# Crashlytics needs its Gradle plugin (see [plugins] below) + google-services.
+# NOTE: enable in Firebase console before release; collection is opt-in at runtime.
+firebaseCrashlyticsPlugin = "3.0.2"
 googleServices = "4.4.2"
 playServicesAuth = "21.2.0"
 coroutinesPlayServices = "1.10.2"
@@ -47,7 +52,9 @@ roborazzi = "1.59.0"
 secrets = "2.0.1"
 
 ffmpegKit = "6.0.3"
-securityCrypto = "1.1.0-alpha07"
+# P1 FIX (was 1.1.0-alpha07): alpha crypto on the encrypted-storage path.
+# 1.1.0 is the stable release — same EncryptedSharedPreferences/MasterKey API.
+securityCrypto = "1.1.0"
 timber = "5.0.1"
 mockito = "5.18.0"
 mockitoKotlin = "5.2.0"
@@ -60,6 +67,9 @@ playServicesLocation = "21.3.0"
 agora = "4.4.1"
 
 zxing = "3.5.3"
+leakcanary = "2.13"
+baselineProfile = "1.4.1"
+profileinstaller = "1.4.1"
 
 [libraries]
 
@@ -99,7 +109,8 @@ logging-interceptor = { group = "com.squareup.okhttp3", name = "logging-intercep
 moshi-kotlin = { group = "com.squareup.moshi", name = "moshi-kotlin", version.ref = "moshi" }
 moshi-kotlin-codegen = { group = "com.squareup.moshi", name = "moshi-kotlin-codegen", version.ref = "moshi" }
 
-coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
+coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil" }
+coil-network-okhttp = { group = "io.coil-kt.coil3", name = "coil-network-okhttp", version.ref = "coil" }
 
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
@@ -107,6 +118,8 @@ kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-cor
 
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging" }
+firebase-crashlytics = { group = "com.google.firebase", name = "firebase-crashlytics" }
+firebase-crashlytics-ndk = { group = "com.google.firebase", name = "firebase-crashlytics-ndk" }
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutinesPlayServices" }
 agora-rtc = { group = "io.agora.rtc", name = "full-sdk", version.ref = "agora" }
@@ -155,6 +168,10 @@ androidx-runner = { group = "androidx.test", name = "runner", version = "1.6.2" 
 
 timber = { group = "com.jakewharton.timber", name = "timber", version.ref = "timber" }
 
+leakcanary = { group = "com.squareup.leakcanary", name = "leakcanary-android", version.ref = "leakcanary" }
+baseline-profile = { group = "androidx.benchmark", name = "baseline-profile", version.ref = "baselineProfile" }
+profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
+
 mockito-core = { group = "org.mockito", name = "mockito-core", version.ref = "mockito" }
 mockito-kotlin = { group = "org.mockito.kotlin", name = "mockito-kotlin", version.ref = "mockitoKotlin" }
 truth = { group = "com.google.truth", name = "truth", version.ref = "truth" }
@@ -175,3 +192,4 @@ roborazzi = { id = "io.github.takahirom.roborazzi", version.ref = "roborazzi" }
 secrets = { id = "com.google.android.libraries.mapsplatform.secrets-gradle-plugin", version.ref = "secrets" }
 
 google-services = { id = "com.google.gms.google-services", version.ref = "googleServices" }
+firebase-crashlytics = { id = "com.google.firebase.crashlytics", version.ref = "firebaseCrashlyticsPlugin" }

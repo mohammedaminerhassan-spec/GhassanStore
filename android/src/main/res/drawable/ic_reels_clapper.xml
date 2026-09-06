@@ -1,0 +1,52 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Clapperboard top strip background -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M3,4 L21,4 L20,8 L4,8 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="0.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"/>
+    <!-- Diagonal white stripes inside clapper (black gaps create film clapper look) -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M7.2,4 L9.2,8 L7,8 L5,4 Z"/>
+    <path
+        android:fillColor="#000000"
+        android:pathData="M11.5,4 L13.5,8 L11.3,8 L9.3,4 Z"/>
+    <path
+        android:fillColor="#000000"
+        android:pathData="M15.8,4 L17.8,8 L15.6,8 L13.6,4 Z"/>
+    <!-- Main board body - rounded rectangle -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M4,9 L20,9 C21.1,9 22,9.9 22,11 L22,19 C22,20.1 21.1,21 20,21 L4,21 C2.9,21 2,20.1 2,19 L2,11 C2,9.9 2.9,9 4,9 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="0.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"/>
+    <!-- Inner board border for depth -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#000000"
+        android:strokeWidth="0.35"
+        android:strokeLineCap="round"
+        android:pathData="M4,9.8 L20,9.8 C20.6,9.8 21,10.2 21,10.8 L21,18.2 C21,18.8 20.6,19.2 20,19.2 L4,19.2 C3.4,19.2 3,18.8 3,18.2 L3,10.8 C3,10.2 3.4,9.8 4,9.8 Z"
+        android:strokeAlpha="0.12"/>
+    <!-- Play triangle centered -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M10.2,12.5 L10.2,17.5 L15.8,15 Z"
+        android:strokeColor="#000000"
+        android:strokeWidth="0.4"
+        android:strokeLineJoin="round"/>
+    <!-- Play triangle inner fill for visibility on dark -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M10.7,13.3 L10.7,16.7 L14.7,15 Z"
+        android:fillAlpha="0.0"/>
+</vector>

@@ -5,7 +5,7 @@ color 0A
 echo.
 echo  ===============================================
 echo    GhassanStore Backend + Permanent Tunnel
-echo    URL: https://finalize-broadcast-joyous.ngrok-free.dev
+echo    URL: https://uniformed-porous-idly.ngrok-free.dev
 echo  ===============================================
 echo.
 
@@ -28,21 +28,25 @@ if %errorlevel% neq 0 (
 )
 
 REM ── 3. Start ngrok tunnel (fixed domain) ──
+REM Must target nginx:8088 (edge) so rate limits apply; never backend:8080 directly.
 echo [2/2] Starting tunnel...
 tasklist /FI "IMAGENAME eq ngrok.exe" 2>NUL | find /I "ngrok.exe" >NUL
 if %errorlevel%==0 (
     echo [OK] Tunnel deja khdam — same URL stays active
 ) else (
-    start "GhassanStore Tunnel" /MIN ngrok.exe http --url=finalize-broadcast-joyous.ngrok-free.dev 8080
-    timeout /t 5 /nobreak >nul
+    set "NGROK_BIN=ngrok.exe"
+    if exist "%~dp0..\tools\ngrok.exe" set "NGROK_BIN=%~dp0..\tools\ngrok.exe"
+    REM authtoken required for permanent domain to resolve — without it DNS fails
+    start "GhassanStore Tunnel" /MIN "%NGROK_BIN%" http --authtoken=3Iuxs8pR628QVxAXqDwVCEAC3UK_5bAN6uFYDAqxH5UZH17Zy --url=uniformed-porous-idly.ngrok-free.dev 8088
+    timeout /t 8 /nobreak >nul
 )
 
 echo.
 echo  ===============================================
 echo    SERVER READY!
-echo    https://finalize-broadcast-joyous.ngrok-free.dev/api/v1/health
+echo    https://uniformed-porous-idly.ngrok-free.dev/api/v1/health
 echo  ===============================================
 echo.
-echo  Test: curl https://finalize-broadcast-joyous.ngrok-free.dev/api/v1/health
+echo  Test: curl https://uniformed-porous-idly.ngrok-free.dev/api/v1/health
 echo.
 pause

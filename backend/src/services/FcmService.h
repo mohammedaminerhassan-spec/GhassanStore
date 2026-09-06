@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <string>
 #include <memory>
 #include <mutex>
@@ -20,16 +21,25 @@ public:
                      const std::string& extraJson = "{}");
 
     bool sendCallIncoming(const std::string& token, long callId, const std::string& channel,
-                          const std::string& callType, long peerId,
+                          const std::string& callType, const std::string& peerId,
                           const std::string& peerName, const std::string& peerAvatar);
 
 private:
     std::string getAccessToken();
+    // P0 FIX: network half of getAccessToken — runs with NO lock held.
+    std::string refreshAccessTokenNow();
+    // P1-5 FIX: parse service-account JSON مرة واحدة في constructor (لا في كل refresh)
+    void parseServiceAccount();
     std::string projectId_;
     std::string serviceAccountJson_;
+    std::string clientEmail_;
+    std::string privateKey_;
+    bool saParsed_ = false;
     std::string cachedToken_;
     long tokenExpiry_ = 0;
     std::mutex tokenMtx_;
+    std::mutex refreshMtx_; // single-flight لـ 50k burst (short critical section only — never held across network I/O, see .cc)
+    std::atomic<bool> refreshing_{false}; // P0 FIX: true while one thread performs the OAuth exchange outside the lock
     std::unique_ptr<::utils::HttpClient> http_;
 };
 

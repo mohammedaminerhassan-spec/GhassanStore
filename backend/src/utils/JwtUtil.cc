@@ -1,7 +1,8 @@
-#include "JwtUtil.h"
+﻿#include "JwtUtil.h"
 #include <openssl/hmac.h>
 #include <openssl/evp.h>
 #include <openssl/crypto.h>
+#include <openssl/rand.h>
 #include <json/json.h>
 #include <chrono>
 #include <sstream>
@@ -53,7 +54,9 @@ std::string JwtUtil::hmacSha256(const std::string& key, const std::string& data)
          reinterpret_cast<const unsigned char*>(key.data()), static_cast<int>(key.size()),
          reinterpret_cast<const unsigned char*>(data.data()), data.size(),
          result, &len);
-    return std::string(reinterpret_cast<char*>(result), len);
+    std::string out(reinterpret_cast<char*>(result), len);
+    OPENSSL_cleanse(result, sizeof(result));
+    return out;
 }
 
 std::string JwtUtil::generateAccessToken(const std::string& userId, const std::string& email) {
@@ -64,7 +67,7 @@ std::string JwtUtil::generateAccessToken(const std::string& userId, const std::s
     long expSec = std::chrono::duration_cast<std::chrono::seconds>(exp.time_since_epoch()).count();
     long iatSec = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
     Json::Value payload;
-    payload["sub"]=userId; payload["email"]=email; payload["iat"]=Json::Value::Int64(iatSec); payload["exp"]=Json::Value::Int64(expSec); payload["type"]="access";
+    payload["sub"]=userId; payload["email"]=email; payload["iat"]=Json::Int64(iatSec); payload["exp"]=Json::Int64(expSec); payload["type"]="access";
     std::string h = Json::writeString(w, header);
     std::string p = Json::writeString(w, payload);
     std::string encH = base64UrlEncode(h);
@@ -82,7 +85,19 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
     long expSec = std::chrono::duration_cast<std::chrono::seconds>(exp.time_since_epoch()).count();
     long iatSec = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
     Json::Value payload;
-    payload["sub"]=userId; payload["iat"]=Json::Value::Int64(iatSec); payload["exp"]=Json::Value::Int64(expSec); payload["type"]="refresh";
+    // Root-cause fix: jti makes every refresh token unique even when two are
+    // minted in the same second (previously identical iat+sub produced
+    // byte-identical tokens, breaking single-use rotation accounting).
+    unsigned char jbuf[16] = {0};
+    std::string jti;
+    if (RAND_bytes(jbuf, sizeof(jbuf)) == 1) {
+        static const char* hexd = "0123456789abcdef";
+        jti.reserve(32);
+        for (unsigned char c : jbuf) { jti.push_back(hexd[c >> 4]); jti.push_back(hexd[c & 15]); }
+    } else {
+        jti = std::to_string(iatSec) + "-" + userId;
+    }
+    payload["sub"]=userId; payload["jti"]=jti; payload["iat"]=Json::Int64(iatSec); payload["exp"]=Json::Int64(expSec); payload["type"]="refresh";
     std::string h = Json::writeString(w, header);
     std::string p = Json::writeString(w, payload);
     std::string encH = base64UrlEncode(h);

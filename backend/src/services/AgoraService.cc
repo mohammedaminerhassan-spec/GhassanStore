@@ -36,26 +36,48 @@ static std::string packString(const std::string &s){ return packUint16((uint16_t
 std::string AgoraService::buildToken(const std::string& appId, const std::string& cert,
                                      const std::string& channel, int uid, long expireTs) {
     if (appId.empty() || cert.empty() || channel.empty()) return "";
-    uint32_t crcChannel = crc32(channel);
-    uint32_t crcUid = crc32(std::to_string(uid));
-    // message = pack(appId) + pack(channel) + pack(uidStr) + pack(privileges)
-    // privileges: 1=join_channel, 4=publish_audio, 5=publish_video, 6=publish_data
-    std::string privilege = packUint32(1) + packUint32((uint32_t)expireTs);
-    privilege += packUint32(4) + packUint32((uint32_t)expireTs);
-    privilege += packUint32(5) + packUint32((uint32_t)expireTs);
-    privilege += packUint32(6) + packUint32((uint32_t)expireTs);
-    // pack map size
-    std::string msg = packString(appId) + packString(channel) + packString(std::to_string(uid));
-    // pack privileges map: size + entries
+    // P1-6 FIX: Token 006 الرسمي حسب Agora Tools/AccessToken.h
+    // PrivilegeMessage = salt(4) + ts(4) + privileges_map
+    // signature = HMAC-SHA256(cert, appId + channel + uidStr + rawMessage)
+    // PackContent = packString(sig) + packUint32(crcChannel) + packUint32(crcUid) + packString(rawMessage)
+    // token = "006" + appId + base64(PackContent)
+    std::string uidStr = std::to_string(uid);
+    if (uid == 0) uidStr = "";
+
+    uint32_t now = (uint32_t)std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    uint32_t ts = (uint32_t)expireTs;
+    if (ts < now) ts = now + 3600;
+
+    // salt عشوائي (4 bytes)
+    std::random_device rd;
+    uint32_t salt = (static_cast<uint32_t>(rd()) << 16) ^ static_cast<uint32_t>(rd());
+    if (salt == 0) salt = 0xA3D42F7B;
+
+    // privileges: 1=join_channel, 2=publish_audio, 3=publish_video, 4=publish_data
+    // (نستخدم نفس expireTs لكل الصلاحيات — 1h)
+    uint32_t privExp = (uint32_t)expireTs;
+    std::string privilege;
+    privilege += packUint32(1) + packUint32(privExp);
+    privilege += packUint32(2) + packUint32(privExp);
+    privilege += packUint32(3) + packUint32(privExp);
+    privilege += packUint32(4) + packUint32(privExp);
     std::string privPacked = packUint16(4) + privilege;
-    msg += privPacked;
-    // HMAC SHA256
+
+    // rawMessage = salt + ts + privileges_map
+    std::string rawMessage = packUint32(salt) + packUint32(ts) + privPacked;
+
+    // signature input = appId + channel + uidStr + rawMessage (concatenation خام بدون length-prefix)
+    std::string signInput = appId + channel + uidStr + rawMessage;
     unsigned char md[EVP_MAX_MD_SIZE]; unsigned int len=0;
     HMAC(EVP_sha256(), cert.data(), (int)cert.size(),
-         reinterpret_cast<const unsigned char*>(msg.data()), msg.size(), md, &len);
+         reinterpret_cast<const unsigned char*>(signInput.data()), signInput.size(), md, &len);
     std::string sig(reinterpret_cast<char*>(md), len);
-    // token = version(3) + appId(32) + pack(crcChannel) + pack(crcUid) + pack(sig) + pack(expire)
-    std::string content = packUint32(crcChannel) + packUint32(crcUid) + packString(sig) + packUint32((uint32_t)expireTs) + packUint16(4) + privilege;
+
+    uint32_t crcChannel = crc32(channel);
+    uint32_t crcUid = crc32(uidStr);
+    // content = packString(sig) + crcChannel + crcUid + packString(rawMessage)
+    std::string content = packString(sig) + packUint32(crcChannel) + packUint32(crcUid) + packString(rawMessage);
     // base64
     std::string b64;
     int outLen = 4 * ((int)content.size() + 2) / 3;

@@ -1,0 +1,101 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.example.ui.viewmodel.ShopViewModel
+
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+@Composable
+fun ReelViewScreen(
+    reelId: String,
+    viewModel: ShopViewModel = hiltViewModel(),
+    lang: com.example.core.localization.AppLanguage = com.example.core.localization.AppLanguage.ARABIC,
+    onBack: () -> Unit,
+    onNavigateToProfile: (String) -> Unit,
+    onProductClick: (String) -> Unit
+) {
+    val reels by viewModel.sortedReels.collectAsStateWithLifecycle()
+    val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
+    val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
+
+    val reel = reels.find { it.id == reelId }
+
+    // P1 FIX: previously searched only the local top-500 → deep links to any other
+    // reel showed "unavailable" forever. Now fetch-by-id as fallback (Room insert
+    // flows back into sortedReels reactively).
+    LaunchedEffect(reelId) {
+        if (reel == null) {
+            try { viewModel.fetchReelById(reelId) } catch (_: Exception) {}
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        if (reel != null) {
+            ReelFullScreenItem(
+                reel = reel,
+                allProducts = allProducts,
+                isActive = true,
+                isLiked = likedReelIds.contains(reel.id),
+                onLikeToggle = { viewModel.toggleReelLike(reel.id, reel.productId) },
+                lang = lang,
+                viewModel = viewModel,
+                onCommentsClick = { /* Handle comments */ },
+                onNavigateToProfile = onNavigateToProfile,
+                onProductClick = onProductClick
+            )
+        } else {
+            // Root-cause fix: deep links / not-yet-synced reels rendered an
+            // empty black screen. Show an explicit empty state with recovery.
+            Column(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("الريل غير متوفر", color = Color.White)
+                Text(
+                    "قد يكون قيد المراجعة أو لم تتم مزامنته بعد",
+                    color = Color.White.copy(alpha = 0.7f)
+                )
+                Button(onClick = onBack, modifier = Modifier.padding(top = 16.dp)) {
+                    Text("رجوع")
+                }
+            }
+        }
+
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(top = 40.dp, start = 16.dp)
+                .size(40.dp)
+                .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "رجوع",
+                tint = Color.White
+            )
+        }
+    }
+}

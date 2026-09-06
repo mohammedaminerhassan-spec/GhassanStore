@@ -1,185 +1,535 @@
-#include "ChatWsController.h"
+﻿#include "ChatWsController.h"
+#include <drogon/drogon.h>
 #include "../utils/Globals.h"
+#include "../utils/WorkerPools.h"
+#include "../utils/Cache.h"
 #include <json/json.h>
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
+#include <sstream>
+#include <algorithm>
+using namespace drogon;
 
-std::unordered_map<std::string, WebSocketConnectionPtr> ChatWsController::conns_;
-std::mutex ChatWsController::mtx_;
-std::unordered_map<std::string, std::chrono::steady_clock::time_point> ChatWsController::lastMsgTime_;
-std::unordered_map<std::string, int> ChatWsController::msgCount_;
+std::array<ChatWsController::Shard, ChatWsController::kShards> ChatWsController::shards_;
 extern std::shared_ptr<::utils::JwtUtil> g_jwt;
 
+namespace {
+
+struct ConversationMembers {
+    bool valid{false};
+    std::string user1;
+    std::string user2;
+};
+
+std::string jsonCompact(const Json::Value& value) {
+    Json::StreamWriterBuilder wb;
+    wb["indentation"] = "";
+    return Json::writeString(wb, value);
+}
+
+bool parseMembers(const drogon::orm::Result& rows, ConversationMembers& out) {
+    if (rows.empty()) return false;
+    out.user1 = rows[0]["user1_id"].as<std::string>();
+    out.user2 = rows[0]["user2_id"].as<std::string>();
+    out.valid = !out.user1.empty() && !out.user2.empty();
+    return out.valid;
+}
+
+} // namespace
+
 bool ChatWsController::checkRateLimit(const std::string& userId){
-    auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lk(mtx_);
-    auto it = lastMsgTime_.find(userId);
-    if (it==lastMsgTime_.end()) { lastMsgTime_[userId]=now; msgCount_[userId]=1; return true; }
-    auto diff = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
-    if (diff >= 1) { it->second = now; msgCount_[userId]=1; return true; }
-    if (msgCount_[userId] >= 20) return false; // 20 msg/sec max
-    msgCount_[userId]++; return true;
+    const auto now = std::chrono::steady_clock::now();
+    auto& s = shards_[shardIdx(userId)];
+    std::lock_guard<std::mutex> lk(s.mtx);
+
+    if (s.lastMsgTime.size() > 20000) {
+        for (auto it = s.lastMsgTime.begin(); it != s.lastMsgTime.end();) {
+            const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
+            if (age > 300) {
+                s.msgCount.erase(it->first);
+                it = s.lastMsgTime.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    auto it = s.lastMsgTime.find(userId);
+    if (it == s.lastMsgTime.end()) {
+        s.lastMsgTime[userId] = now;
+        s.msgCount[userId] = 1;
+        return true;
+    }
+
+    const auto diff = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
+    if (diff >= 1) {
+        it->second = now;
+        s.msgCount[userId] = 1;
+        return true;
+    }
+
+    if (s.msgCount[userId] >= 20) return false;
+    ++s.msgCount[userId];
+    return true;
 }
 
 void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) {
     std::string auth = req->getHeader("Authorization");
     std::string userId;
-    if (auth.rfind("Bearer ",0)==0) {
+
+    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) {
         userId = g_jwt->verifyAccessToken(auth.substr(7));
     }
-    // Also try query token
-    if (userId.empty()) {
-        std::string token = req->getParameter("token");
-        if (!token.empty()) {
-            userId = g_jwt->verifyAccessToken(token);
-        }
+
+    // Query-token support is retained only for legacy call/signaling clients.
+    // New clients should prefer Authorization: Bearer <token>, which keeps the
+    // credential out of URLs and reverse-proxy access logs.
+    if (userId.empty() && g_jwt) {
+        const std::string token = req->getParameter("token");
+        if (!token.empty()) userId = g_jwt->verifyAccessToken(token);
     }
+
     if (userId.empty()) {
         wsConn->shutdown();
         return;
     }
+
     wsConn->setContext(std::make_shared<std::string>(userId));
+    bool overCapacity = false;
     {
-        std::lock_guard<std::mutex> lk(mtx_);
-        // kick old connection for same user
-        auto it = conns_.find(userId);
-        if (it!=conns_.end() && it->second && it->second->connected() && it->second != wsConn) {
-            try { it->second->shutdown(); } catch(...){}
+        auto& s = shards_[shardIdx(userId)];
+        std::lock_guard<std::mutex> lk(s.mtx);
+        auto it = s.conns.find(userId);
+        if (it != s.conns.end() && it->second && it->second->connected() && it->second != wsConn) {
+            try { it->second->shutdown(); } catch (...) {}
         }
-        conns_[userId] = wsConn;
+        s.conns[userId] = wsConn;
     }
-    Json::Value out; out["type"]="connected"; out["user_id"]=userId;
-    Json::StreamWriterBuilder wb; wb["indentation"]="";
-    wsConn->send(Json::writeString(wb, out));
+    // Global capacity check (approximate — sum of shard sizes)
+    {
+        std::size_t total = 0;
+        for (auto& sh : shards_) total += sh.conns.size();
+        if (total > kMaxConnections) overCapacity = true;
+    }
+    if (overCapacity) {
+        try { wsConn->shutdown(); } catch (...) {}
+        return;
+    }
+
+    Json::Value out;
+    out["type"] = "connected";
+    out["user_id"] = userId;
+    wsConn->send(jsonCompact(out));
 }
 
-void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn, std::string&& message, const WebSocketMessageType& type) {
+void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
+                                         std::string&& message,
+                                         const WebSocketMessageType& type) {
     if (type != WebSocketMessageType::Text) return;
-    if (message.size() > 8192) return; // limit message size
-    Json::Value j; std::string errs;
+    if (message.empty() || message.size() > 8192) return;
+
+    Json::Value j;
+    std::string errs;
     std::istringstream iss(message);
-    if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) return;
-    auto ctx = wsConn->getContext<std::shared_ptr<std::string>>();
-    std::string senderId = (ctx && *ctx) ? **ctx : std::string("");
+    auto sendWsError = [&wsConn](const std::string& code) {
+        // We run on the loop thread here: direct send is safe.
+        try {
+            Json::Value e; e["type"] = "error"; e["error"] = code;
+            if (wsConn && wsConn->connected()) wsConn->send(jsonCompact(e));
+        } catch (...) {}
+    };
+    if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) { sendWsError("invalid_json"); return; }
+
+    const auto ctx = wsConn->getContext<std::shared_ptr<std::string>>();
+    const std::string senderId = (ctx && *ctx) ? **ctx : std::string{};
     if (senderId.empty()) { wsConn->shutdown(); return; }
     if (!checkRateLimit(senderId)) return;
 
-    std::string msgType = j.get("type","").asString();
-    // handle non-message types first (typing, pong, subscribe)
-    if (msgType=="pong" || msgType=="ping") {
-        Json::Value out; out["type"]="pong";
-        Json::StreamWriterBuilder wb; wb["indentation"]="";
-        wsConn->send(Json::writeString(wb, out));
-        return;
-    }
-    if (msgType=="typing") {
-        std::string convId = j.get("conversationId","").asString();
-        if (convId.empty()) convId = j.get("conversation_id","").asString();
-        bool isTyping = j.get("is_typing", j.get("isTyping", false).asBool()).asBool();
-        try {
-            auto db = g_db ? g_db : drogon::app().getDbClient();
-            auto res = db->execSqlSync("SELECT user1_id,user2_id FROM conversations WHERE id=$1", convId);
-            std::string targetId;
-            if (!res.empty()) {
-                std::string u1 = res[0]["user1_id"].as<std::string>();
-                std::string u2 = res[0]["user2_id"].as<std::string>();
-                if (u1==senderId) targetId=u2; else if (u2==senderId) targetId=u1; else return;
-            } else return;
-            Json::Value t; t["type"]="typing"; t["conversation_id"]=convId; t["conversationId"]=convId; t["user_id"]=senderId; t["userId"]=senderId; t["is_typing"]=isTyping; t["isTyping"]=isTyping;
-            Json::StreamWriterBuilder wb; wb["indentation"]="";
-            std::string ts = Json::writeString(wb, t);
-            WebSocketConnectionPtr targetConn;
-            { std::lock_guard<std::mutex> lk(mtx_); auto itTarget = conns_.find(targetId); if (itTarget!=conns_.end() && itTarget->second && itTarget->second->connected()) targetConn = itTarget->second; }
-            if (targetConn) targetConn->send(ts);
-        } catch (...) {}
-        return;
-    }
-    if (msgType=="subscribe" || msgType=="unsubscribe" || msgType=="mark_read") {
-        // ack
-        Json::Value out; out["type"]=msgType+"_ack"; out["ok"]=true;
-        Json::StreamWriterBuilder wb; wb["indentation"]="";
-        wsConn->send(Json::writeString(wb, out));
-        return;
-    }
-    if (msgType=="signal") {
-        std::string targetId = j.get("targetUserId","").asString();
-        if (targetId.empty()) targetId = j.get("target_user_id","").asString();
-        if (targetId.empty() || targetId==senderId) return;
-        Json::Value out; out["type"]="signal"; out["fromUserId"]=senderId; out["signalType"]=j.get("signalType","").asString(); out["payload"]=j.get("payload", Json::Value(Json::objectValue)); out["callType"]=j.get("callType","").asString(); out["roomName"]=j.get("roomName","").asString();
-        Json::StreamWriterBuilder wb; wb["indentation"]="";
-        std::string sigStr = Json::writeString(wb, out);
-        WebSocketConnectionPtr targetConn;
-        { std::lock_guard<std::mutex> lk(mtx_); auto it = conns_.find(targetId); if (it!=conns_.end() && it->second && it->second->connected()) targetConn = it->second; }
-        if (targetConn) targetConn->send(sigStr);
+    const std::string msgType = j.get("type", "").asString();
+
+    if (msgType == "pong" || msgType == "ping") {
+        Json::Value out; out["type"] = "pong";
+        wsConn->send(jsonCompact(out));
         return;
     }
 
-    std::string convId = j.get("conversation_id","").asString();
-    if (convId.empty()) convId = j.get("conversationId","").asString();
-    if (convId.empty()) return;
+    // Typing events are ephemeral. They never require a blocking database call
+    // on the reactor thread. On a cache miss we perform the member lookup on a
+    // bounded worker and then hop back to the event loop only to send the frame.
+    if (msgType == "typing") {
+        std::string convId = j.get("conversationId", "").asString();
+        if (convId.empty()) convId = j.get("conversation_id", "").asString();
+        if (convId.empty() || convId.size() > 128) return;
+        const bool isTyping = j.get("is_typing", j.get("isTyping", false).asBool()).asBool();
 
-    // Persist to DB (PostgreSQL)
-    try {
-        auto db = g_db ? g_db : drogon::app().getDbClient();
-        // verify sender is member
-        auto mem = db->execSqlSync("SELECT user1_id,user2_id FROM conversations WHERE id=$1", convId);
-        if (mem.empty()) return;
-        std::string u1 = mem[0]["user1_id"].as<std::string>();
-        std::string u2 = mem[0]["user2_id"].as<std::string>();
-        if (senderId != u1 && senderId != u2) return;
-        std::string targetId = (u1==senderId? u2 : u1);
-
-        std::string text = j.get("text","").asString();
-        if (text.empty()) text = j.get("message","").asString();
-        if (text.size() > 2000) text = text.substr(0,2000);
-        std::string mediaUrl = j.get("media_url","").asString();
-        if (mediaUrl.empty()) mediaUrl = j.get("mediaUrl","").asString();
-        std::string mType = j.get("message_type","text").asString();
-        if (mType=="text" && j.isMember("messageType")) mType = j["messageType"].asString();
-        if (msgType=="voice") mType="voice";
-        else if (msgType=="file") mType="file";
-        else if (msgType=="product") mType="product";
-        std::string msgId = drogon::utils::getUuid();
-        long nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        db->execSqlSync("INSERT INTO messages (id,conversation_id,sender_id,message_text,message_type,media_url,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7)",
-                        msgId, convId, senderId, text, mType, mediaUrl, nowMs);
-        db->execSqlSync("UPDATE conversations SET last_message=$1, last_message_at=$2, updated_at=NOW() WHERE id=$3", text.empty()?"📎 مرفق":text, nowMs, convId);
-        Json::Value out;
-        out["type"]="new_message";
-        out["conversation_id"]=convId;
-        out["conversationId"]=convId;
-        out["message"]["id"]=msgId;
-        out["message"]["sender_id"]=senderId;
-        out["message"]["senderId"]=senderId;
-        out["message"]["text"]=text;
-        out["message"]["message_type"]=mType;
-        out["message"]["messageType"]=mType;
-        out["message"]["media_url"]=mediaUrl;
-        out["message"]["mediaUrl"]=mediaUrl;
-        out["message"]["created_at"]=Json::Value::Int64(nowMs);
-        out["message"]["createdAt"]=Json::Value::Int64(nowMs);
-        Json::StreamWriterBuilder wb; wb["indentation"]="";
-        std::string jsonStr = Json::writeString(wb, out);
-        // Send to sender and target if connected (copy ptrs under lock)
-        WebSocketConnectionPtr senderConn, targetConn;
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-            auto itSender = conns_.find(senderId);
-            if (itSender!=conns_.end() && itSender->second && itSender->second->connected()) senderConn = itSender->second;
-            auto itTarget = conns_.find(targetId);
-            if (itTarget!=conns_.end() && itTarget->second && itTarget->second->connected()) targetConn = itTarget->second;
+        const std::string cacheKey = "conv_members:" + convId;
+        ConversationMembers members;
+        if (auto cached = ::utils::LruCache::instance().get(cacheKey)) {
+            const auto p = cached->find('|');
+            if (p != std::string::npos) {
+                members.user1 = cached->substr(0, p);
+                members.user2 = cached->substr(p + 1);
+                members.valid = !members.user1.empty() && !members.user2.empty();
+            }
         }
-        if (senderConn) senderConn->send(jsonStr);
-        if (targetConn && targetId != senderId) targetConn->send(jsonStr);
-    } catch (const std::exception& e) {
-        LOG_ERROR << "ChatWs error: " << e.what();
+
+        auto sendTyping = [convId, senderId, isTyping](const std::string& targetId) {
+            if (targetId.empty()) return;
+            Json::Value t;
+            t["type"] = "typing";
+            t["conversation_id"] = convId;
+            t["conversationId"] = convId;
+            t["user_id"] = senderId;
+            t["userId"] = senderId;
+            t["is_typing"] = isTyping;
+            t["isTyping"] = isTyping;
+            ChatWsController::sendToUser(targetId, t);
+        };
+
+        if (members.valid) {
+            if (senderId != members.user1 && senderId != members.user2) return;
+            sendTyping(senderId == members.user1 ? members.user2 : members.user1);
+            return;
+        }
+
+        // Cache miss: never wait for PostgreSQL on the reactor thread.
+        const bool accepted = ::utils::WorkerPools::criticalPool().enqueue(
+            [convId, senderId, isTyping, cacheKey, sendTyping]() {
+                try {
+                    auto db = g_db ? g_db : drogon::app().getDbClient();
+                    if (!db) return;
+                    auto rows = db->execSqlSync(
+                        "SELECT user1_id,user2_id FROM conversations WHERE id=$1", convId);
+                    ConversationMembers m;
+                    if (!parseMembers(rows, m)) return;
+                    ::utils::LruCache::instance().put(cacheKey, m.user1 + "|" + m.user2, 60);
+                    if (senderId != m.user1 && senderId != m.user2) return;
+                    const std::string targetId = senderId == m.user1 ? m.user2 : m.user1;
+                    drogon::app().getLoop()->queueInLoop([targetId, sendTyping]() {
+                        sendTyping(targetId);
+                    });
+                } catch (const std::exception& e) {
+                    LOG_WARN << "Typing member lookup failed: " << e.what();
+                } catch (...) {}
+            });
+        if (!accepted) return;
+        return;
+    }
+
+    if (msgType == "subscribe" || msgType == "unsubscribe" || msgType == "mark_read") {
+        const std::string requestedConv = j.get("conversationId", j.get("conversation_id", "")).asString();
+        if (requestedConv.empty() || requestedConv.size() > 128) return;
+        const bool accepted = ::utils::WorkerPools::criticalPool().enqueue(
+            [requestedConv, senderId, msgType, wsConn]() {
+                bool allowed = false;
+                try {
+                    auto db = g_db ? g_db : drogon::app().getDbClient();
+                    if (!db) return;
+                    auto rows = db->execSqlSync(
+                        "SELECT user1_id,user2_id,last_seq FROM conversations WHERE id=$1", requestedConv);
+                    if (rows.empty()) return;
+                    const auto u1 = rows[0]["user1_id"].as<std::string>();
+                    const auto u2 = rows[0]["user2_id"].as<std::string>();
+                    allowed = senderId == u1 || senderId == u2;
+                    if (allowed && msgType == "mark_read") {
+                        const auto seq = rows[0]["last_seq"].as<long long>();
+                        db->execSqlSync(
+                            "INSERT INTO conversation_reads(conversation_id,user_id,last_read_seq,updated_at) VALUES($1,$2,$3::bigint,NOW()) "
+                            "ON CONFLICT(conversation_id,user_id) DO UPDATE SET last_read_seq=GREATEST(conversation_reads.last_read_seq,EXCLUDED.last_read_seq),updated_at=NOW()",
+                            requestedConv, senderId, std::to_string(seq));
+                    }
+                } catch (const std::exception& e) {
+                    LOG_WARN << "WebSocket conversation control failed: " << e.what();
+                    return;
+                }
+                drogon::app().getLoop()->queueInLoop([wsConn, msgType, allowed]() {
+                    Json::Value out; out["type"] = msgType + "_ack"; out["ok"] = allowed;
+                    if (!allowed) out["error"] = "forbidden";
+                    try { if (wsConn && wsConn->connected()) wsConn->send(jsonCompact(out)); } catch (...) {}
+                });
+            });
+        if (!accepted) return;
+        return;
+    }
+
+    // WebRTC signaling remains lightweight. Authorization for token/channel
+    // creation belongs to CallController; this path only routes already-authenticated
+    // signaling frames to an active peer and never touches PostgreSQL synchronously.
+    if (msgType == "signal") {
+        std::string targetId = j.get("targetUserId", "").asString();
+        if (targetId.empty()) targetId = j.get("target_user_id", "").asString();
+        const std::string signalType = j.get("signalType", "").asString();
+        const std::string roomName = j.get("roomName", "").asString();
+        long long callId = j.get("callId", j.get("call_id", 0)).asInt64();
+        if (targetId.empty() || targetId == senderId || targetId.size() > 128 || signalType.empty() || signalType.size() > 64 ||
+            roomName.size() > 128 || callId <= 0) return;
+        const Json::Value payload = j.get("payload", Json::Value(Json::objectValue));
+        if (!payload.isObject() || jsonCompact(payload).size() > 65536) return;
+
+        // Never allow an authenticated WebSocket to relay arbitrary signaling.
+        // The sender and target must both belong to the same live call and the
+        // declared room must match the server-side channel.
+        const bool accepted = ::utils::WorkerPools::criticalPool().enqueue(
+            [senderId, targetId, signalType, roomName, callId, payload, callType = j.get("callType", "").asString()]() {
+                try {
+                    auto db = g_db ? g_db : drogon::app().getDbClient();
+                    if (!db) return;
+                    auto rows = db->execSqlSync(
+                        "SELECT caller_id,callee_id,channel,call_type,status FROM calls WHERE id=$1::bigint AND status='accepted' LIMIT 1", std::to_string(callId));
+                    if (rows.empty()) return;
+                    const std::string caller = rows[0]["caller_id"].as<std::string>();
+                    const std::string callee = rows[0]["callee_id"].as<std::string>();
+                    const std::string channel = rows[0]["channel"].as<std::string>();
+                    const std::string expectedType = rows[0]["call_type"].as<std::string>();
+                    if (!((senderId == caller && targetId == callee) || (senderId == callee && targetId == caller))) return;
+                    if (roomName != channel || (!callType.empty() && callType != expectedType)) return;
+                    Json::Value out;
+                    out["type"] = "signal";
+                    out["fromUserId"] = senderId;
+                    out["signalType"] = signalType;
+                    out["payload"] = payload;
+                    out["callType"] = expectedType;
+                    out["roomName"] = channel;
+                    out["callId"] = Json::Int64(callId);
+                    ChatWsController::sendToUser(targetId, out);
+                } catch (...) {}
+            });
+        (void)accepted;
+        return;
+    }
+
+    std::string convId = j.get("conversation_id", "").asString();
+    if (convId.empty()) convId = j.get("conversationId", "").asString();
+    if (convId.empty() || convId.size() > 128) return;
+
+    std::string text = j.get("text", "").asString();
+    if (text.empty()) text = j.get("message", "").asString();
+    // Root-cause fix: overlong text was silently truncated (data loss with a
+    // success ack). Reject loudly so the client can split or explain.
+    if (text.size() > 2000) { sendWsError("message_too_long"); return; }
+
+    std::string mediaUrl = j.get("media_url", "").asString();
+    if (mediaUrl.empty()) mediaUrl = j.get("mediaUrl", "").asString();
+    if (mediaUrl.size() > 4096) { sendWsError("media_url_too_long"); return; }
+    const int durationSeconds = std::clamp(j.get("durationSeconds", j.get("duration_seconds", 0)).asInt(), 0, 86400);
+    const std::string fileName = j.get("fileName", j.get("file_name", "")).asString();
+    const int64_t fileSizeRaw = j.get("fileSize", j.get("file_size", 0)).asInt64();
+    if (fileSizeRaw < 0 || fileSizeRaw > 16777216LL) { sendWsError("file_too_large"); return; }
+    const int64_t fileSize = fileSizeRaw;
+    const std::string mimeType = j.get("mimeType", j.get("mime_type", "")).asString();
+    const std::string thumbnailUrl = j.get("thumbnailUrl", j.get("thumbnail_url", "")).asString();
+    const std::string productJson = j.isMember("product") && j["product"].isObject() ? jsonCompact(j["product"]) : std::string{};
+    if (fileName.size() > 255 || mimeType.size() > 128 || thumbnailUrl.size() > 4096 || productJson.size() > 65536) { sendWsError("attachment_too_large"); return; }
+
+    std::string mType = j.get("message_type", "text").asString();
+    if (mType == "text" && j.isMember("messageType")) mType = j["messageType"].asString();
+    if (msgType == "voice") mType = "voice";
+    else if (msgType == "file") mType = "file";
+    else if (msgType == "product") mType = "product";
+
+    if (mType != "text" && mType != "voice" && mType != "file" && mType != "product" && mType != "image") {
+        sendWsError("invalid_message_type");
+        return;
+    }
+
+    // The client should provide an idempotency key. If an old client does not,
+    // we generate one from a fresh UUID. This preserves safe retries for modern
+    // clients while keeping legacy clients functional.
+    std::string idempotencyKey = j.get("idempotency_key", "").asString();
+    if (idempotencyKey.empty()) idempotencyKey = j.get("idempotencyKey", "").asString();
+    if (idempotencyKey.empty()) idempotencyKey = drogon::utils::getUuid();
+    if (idempotencyKey.size() > 128) { sendWsError("invalid_idempotency_key"); return; }
+
+    const std::string msgId = drogon::utils::getUuid();
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    // IMPORTANT: The reactor thread performs no synchronous DB work from here.
+    // The worker below owns the transaction and therefore may use synchronous
+    // SQL safely. It first checks idempotency, then locks exactly one conversation
+    // row, increments last_seq, inserts the message, and commits as one unit.
+    // This guarantees a deterministic sequence for concurrent messages in the
+    // same conversation while allowing different conversations to proceed in parallel.
+    const bool accepted = ::utils::WorkerPools::criticalPool().enqueue(
+        [convId, senderId, text, mediaUrl, mType, idempotencyKey, msgId, nowMs, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson]() {
+            struct PersistResult {
+                bool ok{false};
+                bool duplicate{false};
+                std::string targetId;
+                std::string serverId;
+                int64_t sequence{0};
+                int64_t timestamp{0};
+            } result;
+
+            try {
+                auto db = g_db ? g_db : drogon::app().getDbClient();
+                if (!db) return;
+
+                auto trx = db->newTransaction();
+
+                // Idempotency is checked inside the same transaction used for the
+                // sequence allocation. A retry therefore never consumes another sequence number.
+                auto existing = trx->execSqlSync(
+                    "SELECT id,conversation_id,sender_id,conversation_seq,timestamp "
+                    "FROM messages WHERE idempotency_key=$1 LIMIT 1", idempotencyKey);
+
+                if (!existing.empty()) {
+                    const std::string existingConversation = existing[0]["conversation_id"].as<std::string>();
+                    const std::string existingSender = existing[0]["sender_id"].as<std::string>();
+                    if (existingConversation != convId || existingSender != senderId) {
+                        LOG_WARN << "Idempotency key collision detected for chat message";
+                        return;
+                    }
+
+                    auto members = trx->execSqlSync(
+                        "SELECT user1_id,user2_id FROM conversations WHERE id=$1", convId);
+                    ConversationMembers m;
+                    if (!parseMembers(members, m)) return;
+                    result.ok = true;
+                    result.duplicate = true;
+                    result.serverId = existing[0]["id"].as<std::string>();
+                    result.sequence = existing[0]["conversation_seq"].as<long long>();
+                    result.timestamp = existing[0]["timestamp"].as<long long>();
+                    result.targetId = senderId == m.user1 ? m.user2 : m.user1;
+                } else {
+                    // Authoritative authorization check occurs on the same DB
+                    // snapshot as the message write, so a stale client cache can
+                    // never grant access to another user's conversation.
+                    auto members = trx->execSqlSync(
+                        "SELECT user1_id,user2_id FROM conversations WHERE id=$1 FOR SHARE", convId);
+                    ConversationMembers m;
+                    if (!parseMembers(members, m)) return;
+                    if (senderId != m.user1 && senderId != m.user2) return;
+
+                    // UPDATE obtains a row-level lock for THIS conversation only.
+                    // Concurrent messages in other conversations do not wait on it.
+                    // Senior fix: avoid ternary rvalue temporary confusing Drogon SqlBinder in latest Drogon
+                    std::string lastMessageText = text.empty() ? std::string("attached") : text;
+                    auto seqRow = trx->execSqlSync(
+                        "UPDATE conversations SET last_seq=last_seq+1, "
+                        "last_message=$1, last_message_at=$2::bigint, updated_at=NOW() "
+                        "WHERE id=$3 RETURNING last_seq",
+                        lastMessageText, std::to_string(nowMs), convId);
+                    if (seqRow.empty()) return;
+                    const int64_t seq = seqRow[0]["last_seq"].as<long long>();
+
+                    trx->execSqlSync(
+                        "INSERT INTO messages "
+                        "(id,conversation_id,sender_id,message_text,message_type,media_url,timestamp,idempotency_key,status,conversation_seq,"
+                        "duration_seconds,file_name,file_size,mime_type,thumbnail_url,product_json) "
+                        "VALUES ($1,$2,$3,$4,$5,$6,$7::bigint,$8,'SENT',$9::bigint,$10,$11,$12::bigint,$13,$14,$15)",
+                        msgId, convId, senderId, text, mType, mediaUrl, std::to_string(nowMs), idempotencyKey, std::to_string(seq),
+                        durationSeconds, fileName, std::to_string(fileSize), mimeType, thumbnailUrl, productJson);
+
+                    result.ok = true;
+                    result.serverId = msgId;
+                    result.targetId = senderId == m.user1 ? m.user2 : m.user1;
+                    result.sequence = seq;
+                    result.timestamp = nowMs;
+                }
+
+                // DbTransaction commits when the successful transaction object is
+                // destroyed. Any thrown DB exception unwinds the scope and rolls back.
+                trx.reset();
+            } catch (const std::exception& e) {
+                LOG_ERROR << "Chat persistence transaction failed: " << e.what();
+                return;
+            }
+
+            drogon::app().getLoop()->queueInLoop([result, convId, senderId, text, mediaUrl, mType, idempotencyKey, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson]() {
+                if (!result.ok) return;
+
+                Json::Value ack;
+                ack["type"] = "msg_ack";
+                ack["idempotency_key"] = idempotencyKey;
+                ack["server_id"] = result.serverId;
+                ack["conversation_seq"] = Json::Int64(result.sequence);
+                ack["timestamp"] = Json::Int64(result.timestamp);
+                ChatWsController::sendToUser(senderId, ack);
+
+                Json::Value out;
+                out["type"] = "new_message";
+                out["conversation_id"] = convId;
+                out["conversationId"] = convId;
+                out["message"]["id"] = result.serverId;
+                out["message"]["sender_id"] = senderId;
+                out["message"]["senderId"] = senderId;
+                out["message"]["text"] = text;
+                out["message"]["message_type"] = mType;
+                out["message"]["messageType"] = mType;
+                out["message"]["media_url"] = mediaUrl;
+                out["message"]["mediaUrl"] = mediaUrl;
+                out["message"]["durationSeconds"] = durationSeconds;
+                out["message"]["fileName"] = fileName;
+                out["message"]["fileSize"] = Json::Int64(fileSize);
+                out["message"]["mimeType"] = mimeType;
+                out["message"]["thumbnailUrl"] = thumbnailUrl;
+                if (!productJson.empty()) { auto pv = Json::Value(); std::istringstream pis(productJson); std::string perr; if (Json::parseFromStream(Json::CharReaderBuilder(), pis, &pv, &perr) && pv.isObject()) out["message"]["product"] = pv; }
+                out["message"]["conversation_seq"] = Json::Int64(result.sequence);
+                out["message"]["created_at"] = Json::Int64(result.timestamp);
+                out["message"]["createdAt"] = Json::Int64(result.timestamp);
+
+                const std::string jsonStr = jsonCompact(out);
+                // Sender receives its authoritative server frame as well. A retry
+                // that resolves to an existing row therefore behaves deterministically.
+                if (result.targetId == senderId) {
+                    ChatWsController::sendToUser(senderId, jsonStr);
+                } else {
+                    ChatWsController::sendToUser(result.targetId, jsonStr);
+                    ChatWsController::sendToUser(senderId, jsonStr);
+                }
+            });
+        });
+
+    // Saturation is explicit. We do not block the reactor and we do not silently
+    // drop a transaction that was already accepted by the protocol.
+    if (!accepted) {
+        Json::Value err;
+        err["type"] = "error";
+        err["code"] = "SERVER_BUSY";
+        err["message"] = "Message queue is temporarily full; please retry.";
+        wsConn->send(jsonCompact(err));
     }
 }
 
 void ChatWsController::handleConnectionClosed(const WebSocketConnectionPtr& wsConn) {
-    auto ctx = wsConn->getContext<std::shared_ptr<std::string>>();
-    if (ctx) {
-        std::lock_guard<std::mutex> lk(mtx_);
-        if (ctx && *ctx) conns_.erase(**ctx);
+    const auto ctx = wsConn->getContext<std::shared_ptr<std::string>>();
+    if (ctx && *ctx) {
+        const std::string uid = **ctx;
+        auto& s = shards_[shardIdx(uid)];
+        std::lock_guard<std::mutex> lk(s.mtx);
+        auto it = s.conns.find(uid);
+        if (it != s.conns.end() && it->second == wsConn) s.conns.erase(it);
+        s.msgCount.erase(uid);
+        s.lastMsgTime.erase(uid);
     }
+    try { wsConn->clearContext(); } catch (...) {}
+}
+
+bool ChatWsController::isUserConnected(const std::string& userId) {
+    auto& s = shards_[shardIdx(userId)];
+    std::lock_guard<std::mutex> lk(s.mtx);
+    auto it = s.conns.find(userId);
+    return it != s.conns.end() && it->second && it->second->connected();
+}
+
+bool ChatWsController::sendToUser(const std::string& userId, const std::string& rawJson) {
+    WebSocketConnectionPtr conn;
+    {
+        auto& s = shards_[shardIdx(userId)];
+        std::lock_guard<std::mutex> lk(s.mtx);
+        auto it = s.conns.find(userId);
+        if (it == s.conns.end() || !it->second || !it->second->connected()) return false;
+        conn = it->second;
+    }
+    try {
+        conn->send(rawJson);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool ChatWsController::sendToUser(const std::string& userId, const Json::Value& message) {
+    return sendToUser(userId, jsonCompact(message));
 }

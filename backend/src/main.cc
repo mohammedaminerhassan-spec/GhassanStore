@@ -1,4 +1,5 @@
 #include <drogon/drogon.h>
+#include <drogon/utils/Utilities.h>
 #include "services/AuthService.h"
 #include "services/FcmService.h"
 #include "services/GeminiService.h"
@@ -7,6 +8,7 @@
 #include "utils/JwtUtil.h"
 #include "utils/Globals.h"
 #include "utils/AsyncWorker.h"
+#include "utils/WorkerPools.h"
 #include "utils/Cache.h"
 #include <memory>
 #include <cstdlib>
@@ -22,27 +24,44 @@ std::shared_ptr<services::AgoraService> g_agora;
 std::shared_ptr<drogon::orm::DbClient> g_db;
 
 int main() {
-    // Env — fail-closed for JWT (no weak fallback in prod)
+    // Env — fail-closed for JWT (64 hex = 32 bytes, OWASP strong)
     const char* jwtEnv = std::getenv("JWT_SECRET");
     std::string jwtSecret;
-    if (jwtEnv && std::string(jwtEnv).size() >= 32) jwtSecret = jwtEnv;
-    else {
-        // In test allow fallback but warn; in prod (PORT set or ENV=prod) abort
-        const char* env = std::getenv("ENV");
-        bool isProd = env && std::string(env)=="prod";
+    if (jwtEnv && std::string(jwtEnv).size() >= 64) jwtSecret = jwtEnv;
+    else if (jwtEnv && std::string(jwtEnv).size() >= 32) {
+        LOG_WARN << "JWT_SECRET is 32-63 chars — weak, please rotate to 64 hex (openssl rand -hex 32)";
+        jwtSecret = jwtEnv;
+        const char* envVal = std::getenv("ENV");
+        bool isProd = envVal && std::string(envVal)=="prod";
+        if (isProd || std::getenv("RENDER") || std::getenv("ORACLE_CLOUD")) {
+            LOG_FATAL << "JWT_SECRET must be >=64 hex in prod — aborting (openssl rand -hex 32)";
+            return 1;
+        }
+    } else {
+        const char* envVal = std::getenv("ENV");
+        bool isProd = envVal && std::string(envVal)=="prod";
         if (isProd || std::getenv("RENDER") || std::getenv("ORACLE_CLOUD")) {
             LOG_FATAL << "JWT_SECRET missing or <32 chars — aborting (set 64 hex)";
             return 1;
         }
-        jwtSecret = jwtEnv ? std::string(jwtEnv) : "dev_jwt_secret_change_in_prod_32chars!";
+        jwtSecret = jwtEnv ? std::string(jwtEnv) : "dev_jwt_secret_change_in_prod_must_be_64_hex_0123456789abcdef0123456789ab";
         LOG_WARN << "Using dev JWT_SECRET — generate 64 hex for prod: openssl rand -hex 32";
     }
-    std::string geminiKey = std::getenv("GEMINI_API_KEY") ? std::getenv("GEMINI_API_KEY") : "";
-    std::string groqKey = std::getenv("GROQ_API_KEY") ? std::getenv("GROQ_API_KEY") : "";
-    std::string agoraId = std::getenv("AGORA_APP_ID") ? std::getenv("AGORA_APP_ID") : "";
-    std::string agoraCert = std::getenv("AGORA_APP_CERTIFICATE") ? std::getenv("AGORA_APP_CERTIFICATE") : "";
-    std::string fcmProject = std::getenv("FCM_PROJECT_ID") ? std::getenv("FCM_PROJECT_ID") : "ghassanstor-1f3cbk";
-    std::string fcmJson = std::getenv("FCM_SERVICE_ACCOUNT_JSON") ? std::getenv("FCM_SERVICE_ACCOUNT_JSON") : "";
+    const char* eGemini = std::getenv("GEMINI_API_KEY"); std::string geminiKey = eGemini ? eGemini : "";
+    const char* eGroq = std::getenv("GROQ_API_KEY"); std::string groqKey = eGroq ? eGroq : "";
+    const char* eAgora = std::getenv("AGORA_APP_ID"); std::string agoraId = eAgora ? eAgora : "";
+    const char* eAgoraCert = std::getenv("AGORA_APP_CERTIFICATE"); std::string agoraCert = eAgoraCert ? eAgoraCert : "";
+    const char* eFcmProj = std::getenv("FCM_PROJECT_ID"); std::string fcmProject = eFcmProj ? eFcmProj : "ghassanstore-1c431";
+    const char* eFcmJson = std::getenv("FCM_SERVICE_ACCOUNT_JSON"); std::string fcmJson = eFcmJson ? eFcmJson : "";
+    const char* ePayId = std::getenv("PAYPAL_CLIENT_ID"); std::string paypalId = ePayId ? ePayId : "";
+    const char* ePaySecret = std::getenv("PAYPAL_SECRET"); std::string paypalSecret = ePaySecret ? ePaySecret : "";
+    const char* ePayMode = std::getenv("PAYPAL_MODE"); std::string paypalMode = ePayMode ? ePayMode : "sandbox";
+    const char* ePayWebhook = std::getenv("PAYPAL_WEBHOOK_ID"); std::string paypalWebhookId = ePayWebhook ? ePayWebhook : "";
+    if (paypalId.empty() || paypalSecret.empty()) {
+        LOG_WARN << "PAYPAL_CLIENT_ID/SECRET not set — payments will be disabled (set in .env for prod)";
+    } else {
+        LOG_INFO << "PayPal configured (" << paypalMode << ", webhook " << (paypalWebhookId.empty()?"none":"set") << ")";
+    }
 
     // Init global services with shared_ptr
     g_jwt = std::make_shared<::utils::JwtUtil>(jwtSecret);
@@ -68,16 +87,16 @@ int main() {
         return 1;
     }
 
-    // Attach DB client — create directly from DATABASE_URL (getDbClient() requires app().run() in newer drogon)
+    // Attach DB client from DATABASE_URL. Production must never use source-controlled credentials.
     {
         const char* dbUrlEnv = std::getenv("DATABASE_URL");
         std::string connInfo;
         if (dbUrlEnv && std::string(dbUrlEnv).size() > 10) {
-            // Parse postgresql://user:pass@host:port/dbname
+            // Parse postgresql://user:pass@host:port/dbname?sslmode=require&pgbouncer=true
             std::string url = dbUrlEnv;
-            // Remove query params (?sslmode=...)
+            std::string query;
             auto qpos = url.find('?');
-            if (qpos != std::string::npos) url = url.substr(0, qpos);
+            if (qpos != std::string::npos) { query = url.substr(qpos+1); url = url.substr(0, qpos); }
             auto atPos = url.find('@');
             auto protoPos = url.find("://");
             std::string userPass, hostPort, dbname;
@@ -94,16 +113,29 @@ int main() {
             if (colon != std::string::npos) { user = userPass.substr(0,colon); pass = userPass.substr(colon+1); } else user = userPass;
             auto c2 = hostPort.find(':');
             if (c2 != std::string::npos) { host = hostPort.substr(0,c2); port = hostPort.substr(c2+1); } else host = hostPort;
+            bool isNeon = host.find("neon.tech") != std::string::npos || query.find("neon") != std::string::npos;
+            bool needSSL = query.find("sslmode=require") != std::string::npos || isNeon;
             // URL decode user/pass minimally
             connInfo = "host=" + host + " port=" + port + " dbname=" + dbname + " user=" + user + " password=" + pass;
-            LOG_INFO << "Creating DB client from DATABASE_URL host=" << host << " db=" << dbname;
+            if (needSSL) connInfo += " sslmode=require";
+            // Neon pooler + scale-to-zero يحتاج timeout أطول (cold start 5s)
+            connInfo += isNeon ? " connect_timeout=30 keepalives=1 keepalives_idle=30" : " connect_timeout=10";
+            LOG_INFO << "Creating DB client from DATABASE_URL host=" << host << " db=" << dbname << (isNeon ? " (Neon pooled, 30s timeout)" : "");
         } else {
-            connInfo = "host=db port=5432 dbname=ghassanstore user=ghassan password=ghassan_pass";
-            LOG_INFO << "Creating DB client from default connInfo";
+            const char* env = std::getenv("ENV");
+            const bool isProd = env && std::string(env) == "prod";
+            if (isProd) {
+                LOG_FATAL << "DATABASE_URL is required in production; refusing to start with source-controlled credentials";
+                return 1;
+            }
+            connInfo = "host=db port=5432 dbname=ghassanstore user=ghassan password=dev_only_change_me";
+            LOG_WARN << "DATABASE_URL missing: using development-only local database credentials";
         }
         try {
-            g_db = drogon::orm::DbClient::newPgClient(connInfo, 10);
-            LOG_INFO << "DB client created (10 conns) -> " << connInfo.substr(0, connInfo.find("password")) << "***";
+            int dbConns = 16;
+            if (const char* envConns = std::getenv("DB_CONNS")) { try{ dbConns = std::stoi(envConns); if(dbConns<1) dbConns=1; if(dbConns>50) dbConns=50; } catch(...){ LOG_ERROR<<"Invalid DB_CONNS, using 16"; } }
+            g_db = drogon::orm::DbClient::newPgClient(connInfo, dbConns);
+            LOG_INFO << "DB client created (" << dbConns << " conns, RAM-aware) -> " << connInfo.substr(0, connInfo.find("password")) << "***";
         } catch (const std::exception& e) {
             LOG_FATAL << "Failed to create DB client: " << e.what();
             return 1;
@@ -111,35 +143,74 @@ int main() {
     }
     if (!g_db) { LOG_FATAL << "DB client null after newPgClient"; return 1; }
     g_authService = std::make_shared<services::AuthService>(g_db, g_jwt);
-    // Start lightweight async queue (2 threads = minimal RAM, handles FCM/AI without blocking)
-    ::utils::AsyncWorker::instance().start(2);
-    LOG_INFO << "AsyncWorker started (2 threads) + LRU cache ready" << (::utils::RedisCache::instance().isAvailable() ? " + Redis L2" : " (in-memory only)");
+    // Oracle Free 2 OCPU/12GB — حتى مع 2 cores نحتاج 4 threads للـ WS لأنها I/O bound
+    // لـ 50k concurrent WS: 4 threads * 16384 = 65536, 6 threads = 98304
+    if (const char* envThreads = std::getenv("DROGON_THREADS")) {
+        try { int t = std::stoi(envThreads); if(t>=1 && t<=32) drogon::app().setThreadNum(t); } catch(...){ LOG_ERROR<<"Invalid DROGON_THREADS, using default"; }
+    } else {
+        unsigned hc = std::thread::hardware_concurrency();
+        if (hc >= 8) drogon::app().setThreadNum(6);
+        else if (hc >= 4) drogon::app().setThreadNum(4);
+        else if (hc >= 2) drogon::app().setThreadNum(4); // Oracle Free A1 Flex 2 OCPU => 4 threads I/O
+        else drogon::app().setThreadNum(2);
+    }
+    // Start segregated worker pools — per spec B.2 (5 pools)
+    ::utils::WorkerPools::startAll();
+    LOG_INFO << "WorkerPools started (cpu/critical/notif/ai/analytics) + LRU ready "
+              << (::utils::RedisCache::instance().isAvailable() ? " + Redis L2" : " (in-memory only)");
+    // Graceful shutdown — تحرير ذاكرة قبل الإغلاق ومنع تسريب في valgrind
+    std::atexit([]{
+        ::utils::WorkerPools::stopAll();
+        // LRU object lifetime ends with process shutdown; no global clear is needed.
+        g_db.reset();
+        g_authService.reset();
+        g_jwt.reset();
+        g_fcm.reset();
+        g_gemini.reset();
+        g_groq.reset();
+        g_agora.reset();
+    });
 
-    // CORS - restricted to known origins (api.ghassanstore.ma + localhost for dev)
-    // Also handle OPTIONS preflight quickly
+    // CORS: browser origins are explicit; native Android requests usually omit Origin.
     drogon::app().registerPostHandlingAdvice([](const drogon::HttpRequestPtr& req, const drogon::HttpResponsePtr& resp){
-        std::string origin = req->getHeader("Origin");
-        // allowlist
-        bool allowed = origin.empty() ||
-                       origin == "https://ghassanstore.ma" ||
-                       origin == "https://api.ghassanstore.ma" ||
-                       origin == "https://www.ghassanstore.ma" ||
-                       origin.find("http://localhost") == 0 ||
-                       origin.find("http://192.168.") == 0 ||
-                       origin.find("http://10.0.") == 0;
-        if (allowed && !origin.empty()) {
+        // Correlation: nginx forwards X-Correlation-ID when the caller sets one.
+        // Guarantee EVERY response carries X-Request-ID (generate when absent) so
+        // clients can quote it in bug reports and future log pipelines can join
+        // nginx access logs ↔ backend logs on a single key.
+        std::string corr = req->getHeader("X-Correlation-ID");
+        if (corr.empty()) corr = req->getHeader("X-Request-ID");
+        if (corr.empty() || corr.size() > 128) corr = drogon::utils::getUuid();
+        resp->addHeader("X-Request-ID", corr);
+        const std::string origin = req->getHeader("Origin");
+        const char* env = std::getenv("ENV");
+        const bool dev = env && std::string(env) == "dev";
+        const bool productionOrigin =
+            origin == "https://ghassanstore.ma" ||
+            origin == "https://www.ghassanstore.ma" ||
+            origin == "https://api.ghassanstore.ma";
+        // Development tunnels/local origins are accepted only when ENV=dev.
+        // Never expose a wildcard tunnel-origin policy in production.
+        const bool developmentOrigin = dev && (
+            origin.find("trycloudflare.com") != std::string::npos ||
+            origin.find("ngrok-free.dev") != std::string::npos ||
+            origin.find("ngrok.io") != std::string::npos ||
+            origin.rfind("http://localhost", 0) == 0 ||
+            origin.rfind("http://192.168.", 0) == 0);
+        const bool allowed = origin.empty() || productionOrigin || developmentOrigin;
+        if (!origin.empty() && allowed) {
             resp->addHeader("Access-Control-Allow-Origin", origin);
             resp->addHeader("Vary", "Origin");
-        } else if (origin.empty()) {
-            // mobile apps send no Origin, allow via * but still secure
-            resp->addHeader("Access-Control-Allow-Origin", "https://api.ghassanstore.ma");
+            // P1 FIX: policy headers previously attached even for REJECTED origins
+            // (misleading preflight cache). Now scoped strictly to allowed origins.
+            resp->addHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+            resp->addHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With, X-Correlation-ID");
+            resp->addHeader("Access-Control-Allow-Credentials", "true");
+            // Cache preflights for a day; expose cursor pagination headers so
+            // browser clients can read X-Next-Cursor/X-Has-More/X-Total-Count.
+            resp->addHeader("Access-Control-Max-Age", "86400");
+            resp->addHeader("Access-Control-Expose-Headers", "X-Next-Cursor, X-Has-More, X-Total-Count");
         }
-        resp->addHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-        resp->addHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With");
-        resp->addHeader("Access-Control-Allow-Credentials", "true");
-        if (req->method() == drogon::Options) {
-            resp->setStatusCode(drogon::k204NoContent);
-        }
+        if (req->method() == drogon::Options) resp->setStatusCode(drogon::k204NoContent);
     });
 
     LOG_INFO << "GhassanStore Backend starting — JWT, FCM(libcurl), Gemini2.5, Groq, Agora only";

@@ -1,8 +1,8 @@
--- ════════════════════════════════════════════════════════════════
--- GhassanStore — PostgreSQL schema for Render (api.ghassanstore.ma)
--- Compatible with Room entities + backend extras (calls, subscriptions, FCM)
--- Deploy: psql $DATABASE_URL -f schema.sql  OR  Render Dashboard > PostgreSQL > Query
--- ════════════════════════════════════════════════════════════════
+-- ══════════════════════════════════════════════════════════════════════════════════════════════════════════--|
+-- GhassanStore — PostgreSQL schema for oracle or neon db and testing befor deployment (api.ghassanstore.ma)-- |
+-- Compatible with Room entities + backend extras (calls, subscriptions, FCM)                                  |
+-- Deploy: psql $DATABASE_URL -f schema.sql  OR  Render Dashboard > PostgreSQL > Query                      ---|
+-- ══════════════════════════════════════════════════════════════════════════════════════════════════════════--|
 
 -- Enable UUID generation
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
@@ -10,7 +10,7 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- ── 1. Users / Merchants (matches MerchantEntity + LocalCredentialEntity) ──
 CREATE TABLE IF NOT EXISTS merchants (
-    id TEXT PRIMARY KEY,                    -- email or google-id (uuid also ok)
+    id TEXT PRIMARY KEY,                    -- canonical application user UUID
     name TEXT NOT NULL,
     phone TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE,
@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS merchants (
     updated_at BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW()) * 1000
 );
 CREATE INDEX IF NOT EXISTS idx_merchants_email ON merchants(email);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_merchants_email_ci ON merchants (lower(email)) WHERE email IS NOT NULL AND email <> '';
 CREATE INDEX IF NOT EXISTS idx_merchants_phone ON merchants(phone);
 -- Migration for existing DBs: add is_admin if not exists
 DO $$ BEGIN
@@ -66,6 +67,9 @@ CREATE TABLE IF NOT EXISTS products (
     instagram_link TEXT NOT NULL DEFAULT '',
     whatsapp_number TEXT NOT NULL DEFAULT '',
     is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    barcode_value TEXT NOT NULL DEFAULT '',
+    barcode_image_uri TEXT NOT NULL DEFAULT '',
+    barcode_type TEXT NOT NULL DEFAULT '',
     search_vector TSVECTOR,                 -- for semantic search
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -78,8 +82,20 @@ CREATE INDEX IF NOT EXISTS idx_products_location ON products(latitude, longitude
 -- Optimized composite partial indexes — خفاف و سريع بزاف عند 100K (يخففو 90% من ال scan)
 CREATE INDEX IF NOT EXISTS idx_products_merchant_active_date ON products(merchant_id, date_added DESC) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_category_active_date ON products(category, date_added DESC) WHERE is_deleted=false;
-CREATE INDEX IF NOT EXISTS idx_products_active_date ON products(date_added DESC) WHERE is_deleted=false;
+CREATE INDEX IF NOT EXISTS idx_products_active_cursor ON products(date_added DESC, id DESC) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_created ON products(created_at) WHERE is_deleted=false;
+-- Migration for existing DBs: add barcode columns
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='barcode_value') THEN
+    ALTER TABLE products ADD COLUMN barcode_value TEXT NOT NULL DEFAULT '';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='barcode_image_uri') THEN
+    ALTER TABLE products ADD COLUMN barcode_image_uri TEXT NOT NULL DEFAULT '';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='barcode_type') THEN
+    ALTER TABLE products ADD COLUMN barcode_type TEXT NOT NULL DEFAULT '';
+  END IF;
+END $$;
 
 -- Auto-update search_vector
 CREATE OR REPLACE FUNCTION products_search_trigger() RETURNS trigger AS $$
@@ -113,7 +129,7 @@ CREATE TABLE IF NOT EXISTS reels (
 CREATE INDEX IF NOT EXISTS idx_reels_merchant ON reels(merchant_id);
 CREATE INDEX IF NOT EXISTS idx_reels_product ON reels(product_id);
 CREATE INDEX IF NOT EXISTS idx_reels_visible ON reels(is_deleted, is_visible, date_added DESC);
-CREATE INDEX IF NOT EXISTS idx_reels_active_date ON reels(date_added DESC) WHERE is_deleted=false AND is_visible=true;
+CREATE INDEX IF NOT EXISTS idx_reels_active_cursor ON reels(date_added DESC, id DESC) WHERE is_deleted=false AND is_visible=true;
 
 -- ── 4. Followers (FollowerEntity) ──
 CREATE TABLE IF NOT EXISTS followers (
@@ -124,7 +140,6 @@ CREATE TABLE IF NOT EXISTS followers (
     UNIQUE(follower_id, following_id)
 );
 CREATE INDEX IF NOT EXISTS idx_followers_follower ON followers(follower_id);
-CREATE INDEX IF NOT EXISTS idx_followers_following ON followers(following_id);
 
 -- ── 5. Conversations ──
 CREATE TABLE IF NOT EXISTS conversations (
@@ -139,6 +154,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     is_online BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seq BIGINT NOT NULL DEFAULT 0,
     UNIQUE(user1_id, user2_id)
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_user1 ON conversations(user1_id);
@@ -157,12 +173,50 @@ CREATE TABLE IF NOT EXISTS messages (
     media_url TEXT NOT NULL DEFAULT '',
     is_read BOOLEAN NOT NULL DEFAULT FALSE,
     timestamp BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW()) * 1000,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    idempotency_key TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'SENT',
+    conversation_seq BIGINT NOT NULL DEFAULT 0,
+    duration_seconds INTEGER NOT NULL DEFAULT 0 CHECK (duration_seconds >= 0 AND duration_seconds <= 86400),
+    file_name TEXT NOT NULL DEFAULT '',
+    file_size BIGINT NOT NULL DEFAULT 0 CHECK (file_size >= 0 AND file_size <= 16777216),
+    mime_type TEXT NOT NULL DEFAULT '',
+    thumbnail_url TEXT NOT NULL DEFAULT '',
+    product_json TEXT NOT NULL DEFAULT ''
 );
+CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_idempotency ON messages(idempotency_key) WHERE idempotency_key <> '';
+CREATE INDEX IF NOT EXISTS idx_messages_conv_seq ON messages(conversation_id, conversation_seq ASC);
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, timestamp ASC);
 CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);
 CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at DESC);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='duration_seconds') THEN ALTER TABLE messages ADD COLUMN duration_seconds INTEGER NOT NULL DEFAULT 0; END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='file_name') THEN ALTER TABLE messages ADD COLUMN file_name TEXT NOT NULL DEFAULT ''; END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='file_size') THEN ALTER TABLE messages ADD COLUMN file_size BIGINT NOT NULL DEFAULT 0; END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='mime_type') THEN ALTER TABLE messages ADD COLUMN mime_type TEXT NOT NULL DEFAULT ''; END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='thumbnail_url') THEN ALTER TABLE messages ADD COLUMN thumbnail_url TEXT NOT NULL DEFAULT ''; END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='product_json') THEN ALTER TABLE messages ADD COLUMN product_json TEXT NOT NULL DEFAULT ''; END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS idx_messages_media_url ON messages(media_url) WHERE media_url <> '';
+
+-- Compatibility migrations for databases created from an earlier schema.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='conversations' AND column_name='last_seq') THEN
+    ALTER TABLE conversations ADD COLUMN last_seq BIGINT NOT NULL DEFAULT 0;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='idempotency_key') THEN
+    ALTER TABLE messages ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT '';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='status') THEN
+    ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'SENT';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='conversation_seq') THEN
+    ALTER TABLE messages ADD COLUMN conversation_seq BIGINT NOT NULL DEFAULT 0;
+  END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_idempotency ON messages(idempotency_key) WHERE idempotency_key <> '';
+CREATE INDEX IF NOT EXISTS idx_messages_conv_seq ON messages(conversation_id, conversation_seq ASC);
 
 -- ── 7. Comments (on reels) ──
 CREATE TABLE IF NOT EXISTS comments (
@@ -187,7 +241,6 @@ CREATE TABLE IF NOT EXISTS reel_likes (
 );
 CREATE INDEX IF NOT EXISTS idx_reel_likes_reel ON reel_likes(reel_id);
 CREATE INDEX IF NOT EXISTS idx_reel_likes_user ON reel_likes(user_id);
-CREATE INDEX IF NOT EXISTS idx_reel_likes_composite ON reel_likes(reel_id, user_id);
 
 -- ── 8. Notifications (FCM + local) ──
 CREATE TABLE IF NOT EXISTS notifications (
@@ -208,8 +261,8 @@ CREATE TABLE IF NOT EXISTS calls (
     channel TEXT NOT NULL UNIQUE,
     caller_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
     callee_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
-    call_type TEXT NOT NULL DEFAULT 'voice', -- voice|video
-    status TEXT NOT NULL DEFAULT 'ringing', -- ringing|accepted|declined|ended|failed
+    call_type TEXT NOT NULL DEFAULT 'voice' CHECK (call_type IN ('voice','video')),
+    status TEXT NOT NULL DEFAULT 'ringing' CHECK (status IN ('ringing','accepted','declined','ended','failed','missed')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     accepted_at TIMESTAMPTZ,
     ended_at TIMESTAMPTZ,
@@ -236,6 +289,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     UNIQUE(user_id, plan_id, status) -- but allow multiple cancelled
 );
 CREATE INDEX IF NOT EXISTS idx_subs_user ON subscriptions(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_one_active_subscription_per_user ON subscriptions(user_id) WHERE status = 'active';
 
 CREATE TABLE IF NOT EXISTS payments (
     id TEXT PRIMARY KEY,
@@ -245,8 +299,13 @@ CREATE TABLE IF NOT EXISTS payments (
     currency TEXT NOT NULL DEFAULT 'USD',
     provider TEXT NOT NULL DEFAULT 'paypal', -- paypal|manual
     status TEXT NOT NULL DEFAULT 'pending',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    paypal_event_id TEXT UNIQUE,
+    paypal_order_id TEXT UNIQUE
 );
+CREATE INDEX IF NOT EXISTS idx_payments_user_created ON payments(user_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_payments_paypal_event ON payments(paypal_event_id) WHERE paypal_event_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_payments_order ON payments(paypal_order_id) WHERE paypal_order_id IS NOT NULL;
 
 -- ── 11. Delivery Companies (feature AddProductScreen) ──
 CREATE TABLE IF NOT EXISTS delivery_companies (
@@ -288,14 +347,44 @@ CREATE TABLE IF NOT EXISTS chat_history (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_history_user ON chat_history(user_id, timestamp ASC);
 
--- ── 14. FCM Push tokens (dedicated) ──
+-- ── 14. FCM Push tokens (multi-device) ──
 CREATE TABLE IF NOT EXISTS push_tokens (
-    id TEXT PRIMARY KEY,                    -- user_id
-    token TEXT NOT NULL,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+    token TEXT NOT NULL UNIQUE,
     platform TEXT NOT NULL DEFAULT 'android',
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(token)
+    app_version TEXT NOT NULL DEFAULT '',
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(user_id, token)
 );
+CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_push_tokens_token ON push_tokens(token);
+
+-- ── 14b. Auth Identities (Canonical provider mapping: email, google, facebook) ──
+CREATE TABLE IF NOT EXISTS auth_identities (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL CHECK (provider IN ('email','google','facebook')),
+    provider_subject TEXT NOT NULL,
+    email TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(provider, provider_subject)
+);
+CREATE INDEX IF NOT EXISTS idx_auth_identities_user ON auth_identities(user_id);
+CREATE INDEX IF NOT EXISTS idx_auth_identities_provider ON auth_identities(provider, provider_subject);
+
+
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='payments' AND column_name='paypal_event_id') THEN
+    ALTER TABLE payments ADD COLUMN paypal_event_id TEXT;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='payments' AND column_name='paypal_order_id') THEN
+    ALTER TABLE payments ADD COLUMN paypal_order_id TEXT;
+  END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_payments_paypal_event ON payments(paypal_event_id) WHERE paypal_event_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_payments_order ON payments(paypal_order_id) WHERE paypal_order_id IS NOT NULL;
 
 -- ── 15. Auth refresh tokens ──
 CREATE TABLE IF NOT EXISTS refresh_tokens (
@@ -308,7 +397,6 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
 CREATE INDEX IF NOT EXISTS idx_refresh_user ON refresh_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_refresh_token_hash ON refresh_tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_refresh_hash_expires ON refresh_tokens(token_hash, expires_at);
-CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(id);
 CREATE INDEX IF NOT EXISTS idx_merchants_banned_created ON merchants(is_banned, created_at DESC) WHERE is_banned=false;
 CREATE INDEX IF NOT EXISTS idx_merchants_created ON merchants(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reels_merchant_visible ON reels(merchant_id, is_deleted, is_visible, date_added DESC);
@@ -343,4 +431,56 @@ SELECT p.*, m.name AS merchant_verified_name, m.is_verified, m.has_subscription
 FROM products p JOIN merchants m ON m.id = p.merchant_id
 WHERE p.is_deleted = FALSE;
 
--- End
+-- End--
+
+-- ── 16. One-time email verification/password reset codes ──
+CREATE TABLE IF NOT EXISTS email_verification_tokens (
+    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0 AND attempts <= 5),
+    used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_email_verification_lookup ON email_verification_tokens(lower(email), code_hash, expires_at);
+CREATE INDEX IF NOT EXISTS idx_email_verification_user ON email_verification_tokens(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0 AND attempts <= 5),
+    used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_password_reset_lookup ON password_reset_tokens(lower(email), code_hash, expires_at);
+CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id, created_at DESC);
+
+-- Per-user read cursor. This replaces the old single conversation unread_count as the authoritative read state.
+CREATE TABLE IF NOT EXISTS conversation_reads (
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+    last_read_seq BIGINT NOT NULL DEFAULT 0 CHECK (last_read_seq >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (conversation_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_reads_user ON conversation_reads(user_id, updated_at DESC);
+
+
+CREATE TABLE IF NOT EXISTS analytics_events (
+    id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
+    user_id TEXT REFERENCES merchants(id) ON DELETE SET NULL,
+    query TEXT NOT NULL DEFAULT '',
+    results_count INTEGER NOT NULL DEFAULT 0,
+    session_id TEXT NOT NULL DEFAULT '',
+    event_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_analytics_events_product_time ON analytics_events(product_id,event_at DESC);
+CREATE INDEX IF NOT EXISTS idx_analytics_events_user_time ON analytics_events(user_id,event_at DESC);
+CREATE INDEX IF NOT EXISTS idx_analytics_events_type_time ON analytics_events(event_type,event_at DESC);

@@ -50,3 +50,28 @@ backend/cloudflared_log.txt
 gradle_out.txt
 run_gradle.py
 app_phone_state.png
+
+# Secrets / credentials — P0.1 FIX: never commit real secrets
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.pem
+*.key
+*.crt
+my-upload-key.jks.BACKUP_DO_NOT_COMMIT
+my-upload-key.jks.bak-alias
+*.bak-alias
+*.bak*
+tools/
+secrets.properties
+app/secrets.properties
+
+# Build/runtime artifacts
+/build/
+*/build/
+backend/uploads/
+backend/logs/
+*.log
+*.exe

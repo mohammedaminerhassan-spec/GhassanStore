@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="200dp"
+    android:height="200dp"
+    android:viewportWidth="200"
+    android:viewportHeight="200">
+
+    <!-- Shopping bag body -->
+    <path
+        android:fillColor="#7C3AED"
+        android:pathData="M50,75 L150,75 L140,165 C139,170 134,174 129,174 L71,174 C66,174 61,170 60,165 Z" />
+
+    <!-- Shopping bag gradient overlay -->
+    <path
+        android:fillColor="#6D28D9"
+        android:pathData="M50,75 L100,75 L100,174 L71,174 C66,174 61,170 60,165 Z" />
+
+    <!-- Shopping bag handle left -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#A78BFA"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:pathData="M75,75 C75,55 80,42 100,42 C120,42 125,55 125,75" />
+
+    <!-- G letter on bag -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M108,108 L100,108 C93,108 88,113 88,120 C88,127 93,132 100,132 C107,132 112,127 112,120 L112,116 L100,116 L100,120 L107,120 C106,124 103,127 100,127 C96,127 93,124 93,120 C93,116 96,113 100,113 L108,113 Z" />
+
+    <!-- Sparkle top-right -->
+    <path
+        android:fillColor="#C4B5FD"
+        android:pathData="M140,38 L143,46 L151,49 L143,52 L140,60 L137,52 L129,49 L137,46 Z" />
+
+    <!-- Sparkle small left -->
+    <path
+        android:fillColor="#A78BFA"
+        android:pathData="M58,52 L60,57 L65,59 L60,61 L58,66 L56,61 L51,59 L56,57 Z" />
+
+    <!-- Sparkle dot -->
+    <path
+        android:fillColor="#8B5CF6"
+        android:pathData="M155,70 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+
+</vector>

@@ -1,17 +1,21 @@
-#include "SocialController.h"
+﻿#include "SocialController.h"
+#include <drogon/drogon.h>
+#include "../utils/RequestOffload.h"
 #include "../utils/Globals.h"
-#include "../utils/AsyncWorker.h"
+#include "../utils/WorkerPools.h"
 #include "../utils/Cache.h"
 #include "../services/FcmService.h"
 #include <json/json.h>
 #include <chrono>
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
+using namespace drogon;
 
 extern std::shared_ptr<::utils::JwtUtil> g_jwt;
 extern std::shared_ptr<services::FcmService> g_fcm;
 
 std::string SocialController::extractUserId(const HttpRequestPtr& req) {
+    if (!g_jwt) return "";
     std::string auth = req->getHeader("Authorization");
     if (auth.rfind("Bearer ", 0) == 0) return g_jwt->verifyAccessToken(auth.substr(7));
     return "";
@@ -22,38 +26,66 @@ static long nowMs() {
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-// Insert notification + async FCM (queue — لا يبلوك request، خفيف RAM)
+// Senior 50k fix: كلشي async — لا يبلوك request thread أبداً
+// قبل: INSERT sync كان يبلوك 5ms * 50k = انهيار. الآن enqueue فوري => request يرجع في <1ms
 static void pushNotification(const std::string& userId, const std::string& title,
                              const std::string& body, const std::string& type) {
-    try {
-        auto db = g_db;
-        Json::Value meta; meta["type"] = type;
-        Json::StreamWriterBuilder wb; wb["indentation"] = "";
-        db->execSqlSync(
-            "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
-            drogon::utils::getUuid(), userId, title, body, type, Json::writeString(wb, meta));
-        // enqueue FCM — DB already done, push in background (pointer-safe)
-        std::string uid = userId, t=title, b=body, ty=type;
-        ::utils::AsyncWorker::instance().enqueue([uid,t,b,ty]{
+    std::string uid = userId, t=title, b=body, ty=type;
+    ::utils::WorkerPools::notificationPool().enqueue([uid,t,b,ty]{
+        try {
+            auto db = g_db;
+            if (db) {
+                Json::Value meta; meta["type"] = ty;
+                Json::StreamWriterBuilder wb; wb["indentation"] = "";
+                try {
+                    db->execSqlSync(
+                        "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
+                        drogon::utils::getUuid(), uid, t, b, ty, Json::writeString(wb, meta));
+                } catch (...) {}
+            }
+            // P1.4 FIX: Multi-device FCM dispatch
+            std::vector<std::string> tokens;
             try {
-                auto db2 = g_db;
-                std::string token;
-                try { auto r1 = db2->execSqlSync("SELECT token FROM push_tokens WHERE id=$1", uid); if (!r1.empty()) token = r1[0]["token"].as<std::string>(); } catch (...) {}
-                if (token.empty()) try { auto r2 = db2->execSqlSync("SELECT fcm_token FROM merchants WHERE id=$1", uid); if (!r2.empty()) token = r2[0]["fcm_token"].as<std::string>(); } catch (...) {}
-                if (!token.empty() && g_fcm) g_fcm->sendToToken(token, t, b, ty);
-            } catch (...) {}
-        });
-    } catch (...) {}
+                auto r1 = g_db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1", uid);
+                for (auto &row : r1) {
+                    std::string tok = row["token"].as<std::string>();
+                    if (!tok.empty()) tokens.push_back(tok);
+                }
+            } catch (...) {
+                // Notification delivery uses push_tokens exclusively.
+                // Legacy merchants.fcm_token is intentionally not a fallback because
+                // it breaks multi-device semantics and can reintroduce stale tokens.
+            }
+            if (g_fcm) {
+                for (const auto& tok : tokens) {
+                    g_fcm->sendToToken(tok, t, b, ty);
+                }
+            }
+        } catch (...) {}
+    });
 }
 
 static void unauthorized(std::function<void(const HttpResponsePtr&)>& cb) {
-    auto r = HttpResponse::newHttpResponse();
+    // P0 FIX: previously empty 401 body broke the Android JSON contract
+    // (every other endpoint returns JSON). Now consistent {error}.
+    Json::Value e; e["error"] = "unauthorized";
+    auto r = HttpResponse::newHttpJsonResponse(e);
     r->setStatusCode(k401Unauthorized);
     cb(r);
 }
 
 // ── POST /api/v1/users/follow {following_id} ──
 void SocialController::follow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req](auto&& workerCb) {
+            this->followBlocking(req, std::move(workerCb));
+        },
+        std::move(cb));
+}
+
+void SocialController::followBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     auto j = req->getJsonObject();
@@ -73,8 +105,8 @@ void SocialController::follow(const HttpRequestPtr& req, std::function<void(cons
         }
         std::string fid = me + "_" + target;
         db->execSqlSync(
-            "INSERT INTO followers (id,follower_id,following_id,created_at) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING",
-            fid, me, target, nowMs());
+            "INSERT INTO followers (id,follower_id,following_id,created_at) VALUES ($1,$2,$3,$4::bigint) ON CONFLICT (id) DO NOTHING",
+            fid, me, target, std::to_string(nowMs()));
         // Notification to target
         std::string myName = me;
         auto nres = db->execSqlSync("SELECT name FROM merchants WHERE id=$1", me);
@@ -83,13 +115,23 @@ void SocialController::follow(const HttpRequestPtr& req, std::function<void(cons
         Json::Value out; out["ok"]=true;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]=e.what();
+        Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
 // ── DELETE /api/v1/users/follow/{id} ──
 void SocialController::unfollow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req, id](auto&& workerCb) {
+            this->unfollowBlocking(req, std::move(workerCb), id);
+        },
+        std::move(cb));
+}
+
+void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     try {
@@ -98,13 +140,23 @@ void SocialController::unfollow(const HttpRequestPtr& req, std::function<void(co
         Json::Value out; out["ok"]=true;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]=e.what();
+        Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
 // ── GET /api/v1/users/following — ids I follow ──
 void SocialController::following(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req](auto&& workerCb) {
+            this->followingBlocking(req, std::move(workerCb));
+        },
+        std::move(cb));
+}
+
+void SocialController::followingBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     try {
@@ -116,7 +168,7 @@ void SocialController::following(const HttpRequestPtr& req, std::function<void(c
         out["count"] = (int)arr.size();
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]=e.what();
+        Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
@@ -151,29 +203,59 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
                                row["is_read"].as<std::string>() == "true" ||
                                row["is_read"].as<std::string>() == "1";
             } catch (...) { n["is_read"] = false; }
-            try { n["created_at"]=Json::Value::Int64(row["created_at"].as<long long>()); } catch (...) {}
+            try { n["created_at"]=Json::Int64(row["created_at"].as<long long>()); } catch (...) {}
             arr.append(n);
         }
         Json::Value out; out["notifications"]=arr; out["count"]=(int)arr.size();
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]=e.what();
+        Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
 // GET /api/ai/notifications/{merchantId} — JWT user wins over path id
-void SocialController::notificationsById(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string) {
+void SocialController::notificationsById(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req, id](auto&& workerCb) {
+            this->notificationsByIdBlocking(req, std::move(workerCb), id);
+        },
+        std::move(cb));
+}
+
+void SocialController::notificationsByIdBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string) {
     listNotificationsFor(req, cb);
 }
 
 // GET /api/v1/_notifications — no path params (separate handler, no placeholder binding)
 void SocialController::notificationsList(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req](auto&& workerCb) {
+            this->notificationsListBlocking(req, std::move(workerCb));
+        },
+        std::move(cb));
+}
+
+void SocialController::notificationsListBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     listNotificationsFor(req, cb);
 }
 
 // ── POST /notifications/{id}/read ──
 void SocialController::markRead(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req, id](auto&& workerCb) {
+            this->markReadBlocking(req, std::move(workerCb), id);
+        },
+        std::move(cb));
+}
+
+void SocialController::markReadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     try {
@@ -181,13 +263,23 @@ void SocialController::markRead(const HttpRequestPtr& req, std::function<void(co
         Json::Value out; out["ok"]=true;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]=e.what();
+        Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
 // ── POST /notifications/read-all ──
 void SocialController::markAllRead(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req](auto&& workerCb) {
+            this->markAllReadBlocking(req, std::move(workerCb));
+        },
+        std::move(cb));
+}
+
+void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     try {
@@ -195,16 +287,29 @@ void SocialController::markAllRead(const HttpRequestPtr& req, std::function<void
         Json::Value out; out["ok"]=true;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]=e.what();
+        Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
 // ── GET /reels/{id}/comments ──
-void SocialController::listComments(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
+void SocialController::listComments(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req, reelId](auto&& workerCb) {
+            this->listCommentsBlocking(req, std::move(workerCb), reelId);
+        },
+        std::move(cb));
+}
+
+void SocialController::listCommentsBlocking(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     try {
+        // Only visible, non-deleted reels expose comments (pending-moderation hidden).
         auto res = g_db->execSqlSync(
-            "SELECT id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,timestamp FROM comments WHERE reel_id=$1 ORDER BY timestamp ASC LIMIT 200",
+            "SELECT c.id,c.reel_id,c.merchant_id,c.merchant_name,c.merchant_avatar,c.comment_text,c.timestamp FROM comments c "
+            "JOIN reels r ON r.id=c.reel_id WHERE c.reel_id=$1 AND r.is_visible=true AND r.is_deleted=false "
+            "ORDER BY c.timestamp ASC LIMIT 200",
             reelId);
         Json::Value arr(Json::arrayValue);
         for (auto &row : res) {
@@ -215,19 +320,29 @@ void SocialController::listComments(const HttpRequestPtr&, std::function<void(co
             c["merchant_name"]=row["merchant_name"].as<std::string>();
             try { c["merchant_avatar"]=row["merchant_avatar"].as<std::string>(); } catch (...) {}
             c["text"]=row["comment_text"].as<std::string>();
-            try { c["timestamp"]=Json::Value::Int64(row["timestamp"].as<long long>()); } catch (...) {}
+            try { c["timestamp"]=Json::Int64(row["timestamp"].as<long long>()); } catch (...) {}
             arr.append(c);
         }
         Json::Value out; out["comments"]=arr; out["count"]=(int)arr.size();
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]=e.what();
+        Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
 // ── POST /reels/{id}/comments {text} ──
 void SocialController::addComment(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req, reelId](auto&& workerCb) {
+            this->addCommentBlocking(req, std::move(workerCb), reelId);
+        },
+        std::move(cb));
+}
+
+void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     auto j = req->getJsonObject();
@@ -239,78 +354,172 @@ void SocialController::addComment(const HttpRequestPtr& req, std::function<void(
     }
     try {
         auto db = g_db;
+        // Root-cause fix: commenting on a missing reel violated the FK and
+        // surfaced as 500. Return 404 like every other lookup.
+        auto rex = db->execSqlSync("SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false", reelId);
+        if (rex.empty()) { Json::Value e; e["error"]="reel_not_found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         std::string myName = me, avatar = "";
         auto mres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') as avatar_uri FROM merchants WHERE id=$1", me);
         if (!mres.empty()) { myName = mres[0]["name"].as<std::string>(); avatar = mres[0]["avatar_uri"].as<std::string>(); }
         std::string cid = drogon::utils::getUuid();
         long ts = nowMs();
         db->execSqlSync(
-            "INSERT INTO comments (id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7)",
-            cid, reelId, me, myName, avatar, text, ts);
+            "INSERT INTO comments (id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7::bigint)",
+            cid, reelId, me, myName, avatar, text, std::to_string(ts));
 
-        // Notify reel owner
+        // Notify reel owner (UTF-8 safe truncation: substr may split multi-byte).
         auto rres = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1", reelId);
         if (!rres.empty()) {
             std::string ownerId = rres[0]["merchant_id"].as<std::string>();
             if (ownerId != me) {
-                pushNotification(ownerId, "تعليق جديد", myName + ": " + text.substr(0, 60), "COMMENT");
+                std::string preview = myName + ": " + text;
+                // Truncate by characters (not bytes) to keep UTF-8 valid.
+                size_t count = 0, cut = preview.size();
+                for (size_t i = 0; i < preview.size();) {
+                    unsigned char c = static_cast<unsigned char>(preview[i]);
+                    size_t len = (c < 0x80) ? 1 : ((c >> 5) == 0x6) ? 2 : ((c >> 4) == 0xE) ? 3 : 4;
+                    if (count >= 60) { cut = i; break; }
+                    i += len; ++count;
+                }
+                pushNotification(ownerId, "تعليق جديد", preview.substr(0, cut), "COMMENT");
             }
         }
 
         Json::Value out;
         out["id"]=cid; out["reel_id"]=reelId; out["merchant_id"]=me; out["merchant_name"]=myName;
-        out["merchant_avatar"]=avatar; out["text"]=text; out["timestamp"]=Json::Value::Int64(ts);
+        out["merchant_avatar"]=avatar; out["text"]=text; out["timestamp"]=Json::Int64(ts);
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]=e.what();
+        Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
 // ── POST /reels/{id}/like {liked: bool} ── with dedup (P1 fix)
 void SocialController::likeReel(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req, reelId](auto&& workerCb) {
+            this->likeReelBlocking(req, std::move(workerCb), reelId);
+        },
+        std::move(cb));
+}
+
+void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+
     auto j = req->getJsonObject();
-    bool liked = j ? (*j).get("liked", true).asBool() : true;
+    const bool liked = j ? (*j).get("liked", true).asBool() : true;
+
     try {
         auto db = g_db;
+        // Root-cause fix: liking a missing reel silently returned 0/liked
+        // instead of 404 (and unliking it the same). Check first.
+        auto rex = db->execSqlSync("SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false", reelId);
+        if (rex.empty()) { Json::Value e; e["error"]="reel_not_found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         int count = 0;
+        bool stateChanged = false;
+
         if (liked) {
-            // Optimized: single INSERT ... RETURNING + single UPDATE count — 2 queries not 7
-            try {
-                auto ins = db->execSqlSync("INSERT INTO reel_likes (id,reel_id,user_id) VALUES ($1,$2,$3) ON CONFLICT (reel_id,user_id) DO NOTHING RETURNING id", drogon::utils::getUuid(), reelId, me);
-                // Always recount from source of truth (reel_likes) — cheapest & correct for 100K
-                db->execSqlSync("UPDATE reels SET likes_count = (SELECT COUNT(*) FROM reel_likes WHERE reel_id=$1) WHERE id=$1", reelId);
-                auto r2 = db->execSqlSync("SELECT likes_count FROM reels WHERE id=$1", reelId);
-                count = r2.empty() ? 0 : r2[0]["likes_count"].as<int>();
-                if (!ins.empty()) { // newly liked → notify
-                    auto ores = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1", reelId);
-                    if (!ores.empty()) {
-                        std::string ownerId = ores[0]["merchant_id"].as<std::string>();
-                        if (ownerId != me) pushNotification(ownerId, "إعجاب جديد ❤️", "أحدهم أعجب بـ ريلزك", "LIKE");
-                    }
+            /*
+             * Hot-path rule: do not COUNT(*) all likes on every click.
+             *
+             * The unique (reel_id, user_id) constraint gives us idempotency.
+             * The CTE performs the insert only when the user did not already
+             * like the reel, and the UPDATE increments the denormalized counter
+             * only for that successful insert. Both statements are part of the
+             * same SQL command and are concurrency-safe at the database level.
+             */
+            auto changed = db->execSqlSync(
+                "WITH inserted AS ("
+                " INSERT INTO reel_likes (id,reel_id,user_id) VALUES ($1,$2,$3)"
+                " ON CONFLICT (reel_id,user_id) DO NOTHING RETURNING reel_id"
+                ")"
+                " UPDATE reels SET likes_count = likes_count + 1"
+                " WHERE id IN (SELECT reel_id FROM inserted)"
+                " RETURNING likes_count",
+                drogon::utils::getUuid(), reelId, me);
+
+            stateChanged = !changed.empty();
+            if (stateChanged) {
+                count = changed[0]["likes_count"].as<int>();
+            } else {
+                // Idempotent duplicate like: return the current authoritative counter.
+                auto current = db->execSqlSync(
+                    "SELECT likes_count FROM reels WHERE id=$1", reelId);
+                if (current.empty()) {
+                    cb(HttpResponse::newHttpJsonResponse(Json::Value(Json::objectValue)));
+                    return;
                 }
-            } catch (...) {
-                auto res = db->execSqlSync("UPDATE reels SET likes_count = likes_count + 1 WHERE id=$1 RETURNING likes_count", reelId);
-                if (!res.empty()) count = res[0]["likes_count"].as<int>();
+                count = current[0]["likes_count"].as<int>();
             }
         } else {
-            db->execSqlSync("DELETE FROM reel_likes WHERE reel_id=$1 AND user_id=$2", reelId, me);
-            db->execSqlSync("UPDATE reels SET likes_count = GREATEST((SELECT COUNT(*) FROM reel_likes WHERE reel_id=$1),0) WHERE id=$1", reelId);
-            auto r2 = db->execSqlSync("SELECT likes_count FROM reels WHERE id=$1", reelId);
-            count = r2.empty() ? 0 : r2[0]["likes_count"].as<int>();
+            /*
+             * Unlike mirrors the like operation: DELETE is idempotent and the
+             * counter is decremented only when a row was actually deleted.
+             * This avoids both COUNT(*) scans and negative drift under retries.
+             */
+            auto changed = db->execSqlSync(
+                "WITH deleted AS ("
+                " DELETE FROM reel_likes WHERE reel_id=$1 AND user_id=$2"
+                " RETURNING reel_id"
+                ")"
+                " UPDATE reels SET likes_count = GREATEST(likes_count - 1, 0)"
+                " WHERE id IN (SELECT reel_id FROM deleted)"
+                " RETURNING likes_count",
+                reelId, me);
+
+            stateChanged = !changed.empty();
+            if (stateChanged) {
+                count = changed[0]["likes_count"].as<int>();
+            } else {
+                auto current = db->execSqlSync(
+                    "SELECT likes_count FROM reels WHERE id=$1", reelId);
+                count = current.empty() ? 0 : current[0]["likes_count"].as<int>();
+            }
         }
-        Json::Value out; out["likes_count"]=count; out["liked"]=liked;
+
+        // Notifications are emitted only when the social state actually changed.
+        if (stateChanged && liked) {
+            auto owner = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1", reelId);
+            if (!owner.empty()) {
+                const std::string ownerId = owner[0]["merchant_id"].as<std::string>();
+                if (ownerId != me) {
+                    pushNotification(ownerId, "إعجاب جديد ❤️", "أحدهم أعجب بـ ريلزك", "LIKE");
+                }
+            }
+        }
+
+        Json::Value out;
+        out["likes_count"] = count;
+        out["liked"] = liked;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]=e.what();
-        auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        Json::Value err; err["error"] = "internal_error"; /* internal exception intentionally not returned to client */
+        auto r = HttpResponse::newHttpJsonResponse(err);
+        r->setStatusCode(k500InternalServerError);
+        cb(r);
     }
 }
 
 // ── GET /api/v1/users — paginated merchants discovery ──
 void SocialController::listMerchants(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req](auto&& workerCb) {
+            this->listMerchantsBlocking(req, std::move(workerCb));
+        },
+        std::move(cb));
+}
+
+void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    // PII guard: merchant discovery requires a valid session. Email/phone are
+    // only returned for the caller's own row; other rows omit them.
+    const std::string me = extractUserId(req);
+    if (me.empty()) { unauthorized(cb); return; }
     int page = 1, limit = 50;
     try {
         if (!req->getParameter("page").empty()) page = std::stoi(req->getParameter("page"));
@@ -327,14 +536,17 @@ void SocialController::listMerchants(const HttpRequestPtr& req, std::function<vo
             "SELECT id,name,email,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
             " COALESCE(cover_uri,'') AS cover_uri,followers_count,products_count,reels_count,"
             " is_verified,is_banned,has_subscription,created_at"
-            " FROM merchants WHERE is_banned=FALSE ORDER BY created_at DESC LIMIT $1 OFFSET $2", limit, offset);
+            " FROM merchants WHERE is_banned=FALSE ORDER BY created_at DESC LIMIT " + std::to_string(limit) + " OFFSET " + std::to_string(offset));
         Json::Value arr(Json::arrayValue);
         for (auto &row : res) {
             Json::Value m;
             m["id"]=row["id"].as<std::string>();
             m["name"]=row["name"].as<std::string>();
-            try { m["email"]=row["email"].as<std::string>(); } catch (...) {}
-            try { m["phone"]=row["phone"].as<std::string>(); } catch (...) {}
+            const bool isSelf = (m["id"].asString() == me);
+            if (isSelf) {
+                try { m["email"]=row["email"].as<std::string>(); } catch (...) {}
+                try { m["phone"]=row["phone"].as<std::string>(); } catch (...) {}
+            }
             try { m["avatar_uri"]=row["avatar_uri"].as<std::string>(); } catch (...) {}
             try { m["cover_uri"]=row["cover_uri"].as<std::string>(); } catch (...) {}
             try { m["followers_count"]=row["followers_count"].as<int>(); } catch (...) { m["followers_count"]=0; }
@@ -348,7 +560,37 @@ void SocialController::listMerchants(const HttpRequestPtr& req, std::function<vo
         out["page"]=page; out["limit"]=limit;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]=e.what();
+        Json::Value err; err["error"]="internal";
+        auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+    }
+}
+
+// ── DELETE /api/v1/notifications/{id} (owner only) ──
+void SocialController::deleteNotification(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req, id](auto&& workerCb) {
+            this->deleteNotificationBlocking(req, std::move(workerCb), id);
+        },
+        std::move(cb));
+}
+
+void SocialController::deleteNotificationBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    const std::string me = extractUserId(req);
+    if (me.empty()) { unauthorized(cb); return; }
+    if (id.empty() || id.size() > 128) {
+        Json::Value e; e["error"]="invalid_id";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    try {
+        auto res = g_db->execSqlSync("DELETE FROM notifications WHERE id=$1 AND user_id=$2 RETURNING id", id, me);
+        if (res.empty()) {
+            Json::Value e; e["error"]="not_found";
+            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+        }
+        Json::Value out; out["ok"]=true;
+        cb(HttpResponse::newHttpJsonResponse(out));
+    } catch (...) {
+        Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }

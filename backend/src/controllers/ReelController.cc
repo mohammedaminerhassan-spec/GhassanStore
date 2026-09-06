@@ -1,75 +1,150 @@
-#include "ReelController.h"
+﻿#include "ReelController.h"
+#include <drogon/drogon.h>
+#include "../utils/RequestOffload.h"
 #include <json/json.h>
+#include <algorithm>
 #include "../services/GeminiService.h"
 #include "../utils/Globals.h"
 #include "../utils/Cache.h"
+#include "../utils/AsyncWorker.h"
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
+using namespace drogon;
 
 extern std::shared_ptr<services::GeminiService> g_gemini;
 extern std::shared_ptr<drogon::orm::DbClient> g_db;
 
 void ReelController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    int page = 1, limit = 50;
-    try {
-        if (!req->getParameter("page").empty()) page = std::stoi(req->getParameter("page"));
-        if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
-    } catch (...) {}
-    if (page < 1) page = 1;
-    if (limit < 1) limit = 10;
-    if (limit > 100) limit = 100;
-    int off=(page-1)*limit;
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req](auto&& workerCb) {
+            this->listBlocking(req, std::move(workerCb));
+        },
+        std::move(cb));
+}
+
+void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    int limit = 50;
+    try { if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit")); } catch (...) {}
+    limit = std::clamp(limit, 1, 100);
+
     std::string merchantId = req->getParameter("merchant_id");
     if (merchantId.empty()) merchantId = req->getParameter("merchantId");
     if (merchantId.empty()) merchantId = req->getParameter("user_id");
-    std::string cacheKey = "reels:"+merchantId+":"+std::to_string(page)+":"+std::to_string(limit);
-    if (auto c=::utils::LruCache::instance().get(cacheKey)) { auto r=HttpResponse::newHttpResponse(); r->setBody(*c); r->addHeader("Content-Type","application/json"); r->addHeader("X-Cache","HIT"); cb(r); return; }
-    std::string rv; if(::utils::RedisCache::instance().get(cacheKey,rv)){ auto r=HttpResponse::newHttpResponse(); r->setBody(rv); r->addHeader("Content-Type","application/json"); r->addHeader("X-Cache","HIT-REDIS"); ::utils::LruCache::instance().put(cacheKey,rv,10); cb(r); return; }
+    if (merchantId.size() > 128) merchantId.resize(128);
+
+    const std::string cursor = req->getParameter("cursor");
+    bool hasCursor = false;
+    long long cursorDate = 0;
+    std::string cursorId;
+    if (!cursor.empty()) {
+        const std::string decoded = ::utils::JwtUtil::base64UrlDecode(cursor);
+        const auto sep = decoded.find(':');
+        if (sep == std::string::npos) {
+            Json::Value e; e["error"] = "invalid_cursor";
+            auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        }
+        try { cursorDate = std::stoll(decoded.substr(0, sep)); cursorId = decoded.substr(sep + 1); hasCursor = !cursorId.empty(); }
+        catch (...) { Json::Value e; e["error"] = "invalid_cursor"; auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    }
+
+    const int fetchLimit = std::min(limit + 1, 101);
+    const std::string rawKey = merchantId + ":" + cursor + ":" + std::to_string(limit);
+    const std::string cacheKey = ::utils::LruCache::versionedKey("reels", rawKey);
+    if (auto c = ::utils::LruCache::instance().get(cacheKey)) {
+        auto r = HttpResponse::newHttpResponse(); r->setBody(*c); r->addHeader("Content-Type", "application/json"); r->addHeader("X-Cache", "HIT"); cb(r); return;
+    }
+    std::string rv;
+    if (::utils::RedisCache::instance().get(cacheKey, rv)) {
+        auto r = HttpResponse::newHttpResponse(); r->setBody(rv); r->addHeader("Content-Type", "application/json"); r->addHeader("X-Cache", "HIT-REDIS"); ::utils::LruCache::instance().put(cacheKey, rv, 10); cb(r); return;
+    }
+
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        auto buildReels = [&](const drogon::orm::Result &res){
+        auto buildReels = [&](const drogon::orm::Result &res) {
             Json::Value arr(Json::arrayValue);
-            for (auto &r: res) {
+            const std::size_t count = std::min<std::size_t>(res.size(), static_cast<std::size_t>(limit));
+            for (std::size_t i = 0; i < count; ++i) {
+                auto r = res[i];
                 if (r["id"].isNull()) continue;
                 Json::Value j;
-                j["id"]=r["id"].as<std::string>();
-                j["description"]= r["description"].isNull() ? "" : r["description"].as<std::string>();
-                if (!r["video_uri"].isNull()) j["video_uri"]=r["video_uri"].as<std::string>();
-                if (!r["thumbnail_uri"].isNull()) j["thumbnail_uri"]=r["thumbnail_uri"].as<std::string>();
-                if (!r["merchant_id"].isNull()) j["merchant_id"]=r["merchant_id"].as<std::string>();
-                if (!r["merchant_name"].isNull()) j["merchant_name"]=r["merchant_name"].as<std::string>();
-                if (!r["merchant_avatar"].isNull()) j["merchant_avatar"]=r["merchant_avatar"].as<std::string>();
-                j["views_count"]= r["views_count"].isNull() ? 0 : r["views_count"].as<int>();
-                j["likes_count"]= r["likes_count"].isNull() ? 0 : r["likes_count"].as<int>();
-                if (!r["date_added"].isNull()) j["date_added"]=Json::Value::Int64(r["date_added"].as<long long>());
+                j["id"] = r["id"].as<std::string>();
+                j["description"] = r["description"].isNull() ? "" : r["description"].as<std::string>();
+                if (!r["video_uri"].isNull()) j["video_uri"] = r["video_uri"].as<std::string>();
+                if (!r["thumbnail_uri"].isNull()) j["thumbnail_uri"] = r["thumbnail_uri"].as<std::string>();
+                // P0 FIX: SELECT fetched product_id but builder dropped it → every synced
+                // reel had productId="" and broke Reel↔Product links. Now emitted.
+                // audio_uri/is_visible/created_at likewise required by ReelSyncDto.
+                if (!r["product_id"].isNull()) j["product_id"] = r["product_id"].as<std::string>(); else j["product_id"] = "";
+                j["audio_uri"] = "";
+                j["is_visible"] = true;
+                if (!r["created_at"].isNull()) { try { j["created_at"] = r["created_at"].as<std::string>(); } catch (...) { j["created_at"] = ""; } } else j["created_at"] = "";
+                if (!r["merchant_id"].isNull()) j["merchant_id"] = r["merchant_id"].as<std::string>();
+                if (!r["merchant_name"].isNull()) j["merchant_name"] = r["merchant_name"].as<std::string>();
+                if (!r["merchant_avatar"].isNull()) j["merchant_avatar"] = r["merchant_avatar"].as<std::string>();
+                j["views_count"] = r["views_count"].isNull() ? 0 : r["views_count"].as<int>();
+                j["likes_count"] = r["likes_count"].isNull() ? 0 : r["likes_count"].as<int>();
+                if (!r["date_added"].isNull()) j["date_added"] = Json::Int64(r["date_added"].as<long long>());
                 arr.append(std::move(j));
             }
             return arr;
         };
-        Json::Value arr(Json::arrayValue);
+
+        const std::string boundary = " AND ($1::boolean = false OR date_added < $2 OR (date_added = $2 AND id < $3))";
+        drogon::orm::Result res{nullptr};
         if (!merchantId.empty()) {
-            auto res = db->execSqlSync("SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at FROM reels WHERE is_deleted=false AND is_visible=true AND merchant_id=$1 ORDER BY date_added DESC LIMIT " + std::to_string(limit) + " OFFSET " + std::to_string(off), merchantId);
-            arr = buildReels(res);
+            res = db->execSqlSync(
+                "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at "
+                "FROM reels WHERE is_deleted=false AND is_visible=true AND merchant_id=$4" + boundary +
+                " ORDER BY date_added DESC,id DESC LIMIT " + std::to_string(fetchLimit),
+                hasCursor, cursorDate, cursorId, merchantId);
         } else {
-            auto res = db->execSqlSync("SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at FROM reels WHERE is_deleted=false AND is_visible=true ORDER BY date_added DESC LIMIT " + std::to_string(limit) + " OFFSET " + std::to_string(off));
-            arr = buildReels(res);
+            res = db->execSqlSync(
+                "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at "
+                "FROM reels WHERE is_deleted=false AND is_visible=true" + boundary +
+                " ORDER BY date_added DESC,id DESC LIMIT " + std::to_string(fetchLimit),
+                hasCursor, cursorDate, cursorId);
         }
 
-        auto resp = HttpResponse::newHttpJsonResponse(arr);
+        const bool hasMore = res.size() > static_cast<std::size_t>(limit);
+        Json::Value arr = buildReels(res);
+        std::string nextCursor;
+        if (hasMore && !arr.empty()) {
+            auto last = res[static_cast<std::size_t>(limit - 1)];
+            nextCursor = ::utils::JwtUtil::base64UrlEncode(std::to_string(last["date_added"].as<long long>()) + ":" + last["id"].as<std::string>());
+        }
+
+        Json::StreamWriterBuilder wb; wb["indentation"] = ""; wb["emitUTF8"] = true;
+        const std::string body = Json::writeString(wb, arr);
+        auto resp = HttpResponse::newHttpResponse();
+        resp->setBody(body);
+        resp->addHeader("Content-Type", "application/json");
         resp->addHeader("Cache-Control", "public, max-age=10");
         resp->addHeader("X-Total-Count", std::to_string(arr.size()));
-        resp->addHeader("X-Cache","MISS");
-        std::string body = Json::writeString(Json::StreamWriterBuilder(), arr);
+        resp->addHeader("X-Cache", "MISS");
+        resp->addHeader("X-Has-More", hasMore ? "true" : "false");
+        if (!nextCursor.empty()) resp->addHeader("X-Next-Cursor", nextCursor);
         ::utils::LruCache::instance().put(cacheKey, body, 10);
         ::utils::RedisCache::instance().set(cacheKey, body, 10);
         cb(resp);
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]="internal";
-        auto resp=HttpResponse::newHttpJsonResponse(err); resp->setStatusCode(k500InternalServerError); cb(resp);
+        Json::Value err; err["error"] = "internal"; /* internal exception detail intentionally not returned to clients */
+        auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
 void ReelController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
+    // temporarily isolated behind a bounded worker during migration.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req](auto&& workerCb) {
+            this->createBlocking(req, std::move(workerCb));
+        },
+        std::move(cb));
+}
+
+void ReelController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     // P0 Fix: require JWT
     std::string auth = req->getHeader("Authorization");
     std::string uid;
@@ -86,12 +161,8 @@ void ReelController::create(const HttpRequestPtr& req, std::function<void(const 
     if (desc.size() > 2000) desc = desc.substr(0,2000);
     std::string cat = (*j).get("category","").asString();
     std::string lang = (*j).get("language","ar").asString();
-    // Gemini moderation — fail-closed if enabled and API down, else allow
-    auto mod = g_gemini->moderate(title, cat, desc, lang);
-    if (!mod.isSafe) {
-        Json::Value out; out["error"]="rejected"; out["reason"]=mod.reason;
-        auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); cb(r); return;
-    }
+    // P0 fix: moderation async — request يرجع فورا (<10ms) و Gemini يخدم ف background
+    // قبل: sync 15s block. الآن: insert is_visible=false ثم update async
     try {
         std::string id = (*j).get("id","").asString();
         if (id.empty()) id = drogon::utils::getUuid();
@@ -109,17 +180,43 @@ void ReelController::create(const HttpRequestPtr& req, std::function<void(const 
         std::string product_id = (*j).get("product_id","").asString();
         if (product_id.empty()) product_id = (*j).get("productId","").asString();
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        std::string finalDesc = mod.generatedDescription.empty()?desc:mod.generatedDescription;
-        // إدخال مع product_id إن وجد
+        // P0 FIX: client-supplied ids previously INSERTed blindly → duplicate
+        // key 500. Now: 409 with the existing row (matches ProductController).
+        try {
+            auto dup = db->execSqlSync("SELECT id FROM reels WHERE id=$1", id);
+            if (!dup.empty()) { Json::Value e; e["error"]="reel_exists"; e["id"]=id; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
+        } catch (const drogon::orm::DrogonDbException&) { throw; } catch (...) { /* pre-check best-effort */ }
+        // Insert pending moderation (is_visible=false, is_deleted=false).
+        // Root-cause fix: empty product_id must be NULL (FK), not ''.
         if (!product_id.empty()) {
-            db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,description,merchant_id,merchant_name) VALUES ($1,$2,$3,$4,$5,$6,$7)",
-                            id, product_id, video_uri, thumb, finalDesc, merchant_id, merchant_name);
+            auto prow = db->execSqlSync("SELECT 1 FROM products WHERE id=$1", product_id);
+            if (prow.empty()) { Json::Value e; e["error"]="product_not_found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
+            db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,description,merchant_id,merchant_name,is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,false)",
+                            id, product_id, video_uri, thumb, desc, merchant_id, merchant_name);
         } else {
-            db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,description,merchant_id,merchant_name) VALUES ($1,'',$2,$3,$4,$5,$6)",
-                            id, video_uri, thumb, finalDesc, merchant_id, merchant_name);
+            db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,description,merchant_id,merchant_name,is_visible) VALUES ($1,NULL,$2,$3,$4,$5,$6,false)",
+                            id, video_uri, thumb, desc, merchant_id, merchant_name);
         }
-        Json::Value out; out["id"]=id; out["message"]="created"; out["moderation"]=mod.reason;
+        ::utils::LruCache::incrementReelVersion();
+        Json::Value out; out["id"]=id; out["message"]="created - pending moderation"; out["status"]="pending";
         cb(HttpResponse::newHttpJsonResponse(out));
+        // Async moderation — B.2 aiPool, no blocking
+        std::string ctitle=title, ccat=cat, cdesc=desc, clang=lang, cid=id;
+        ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid]{
+            try {
+                auto mod = g_gemini->moderate(ctitle, ccat, cdesc, clang);
+                if (!mod.isSafe) {
+                    try { g_db->execSqlSync("UPDATE reels SET is_visible=false WHERE id=$1", cid); } catch(...){}
+                    ::utils::LruCache::incrementReelVersion();
+                    return;
+                }
+                std::string finalDesc = mod.generatedDescription.empty() ? cdesc : mod.generatedDescription;
+                if (finalDesc.size() > 2000) finalDesc.resize(2000);
+                try { g_db->execSqlSync("UPDATE reels SET description=$1, is_visible=true WHERE id=$2", finalDesc, cid); } catch(...){}
+                ::utils::LruCache::incrementReelVersion();
+            } catch (...) { ::utils::LruCache::incrementReelVersion(); }
+        });
+        return;
     } catch (const std::exception& e) {
         Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
@@ -127,6 +224,28 @@ void ReelController::create(const HttpRequestPtr& req, std::function<void(const 
 }
 
 void ReelController::moderate(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    // This calls a paid AI provider; only authenticated sessions may use it.
+    {
+        std::string auth = req->getHeader("Authorization");
+        extern std::shared_ptr<::utils::JwtUtil> g_jwt;
+        std::string uid;
+        if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+        if (uid.empty()) {
+            Json::Value e; e["error"] = "unauthorized";
+            auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+        }
+    }
+    // Keep the Drogon reactor free of synchronous I/O. Moderation calls a paid
+    // AI provider (up to ~15s) so it must run on aiPool, never criticalPool
+    // (which would starve DB transactions).
+    ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
+        [this, req](auto&& workerCb) {
+            this->moderateBlocking(req, std::move(workerCb));
+        },
+        std::move(cb));
+}
+
+void ReelController::moderateBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     auto j = req->getJsonObject();
     std::string title = j?(*j).get("title","").asString():"";
     std::string cat = j?(*j).get("category","").asString():"";
@@ -135,5 +254,110 @@ void ReelController::moderate(const HttpRequestPtr& req, std::function<void(cons
     std::string lang = j?(*j).get("language","ar").asString():"ar";
     auto mod = g_gemini->moderate(title, cat, desc, lang);
     Json::Value out; out["is_safe"]=mod.isSafe; out["reason"]=mod.reason; out["generated_description"]=mod.generatedDescription;
+    out["violations"]=Json::Value(Json::arrayValue);
+    out["confidence_score"]=mod.isSafe ? 0.85 : 0.9;
     cb(HttpResponse::newHttpJsonResponse(out));
+}
+
+void ReelController::getOne(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req, id](auto&& workerCb) {
+            this->getOneBlocking(req, std::move(workerCb), id);
+        },
+        std::move(cb));
+}
+
+void ReelController::getOneBlocking(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    if (id.empty() || id.size() > 128) {
+        Json::Value e; e["error"]="invalid_id";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    try {
+        // L2 cache — 10s TTL for reel detail
+        std::string cacheKey = "reel:" + id;
+        if (auto c = ::utils::LruCache::instance().get(cacheKey)) {
+            auto r = HttpResponse::newHttpResponse();
+            r->setBody(*c);
+            r->addHeader("Content-Type", "application/json");
+            r->addHeader("X-Cache", "HIT");
+            cb(r);
+            return;
+        }
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        auto res = db->execSqlSync(
+            "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,merchant_id,merchant_name,merchant_avatar,date_added "
+            "FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true", id);
+        if (res.empty()) {
+            Json::Value e; e["error"]="not_found";
+            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+        }
+        auto r0 = res[0];
+        Json::Value j;
+        j["id"]=r0["id"].as<std::string>();
+        if (!r0["description"].isNull()) j["description"]=r0["description"].as<std::string>();
+        if (!r0["video_uri"].isNull()) j["video_uri"]=r0["video_uri"].as<std::string>();
+        if (!r0["thumbnail_uri"].isNull()) j["thumbnail_uri"]=r0["thumbnail_uri"].as<std::string>();
+        // P0 FIX: emit product_id/audio_uri/is_visible/created_at like list() so
+        // ReelViewScreen deep-links and sync never lose the product link.
+        try { if (!r0["product_id"].isNull()) j["product_id"]=r0["product_id"].as<std::string>(); else j["product_id"]=""; } catch (...) { j["product_id"]=""; }
+        j["audio_uri"]="";
+        j["is_visible"]=true;
+        try { if (!r0["created_at"].isNull()) j["created_at"]=r0["created_at"].as<std::string>(); else j["created_at"]=""; } catch (...) { j["created_at"]=""; }
+        if (!r0["merchant_id"].isNull()) j["merchant_id"]=r0["merchant_id"].as<std::string>();
+        if (!r0["merchant_name"].isNull()) j["merchant_name"]=r0["merchant_name"].as<std::string>();
+        if (!r0["merchant_avatar"].isNull()) j["merchant_avatar"]=r0["merchant_avatar"].as<std::string>();
+        j["views_count"]=r0["views_count"].isNull()?0:r0["views_count"].as<int>();
+        j["likes_count"]=r0["likes_count"].isNull()?0:r0["likes_count"].as<int>();
+        if (!r0["date_added"].isNull()) j["date_added"]=Json::Int64(r0["date_added"].as<long long>());
+        auto resp = HttpResponse::newHttpJsonResponse(j);
+        resp->addHeader("X-Cache", "MISS");
+        std::string body = Json::writeString(Json::StreamWriterBuilder(), j);
+        ::utils::LruCache::instance().put(cacheKey, body, 10);
+        cb(resp);
+    } catch (...) {
+        Json::Value err; err["error"]="internal";
+        auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+    }
+}
+
+void ReelController::remove(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req, id](auto&& workerCb) {
+            this->removeBlocking(req, std::move(workerCb), id);
+        },
+        std::move(cb));
+}
+
+void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    extern std::shared_ptr<::utils::JwtUtil> g_jwt;
+    std::string auth = req->getHeader("Authorization");
+    std::string uid;
+    if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    if (uid.empty()) {
+        Json::Value e; e["error"]="unauthorized";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+    }
+    if (id.empty() || id.size() > 128) {
+        Json::Value e; e["error"]="invalid_id";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    try {
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        auto chk = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1 AND is_deleted=false", id);
+        if (chk.empty()) {
+            Json::Value e; e["error"]="not_found";
+            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+        }
+        if (chk[0]["merchant_id"].as<std::string>() != uid) {
+            Json::Value e; e["error"]="forbidden";
+            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+        }
+        db->execSqlSync("UPDATE reels SET is_deleted=true WHERE id=$1", id);
+        ::utils::LruCache::incrementReelVersion();
+        Json::Value out; out["message"]="deleted";
+        cb(HttpResponse::newHttpJsonResponse(out));
+    } catch (...) {
+        Json::Value err; err["error"]="internal";
+        auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+    }
 }

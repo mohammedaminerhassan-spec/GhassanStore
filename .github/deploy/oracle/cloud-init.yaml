@@ -1,0 +1,30 @@
+#cloud-config
+# Oracle Ampere A1 VM bootstrap (Ubuntu 24.04 minimal). Paste into the
+# "Advanced options → Management → Initialization script" box at instance
+# creation, or apply later via `sudo cloud-init single --name ...`.
+# What it does: docker + UFW (22/80/443 only) + fail2ban + data dirs.
+# It does NOT deploy the app — that stays manual/CD (see oracle-setup.md).
+hostname: ghassanstore-prod
+package_update: true
+packages: [docker.io, docker-compose-plugin, ufw, fail2ban, curl, htop]
+users:
+  - name: ubuntu
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+runcmd:
+  - systemctl enable --now docker
+  - usermod -aG docker ubuntu
+  # Data dirs (mount the Block Volume at /mnt BEFORE first compose up;
+  # if no volume yet these are plain dirs — migrate later, see guide).
+  - mkdir -p /mnt/pgdata /mnt/uploads /mnt/logs /home/ubuntu/ghassanstore
+  - chown -R 999:999 /mnt/pgdata
+  - chown -R ubuntu:ubuntu /home/ubuntu/ghassanstore /mnt/uploads /mnt/logs
+  # Firewall: SSH + HTTP/S only. DB/Redis never leave the VM.
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow 22/tcp
+  - ufw allow 80/tcp
+  - ufw allow 443/tcp
+  - ufw --force enable
+  - systemctl enable --now fail2ban
+  - echo "CLOUD-INIT OK $(date -u)" > /home/ubuntu/CLOUD_INIT_DONE

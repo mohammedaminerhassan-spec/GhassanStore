@@ -1,5 +1,7 @@
 #!/bin/sh
 set -e
+# P0 FIX: ensure writable dirs exist even if image/volume mount is empty (USER app cannot mkdir /app)
+mkdir -p /app/logs /app/uploads /app/uploads/products /app/uploads/private ./logs ./uploads ./uploads/products ./uploads/private 2>/dev/null || true
 # Generate config.json from DATABASE_URL at container start — no hardcoded password in git
 # Supports: postgresql://user:pass@host:port/dbname  (Neon, Oracle, local)
 
@@ -12,7 +14,7 @@ url = os.environ.get("DATABASE_URL","")
 tmpl_path = "config.json.template"
 out_path = "config.json"
 # Defaults for local docker-compose
-defaults = {"host":"db","port":5432,"dbname":"ghassanstore","user":"ghassan","passwd":"ghassan_pass"}
+defaults = {"host":"db","port":5432,"dbname":"ghassanstore","user":"ghassan","passwd":os.environ.get("POSTGRES_PASSWORD", "dev_only_change_me")}
 if url:
     try:
         p = urllib.parse.urlparse(url)
@@ -43,7 +45,7 @@ else
   echo "[entrypoint] DATABASE_URL not set, using existing config.json (test mode)"
   if [ ! -f config.json ] && [ -f config.json.template ]; then
     echo "[entrypoint] Creating config.json from template with defaults"
-    sed -e "s/\${DB_HOST}/db/g" -e "s/\${DB_PORT}/5432/g" -e "s/\${DB_NAME}/ghassanstore/g" -e "s/\${DB_USER}/ghassan/g" -e "s/\${DB_PASS}/ghassan_pass/g" config.json.template > config.json
+    sed -e "s/\${DB_HOST}/db/g" -e "s/\${DB_PORT}/5432/g" -e "s/\${DB_NAME}/ghassanstore/g" -e "s/\${DB_USER}/ghassan/g" -e "s/\${DB_PASS}/${POSTGRES_PASSWORD:-dev_only_change_me}/g" config.json.template > config.json
   fi
 fi
 

@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="100"
+    android:viewportHeight="60">
+    <!-- Bars — exactly like your image: yellow, orange, teal, red, orange, gray, gray -->
+    <path android:fillColor="#FFCA28" android:pathData="M5,50 L13,50 L13,38 L5,38 Z" />
+    <path android:fillColor="#FF7043" android:pathData="M16,50 L24,50 L24,30 L16,30 Z" />
+    <path android:fillColor="#26C6DA" android:pathData="M27,50 L35,50 L35,22 L27,22 Z" />
+    <path android:fillColor="#EF5350" android:pathData="M38,50 L46,50 L46,28 L38,28 Z" />
+    <path android:fillColor="#FF5722" android:pathData="M49,50 L57,50 L57,18 L49,18 Z" />
+    <path android:fillColor="#9E9E9E" android:pathData="M60,50 L68,50 L68,12 L60,12 Z" />
+    <path android:fillColor="#757575" android:pathData="M71,50 L79,50 L79,8 L71,8 Z" />
+    <!-- Arrow line — gray, over bars, sharp -->
+    <path
+        android:strokeColor="#616161"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M3,32 L15,24 L26,28 L37,20 L48,22 L60,12 L78,3"
+        android:fillColor="#00000000" />
+    <!-- Arrow head -->
+    <path
+        android:fillColor="#616161"
+        android:pathData="M78,3 L86,1 L84,9 Z"
+        android:strokeColor="#616161"
+        android:strokeWidth="1.2"
+        android:strokeLineJoin="round" />
+</vector>

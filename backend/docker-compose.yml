@@ -1,94 +1,179 @@
 services:
+  # LOCAL DB — optional only. Default stack uses Neon (DATABASE_URL from .env).
+  # Start explicitly with: docker compose --profile local-db up
   db:
-    image: postgres:16-alpine
+    profiles: ["local-db"]
+    # P0 FIX: pinned minor (was floating `15-alpine` → non-reproducible pulls).
+    image: postgres:15.7-alpine
     container_name: ghassanstore_db
+    # P0 FIX: db had NO restart policy — after host reboot Postgres stayed down
+    # while backend CrashLooped. Now matches redis/backend/nginx.
+    restart: unless-stopped
+    # P0 FIX: no memory limit + PBKDF2 600k x4 threads = OOM host risk.
+    # 2-4GB host budget: db 1G, backend 1G, redis 600M, nginx 128M.
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 256M
     environment:
       POSTGRES_DB: ghassanstore
       POSTGRES_USER: ghassan
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ghassan_pass}
-    # ports exposed only for test on localhost; in Oracle remove ports and keep expose only
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev_only_change_me}
     ports:
       - "127.0.0.1:5432:5432"
-    expose:
-      - "5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./database/02_hardening.sql:/docker-entrypoint-initdb.d/02-hardening.sql:ro
+      - ./database/03_audit_hardening.sql:/docker-entrypoint-initdb.d/03-hardening.sql:ro
+      - ./database/04_repair.sql:/docker-entrypoint-initdb.d/04-repair.sql:ro
+      - ./database/05_orders.sql:/docker-entrypoint-initdb.d/05-orders.sql:ro
+      - ./database/06_cleanup.sql:/docker-entrypoint-initdb.d/06-cleanup.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
-      retries: 15
       timeout: 5s
-    # Tuned for خفة: 1GB Oracle Free — 200 conns enough for 8 threads *10 + manual 10 = 90
-    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=128MB", "-c", "effective_cache_size=512MB", "-c", "work_mem=4MB", "-c", "maintenance_work_mem=64MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200", "-c", "wal_buffers=16MB", "-c", "checkpoint_completion_target=0.9", "-c", "autovacuum=on", "-c", "log_min_duration_statement=500"]
+      retries: 15
+    # P1.43-45 FIX: calibrated for 2-4GB host + 10 DB conns (not 100) + total RAM budget
+    command: ["postgres", "-c", "max_connections=30", "-c", "shared_buffers=128MB", "-c", "effective_cache_size=512MB", "-c", "work_mem=2MB", "-c", "maintenance_work_mem=64MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=100", "-c", "checkpoint_completion_target=0.9", "-c", "autovacuum=on", "-c", "autovacuum_vacuum_scale_factor=0.05", "-c", "autovacuum_analyze_scale_factor=0.02", "-c", "log_min_duration_statement=500", "-c", "idle_in_transaction_session_timeout=30000", "-c", "statement_timeout=30000"]
 
   redis:
-    image: redis:7-alpine
+    # P0 FIX: pinned minor (was floating `7-alpine`).
+    image: redis:7.2-alpine
     container_name: ghassanstore_redis
-    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    # P0 FIX: auth via env (was no auth — any container on the compose network
+    # could FLUSHALL). Default is dev-only; ROTATE via REDIS_PASSWORD in prod.
+    # Ports stay localhost-only (127.0.0.1) as second layer.
+    command: ["redis-server", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--hz", "10", "--tcp-keepalive", "60", "--timeout", "0", "--requirepass", "${REDIS_PASSWORD:-dev_only_change_me}"]
     ports:
       - "127.0.0.1:6379:6379"
-    expose:
-      - "6379"
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-dev_only_change_me}"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # P0 FIX: old `redis-cli ping` bla auth => NOAUTH => redis never healthy => backend never starts.
+      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 5s
+      timeout: 5s
       retries: 10
     restart: unless-stopped
-
-  nginx:
-    image: nginx:alpine
-    container_name: ghassanstore_nginx
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./uploads:/var/www/uploads:ro
-      - ./certs/selfsigned.crt:/etc/nginx/certs/selfsigned.crt:ro
-      - ./certs/selfsigned.key:/etc/nginx/certs/selfsigned.key:ro
-    depends_on:
-      backend:
-        condition: service_healthy
-    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 600M
+        reservations:
+          memory: 128M
 
   backend:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: ghassanstore_backend
+    # P0 FIX: memory cap (was unbounded + PBKDF2-heavy → OOM host risk).
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 256M
     depends_on:
-      db:
-        condition: service_healthy
       redis:
         condition: service_healthy
     environment:
-      DATABASE_URL: "postgresql://ghassan:${POSTGRES_PASSWORD:-ghassan_pass}@db:5432/ghassanstore"
-      REDIS_URL: "redis://redis:6379"
-      # fail-closed: JWT_SECRET must be set (64 hex), no default fallback in prod
-      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET must be set - generate: openssl rand -hex 32}"
+      ENV: ${ENV:-dev}
+      # NEON-FIRST: ila DATABASE_URL kayn f .env (Neon) kaytkhdem bih; sinon local db fallback.
+      DATABASE_URL: "${DATABASE_URL:-postgresql://ghassan:${POSTGRES_PASSWORD:-dev_only_change_me}@db:5432/ghassanstore}"
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-dev_only_change_me}"
+      JWT_SECRET: "${JWT_SECRET:-dev_only_change_me_please_replace}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       GROQ_API_KEY: "${GROQ_API_KEY:-}"
       AGORA_APP_ID: "${AGORA_APP_ID:-}"
       AGORA_APP_CERTIFICATE: "${AGORA_APP_CERTIFICATE:-}"
-      FCM_PROJECT_ID: "${FCM_PROJECT_ID:-ghassanstor-1f3cbk}"
+      FCM_PROJECT_ID: "${FCM_PROJECT_ID:-}"
       FCM_SERVICE_ACCOUNT_JSON: "${FCM_SERVICE_ACCOUNT_JSON:-}"
-      BASE_URL: "${BASE_URL:-https://finalize-broadcast-joyous.ngrok-free.dev}"
-    ports:
-      - "8080:8080"
+      PAYPAL_CLIENT_ID: "${PAYPAL_CLIENT_ID:-}"
+      PAYPAL_SECRET: "${PAYPAL_SECRET:-}"
+      PAYPAL_MODE: "${PAYPAL_MODE:-sandbox}"
+      PAYPAL_WEBHOOK_ID: "${PAYPAL_WEBHOOK_ID:-}"
+      PAYPAL_BASE_URL: "${PAYPAL_BASE_URL:-https://api-m.sandbox.paypal.com}"
+      # Social login verification (backend-only, never shipped in the APK).
+      # Required: loginFacebook fails closed without FACEBOOK_APP_ID/SECRET;
+      # Google aud is enforced when GOOGLE_CLIENT_ID is set.
+      FACEBOOK_APP_ID: "${FACEBOOK_APP_ID:-}"
+      FACEBOOK_APP_SECRET: "${FACEBOOK_APP_SECRET:-}"
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      BASE_URL: "${BASE_URL:-https://uniformed-porous-idly.ngrok-free.dev/}"
+      DROGON_THREADS: "${DROGON_THREADS:-4}"
+      # P1-1 FIX: الافتراضي 4 (كان 2 — PBKDF2 600k ~150ms يخنق الـ pool)
+      CPU_THREADS: "${CPU_THREADS:-4}"
+      CRITICAL_THREADS: "${CRITICAL_THREADS:-4}"
+      NOTIF_THREADS: "${NOTIF_THREADS:-2}"
+      AI_THREADS: "${AI_THREADS:-2}"
+      ANALYTICS_THREADS: "${ANALYTICS_THREADS:-1}"
+      DB_CONNS: "${DB_CONNS:-10}"
+      CPU_QUEUE_CAPACITY: "500"
+      CRITICAL_QUEUE_CAPACITY: "5000"
+      NOTIF_QUEUE_CAPACITY: "5000"
+      AI_QUEUE_CAPACITY: "200"
+      ANALYTICS_QUEUE_CAPACITY: "1000"
+    # P0.11 FIX: no host port — nginx only edge, prevents bypass of rate limits
+    expose:
+      - "8080"
     volumes:
       - ./uploads:/app/uploads
+      - ./logs:/app/logs
     restart: unless-stopped
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8080/api/v1/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/api/v1/health/live || exit 1"]
       interval: 10s
-      retries: 5
+      timeout: 3s
+      retries: 6
+
+  nginx:
+    # P0 FIX: pinned (was floating `nginx:alpine` → supply-chain drift).
+    image: nginx:1.27-alpine
+    container_name: ghassanstore_nginx
     deploy:
       resources:
         limits:
-          memory: 512M
+          memory: 128M
         reservations:
+          memory: 32M
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8088:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./uploads:/var/www/uploads:ro
+    restart: unless-stopped
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+
+  cloudflare:
+    image: cloudflare/cloudflared:latest
+    container_name: ghassanstore_cloudflare
+    restart: unless-stopped
+    # Canonical BASE_URL = ngrok domain (https://uniformed-porous-idly.ngrok-free.dev/).
+    # Cloudflare quick-tunnel hna seulement edge redondant l nafs nginx:80 — app w PayPal kayst3mlo BASE_URL ngrok.
+    deploy:
+      resources:
+        limits:
           memory: 256M
+        reservations:
+          memory: 64M
+    command: tunnel --no-autoupdate --url http://nginx:80
+    depends_on:
+      - nginx
 
 volumes:
   pgdata:

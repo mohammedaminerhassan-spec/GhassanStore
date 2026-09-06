@@ -1,15 +1,53 @@
 #include "HealthController.h"
+#include <drogon/drogon.h>
 #include "../utils/Globals.h"
 #include "../utils/Cache.h"
+#include "../utils/WorkerPools.h"
 #include "../utils/AsyncWorker.h"
+#include "../utils/RequestOffload.h"
 #include <json/json.h>
-void HealthController::health(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb) {
-    Json::Value out; out["status"]="ok"; out["service"]="ghassanstore-backend"; out["version"]="1.0";
-    // DB check — real health for docker
-    try { auto db = g_db ? g_db : drogon::app().getDbClient(); auto r=db->execSqlSync("SELECT 1"); out["db"]="up"; } catch(...) { out["db"]="down"; out["status"]="degraded"; }
-    out["queue"]= (int)::utils::AsyncWorker::instance().queueSize();
-    out["cache"]= ::utils::RedisCache::instance().isAvailable() ? "redis+LRU" : "LRU";
-    auto resp = HttpResponse::newHttpJsonResponse(out);
-    resp->setStatusCode(k200OK);
-    cb(resp);
+using namespace drogon;
+
+void HealthController::live(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    // Liveness is deliberately dependency-free. A temporary DB/Redis outage
+    // must not make the process look dead to Docker or a tunnel supervisor.
+    Json::Value out; out["status"] = "ok"; out["service"] = "ghassanstore-backend";
+    cb(drogon::HttpResponse::newHttpJsonResponse(out));
+}
+
+void HealthController::ready(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    // Readiness: fast local state plus a lightweight DB ping. A node with a
+    // dead DB pool must not receive traffic.
+    // P0 FIX: previously execSqlSync ran directly on the reactor thread — a Neon
+    // cold-start (5s) froze the ENTIRE event loop. Now offloaded to criticalPool.
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), []() {
+        Json::Value out;
+        out["status"] = "ready";
+        out["workers"] = static_cast<Json::Int64>(::utils::WorkerPools::cpuPool().queueSize() +
+                                                     ::utils::WorkerPools::criticalPool().queueSize() +
+                                                     ::utils::WorkerPools::notificationPool().queueSize() +
+                                                     ::utils::WorkerPools::aiPool().queueSize() +
+                                                     ::utils::WorkerPools::analyticsPool().queueSize());
+        out["redis"] = ::utils::RedisCache::instance().isAvailable();
+        if (!g_db) {
+            out["status"] = "not_ready";
+            auto r = drogon::HttpResponse::newHttpJsonResponse(out); r->setStatusCode(drogon::k503ServiceUnavailable); return r;
+        }
+        try {
+            auto ping = g_db->execSqlSync("SELECT 1");
+            if (ping.empty()) throw std::runtime_error("empty ping");
+            out["db"] = "up";
+        } catch (...) {
+            out["status"] = "not_ready";
+            out["db"] = "down";
+            auto resp = drogon::HttpResponse::newHttpJsonResponse(out); resp->setStatusCode(drogon::k503ServiceUnavailable); return resp;
+        }
+        return drogon::HttpResponse::newHttpJsonResponse(out);
+    }, std::move(cb));
+}
+
+void HealthController::health(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    // Backward-compatible alias. Keep dependency checks non-blocking.
+    if (req->path().find("/live") != std::string::npos) { live(req, std::move(cb)); return; }
+    ready(req, std::move(cb));
 }
