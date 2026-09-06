@@ -26,14 +26,26 @@ void HealthController::ready(const drogon::HttpRequestPtr&, std::function<void(c
         out["workers"] = static_cast<Json::Int64>(::utils::WorkerPools::cpuPool().queueSize() +
                                                      ::utils::WorkerPools::criticalPool().queueSize() +
                                                      ::utils::WorkerPools::notificationPool().queueSize() +
+                                                     ::utils::WorkerPools::mediaPool().queueSize() +
+                                                     ::utils::WorkerPools::webhookPool().queueSize() +
                                                      ::utils::WorkerPools::aiPool().queueSize() +
                                                      ::utils::WorkerPools::analyticsPool().queueSize());
-        out["redis"] = ::utils::RedisCache::instance().isAvailable();
+        // P1 FIX: Redis probe is fail-fast, never blocking. isAvailable() is a
+        // lock-free atomic read; probe() attempts at most one reconnect per 10s
+        // (throttled inside RedisCache, 1s socket timeout), so a dead Redis
+        // degrades to L1 cache instead of stalling this readiness worker.
+        // Redis down does NOT fail readiness (cache is L1+L2); DB down does.
+        bool redisUp = ::utils::RedisCache::instance().isAvailable();
+        if (!redisUp) redisUp = ::utils::RedisCache::instance().probe();
+        out["redis"] = redisUp;
         if (!g_db) {
             out["status"] = "not_ready";
             auto r = drogon::HttpResponse::newHttpJsonResponse(out); r->setStatusCode(drogon::k503ServiceUnavailable); return r;
         }
         try {
+            // P1 FIX: DB pool stat — execSqlSync borrows one pooled connection
+            // (pool size = DB_CONNS env, default 16) and runs SELECT 1, so this
+            // exercises the real pool instead of just null-checking g_db.
             auto ping = g_db->execSqlSync("SELECT 1");
             if (ping.empty()) throw std::runtime_error("empty ping");
             out["db"] = "up";

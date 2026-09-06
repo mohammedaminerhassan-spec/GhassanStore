@@ -21,7 +21,7 @@ public:
     static std::string base64UrlEncode(const std::string& input);
     static std::string base64UrlDecode(const std::string& input);
     static std::string hmacSha256(const std::string& key, const std::string& data);
-    std::string getSecret() const { return secret_; }
+    const std::string& getSecret() const { return secret_; }
 private:
     std::string secret_;
 };

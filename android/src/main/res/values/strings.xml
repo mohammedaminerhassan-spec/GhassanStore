@@ -4,10 +4,12 @@
     <!-- P0-4 FIX: Web Client ID الحقيقي من google-services.json (client_type 3) -->
     <string name="default_web_client_id">780759268899-36jts2i1o5hvdgg160i7k0i6e9h3geh5.apps.googleusercontent.com</string>
 
-    <!-- Facebook Login - مضبوط 100% -->
-    <string name="facebook_app_id">1734317944516191</string>
-    <string name="fb_login_protocol_scheme">fb1734317944516191</string>
-    <string name="facebook_client_token">0916263da9d61f7d17fac5f1c0275814</string>
+    <!-- SECURITY: native Facebook SDK removed — facebook_app_id /
+         facebook_client_token / fb_login_protocol_scheme deleted.
+         The old values were EXPOSED in a screenshot: ROTATE the Facebook
+         App Secret + Client Token in the Meta developer dashboard, then
+         enable the Facebook provider in the Firebase console (Firebase
+         Auth OAuthProvider needs no client-side secret). -->
 
     <!-- Web URLs - Netlify deployed legal sites -->
     <string name="privacy_policy_url">https://kaleidoscopic-malabi-b41064.netlify.app/</string>

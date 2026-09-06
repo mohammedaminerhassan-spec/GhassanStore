@@ -10,8 +10,7 @@
 #include <string>
 using namespace drogon;
 
-extern std::shared_ptr<::utils::JwtUtil> g_jwt;
-extern std::shared_ptr<drogon::orm::DbClient> g_db;
+// P1 FIX: g_jwt/g_db declared in utils/Globals.h — no per-file re-extern.
 
 namespace {
 std::string authUid(const HttpRequestPtr& req) {
@@ -78,31 +77,45 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 auto prevId = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 LIMIT 1", orderId);
                 if (!prevId.empty()) { Json::Value out; out["order"] = rowToOrder(prevId[0]); out["duplicate"] = true; return HttpResponse::newHttpJsonResponse(out); }
             }
-            // Lock product row, validate stock, decrement atomically.
-            auto prow = db->execSqlSync("SELECT id,merchant_id,title,price,currency,quantity,is_deleted FROM products WHERE id=$1 FOR UPDATE", productId);
-            if (prow.empty()) return err(k404NotFound, "product_not_found");
-            if (!prow[0]["is_deleted"].isNull() && prow[0]["is_deleted"].as<bool>()) return err(k404NotFound, "product_not_found");
+            // Lock product row, validate stock, decrement atomically (P0: inside trx — FOR UPDATE is a no-op without one).
+            auto trx = db->newTransaction();
+            if (!trx) return err(k503ServiceUnavailable, "database_unavailable");
+            try {
+            auto prow = trx->execSqlSync("SELECT id,merchant_id,title,price,currency,quantity,is_deleted FROM products WHERE id=$1 FOR UPDATE", productId);
+            if (prow.empty()) { try { trx->rollback(); } catch (...) {} return err(k404NotFound, "product_not_found"); }
+            if (!prow[0]["is_deleted"].isNull() && prow[0]["is_deleted"].as<bool>()) { try { trx->rollback(); } catch (...) {} return err(k404NotFound, "product_not_found"); }
             int stock = prow[0]["quantity"].isNull() ? 0 : prow[0]["quantity"].as<int>();
-            if (stock < qty) return err(k409Conflict, "insufficient_stock");
+            if (stock < qty) { try { trx->rollback(); } catch (...) {} return err(k409Conflict, "insufficient_stock"); }
             std::string merchantId = prow[0]["merchant_id"].as<std::string>();
-            if (merchantId == uid) return err(k400BadRequest, "cannot_order_own_product");
+            if (merchantId == uid) { try { trx->rollback(); } catch (...) {} return err(k400BadRequest, "cannot_order_own_product"); }
             double unit = prow[0]["price"].isNull() ? 0.0 : prow[0]["price"].as<double>();
             std::string currency = "MAD";
             try { if (!prow[0]["currency"].isNull()) currency = prow[0]["currency"].as<std::string>(); } catch (...) {}
             double total = unit * qty;
-            db->execSqlSync("UPDATE products SET quantity = quantity - $1 WHERE id=$2", qty, productId);
+            trx->execSqlSync("UPDATE products SET quantity = quantity - $1 WHERE id=$2", qty, productId);
             try {
-                db->execSqlSync("INSERT INTO orders(id,buyer_id,merchant_id,product_id,quantity,unit_price,total_price,currency,status,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9)", orderId, uid, merchantId, productId, qty, unit, total, currency, idem);
+                trx->execSqlSync("INSERT INTO orders(id,buyer_id,merchant_id,product_id,quantity,unit_price,total_price,currency,status,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9)", orderId, uid, merchantId, productId, qty, unit, total, currency, idem);
             } catch (const drogon::orm::DrogonDbException&) {
                 // Unique violation on retry → return existing (idempotent).
                 // NOTE: DrogonDbException does NOT derive std::exception — must
                 // catch it explicitly, otherwise retries 500 instead of deduping.
+                try { trx->rollback(); } catch (...) {}
                 try {
                     auto prev = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 LIMIT 1", orderId);
                     if (!prev.empty()) { Json::Value out; out["order"] = rowToOrder(prev[0]); out["duplicate"] = true; return HttpResponse::newHttpJsonResponse(out); }
                 } catch (...) {}
                 throw;
             }
+            trx.reset(); // commit (Drogon commits on successful destruction)
+            } catch (const drogon::orm::DrogonDbException& e) {
+                try { LOG_ERROR << "orders/create DB error: " << e.base().what(); } catch (...) {}
+                return err(k500InternalServerError, "internal");
+            } catch (const std::exception& e) {
+                std::string what;
+                try { what = e.what(); } catch (...) {}
+                if (what.find("insufficient") != std::string::npos) return err(k409Conflict, "insufficient_stock");
+                return err(k500InternalServerError, "internal");
+            } catch (...) { return err(k500InternalServerError, "internal"); }
             auto res = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1", orderId);
             Json::Value out; out["order"] = rowToOrder(res[0]); out["duplicate"] = false;
             auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k201Created); return r;
@@ -173,24 +186,30 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
     if (!db) return err(k503ServiceUnavailable, "database_unavailable");
     if (to != "confirmed" && to != "shipped" && to != "delivered" && to != "cancelled") return err(k400BadRequest, "invalid_status");
     try {
-        auto res = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 FOR UPDATE", id);
-        if (res.empty()) return err(k404NotFound, "not_found");
+        // P0 FIX: FOR UPDATE requires a transaction — otherwise the lock is released immediately.
+        auto trx = db->newTransaction();
+        if (!trx) return err(k503ServiceUnavailable, "database_unavailable");
+        try {
+        auto res = trx->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 FOR UPDATE", id);
+        if (res.empty()) { try { trx->rollback(); } catch (...) {} return err(k404NotFound, "not_found"); }
         auto r0 = res[0];
         std::string buyer = r0["buyer_id"].as<std::string>(), merchant = r0["merchant_id"].as<std::string>();
         std::string from; try { from = r0["status"].as<std::string>(); } catch (...) { from = "pending"; }
         bool isMerchant = (merchant == uid), isBuyer = (buyer == uid);
-        if (!isMerchant && !isBuyer) return err(k403Forbidden, "forbidden");
+        if (!isMerchant && !isBuyer) { try { trx->rollback(); } catch (...) {} return err(k403Forbidden, "forbidden"); }
         // Buyers may only cancel their own pending/confirmed orders; all forward
         // transitions are merchant-only (prevents buyer self-shipping).
         if (!isMerchant) {
-            if (!(to == "cancelled" && (from == "pending" || from == "confirmed"))) return err(k403Forbidden, "merchant_only");
+            if (!(to == "cancelled" && (from == "pending" || from == "confirmed"))) { try { trx->rollback(); } catch (...) {} return err(k403Forbidden, "merchant_only"); }
         }
-        if (!validTransition(from, to)) return err(k409Conflict, "invalid_transition");
+        if (!validTransition(from, to)) { try { trx->rollback(); } catch (...) {} return err(k409Conflict, "invalid_transition"); }
         if (to == "cancelled") {
             // Restock on cancel (best-effort, never fail the cancel if restock races).
-            try { db->execSqlSync("UPDATE products SET quantity = quantity + $1 WHERE id=$2", r0["quantity"].as<int>(), r0["product_id"].as<std::string>()); } catch (...) {}
+            try { trx->execSqlSync("UPDATE products SET quantity = quantity + $1 WHERE id=$2", r0["quantity"].as<int>(), r0["product_id"].as<std::string>()); } catch (...) {}
         }
-        db->execSqlSync("UPDATE orders SET status=$1 WHERE id=$2", to, id);
+        trx->execSqlSync("UPDATE orders SET status=$1 WHERE id=$2", to, id);
+        trx.reset(); // commit
+        } catch (...) { try { trx->rollback(); } catch (...) {} throw; }
         auto res2 = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1", id);
         Json::Value out; out["order"] = rowToOrder(res2[0]);
         return HttpResponse::newHttpJsonResponse(out);

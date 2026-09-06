@@ -154,6 +154,7 @@ object NetworkModule {
             path.endsWith("/auth/register") ||
             path.endsWith("/auth/google-login") ||
             path.endsWith("/auth/facebook-login") ||
+            path.endsWith("/auth/firebase-login") ||
             path.endsWith("/auth/refresh") ||
             path.endsWith("/auth/check-email") ||
             path.endsWith("/auth/verify-email") ||

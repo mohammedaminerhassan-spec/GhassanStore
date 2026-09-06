@@ -29,6 +29,11 @@ class SyncManager(private val context: Context) {
                     .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
                     .build()
             )
+            // P1: exponential backoff so transport failures retry with back-off.
+            .setBackoffCriteria(
+                androidx.work.BackoffPolicy.EXPONENTIAL,
+                30, TimeUnit.SECONDS
+            )
             .addTag("periodic_sync")
             .build()
 
@@ -48,6 +53,10 @@ class SyncManager(private val context: Context) {
                 androidx.work.Constraints.Builder()
                     .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
                     .build()
+            )
+            .setBackoffCriteria(
+                androidx.work.BackoffPolicy.EXPONENTIAL,
+                30, TimeUnit.SECONDS
             )
             .addTag("manual_sync")
             .build()

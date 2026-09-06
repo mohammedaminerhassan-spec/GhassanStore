@@ -8,13 +8,46 @@
 #include "../utils/WorkerPools.h"
 #include <json/json.h>
 #include <drogon/utils/Utilities.h>
+#include <algorithm>
+#include <chrono>
+#include <mutex>
 #include <random>
+#include <unordered_map>
+#include <vector>
 #include "../utils/JwtUtil.h"
 using namespace drogon;
 
-extern std::shared_ptr<services::FcmService> g_fcm;
-extern std::shared_ptr<services::AgoraService> g_agora;
-extern std::shared_ptr<::utils::JwtUtil> g_jwt;
+// P1 FIX: g_fcm/g_agora/g_jwt declared in utils/Globals.h — no per-file re-extern.
+
+namespace {
+// P1: per-caller sliding-window limiter for call initiate (10/min) —
+// prevents one client from ringing-spamming callees and starving the
+// criticalPool with one INSERT + fan-out per request.
+class CallInitiateLimiter {
+public:
+    bool allow(const std::string& caller) {
+        using Clock = std::chrono::steady_clock;
+        const auto now = Clock::now();
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (calls_.size() > 20000) {
+            for (auto it = calls_.begin(); it != calls_.end();) {
+                auto& v = it->second;
+                v.erase(std::remove_if(v.begin(), v.end(), [&](const auto& t) { return now - t > std::chrono::seconds(60); }), v.end());
+                if (v.empty()) it = calls_.erase(it);
+                else ++it;
+            }
+        }
+        auto& vec = calls_[caller];
+        vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const auto& t) { return now - t > std::chrono::seconds(60); }), vec.end());
+        if (vec.size() >= 10) return false;
+        vec.push_back(now);
+        return true;
+    }
+private:
+    std::mutex mtx_;
+    std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> calls_;
+} callInitiateLimiter;
+}
 
 void CallController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     // Keep the Drogon reactor free of synchronous I/O. The legacy body is
@@ -50,6 +83,11 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
     if (callerId.empty()) {
         Json::Value err; err["error"]="unauthorized";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k401Unauthorized); cb(r); return;
+    }
+    // P1: per-caller 10/min sliding window (checked pre-DB to shed load early).
+    if (!callInitiateLimiter.allow(callerId)) {
+        Json::Value err; err["error"]="too_many_calls";
+        auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
     if (calleeId.empty() || calleeId==callerId) {
         Json::Value err; err["error"]="invalid callee_id";

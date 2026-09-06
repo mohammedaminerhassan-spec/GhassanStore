@@ -37,19 +37,38 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const Json::Valu
     return r;
 }
 
+static std::string normalizePhoneAuth(const std::string& in) {
+    std::string d;
+    d.reserve(in.size());
+    for (char c : in) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '-' ||
+            c == '(' || c == ')' || c == '.' || c == '/')
+            continue;
+        d.push_back(c);
+    }
+    if (d.empty()) return {};
+    if (d.rfind("00212", 0) == 0) d = "+212" + d.substr(5);
+    else if (d.rfind("+212", 0) == 0) { /* canonical */ }
+    else if (d.rfind("212", 0) == 0 && d.size() > 9) d = "+" + d;
+    else if (d.size() == 10 && d[0] == '0') d = "+212" + d.substr(1);
+    else if (d.size() == 9 && (d[0] == '6' || d[0] == '7')) d = "+212" + d;
+    return d;
+}
+
 AuthResult AuthService::loginNormal(const std::string& identifier, const std::string& password) {
     try {
-        // The public login contract accepts either email or phone. Keep the
-        // lookup parameterized and normalize only the email side.
+        // Unified login: identifier = email OR phone. Email lowercased+trimmed,
+        // phone stripped (spaces/dashes) with 06->+212 canonicalization.
         std::string login = identifier;
         login.erase(0, login.find_first_not_of(" \t\n\r"));
         login.erase(login.find_last_not_of(" \t\n\r") + 1);
         if (login.empty() || password.empty() || login.size() > 320) return {false,"","","","Invalid credentials",{}};
         std::string normEmail = login;
         for (auto &c : normEmail) c = std::tolower((unsigned char)c);
+        const std::string normPhone = normalizePhoneAuth(login);
         auto res = db_->execSqlSync(
             "SELECT id,email,name,phone,avatar_uri,password_hash,is_banned FROM merchants "
-            "WHERE lower(email)=$1 OR phone=$2 LIMIT 1", normEmail, login);
+            "WHERE lower(email)=$1 OR phone=$2 OR phone=$3 LIMIT 1", normEmail, normPhone, login);
         if (res.empty()) {
             // P0 FIX (timing oracle): unconditionally burn ~1 PBKDF2 so
             // "user not found" and "wrong password" are indistinguishable by timing.
@@ -100,6 +119,8 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
         normalizedEmail.erase(0, normalizedEmail.find_first_not_of(" \t\n\r"));
         normalizedEmail.erase(normalizedEmail.find_last_not_of(" \t\n\r") + 1);
         for (auto &c : normalizedEmail) c = std::tolower((unsigned char)c);
+        // Store phone canonical (+212) so login/reset phone lookups match.
+        const std::string normalizedPhone = normalizePhoneAuth(phone);
         unsigned char salt[16];
         if (RAND_bytes(salt, sizeof(salt)) != 1) {
             return {false,"","","","RNG failure",{}};
@@ -136,10 +157,11 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
         } catch (...) {}
         const std::string id = drogon::utils::getUuid();
         try {
+            const std::string phoneToStore = normalizedPhone.empty() ? phone : normalizedPhone;
             auto res = db_->execSqlSync(
                 "INSERT INTO merchants (id,name,phone,email,avatar_uri,cover_uri,password_hash) "
                 "VALUES ($1,$2,$3,$4,'','',$5) ON CONFLICT (email) DO NOTHING RETURNING id",
-                id, name, phone, normalizedEmail, storedHash);
+                id, name, phoneToStore, normalizedEmail, storedHash);
             if (res.empty()) {
                 // email already exists — do not issue JWT (prevents token for existing account)
                 return {false,"","","","email_already_exists",{}};
@@ -149,7 +171,7 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
             u["id"] = newId;
             u["email"] = normalizedEmail;
             u["name"] = name;
-            u["phone"] = phone;
+            u["phone"] = phoneToStore;
             u["avatar_uri"] = "";
             return buildSuccess(newId, u);
         } catch (const std::exception& e) {
@@ -190,23 +212,33 @@ AuthResult AuthService::loginGoogle(const std::string& idToken, const std::strin
         if (!identity.empty()) {
             id = identity[0]["user_id"].as<std::string>();
         } else {
-            auto res = db_->execSqlSync("SELECT id FROM merchants WHERE email=$1", verifiedEmail);
+            // P0 FIX: token email is source of truth, but never merge into a
+            // password-based account without a prior link (account-takeover).
+            auto res = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", verifiedEmail);
             if (res.empty()) {
             id = drogon::utils::getUuid();
             try {
                 auto ins = db_->execSqlSync(
                     "INSERT INTO merchants (id,name,phone,email,avatar_uri,cover_uri,is_google_account) "
                     "VALUES ($1,$2,'',$3,$4,'',true) "
-                    "ON CONFLICT (email) DO UPDATE SET name=EXCLUDED.name, avatar_uri=EXCLUDED.avatar_uri "
+                    "ON CONFLICT (email) DO NOTHING "
                     "RETURNING id",
                     id, name, verifiedEmail, avatar);
                 if (!ins.empty()) {
                     id = ins[0]["id"].as<std::string>();
                 } else {
                     // Race: آخر أدخل نفس البريد — أعد القراءة
-                    auto reread = db_->execSqlSync("SELECT id FROM merchants WHERE email=$1", verifiedEmail);
+                    auto reread = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", verifiedEmail);
                     if (reread.empty()) return {false,"","","","Database error",{}};
                     id = reread[0]["id"].as<std::string>();
+                    std::string raceHash;
+                    try { raceHash = reread[0]["password_hash"].as<std::string>(); } catch (...) {}
+                    if (!raceHash.empty()) {
+                        try {
+                            auto linked = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
+                            if (linked.empty()) return {false,"","","","account_exists",{}};
+                        } catch (...) {}
+                    }
                 }
             } catch (const std::exception& e) {
                 // P0-8: fail-closed — لا JWT عند فشل الحفظ
@@ -214,6 +246,14 @@ AuthResult AuthService::loginGoogle(const std::string& idToken, const std::strin
             }
             } else {
                 id = res[0]["id"].as<std::string>();
+                std::string existingHash;
+                try { existingHash = res[0]["password_hash"].as<std::string>(); } catch (...) {}
+                if (!existingHash.empty()) {
+                    try {
+                        auto linked = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
+                        if (linked.empty()) return {false,"","","","account_exists",{}};
+                    } catch (...) {}
+                }
                 try {
                     db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3", name, avatar, id);
                 } catch (...) {}
@@ -322,7 +362,9 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                 "SELECT user_id FROM auth_identities WHERE provider='facebook' AND provider_subject=$1 LIMIT 1", fbId);
             drogon::orm::Result res{nullptr};
         if (identity.empty()) {
-            res = db_->execSqlSync("SELECT id FROM merchants WHERE email=$1", email);
+            // P0 FIX: token email is source of truth, but never merge into a
+            // password-based account without a prior link (account-takeover).
+            res = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
         }
             if (!identity.empty()) {
                 id = identity[0]["user_id"].as<std::string>();
@@ -332,29 +374,45 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                     auto ins = db_->execSqlSync(
                         "INSERT INTO merchants (id,name,phone,email,avatar_uri,cover_uri,password_hash,is_google_account) "
                         "VALUES ($1,$2,'',$3,$4,'','',false) "
-                        "ON CONFLICT (email) DO UPDATE SET name=EXCLUDED.name, avatar_uri=EXCLUDED.avatar_uri "
+                        "ON CONFLICT (email) DO NOTHING "
                         "RETURNING id",
                         id, name, email, fbAvatar);
                     if (!ins.empty()) {
                         id = ins[0]["id"].as<std::string>();
                     } else {
-                        auto reread = db_->execSqlSync("SELECT id FROM merchants WHERE email=$1", email);
+                        auto reread = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
                         if (reread.empty()) return {false,"","","","Database error",{}};
                         id = reread[0]["id"].as<std::string>();
+                        std::string raceHash;
+                        try { raceHash = reread[0]["password_hash"].as<std::string>(); } catch (...) {}
+                        if (!raceHash.empty()) {
+                            try {
+                                auto linked = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
+                                if (linked.empty()) return {false,"","","","account_exists",{}};
+                            } catch (...) {}
+                        }
                     }
                 } catch (const std::exception&) {
                     // Fallback للـ schema القديم بدون is_google_account — مع fail-closed
                     try {
                         auto ins2 = db_->execSqlSync(
                             "INSERT INTO merchants (id,name,phone,email,avatar_uri) VALUES ($1,$2,'',$3,$4) "
-                            "ON CONFLICT (email) DO UPDATE SET name=EXCLUDED.name, avatar_uri=EXCLUDED.avatar_uri "
+                            "ON CONFLICT (email) DO NOTHING "
                             "RETURNING id",
                             id, name, email, fbAvatar);
                         if (!ins2.empty()) id = ins2[0]["id"].as<std::string>();
                         else {
-                            auto reread2 = db_->execSqlSync("SELECT id FROM merchants WHERE email=$1", email);
+                            auto reread2 = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
                             if (reread2.empty()) return {false,"","","","Database error",{}};
                             id = reread2[0]["id"].as<std::string>();
+                            std::string raceHash2;
+                            try { raceHash2 = reread2[0]["password_hash"].as<std::string>(); } catch (...) {}
+                            if (!raceHash2.empty()) {
+                                try {
+                                    auto linked2 = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
+                                    if (linked2.empty()) return {false,"","","","account_exists",{}};
+                                } catch (...) {}
+                            }
                         }
                     } catch (const std::exception& e2) {
                         return {false,"","","","internal_error",{}};
@@ -362,6 +420,14 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                 }
             } else {
                 id = res[0]["id"].as<std::string>();
+                std::string existingHash;
+                try { existingHash = res[0]["password_hash"].as<std::string>(); } catch (...) {}
+                if (!existingHash.empty()) {
+                    try {
+                        auto linked = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
+                        if (linked.empty()) return {false,"","","","account_exists",{}};
+                    } catch (...) {}
+                }
                 // Update avatar/name if needed
                 try {
                     db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3", name, fbAvatar, id);
@@ -390,6 +456,162 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
     } catch (...) {
         return {false,"","","","Facebook verification failed",{}};
     }
+}
+
+bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string& outEmail, std::string& outName, std::string& outAvatar) {
+    // Firebase Admin-style verification (no Admin SDK in C++): RS256 against
+    // securetoken certs. aud = Firebase project id (FCM_PROJECT_ID env),
+    // iss = https://securetoken.google.com/<project>. Used for
+    // Facebook-via-Firebase + phone-auth clients (APK has no native FB SDK).
+    try {
+        size_t p1 = idToken.find('.'); size_t p2 = idToken.find('.', p1+1);
+        if (p1==std::string::npos||p2==std::string::npos) { LOG_WARN << "firebase-verify: bad shape"; return false; }
+        std::string encH = idToken.substr(0,p1);
+        std::string encP = idToken.substr(p1+1, p2-p1-1);
+        std::string encSig = idToken.substr(p2+1);
+        std::string headerJson = ::utils::JwtUtil::base64UrlDecode(encH);
+        std::string payload = ::utils::JwtUtil::base64UrlDecode(encP);
+        if (headerJson.empty() || payload.empty() || encSig.empty()) { LOG_WARN << "firebase-verify: bad b64"; return false; }
+        Json::Value jh, j; std::string errs;
+        { std::istringstream hss(headerJson); if (!Json::parseFromStream(Json::CharReaderBuilder(), hss, &jh, &errs)) { LOG_WARN << "firebase-verify: bad header"; return false; } }
+        { std::istringstream iss(payload); if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) { LOG_WARN << "firebase-verify: bad payload"; return false; } }
+        if (jh.get("alg","").asString() != "RS256") { LOG_WARN << "firebase-verify: alg=" << jh.get("alg","").asString(); return false; }
+        const char* pidEnv = std::getenv("FCM_PROJECT_ID");
+        const std::string projectId = (pidEnv && *pidEnv) ? pidEnv : "ghassanstore-1c431";
+        if (j.get("aud","").asString() != projectId) { LOG_WARN << "firebase-verify: aud mismatch"; return false; }
+        if (j.get("iss","").asString() != ("https://securetoken.google.com/" + projectId)) { LOG_WARN << "firebase-verify: iss=" << j.get("iss","").asString(); return false; }
+        std::string sub = j.get("sub","").asString();
+        if (sub.empty()) { LOG_WARN << "firebase-verify: missing sub"; return false; }
+        long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        if (j.get("exp",0).asInt64() < now) { LOG_WARN << "firebase-verify: expired"; return false; }
+        outEmail = j.get("email","").asString();
+        outName = j.get("name","").asString();
+        outAvatar = j.get("picture","").asString();
+        for (auto &c : outEmail) c = std::tolower((unsigned char)c);
+        // Certs: {kid: pem} map (NOT JWKS), cached 1h, own breaker.
+        static std::string cachedJson; static long cachedAtFb=0; static std::mutex mtx;
+        static ::utils::CircuitBreaker breaker(5, std::chrono::seconds(60));
+        std::string certsJson;
+        { std::lock_guard<std::mutex> lk(mtx); if (!cachedJson.empty() && (now-cachedAtFb)<3600) certsJson = cachedJson; }
+        if (certsJson.empty()) {
+            if (!breaker.allow()) { LOG_WARN << "firebase-verify: cert breaker open"; return false; }
+            ::utils::HttpClient hc;
+            auto r = hc.get("https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com", "");
+            if (r.code==200 && !r.body.empty()) {
+                std::lock_guard<std::mutex> lk(mtx); cachedJson = r.body; cachedAtFb = now;
+                certsJson = r.body; breaker.onSuccess();
+            } else { LOG_WARN << "firebase-verify: cert fetch code=" << r.code; if (r.code==0||r.code>=500) breaker.onFailure(); return false; }
+        }
+        Json::Value certs; { std::istringstream css(certsJson); Json::parseFromStream(Json::CharReaderBuilder(), css, &certs, &errs); }
+        std::string kid = jh.get("kid","").asString();
+        std::string certPem = certs.isMember(kid) ? certs[kid].asString() : "";
+        if (certPem.empty()) { // rotation: refresh once
+            ::utils::HttpClient hc2;
+            auto r2 = hc2.get("https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com", "");
+            if (r2.code==200 && !r2.body.empty()) {
+                std::lock_guard<std::mutex> lk(mtx); cachedJson = r2.body; cachedAtFb = now;
+                Json::Value fc; { std::istringstream fcs(r2.body); Json::parseFromStream(Json::CharReaderBuilder(), fcs, &fc, &errs); }
+                if (fc.isMember(kid)) certPem = fc[kid].asString();
+            }
+        }
+        if (certPem.empty()) { LOG_WARN << "firebase-verify: unknown kid"; return false; }
+        std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(certPem.data(), (int)certPem.size()), BIO_free);
+        if (!bio) return false;
+        X509* xraw = PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr);
+        std::unique_ptr<X509, decltype(&X509_free)> x509(xraw, X509_free);
+        if (!x509) { LOG_WARN << "firebase-verify: bad cert pem"; return false; }
+        std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> pkey(X509_get_pubkey(x509.get()), EVP_PKEY_free);
+        if (!pkey) return false;
+        std::string signing = encH + "." + encP;
+        std::string sig = ::utils::JwtUtil::base64UrlDecode(encSig);
+        if (sig.empty()) return false;
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+        if (!ctx) return false;
+        bool ok = EVP_DigestVerifyInit(ctx.get(), nullptr, EVP_sha256(), nullptr, pkey.get())==1
+               && EVP_DigestVerifyUpdate(ctx.get(), signing.data(), signing.size())==1
+               && EVP_DigestVerifyFinal(ctx.get(), reinterpret_cast<const unsigned char*>(sig.data()), sig.size())==1;
+        if (!ok) LOG_WARN << "firebase-verify: signature mismatch";
+        return ok;
+    } catch (...) { return false; }
+}
+
+AuthResult AuthService::loginFirebase(const std::string& idToken) {
+    // Same account-linking invariants as loginGoogle (no merge into password
+    // accounts, provider identity canonical). provider='firebase', subject=sub.
+    if (idToken.empty() || idToken.size() > 8192) return {false,"","","","Invalid Firebase token",{}};
+    std::string email, name, avatar;
+    if (!verifyFirebaseIdToken(idToken, email, name, avatar)) return {false,"","","","Invalid Firebase token",{}};
+    try {
+        // Firebase phone-auth has NO email: key identity by provider subject.
+        // Re-derive sub cheaply (already verified above).
+        std::string sub;
+        { size_t a=idToken.find('.'), b=idToken.find('.',a+1);
+          std::string pl = ::utils::JwtUtil::base64UrlDecode(idToken.substr(a+1,b-a-1));
+          Json::Value jj; std::string perr; std::istringstream is(pl);
+          if (Json::parseFromStream(Json::CharReaderBuilder(), is, &jj, &perr)) sub = jj.get("sub","").asString(); }
+        if (sub.empty()) return {false,"","","","Invalid Firebase token",{}};
+        std::string id;
+        auto identity = db_->execSqlSync(
+            "SELECT user_id FROM auth_identities WHERE provider='firebase' AND provider_subject=$1 LIMIT 1", sub);
+        if (!identity.empty()) {
+            id = identity[0]["user_id"].as<std::string>();
+        } else if (!email.empty()) {
+            auto res = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
+            if (res.empty()) {
+                id = drogon::utils::getUuid();
+                try {
+                    auto ins = db_->execSqlSync(
+                        "INSERT INTO merchants (id,name,phone,email,avatar_uri,cover_uri) VALUES ($1,$2,'',$3,$4,'') "
+                        "ON CONFLICT (email) DO NOTHING RETURNING id",
+                        id, name, email, avatar);
+                    if (!ins.empty()) id = ins[0]["id"].as<std::string>();
+                    else {
+                        auto rr = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
+                        if (rr.empty()) return {false,"","","","Database error",{}};
+                        id = rr[0]["id"].as<std::string>();
+                        std::string rh; try { rh = rr[0]["password_hash"].as<std::string>(); } catch (...) {}
+                        if (!rh.empty()) {
+                            auto lk = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
+                            if (lk.empty()) return {false,"","","","account_exists",{}};
+                        }
+                    }
+                } catch (...) { return {false,"","","","internal_error",{}}; }
+            } else {
+                id = res[0]["id"].as<std::string>();
+                std::string eh; try { eh = res[0]["password_hash"].as<std::string>(); } catch (...) {}
+                if (!eh.empty()) {
+                    auto lk = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
+                    if (lk.empty()) return {false,"","","","account_exists",{}};
+                }
+                try { db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3", name, avatar, id); } catch (...) {}
+            }
+        } else {
+            // Phone-only Firebase identity: create merchant row keyed by phone-derived email.
+            id = drogon::utils::getUuid();
+            const std::string pseudo = "phone+" + sub.substr(0, 24) + "@firebase.local";
+            try {
+                auto ins = db_->execSqlSync(
+                    "INSERT INTO merchants (id,name,phone,email,avatar_uri) VALUES ($1,$2,$3,$4,'') "
+                    "ON CONFLICT (email) DO NOTHING RETURNING id",
+                    id, name.empty() ? "Phone user" : name, "", pseudo);
+                if (!ins.empty()) id = ins[0]["id"].as<std::string>();
+                else {
+                    auto rr = db_->execSqlSync("SELECT id FROM merchants WHERE email=$1", pseudo);
+                    if (rr.empty()) return {false,"","","","Database error",{}};
+                    id = rr[0]["id"].as<std::string>();
+                }
+            } catch (...) { return {false,"","","","internal_error",{}}; }
+            email = pseudo;
+        }
+        try {
+            db_->execSqlSync(
+                "INSERT INTO auth_identities (user_id, provider, provider_subject, email) VALUES ($1,'firebase',$2,$3) "
+                "ON CONFLICT (provider, provider_subject) DO NOTHING",
+                id, sub, email);
+        } catch (...) {}
+        Json::Value u; u["id"]=id; u["email"]=email; u["name"]=name; u["avatar_uri"]=avatar;
+        return buildSuccess(id, u);
+    } catch (...) { return {false,"","","","internal_error",{}}; }
 }
 
 static std::string sha256Hex(const std::string& s){
@@ -496,18 +718,18 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
         std::string encSig = idToken.substr(p2+1);
         std::string headerJson = ::utils::JwtUtil::base64UrlDecode(encH);
         std::string payload = ::utils::JwtUtil::base64UrlDecode(encP);
-        if (headerJson.empty() || payload.empty() || encSig.empty()) return false;
+        if (headerJson.empty() || payload.empty() || encSig.empty()) { LOG_WARN << "google-verify: bad token shape"; return false; }
         Json::Value jh, j; std::string errs;
-        { std::istringstream hss(headerJson); if (!Json::parseFromStream(Json::CharReaderBuilder(), hss, &jh, &errs)) return false; }
-        { std::istringstream iss(payload); if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) return false; }
+        { std::istringstream hss(headerJson); if (!Json::parseFromStream(Json::CharReaderBuilder(), hss, &jh, &errs)) { LOG_WARN << "google-verify: bad header json"; return false; } }
+        { std::istringstream iss(payload); if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) { LOG_WARN << "google-verify: bad payload json"; return false; } }
         // alg must be RS256
-        if (jh.get("alg","").asString() != "RS256") return false;
+        if (jh.get("alg","").asString() != "RS256") { LOG_WARN << "google-verify: alg=" << jh.get("alg","").asString(); return false; }
         outEmail = j.get("email","").asString();
         outSubject = j.get("sub","").asString();
-        if (outEmail.empty() || outSubject.empty()) return false;
+        if (outEmail.empty() || outSubject.empty()) { LOG_WARN << "google-verify: missing email/sub"; return false; }
         long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         long exp = j.get("exp", 0).asInt64();
-        if (exp != 0 && exp < now) return false;
+        if (exp != 0 && exp < now) { LOG_WARN << "google-verify: expired (skew=" << (now-exp) << "s)"; return false; }
         // aud check: P1.5 fail-closed in production
         std::string aud = j.get("aud","").asString();
         if (aud.empty()) return false;
@@ -525,11 +747,11 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
             }
         }
         std::string issStr = j.get("iss","").asString();
-        if (issStr != "https://accounts.google.com" && issStr != "accounts.google.com") return false;
+        if (issStr != "https://accounts.google.com" && issStr != "accounts.google.com") { LOG_WARN << "google-verify: iss=" << issStr; return false; }
         // Root-cause fix: a missing email_verified must NOT be accepted — only
         // an explicit true proves a verified Google email (account-takeover
         // otherwise via unverified addresses).
-        if (!j.isMember("email_verified") || !j["email_verified"].asBool()) return false;
+        if (!j.isMember("email_verified") || !j["email_verified"].asBool()) { LOG_WARN << "google-verify: email_verified missing/false"; return false; }
         // RS256 signature verification via Google certs
         // Fetch certs (cached 1h via static) — lightweight, no RAM bloat (hiredis not needed here)
         // ARCH-4 FIX: circuit breaker — fail-fast عند تعطل Google certs (يمنع تجميد cpuPool)
@@ -559,7 +781,7 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
                     { std::lock_guard<std::mutex> lk(certMtx); cachedCertsJson = resp.body; cachedAt = now; }
                     certsJson = resp.body;
                     googleCertsBreaker.onSuccess();
-                } else {
+                } else { LOG_WARN << "google-verify: certs v1 fetch code=" << resp.code << " err=" << resp.error;
                     // fallback: try oauth2 v3 certs
                     auto resp2 = hc.get("https://www.googleapis.com/oauth2/v3/certs", "");
                     if (resp2.code==200) {
@@ -611,7 +833,9 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
             // Now update cache under lock (no I/O)
             if (!freshJson.empty()) {
                 std::lock_guard<std::mutex> lk2(certMtx);
-                cachedCertsJson=freshJson; cachedAt=std::chrono::system_clock::now().time_since_epoch().count()/1000;
+                // P0 FIX: cachedAt is in seconds (compared with `now` seconds) —
+                // system_clock::count()/1000 is microseconds, not seconds.
+                cachedCertsJson=freshJson; cachedAt=now;
             }
             if (!freshJson.empty()) {
                 Json::Value freshCerts; { std::istringstream fcs(freshJson); Json::parseFromStream(Json::CharReaderBuilder(), fcs, &freshCerts, &errs); }
@@ -631,7 +855,7 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
                 certs = freshCerts;
             }
         }
-        if (certPem.empty()) return false;
+        if (certPem.empty()) { LOG_WARN << "google-verify: unknown kid=" << kid; return false; }
         // If certPem is raw base64 x5c, wrap as PEM
         if (certPem.find("-----BEGIN") == std::string::npos) {
             // x5c is base64 der -> convert to PEM
@@ -668,6 +892,7 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
                 if (EVP_DigestVerifyFinal(ctx.get(), reinterpret_cast<const unsigned char*>(sig.data()), sig.size())==1) ok=true;
             }
         }
+        if (!ok) LOG_WARN << "google-verify: RS256 signature mismatch kid=" << kid;
         return ok;
     } catch (...) { return false; }
 }

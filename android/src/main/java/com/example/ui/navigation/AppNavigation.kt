@@ -544,10 +544,14 @@ fun AppNavigation() {
                         )
                     }
                     composable(Screen.EmailVerification.route) { backStackEntry ->
-                        val email = java.net.URLDecoder.decode(
-                            backStackEntry.arguments?.getString("email") ?: "",
-                            "UTF-8"
-                        )
+                        // P0 FIX: bare URLDecoder.decode crashes on malformed '%' sequences.
+                        val rawEmail = backStackEntry.arguments?.getString("email") ?: ""
+                        val email = try {
+                            if (rawEmail.isBlank()) "" else java.net.URLDecoder.decode(rawEmail, "UTF-8")
+                        } catch (_: Exception) {
+                            rawEmail
+                        }
+                        if (email.isBlank()) return@composable
                         EmailVerificationScreen(
                             email = email,
                             onVerificationSuccess = {
@@ -732,8 +736,9 @@ fun AppBottomNavigation(
             onClick = onAddClick
         )
         // إحصائيات — Statistik (SVG mdbot kima sora: bars + arrow)
+        // P1: label from nav_stats key (FR/EN/AM covered in Localization).
         BottomNavItemWithPainter(
-            label = "إحصائيات",
+            label = Localization.getString("nav_stats", lang),
             painter = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_statistik),
             selected = currentRoute == Screen.Dashboard.route,
             onClick = {
@@ -873,13 +878,15 @@ private fun RowScope.BottomNavAddButton(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    // P1 a11y: center action previously had contentDescription=null.
     Box(
         modifier = Modifier
             .weight(1f)
             .height(80.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null
+                indication = null,
+                onClickLabel = "إضافة"
             ) { onClick() },
         contentAlignment = Alignment.Center
     ) {
@@ -895,7 +902,7 @@ private fun RowScope.BottomNavAddButton(
         ) {
             Icon(
                 imageVector = Icons.Default.Add,
-                contentDescription = null,
+                contentDescription = "إضافة",
                 tint = Color.White,
                 modifier = Modifier.size(26.dp)
             )

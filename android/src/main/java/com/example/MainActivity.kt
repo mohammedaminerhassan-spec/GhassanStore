@@ -116,10 +116,7 @@ class MainActivity : ComponentActivity() {
         callIntentState.value = intent
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        com.example.data.auth.FacebookAuth.callbackManager.onActivityResult(requestCode, resultCode, data)
-    }
+    // NOTE: legacy Facebook onActivityResult bridge removed with the native FB SDK.
 
     override fun onStart() {
         super.onStart()

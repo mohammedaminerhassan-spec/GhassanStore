@@ -28,6 +28,10 @@ std::string JwtUtil::base64UrlEncode(const std::string& input) {
 
 std::string JwtUtil::base64UrlDecode(const std::string& input) {
     if (input.empty()) return "";
+    // P1 FIX: unbounded decode turned a 10MB Authorization header into a ~7MB
+    // heap alloc before any validation (DoS). JWT segments are tiny — reject
+    // oversized input fail-fast (verifyAccessToken enforces the same 8192 cap).
+    if (input.size() > 8192) return "";
     std::string b64 = input;
     for (auto &c : b64) { if (c == '-') c = '+'; else if (c == '_') c = '/'; }
     // pad to multiple of 4
@@ -108,6 +112,8 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
 }
 
 std::string JwtUtil::verifyAccessToken(const std::string& token) const {
+    // P0 FIX: bound token size (DoS guard — huge Authorization headers).
+    if (token.empty() || token.size() > 8192) return "";
     size_t p1 = token.find('.');
     size_t p2 = std::string::npos;
     if (p1 != std::string::npos) p2 = token.find('.', p1+1);
@@ -136,6 +142,10 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     long exp = payload.get("exp", 0).asInt64();
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     if (exp < now) return "";
+    // P1 FIX: 60s iat leeway for clock skew between API hosts/mobile devices —
+    // reject tokens issued more than 60s in the future (likely forged clock).
+    long iat = payload.get("iat", 0).asInt64();
+    if (iat > now + 60) return "";
     if (payload.get("type","").asString() != "access") return "";
     std::string sub = payload.get("sub","").asString();
     if (sub.empty()) return "";

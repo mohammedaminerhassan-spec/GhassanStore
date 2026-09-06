@@ -37,6 +37,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import com.example.core.util.GeoUtils
+import com.example.ui.components.AppRadius
+import com.example.ui.components.AppSpacing
 import com.example.ui.components.OsmMapView
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.SecondaryButton
@@ -297,25 +299,25 @@ fun ProductDetailsScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .background(Color(0xFF8B5CF6).copy(alpha = 0.2f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .background(Brand.copy(alpha = 0.2f), RoundedCornerShape(AppRadius.sm))
+                            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs)
                     ) {
                         Text(
                             text = product.category,
-                            color = Color(0xFF8B5CF6),
+                            color = BrandLight,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Star, null, tint = Color(0xFFF59E0B), modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Star, contentDescription = "التقييم", tint = Warning, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(2.dp))
                         Text(
                             text = String.format("%.1f", product.rating),
-                            color = Color(0xFFF59E0B),
+                            color = Warning,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )

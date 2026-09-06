@@ -22,13 +22,14 @@ void WorkerPools::startAll() {
     // needed by unrelated features. Values remain configurable through env vars.
     int cpuThreads = 4, critThreads = 4, notifThreads = 2, mediaThreads = 2, webhookThreads = 2, aiThreads = 2, analyticsThreads = 1;
     std::size_t cpuCapacity = 500, critCapacity = 5000, notifCapacity = 5000, mediaCapacity = 100, webhookCapacity = 500, aiCapacity = 200, analyticsCapacity = 1000;
-    if (const char* e = std::getenv("CPU_THREADS")) try{ cpuThreads=std::max(1, std::stoi(e));}catch(...){}
-    if (const char* e = std::getenv("CRITICAL_THREADS")) try{ critThreads=std::max(1, std::stoi(e));}catch(...){}
-    if (const char* e = std::getenv("NOTIF_THREADS")) try{ notifThreads=std::max(1, std::stoi(e));}catch(...){}
-    if (const char* e = std::getenv("MEDIA_THREADS")) try{ mediaThreads=std::max(1, std::stoi(e));}catch(...){}
-    if (const char* e = std::getenv("WEBHOOK_THREADS")) try{ webhookThreads=std::max(1, std::stoi(e));}catch(...){}
-    if (const char* e = std::getenv("AI_THREADS")) try{ aiThreads=std::max(1, std::stoi(e));}catch(...){}
-    if (const char* e = std::getenv("ANALYTICS_THREADS")) try{ analyticsThreads=std::max(1, std::stoi(e));}catch(...){}
+    // P0 FIX: clamp threads 1..32 (env misconfig could spawn 1000s of threads / OOM).
+    if (const char* e = std::getenv("CPU_THREADS")) try{ cpuThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
+    if (const char* e = std::getenv("CRITICAL_THREADS")) try{ critThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
+    if (const char* e = std::getenv("NOTIF_THREADS")) try{ notifThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
+    if (const char* e = std::getenv("MEDIA_THREADS")) try{ mediaThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
+    if (const char* e = std::getenv("WEBHOOK_THREADS")) try{ webhookThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
+    if (const char* e = std::getenv("AI_THREADS")) try{ aiThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
+    if (const char* e = std::getenv("ANALYTICS_THREADS")) try{ analyticsThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
     // P1.16 FIX: hard ceiling per queue (prevents env misconfig RAM bomb).
     // Root-cause fix: log when an operator-provided value is clamped so the
     // effective capacity never silently differs from docker-compose docs.

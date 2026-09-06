@@ -74,6 +74,16 @@ fun MessagesScreen(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
+        // P1 shared offline banner (was only on Home/Explore).
+        val bannerCtx = androidx.compose.ui.platform.LocalContext.current
+        var offlineTick by remember { mutableStateOf(0) }
+        val isOfflineNow = remember(offlineTick) {
+            !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
+        }
+        com.example.ui.components.OfflineBanner(
+            isOffline = isOfflineNow,
+            onRetry = { offlineTick++; chatViewModel.fetchConversations() }
+        )
         // ── Premium Top Bar ──────────────────────────────────────
         Box(
             modifier = Modifier

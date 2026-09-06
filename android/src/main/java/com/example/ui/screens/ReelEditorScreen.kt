@@ -1,10 +1,16 @@
 ﻿package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -22,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,14 +66,21 @@ fun ReelEditorScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    // Video selection
-    var selectedVideoUri by remember { mutableStateOf<Uri?>(null) }
-    var videoFileName by remember { mutableStateOf("") }
+    // P1 rotation survival: form fields use rememberSaveable (survive rotation);
+    // the picked video URI string lives in ShopViewModel SavedStateHandle
+    // (survives rotation + process death). reelUploadState is ViewModel-scoped
+    // StateFlow (not composable remember) + WorkManager LiveData below.
+    val savedVideoUriString by viewModel.draftVideoUri.collectAsStateWithLifecycle()
+    // Video selection (URI restored from SavedStateHandle after rotation)
+    var selectedVideoUri by remember(savedVideoUriString) {
+        mutableStateOf(savedVideoUriString?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+    }
+    var videoFileName by rememberSaveable { mutableStateOf("") }
 
     // Reel metadata fields
-    var reelTitle by remember { mutableStateOf("") }
-    var reelDescription by remember { mutableStateOf("") }
-    var reelHashtags by remember { mutableStateOf("") }
+    var reelTitle by rememberSaveable { mutableStateOf("") }
+    var reelDescription by rememberSaveable { mutableStateOf("") }
+    var reelHashtags by rememberSaveable { mutableStateOf("") }
 
     // Processing states
     var processingStep by remember { mutableIntStateOf(0) }
@@ -86,7 +100,7 @@ fun ReelEditorScreen(
     // Custom Attachments & Linking
     var customThumbnailUri by remember { mutableStateOf<Uri?>(null) }
     var customAudioUri by remember { mutableStateOf<Uri?>(null) }
-    var linkedProductId by remember { mutableStateOf("") }
+    var linkedProductId by rememberSaveable { mutableStateOf("") }
     val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
     val sellerProducts = remember(allProducts, viewModel.currentUser.value) {
         allProducts.filter { it.merchantId == (viewModel.currentUser.value?.id ?: "") }
@@ -100,12 +114,171 @@ fun ReelEditorScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? -> uri?.let { customAudioUri = it } }
 
+    // P0 FIX permissions: runtime launcher for READ_MEDIA_* (consistent with
+    // existing CAMERA/RECORD_AUDIO launchers). Picker still works without, but
+    // pre-grant avoids picker denial on API 33+.
+    var hasMediaPermission by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= 33) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+            } else {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            }
+        )
+    }
+    val mediaPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        hasMediaPermission = perms.values.any { it }
+        if (!hasMediaPermission) {
+            Toast.makeText(context, "إذن الوسائط مطلوب لاختيار الفيديو", Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun ensureMediaPermission(onGranted: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val hasVideo = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+            val hasImages = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+            val hasAudio = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (hasVideo && hasImages && hasAudio) {
+                hasMediaPermission = true
+                onGranted()
+            } else {
+                mediaPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.READ_MEDIA_IMAGES,
+                        Manifest.permission.READ_MEDIA_VIDEO,
+                        Manifest.permission.READ_MEDIA_AUDIO
+                    )
+                )
+                // Optimistic: still open picker (system picker doesn't require grant).
+                onGranted()
+            }
+        } else {
+            onGranted()
+        }
+    }
+
+    // Real upload progress (P0 FIX: replaces fake 0.2/0.5/0.8 stages).
+    val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
+    // P1 rotation survival: also observe WorkManager by id when uploads move to
+    // background workers — survives rotation even if the composable restarts.
+    // Uses the Flow API (no extra livedata-compose dep) collected lifecycle-aware.
+    val uploadWorkId by viewModel.uploadWorkId.collectAsStateWithLifecycle()
+    val uploadWorkInfo by remember(uploadWorkId) {
+        uploadWorkId?.let { androidx.work.WorkManager.getInstance(context).getWorkInfoByIdFlow(it) }
+            ?: kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsStateWithLifecycle(initialValue = null)
+
+    // P0 FIX reel publish wiring: keeps local Room row as queue, then uploads
+    // video+thumb via uploadToCdn(type=product) + createReelOnServer(same id) on IO.
+    // On success marks SYNCED (finishReelUpload); on failure shows real error + failReelUpload().
+    fun launchReelPublish() {
+        // P1 offline guard: block publish with toast when offline.
+        if (!com.example.core.util.ConnectivityUtil.requireOnline(context) { _ ->
+                Toast.makeText(context, "لا يوجد اتصال", Toast.LENGTH_SHORT).show()
+            }) return
+        if (reelTitle.isBlank()) {
+            Toast.makeText(context, "الرجاء إدخال عنوان للريلز", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (isPublishing) return
+        val videoUriSnapshot = selectedVideoUri
+        if (videoUriSnapshot == null) {
+            Toast.makeText(context, "اختر فيديو أولاً", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isPublishing = true
+        coroutineScope.launch {
+            val reelId = "reel_${UUID.randomUUID()}"
+            viewModel.startReelUpload(reelId)
+            try {
+                val user = viewModel.currentUser.value
+                val finalDescription = reelDescription.ifBlank { reelTitle }
+                val hashtagsSuffix = reelHashtags
+                viewModel.updateReelUploadProgress(reelId, 0.05f)
+                // Persistent copies (local queue files).
+                val persistentVideo = MediaStorage.copyUriToPersistent(context, videoUriSnapshot, "reel_video")
+                val thumbSource = customThumbnailUri
+                val persistentThumb = if (thumbSource != null) {
+                    MediaStorage.copyUriToPersistent(context, thumbSource, "reel_thumb")
+                } else {
+                    thumbnailUri?.takeIf { it.isNotBlank() && !it.startsWith("content://") } ?: persistentVideo
+                }
+                val audioSource = customAudioUri
+                val persistentAudio = if (audioSource != null) {
+                    MediaStorage.copyUriToPersistent(context, audioSource, "reel_audio")
+                } else ""
+                // Keep local Room row as queue (offline-first).
+                val newReel = ReelEntity(
+                    id = reelId,
+                    productId = linkedProductId,
+                    videoUri = persistentVideo,
+                    thumbnailUri = persistentThumb,
+                    audioUri = persistentAudio,
+                    description = "$finalDescription\n$hashtagsSuffix".trim(),
+                    viewsCount = 0,
+                    likesCount = 0,
+                    merchantId = user?.id ?: "",
+                    merchantName = user?.name ?: "تاجر",
+                    merchantAvatar = user?.avatarUri ?: ""
+                )
+                viewModel.repository.insertReel(newReel)
+                // Server upload on IO with real progress 0.1..0.95 (CountingRequestBody).
+                var remoteVideoForError = ""
+                val serverOk = withContext(Dispatchers.IO) {
+                    viewModel.updateReelUploadProgress(reelId, 0.1f)
+                    // StateFlow is thread-safe — update directly from IO (no coroutine flood).
+                    val rv = viewModel.repository.uploadToCdn(persistentVideo) { p ->
+                        viewModel.updateReelUploadProgress(reelId, 0.1f + p * 0.6f)
+                    }
+                    remoteVideoForError = rv
+                    if (rv.isBlank()) throw IllegalStateException("video upload failed (type=product)")
+                    viewModel.updateReelUploadProgress(reelId, 0.75f)
+                    val rt = if (persistentThumb != persistentVideo && persistentThumb.isNotBlank()) {
+                        viewModel.repository.uploadToCdn(persistentThumb) { p ->
+                            viewModel.updateReelUploadProgress(reelId, 0.75f + p * 0.1f)
+                        }
+                    } else rv
+                    viewModel.updateReelUploadProgress(reelId, 0.88f)
+                    val ra = if (persistentAudio.isNotBlank()) {
+                        viewModel.repository.uploadToCdn(persistentAudio)
+                    } else ""
+                    val ok = viewModel.repository.createReelOnServer(
+                        reelId = reelId,
+                        productId = linkedProductId,
+                        videoUrl = rv,
+                        description = "$finalDescription\n$hashtagsSuffix".trim(),
+                        thumbnailUrl = rt.ifBlank { rv },
+                        audioUrl = ra
+                    )
+                    kotlinx.coroutines.delay(50)
+                    viewModel.updateReelUploadProgress(reelId, 0.95f)
+                    ok
+                }
+                if (!serverOk) throw IllegalStateException("server rejected reel ($remoteVideoForError)")
+                viewModel.finishReelUpload()
+                viewModel.setDraftVideoUri(null)
+                delay(300)
+                isPublishing = false
+                Toast.makeText(context, "تم نشر الريلز بنجاح! ✓", Toast.LENGTH_SHORT).show()
+                onPublishSuccess()
+            } catch (e: Exception) {
+                Log.e("ReelEditorScreen", "Reel publish failed", e)
+                viewModel.failReelUpload()
+                isPublishing = false
+                Toast.makeText(context, "فشل النشر: ${e.message ?: "خطأ غير معروف"}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     // Video picker launcher
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let {
             selectedVideoUri = it
+            viewModel.setDraftVideoUri(it.toString())
             videoFileName = it.lastPathSegment ?: "video.mp4"
             thumbnailUri = it.toString()
 
@@ -138,6 +311,7 @@ fun ReelEditorScreen(
                     it
                 }
                 selectedVideoUri = finalVideoUri
+                viewModel.setDraftVideoUri(finalVideoUri.toString())
 
                 // Generate thumbnail using FFmpeg if not set
                 val thumbResult = FFmpegEngine.generateThumbnail(context, finalVideoUri, 1f)
@@ -218,8 +392,8 @@ fun ReelEditorScreen(
                     icon = {
                         Icon(
                             Icons.Default.Block,
-                            contentDescription = null,
-                            tint = Color(0xFFEF4444),
+                            contentDescription = "تم رفض المحتوى",
+                            tint = Error,
                             modifier = Modifier.size(32.dp)
                         )
                     },
@@ -227,7 +401,7 @@ fun ReelEditorScreen(
                         Text(
                             "❌ تم رفض المحتوى",
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFEF4444)
+                            color = Error
                         )
                     },
                     text = {
@@ -246,7 +420,7 @@ fun ReelEditorScreen(
                             Text(
                                 text = "يرجى تعديل العنوان أو الوصف والمحاولة مجدداً.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFF59E0B)
+                                color = Warning
                             )
                         }
                     },
@@ -267,9 +441,10 @@ fun ReelEditorScreen(
                 Box(
                     modifier = Modifier
                         .background(
-                            // Grey out publish button if AI hasn't approved
+                            // Grey out publish button if AI hasn't approved.
+                            // P1 light-theme: disabled state uses theme muted (was Gray/DarkGray).
                             if (processingStep == 3) Brush.linearGradient(GradientBrand)
-                            else Brush.linearGradient(listOf(Color.Gray, Color.DarkGray)),
+                            else Brush.linearGradient(listOf(LocalAppColors.current.onSurfaceMuted, LocalAppColors.current.border)),
                             RoundedCornerShape(AppRadius.sm)
                         )
                         .clickable(
@@ -287,50 +462,9 @@ fun ReelEditorScreen(
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                 return@clickable
                             }
-                            if (reelTitle.isBlank()) {
-                                Toast.makeText(context, "الرجاء إدخال عنوان للريلز", Toast.LENGTH_SHORT).show()
-                                return@clickable
-                            }
                             if (isPublishing) return@clickable
-                            isPublishing = true
-                            coroutineScope.launch {
-                                val reelId = "reel_${UUID.randomUUID()}"
-                                viewModel.startReelUpload(reelId)
-                                viewModel.updateReelUploadProgress(reelId, 0.2f)
-
-                                val user = viewModel.currentUser.value
-                                val finalDescription = reelDescription.ifBlank {
-                                    reelTitle
-                                }
-                                val videoUri = selectedVideoUri ?: return@launch
-                                val persistentVideo = MediaStorage.copyUriToPersistent(context, videoUri, "reel_video")
-                                viewModel.updateReelUploadProgress(reelId, 0.5f)
-
-                                val persistentThumb = customThumbnailUri?.let { MediaStorage.copyUriToPersistent(context, it, "reel_thumb") }
-                                    ?: persistentVideo
-                                val persistentAudio = customAudioUri?.let { MediaStorage.copyUriToPersistent(context, it, "reel_audio") }
-                                viewModel.updateReelUploadProgress(reelId, 0.8f)
-
-                                val newReel = ReelEntity(
-                                    id = reelId,
-                                    productId = linkedProductId,
-                                    videoUri = persistentVideo,
-                                    thumbnailUri = persistentThumb,
-                                    audioUri = persistentAudio ?: "",
-                                    description = finalDescription,
-                                    viewsCount = 0,
-                                    likesCount = 0,
-                                    merchantId = user?.id ?: "",
-                                    merchantName = user?.name ?: "تاجر",
-                                    merchantAvatar = user?.avatarUri ?: ""
-                                )
-                                viewModel.repository.insertReel(newReel)
-                                viewModel.finishReelUpload()
-                                delay(300)
-                                isPublishing = false
-                                Toast.makeText(context, "تم نشر الريلز بنجاح! ✓", Toast.LENGTH_SHORT).show()
-                                onPublishSuccess()
-                            }
+                            // P0 FIX: shared real publish (Room queue + CDN + server, real progress).
+                            launchReelPublish()
                         }
                         .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm)
                 ) {
@@ -356,14 +490,15 @@ fun ReelEditorScreen(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
         ) {
             // ── Step 1: Video Picker ──────────────────────────────
-            if (selectedVideoUri == null) {
+            val previewUri = selectedVideoUri
+            if (previewUri == null) {
                 VideoPickerCard(
-                    onPickVideo = { videoPickerLauncher.launch("video/*") }
+                    onPickVideo = { ensureMediaPermission { videoPickerLauncher.launch("video/*") } }
                 )
             } else {
                 // ── Video Preview Card ────────────────────────────
                 VideoPreviewCard(
-                    videoUri = selectedVideoUri!!,
+                    videoUri = previewUri,
                     processingStep = processingStep,
                     processingMessage = processingMessage,
                     compressProgress = compressProgress,
@@ -373,6 +508,7 @@ fun ReelEditorScreen(
                     onThumbnailSelected = { selectedThumbnailIndex = it },
                     onChangeVideo = {
                         selectedVideoUri = null
+                        viewModel.setDraftVideoUri(null)
                         processingStep = 0
                         reelDescription = ""
                         selectedThumbnailIndex = 0
@@ -528,7 +664,7 @@ fun ReelEditorScreen(
                                 .clip(RoundedCornerShape(AppRadius.md))
                                 .background(LocalAppColors.current.surfaceVariant)
                                 .border(1.dp, if (customThumbnailUri != null) BrandLight else LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
-                                .clickable { imagePickerLauncher.launch("image/*") },
+                                .clickable { ensureMediaPermission { imagePickerLauncher.launch("image/*") } },
                             contentAlignment = Alignment.Center
                         ) {
                             if (customThumbnailUri != null) {
@@ -554,7 +690,7 @@ fun ReelEditorScreen(
                                 .clip(RoundedCornerShape(AppRadius.md))
                                 .background(LocalAppColors.current.surfaceVariant)
                                 .border(1.dp, if (customAudioUri != null) BrandLight else LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
-                                .clickable { audioPickerLauncher.launch("audio/*") },
+                                .clickable { ensureMediaPermission { audioPickerLauncher.launch("audio/*") } },
                             contentAlignment = Alignment.Center
                         ) {
                             if (customAudioUri != null) {
@@ -634,48 +770,8 @@ fun ReelEditorScreen(
                         PrimaryButton(
                             text = if (isPublishing) "جاري النشر..." else "نشر الريلز الآن",
                             onClick = {
-                                if (reelTitle.isBlank()) {
-                                    Toast.makeText(context, "الرجاء إدخال عنوان للريلز", Toast.LENGTH_SHORT).show()
-                                    return@PrimaryButton
-                                }
-                                if (isPublishing) return@PrimaryButton
-                                isPublishing = true
-                                coroutineScope.launch {
-                                    val reelId = "reel_${UUID.randomUUID()}"
-                                    viewModel.startReelUpload(reelId)
-                                    viewModel.updateReelUploadProgress(reelId, 0.2f)
-
-                                    val user = viewModel.currentUser.value
-                                    val finalDesc = reelDescription.ifBlank { reelTitle }
-                                    val videoUri = selectedVideoUri ?: return@launch
-                                    val persistentVideo = MediaStorage.copyUriToPersistent(context, videoUri, "reel_video")
-                                    viewModel.updateReelUploadProgress(reelId, 0.5f)
-
-                                    val persistentThumb = customThumbnailUri?.let { MediaStorage.copyUriToPersistent(context, it, "reel_thumb") }
-                                        ?: persistentVideo
-                                    val persistentAudio = customAudioUri?.let { MediaStorage.copyUriToPersistent(context, it, "reel_audio") }
-                                    viewModel.updateReelUploadProgress(reelId, 0.8f)
-
-                                    val newReel = ReelEntity(
-                                        id = reelId,
-                                        productId = linkedProductId,
-                                        videoUri = persistentVideo,
-                                        thumbnailUri = persistentThumb,
-                                        audioUri = persistentAudio ?: "",
-                                        description = "$finalDesc\n$reelHashtags".trim(),
-                                        viewsCount = 0,
-                                        likesCount = 0,
-                                        merchantId = user?.id ?: "",
-                                        merchantName = user?.name ?: "تاجر",
-                                        merchantAvatar = user?.avatarUri ?: ""
-                                    )
-                                    viewModel.repository.insertReel(newReel)
-                                    viewModel.finishReelUpload()
-                                    delay(300)
-                                    isPublishing = false
-                                    Toast.makeText(context, "تم نشر الريلز بنجاح! ✓", Toast.LENGTH_SHORT).show()
-                                    onPublishSuccess()
-                                }
+                                // P0 FIX: shared real publish (Room queue + CDN + server, real progress).
+                                launchReelPublish()
                             },
                             isLoading = isPublishing,
                             modifier = Modifier.fillMaxWidth(),
@@ -713,8 +809,11 @@ fun ReelEditorScreen(
                     color = LocalAppColors.current.onBackground
                 )
             }
+            // P0 FIX: real upload progress (was hardcoded 0.8f). Compress progress
+            // from FFmpeg stats stays separate in VideoPreviewCard.
+            val realProgress = reelUploadState?.progress?.coerceIn(0.02f, 1f) ?: 0.05f
             LinearProgressIndicator(
-                progress = { 0.8f },
+                progress = { realProgress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(3.dp)

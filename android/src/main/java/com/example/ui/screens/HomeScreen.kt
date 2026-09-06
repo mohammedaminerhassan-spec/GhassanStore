@@ -941,22 +941,24 @@ fun ProductItemCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Brush.linearGradient(colors = listOf(Color(0xFF1E293B), Color(0xFF334155)))),
+                            .background(Brush.linearGradient(colors = listOf(LocalAppColors.current.surfaceVariant, LocalAppColors.current.surfaceHigh))),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.ShoppingCart, contentDescription = null, modifier = Modifier.size(40.dp), tint = Color.LightGray)
+                        Icon(Icons.Default.ShoppingCart, contentDescription = product.title, modifier = Modifier.size(40.dp), tint = LocalAppColors.current.onSurfaceMuted)
                     }
                 } else {
                     AsyncImage(
                         model = displayImage,
                         contentDescription = product.title,
-                        modifier = Modifier.fillMaxSize().padding(if (isBarcode) 8.dp else 0.dp),
-                        contentScale = if (isBarcode) ContentScale.Fit else ContentScale.Crop
+                        modifier = Modifier.fillMaxSize().padding(if (isBarcode) AppSpacing.sm else 0.dp),
+                        contentScale = if (isBarcode) ContentScale.Fit else ContentScale.Crop,
+                        placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        error = painterResource(id = com.example.R.drawable.ic_launcher_foreground)
                     )
                     if (isBarcode) {
                         Box(
-                            modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
-                                .background(Color(0xFF10B981), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp)
+                            modifier = Modifier.align(Alignment.TopStart).padding(AppSpacing.xs)
+                                .background(Success, RoundedCornerShape(AppRadius.xs)).padding(horizontal = AppSpacing.xs, vertical = 2.dp)
                         ) {
                             Text("باركود", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                         }
@@ -965,9 +967,9 @@ fun ProductItemCard(
 
                 Box(
                     modifier = Modifier
-                        .padding(8.dp)
-                        .background(Color(0xFF8B5CF6).copy(alpha = 0.9f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(AppSpacing.sm)
+                        .background(Brand.copy(alpha = 0.9f), RoundedCornerShape(AppRadius.sm))
+                        .padding(horizontal = AppSpacing.sm, vertical = 4.dp)
                         .align(Alignment.TopStart)
                 ) {
                     Text(text = product.category, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -978,14 +980,15 @@ fun ProductItemCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 4.dp, end = 4.dp)
-                        .size(28.dp)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .size(48.dp)
                         .background(Color.Black.copy(alpha = 0.5f), CircleShape)
                 ) {
                     Icon(
                         imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                         contentDescription = "Favorite",
-                        tint = if (isFavorite) Color.Red else Color.White,
-                        modifier = Modifier.size(14.dp)
+                        tint = if (isFavorite) Error else Color.White,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

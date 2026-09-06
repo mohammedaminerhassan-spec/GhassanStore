@@ -44,7 +44,7 @@ RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || apt-get
     python3 curl ca-certificates || apt-get install -y --no-install-recommends \
     libcurl4 libjsoncpp26 libpq5 libhiredis1.1.0 libssl3 libuuid1 \
     python3 curl ca-certificates) || apt-get install -y --fix-missing -o Acquire::Retries=5 \
-    libcurl4 libjsoncpp-dev libpq5 libhiredis-dev libssl3 libuuid1 \
+    libcurl4 libjsoncpp25 libpq5 libhiredis1.1.0 libssl3 libuuid1 \
     python3 curl ca-certificates; \
     rm -rf /var/lib/apt/lists/*
 COPY --from=drogon-builder /usr/local/lib/libdrogon* /usr/local/lib/

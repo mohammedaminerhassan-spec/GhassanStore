@@ -6,13 +6,13 @@
 #include "../utils/Cache.h"
 #include "../services/FcmService.h"
 #include <json/json.h>
+#include <algorithm>
 #include <chrono>
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
 using namespace drogon;
 
-extern std::shared_ptr<::utils::JwtUtil> g_jwt;
-extern std::shared_ptr<services::FcmService> g_fcm;
+// P1 FIX: g_jwt/g_fcm declared in utils/Globals.h — no per-file re-extern.
 
 std::string SocialController::extractUserId(const HttpRequestPtr& req) {
     if (!g_jwt) return "";
@@ -46,7 +46,9 @@ static void pushNotification(const std::string& userId, const std::string& title
             // P1.4 FIX: Multi-device FCM dispatch
             std::vector<std::string> tokens;
             try {
-                auto r1 = g_db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1", uid);
+                // P0 FIX: copy g_db to local (avoid TOCTOU/null deref off-loop).
+                auto db = g_db; if (!db) return;
+                auto r1 = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1", uid);
                 for (auto &row : r1) {
                     std::string tok = row["token"].as<std::string>();
                     if (!tok.empty()) tokens.push_back(tok);
@@ -159,9 +161,17 @@ void SocialController::following(const HttpRequestPtr& req, std::function<void(c
 void SocialController::followingBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    // P1: bound the fan-out (celebrity accounts) + paginate instead of one unbounded dump.
+    int limit = 5000, offset = 0;
+    try {
+        if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
+        if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
+    } catch (...) {}
+    limit = std::clamp(limit, 1, 5000);
+    offset = std::clamp(offset, 0, 100000);
     try {
         auto db = g_db;
-        auto res = db->execSqlSync("SELECT following_id FROM followers WHERE follower_id=$1", me);
+        auto res = db->execSqlSync("SELECT following_id FROM followers WHERE follower_id=$1 LIMIT " + std::to_string(limit) + " OFFSET " + std::to_string(offset), me);
         Json::Value arr(Json::arrayValue);
         for (auto &row : res) arr.append(row["following_id"].as<std::string>());
         Json::Value out; out["following"] = arr;
@@ -197,12 +207,15 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
             n["title"]=row["title"].as<std::string>();
             n["body"]=row["body"].as<std::string>();
             n["type"]=row["type"].as<std::string>();
-            // PG boolean arrives as "t"/"f" — never parse as int
+            // P1: try native bool first (driver-dependent), fall back to PG "t"/"true"/"1" text form.
             try {
-                n["is_read"] = row["is_read"].as<std::string>() == std::string("t") ||
-                               row["is_read"].as<std::string>() == "true" ||
-                               row["is_read"].as<std::string>() == "1";
-            } catch (...) { n["is_read"] = false; }
+                n["is_read"] = row["is_read"].as<bool>();
+            } catch (...) {
+                try {
+                    const std::string s = row["is_read"].as<std::string>();
+                    n["is_read"] = (s == "t" || s == "true" || s == "1");
+                } catch (...) { n["is_read"] = false; }
+            }
             try { n["created_at"]=Json::Int64(row["created_at"].as<long long>()); } catch (...) {}
             arr.append(n);
         }
@@ -259,7 +272,8 @@ void SocialController::markReadBlocking(const HttpRequestPtr& req, std::function
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     try {
-        g_db->execSqlSync("UPDATE notifications SET is_read=TRUE WHERE id=$1 AND user_id=$2", id, me);
+        auto db = g_db; if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        db->execSqlSync("UPDATE notifications SET is_read=TRUE WHERE id=$1 AND user_id=$2", id, me);
         Json::Value out; out["ok"]=true;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
@@ -283,7 +297,8 @@ void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::funct
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     try {
-        g_db->execSqlSync("UPDATE notifications SET is_read=TRUE WHERE user_id=$1", me);
+        auto db = g_db; if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        db->execSqlSync("UPDATE notifications SET is_read=TRUE WHERE user_id=$1", me);
         Json::Value out; out["ok"]=true;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
@@ -526,9 +541,11 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
     } catch (...) {}
     if (page < 1) page = 1;
+    if (page > 10000) page = 10000;
     if (limit < 1) limit = 10;
     if (limit > 100) limit = 100;
-    int offset = (page - 1) * limit;
+    // P0 FIX: long long offset (int overflow on deep pages) + clamp page 1..10000 like AdminController.
+    long long offset = (static_cast<long long>(page) - 1) * limit;
     try {
         auto db = g_db;
         // NEVER expose password_hash / fcm_token — paginated to prevent 500-row dump

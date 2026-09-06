@@ -6,7 +6,7 @@
 #include <json/json.h>
 #include "../utils/JwtUtil.h"
 using namespace drogon;
-extern std::shared_ptr<::utils::JwtUtil> g_jwt;
+// P1 FIX: g_jwt declared in utils/Globals.h — no per-file re-extern.
 
 std::string AdminController::checkAdmin(const HttpRequestPtr& req){
     if (!g_jwt) return "";
@@ -46,7 +46,9 @@ void AdminController::statsBlocking(const HttpRequestPtr& req, std::function<voi
     std::string uid = checkAdmin(req);
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     std::string period = req->getParameter("period");
-    if (period.empty()) period="week";
+    // P1: normalize before building the cache key — raw values ("Week", "7d",
+    // "week ") each minted a distinct entry that all rendered the same week view.
+    if (period != "day" && period != "week" && period != "month" && period != "year") period = "week";
     std::string cacheKey = "admin:stats:"+period;
     if (auto c=::utils::LruCache::instance().get(cacheKey)) { auto r=HttpResponse::newHttpResponse(); r->setBody(*c); r->addHeader("Content-Type","application/json"); r->addHeader("X-Cache","HIT"); cb(r); return; }
     try {

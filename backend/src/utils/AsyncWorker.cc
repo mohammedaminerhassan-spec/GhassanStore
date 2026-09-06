@@ -12,7 +12,7 @@ void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
     bool expected = false;
     if (!running_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
 
-    capacity_ = capacity == 0 ? 1 : capacity;
+    capacity_.store(capacity == 0 ? 1 : capacity, std::memory_order_release);
     workers_.reserve(nThreads);
     for (std::size_t i = 0; i < nThreads; ++i) {
         workers_.emplace_back([this] {
@@ -25,7 +25,6 @@ void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
                     if (q_.empty()) continue;
                     task = std::move(q_.front());
                     q_.pop();
-                    capacityCv_.notify_one();
                 }
                 try {
                     task();
@@ -44,7 +43,6 @@ void AsyncWorker::stop() {
     if (!wasRunning && workers_.empty()) return;
 
     cv_.notify_all();
-    capacityCv_.notify_all();
     for (auto& t : workers_) {
         if (t.joinable()) t.join();
     }
@@ -64,7 +62,7 @@ void AsyncWorker::stop() {
 }
 
 bool AsyncWorker::pushLocked(std::function<void()> task) {
-    if (!running_.load(std::memory_order_acquire) || q_.size() >= capacity_) return false;
+    if (!running_.load(std::memory_order_acquire) || q_.size() >= capacity_.load(std::memory_order_acquire)) return false;
     q_.push(std::move(task));
     cv_.notify_one();
     return true;
@@ -80,21 +78,11 @@ bool AsyncWorker::enqueue(std::function<void()> task) {
     return accepted;
 }
 
-bool AsyncWorker::enqueueBlocking(std::function<void()> task) {
-    if (!task) return false;
-    std::unique_lock<std::mutex> lk(mtx_);
-    capacityCv_.wait(lk, [this] {
-        return !running_.load(std::memory_order_acquire) || q_.size() < capacity_;
-    });
-    if (!running_.load(std::memory_order_acquire)) return false;
-    return pushLocked(std::move(task));
-}
-
 std::size_t AsyncWorker::queueSize() const {
     std::lock_guard<std::mutex> lk(mtx_);
     return q_.size();
 }
 
-std::size_t AsyncWorker::capacity() const { return capacity_; }
+std::size_t AsyncWorker::capacity() const { return capacity_.load(std::memory_order_acquire); }
 
 } // namespace utils

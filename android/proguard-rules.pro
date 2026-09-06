@@ -13,6 +13,11 @@
 # Keep only models that use reflection (Moshi/Room) — not entire data layer
 -keep class com.example.data.ai.dto.** { *; }
 -keep class com.example.data.database.** { *; }
+# AUTH-HOTFIX: Retrofit DTOs in data.ai.remote (AuthApiService: Login/Register/
+# Google/FB/Push/Call DTOs) use Moshi REFLECTION (no @JsonClass codegen). R8
+# renamed their fields in release → wrong JSON keys → register 400, login/
+# google 401, push 400 on real devices while debug/curl worked. Keep them.
+-keep class com.example.data.ai.remote.** { *; }
 
 -keepclassmembers class * {
     @com.squareup.moshi.JsonClass *;
@@ -76,3 +81,28 @@
 -keep class androidx.camera.** { *; }
 -keep class com.google.android.gms.location.** { *; }
 -keep interface com.google.mlkit.vision.barcode.common.** { *; }
+
+# -- P0 FIX: Agora + Coil3 + FFmpeg native (missing keeps broke release) --
+-keep class io.agora.rtc2.** { *; }
+-keep class io.agora.rtc.** { *; }
+-dontwarn io.agora.**
+-keep class coil3.** { *; }
+-keep class coil.** { *; }
+-dontwarn coil3.**
+-keep class com.arthenica.ffmpegkit.** { *; }
+-keep class com.arthenica.screencast.** { *; }
+
+# -- P2 Play readiness: Firebase + OkHttp/Retrofit keeps (release minify) --
+-keep class com.google.firebase.** { *; }
+-dontwarn com.google.firebase.**
+-keep class com.google.android.gms.** { *; }
+-dontwarn com.google.android.gms.**
+-keep class okhttp3.** { *; }
+-keep interface okhttp3.** { *; }
+-dontwarn okhttp3.**
+-keep class okio.** { *; }
+-dontwarn okio.**
+-keep class retrofit2.** { *; }
+-keepclasseswithmembers class * {
+    @retrofit2.http.* <methods>;
+}

@@ -97,6 +97,39 @@ fun ChatScreen(
         uri?.let { uploadAndSendFile(conversationId, it, context, chatViewModel) }
     }
 
+    // P0 FIX permissions: READ_MEDIA_IMAGES/VIDEO/AUDIO for chat attach (consistent
+    // with existing RECORD_AUDIO launcher).
+    val chatMediaPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ -> /* system picker proceeds optimistically */ }
+    fun ensureChatMediaPermission(mime: String, onGranted: () -> Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val needed = when {
+                mime.startsWith("image") -> Manifest.permission.READ_MEDIA_IMAGES
+                mime.startsWith("video") -> Manifest.permission.READ_MEDIA_VIDEO
+                mime.startsWith("audio") -> Manifest.permission.READ_MEDIA_AUDIO
+                else -> null
+            }
+            val missing = listOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO
+            ).filter {
+                androidx.core.content.ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (needed != null && missing.isNotEmpty()) {
+                chatMediaPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.READ_MEDIA_IMAGES,
+                        Manifest.permission.READ_MEDIA_VIDEO,
+                        Manifest.permission.READ_MEDIA_AUDIO
+                    )
+                )
+            }
+        }
+        onGranted()
+    }
+
     LaunchedEffect(conversationId) {
         chatViewModel.fetchMessages(conversationId)
     }
@@ -265,6 +298,15 @@ fun ChatScreen(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            // P1 shared offline banner (was only on Home/Explore).
+            var chatOfflineTick by remember { mutableStateOf(0) }
+            val isChatOffline = remember(chatOfflineTick) {
+                !com.example.core.util.ConnectivityUtil.isOnline(context)
+            }
+            com.example.ui.components.OfflineBanner(
+                isOffline = isChatOffline,
+                onRetry = { chatOfflineTick++ }
+            )
             // Messages
             if (messages.isEmpty() && !isLoading) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -310,7 +352,7 @@ fun ChatScreen(
                             color = Color(0xFF3B82F6),
                             onClick = {
                                 showPlusMenu = false
-                                filePickerLauncher.launch("*/*")
+                                ensureChatMediaPermission("*/*") { filePickerLauncher.launch("*/*") }
                             }
                         )
                         // Attach images
@@ -320,7 +362,7 @@ fun ChatScreen(
                             color = Color(0xFF2563EB),
                             onClick = {
                                 showPlusMenu = false
-                                filePickerLauncher.launch("image/*")
+                                ensureChatMediaPermission("image/*") { filePickerLauncher.launch("image/*") }
                             }
                         )
                         // Attach product
@@ -387,7 +429,7 @@ fun ChatScreen(
                             voiceRecorder.stopRecording()
                             isRecording = false
                         }) {
-                            Icon(Icons.Default.Close, contentDescription = "إلغاء", tint = Color(0xFF9CA3AF))
+                            Icon(Icons.Default.Close, contentDescription = "إلغاء", tint = LocalAppColors.current.onSurfaceMuted)
                         }
                     } else {
                         // Text field
@@ -398,24 +440,30 @@ fun ChatScreen(
                                 chatViewModel.sendTyping(conversationId, it.isNotEmpty())
                                 if (it.isEmpty()) chatViewModel.sendTyping(conversationId, false)
                             },
-                            placeholder = { Text("اكتب رسالة...", color = Color(0xFF6B7280)) },
+                            placeholder = { Text("اكتب رسالة...", color = LocalAppColors.current.onSurfaceMuted) },
                             modifier = Modifier.weight(1f).height(48.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = Color.Transparent,
                                 unfocusedBorderColor = Color.Transparent,
-                                focusedContainerColor = Color(0xFF1A1A2E),
-                                unfocusedContainerColor = Color(0xFF1A1A2E),
+                                focusedContainerColor = LocalAppColors.current.surfaceVariant,
+                                unfocusedContainerColor = LocalAppColors.current.surfaceVariant,
                                 cursorColor = BrandLight,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
+                                focusedTextColor = LocalAppColors.current.onSurface,
+                                unfocusedTextColor = LocalAppColors.current.onSurface
                             ),
                             shape = RoundedCornerShape(24.dp),
                             textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(onSend = {
                                 if (textMessage.isNotBlank()) {
-                                    chatViewModel.sendTextMessage(conversationId, textMessage)
-                                    textMessage = ""
+                                    // P1 offline guard before send.
+                                    val online = com.example.core.util.ConnectivityUtil.requireOnline(context) { _ ->
+                                        android.widget.Toast.makeText(context, "لا يوجد اتصال", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                    if (online) {
+                                        chatViewModel.sendTextMessage(conversationId, textMessage)
+                                        textMessage = ""
+                                    }
                                 }
                             })
                         )
@@ -436,13 +484,17 @@ fun ChatScreen(
                         IconButton(
                             onClick = {
                                 if (textMessage.isNotBlank()) {
+                                    // P1 offline guard before send.
+                                    if (!com.example.core.util.ConnectivityUtil.requireOnline(context) { _ ->
+                                            android.widget.Toast.makeText(context, "لا يوجد اتصال", android.widget.Toast.LENGTH_SHORT).show()
+                                        }) return@IconButton
                                     chatViewModel.sendTextMessage(conversationId, textMessage)
                                     textMessage = ""
                                 }
                             },
                             enabled = textMessage.isNotBlank()
                         ) {
-                            Icon(Icons.Default.Send, contentDescription = "إرسال", tint = if (textMessage.isNotBlank()) BrandLight else Color(0xFF4B5563))
+                            Icon(Icons.Default.Send, contentDescription = "إرسال", tint = if (textMessage.isNotBlank()) BrandLight else LocalAppColors.current.onSurfaceMuted)
                         }
                     }
                 }
@@ -524,8 +576,9 @@ private fun ProductBubble(msg: ChatMessageDto, color: Color, shape: RoundedCorne
             Column(modifier = Modifier.padding(10.dp)) {
                 Text(msg.product?.title ?: "", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(modifier = Modifier.height(2.dp))
-                if (msg.product?.price != null && msg.product!!.price > 0) {
-                    Text("${msg.product!!.price} ${msg.product!!.currency}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
+                val productPrice = msg.product?.price
+                if (productPrice != null && productPrice > 0) {
+                    Text("$productPrice ${msg.product?.currency ?: ""}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
                 } else {
                     Text("🛍️ منتج", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = BrandLight)
                 }

@@ -32,6 +32,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import androidx.compose.ui.res.painterResource
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.ProfileViewModel
@@ -120,9 +123,9 @@ fun ProfileScreen(
                     .background(
                         Brush.linearGradient(
                             colors = when {
-                                isPremium && subscriptionTier.isGold -> listOf(Color(0xFFF59E0B), Color(0xFFF97316))
-                                isPremium -> listOf(Color(0xFF8B5CF6), Color(0xFF10B981))
-                                else -> listOf(Color(0xFF3B82F6), Color(0xFF6366F1))
+                                isPremium && subscriptionTier.isGold -> listOf(Warning, Gold)
+                                isPremium -> listOf(BrandLight, Success)
+                                else -> listOf(Accent, Brand)
                             }
                         ),
                         CircleShape
@@ -135,7 +138,12 @@ fun ProfileScreen(
                 contentAlignment = Alignment.Center
             ) {
                 if (avatarUrl.isNotBlank()) {
-                    AsyncImage(model = avatarUrl, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    // P1 Coil: placeholder + crossfade + size(800).
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current).data(avatarUrl).crossfade(true).size(800, 800).build(),
+                        placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        contentDescription = verifiedMerchantName, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
                     Text(
                         verifiedMerchantName.take(1).uppercase(),
@@ -176,8 +184,8 @@ fun ProfileScreen(
                         .size(16.dp)
                         .background(
                             when {
-                                isPremium && subscriptionTier.isGold -> Brush.linearGradient(listOf(Color(0xFFF59E0B), Color(0xFFF97316)))
-                                isPremium -> Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFF6366F1)))
+                                isPremium && subscriptionTier.isGold -> Brush.linearGradient(listOf(Warning, Gold))
+                                isPremium -> Brush.linearGradient(listOf(Brand, Accent))
                                 else -> Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF2563EB)))
                             },
                             CircleShape
@@ -186,11 +194,11 @@ fun ProfileScreen(
                 ) {
                     Icon(
                         imageVector = if (isPremium && subscriptionTier.isGold) Icons.Default.EmojiEvents else if (isPremium) Icons.Default.Verified else Icons.Default.Check,
-                        contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp)
+                        contentDescription = merchantBadgeText, tint = Color.White, modifier = Modifier.size(10.dp)
                     )
                 }
             }
-            Text(merchantBadgeText, fontSize = 12.sp, color = Color(0xFF10B981))
+            Text(merchantBadgeText, fontSize = 12.sp, color = Success)
             
             val savedBio = remember { prefs.getString("merchant_bio_${user?.id}", null) }
             val displayBio = savedBio ?: "تاجر مغربي موثوق على منصة غسان ستور"
@@ -535,7 +543,11 @@ private fun ProductProfileThumbnail(
                 Text(product.title.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
             }
         } else {
-            AsyncImage(model = product.logoUri, contentDescription = product.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current).data(product.logoUri).crossfade(true).size(800, 800).build(),
+                placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                contentDescription = product.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
         // Price overlay
         Box(
@@ -568,7 +580,11 @@ private fun ReelProfileThumbnail(
         // Real thumbnail from DB — use thumbnailUri first, then videoUri as fallback key
         val thumbUrl = reel.thumbnailUri.takeIf { it.isNotBlank() } ?: reel.videoUri
         if (thumbUrl.isNotBlank()) {
-            AsyncImage(model = thumbUrl, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current).data(thumbUrl).crossfade(true).size(800, 800).build(),
+                placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
             Box(modifier = Modifier.fillMaxSize().background(Color(0xFF1E293B)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Default.PlayCircle, contentDescription = null, tint = Color.White.copy(alpha = 0.5f), modifier = Modifier.size(32.dp))

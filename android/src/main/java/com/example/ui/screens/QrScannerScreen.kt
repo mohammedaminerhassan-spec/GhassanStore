@@ -49,8 +49,10 @@ import com.example.data.database.MerchantEntity
 import com.example.data.database.ProductEntity
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.OsmMapView
+import com.example.ui.components.AppRadius
 import com.example.ui.theme.BrandLight
 import com.example.ui.theme.LocalAppColors
+import com.example.ui.theme.Success
 import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
@@ -297,12 +299,12 @@ fun QrScannerScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xFF12111F)),
+                            .clip(RoundedCornerShape(AppRadius.xl))
+                            .background(LocalAppColors.current.surfaceVariant),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.NoPhotography, null, tint = Color.White.copy(alpha = 0.5f), modifier = Modifier.size(48.dp))
+                            Icon(Icons.Default.NoPhotography, contentDescription = "لا توجد كاميرا", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(48.dp))
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 scanMessage,
@@ -651,22 +653,24 @@ fun QrScannerScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
-                        // Product found — organized card
-                        val images = remember(parsedProduct) {
+                        // Product found — organized card (safe: parsedProduct null-guarded
+                        // by the else-if above; smart-cast to non-null, no return needed).
+                        val product = parsedProduct
+                        val images = remember(product) {
                             buildList {
-                                val logo = parsedProduct!!.logoUri
+                                val logo = product.logoUri
                                 if (logo.isNotBlank() && logo != "default_logo") add(logo)
-                                if (parsedProduct!!.imagesUris.isNotBlank()) addAll(parsedProduct!!.imagesUris.split(","))
+                                if (product.imagesUris.isNotBlank()) addAll(product.imagesUris.split(","))
                             }.distinct()
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 "تم العثور على المنتج ✓",
-                                color = Color(0xFF4CAF50),
+                                color = Success,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f)
                             )
-                            Icon(Icons.Default.Verified, null, tint = Color(0xFF4CAF50), modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.Verified, contentDescription = "منتج موثّق", tint = Success, modifier = Modifier.size(20.dp))
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -674,30 +678,30 @@ fun QrScannerScreen(
                         ) {
                             AsyncImage(
                                 model = images.firstOrNull(),
-                                contentDescription = null,
+                                contentDescription = product.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(64.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(AppRadius.md))
                                     .background(Color.White.copy(alpha = 0.08f))
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    parsedProduct!!.title,
+                                    product.title,
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    "${parsedProduct!!.price} ${parsedProduct!!.currency}",
+                                    "${product.price} ${product.currency}",
                                     color = Color(0xFFC5A862),
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 15.sp
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    parsedProduct!!.merchantName,
+                                    product.merchantName,
                                     color = Color.White.copy(alpha = 0.6f),
                                     fontSize = 12.sp
                                 )
@@ -716,7 +720,7 @@ fun QrScannerScreen(
                                 Text("مسح آخر", color = Color.White)
                             }
                             Button(
-                                onClick = { onOpenProduct(parsedProduct!!.id) },
+                                onClick = { onOpenProduct(product.id) },
                                 modifier = Modifier.weight(1.5f),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = BrandLight)

@@ -112,11 +112,13 @@ fun AiChatScreen(
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         }
                         Column {
-                            Text("المساعد الذكي", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 15.sp)
+                            // P1 light-theme: title uses theme onBackground (was White);
+                            // decorative badge icon over gradient keeps white.
+                            Text("المساعد الذكي", fontWeight = FontWeight.Bold, color = appColors.onBackground, fontSize = 15.sp)
                             Text(
                                 text = if (isPremium) "● نشط — Sales Coach" else "مقفل — يتطلب اشتراكاً",
                                 fontSize = 11.sp,
-                                color = if (isPremium) Color(0xFF4CAF50) else Color.Gray
+                                color = if (isPremium) Color(0xFF4CAF50) else appColors.onSurfaceMuted
                             )
                         }
                     }
@@ -511,7 +513,8 @@ private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        Text("اسأل عن:", fontSize = 11.sp, color = Color.Gray, modifier = Modifier.padding(bottom = 6.dp))
+        // P1 light-theme: hint uses theme muted (was hardcoded Gray).
+        Text("اسأل عن:", fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.padding(bottom = 6.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -574,7 +577,7 @@ private fun ChatInputBar(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.weight(1f),
-            placeholder = { Text("اسألني أي شيء...", fontSize = 13.sp, color = Color.Gray) },
+            placeholder = { Text("اسألني أي شيء...", fontSize = 13.sp, color = LocalAppColors.current.onSurfaceMuted) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { if (!isLoading) onSend() }),

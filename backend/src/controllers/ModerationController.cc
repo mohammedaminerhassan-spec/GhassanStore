@@ -4,13 +4,12 @@
 #include "../services/GroqService.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/RequestOffload.h"
+#include "../utils/Globals.h"
 #include "../utils/JwtUtil.h"
 #include <json/json.h>
 using namespace drogon;
 
-extern std::shared_ptr<services::GeminiService> g_gemini;
-extern std::shared_ptr<services::GroqService> g_groq;
-extern std::shared_ptr<::utils::JwtUtil> g_jwt;
+// P1 FIX: g_gemini/g_groq/g_jwt declared in utils/Globals.h — no per-file re-extern.
 
 namespace {
 // AI endpoints talk to paid external providers. Requiring a valid session
@@ -128,6 +127,7 @@ void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std:
 void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [req](auto&& done) {
-        auto j=req->getJsonObject(); Json::Value out; out["is_safe"]=true; out["reason"]="image metadata accepted; deep vision is optional"; out["violations"]=Json::Value(Json::arrayValue); out["generated_description"]=j?(*j).get("description","").asString():""; out["confidence_score"]=0.5; done(HttpResponse::newHttpJsonResponse(out));
+        // P0 FIX: fail-closed — without deep vision we cannot prove safety.
+        auto j=req->getJsonObject(); Json::Value out; out["is_safe"]=false; out["reason"]="image vision unavailable; manual review required"; out["violations"]=Json::Value(Json::arrayValue); out["generated_description"]=j?(*j).get("description","").asString():""; out["confidence_score"]=0.5; done(HttpResponse::newHttpJsonResponse(out));
     }, std::move(cb));
 }

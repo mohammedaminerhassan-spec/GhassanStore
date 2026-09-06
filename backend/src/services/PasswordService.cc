@@ -6,7 +6,7 @@
 
 namespace services {
 namespace {
-constexpr int kIterations = 400000;
+constexpr int kIterations = 600000;
 constexpr std::size_t kSaltSize = 16;
 constexpr std::size_t kKeySize = 32;
 
@@ -67,7 +67,12 @@ bool PasswordService::verifyPbkdf2(const std::string& password, const std::strin
         auto dollarPos = rest.find('$');
         if (dollarPos != std::string::npos) {
             // New format: PBKDF2$iterations$base64
-            try { iterations = std::stoi(rest.substr(0, dollarPos)); } catch (...) { iterations = kIterations; }
+            try {
+                iterations = std::stoi(rest.substr(0, dollarPos));
+                // P0 FIX: clamp attacker-controlled iteration count (DoS: 1B iterations hangs cpuPool).
+                if (iterations < 10000) iterations = 10000;
+                if (iterations > 2000000) iterations = 2000000;
+            } catch (...) { iterations = kIterations; }
             b64 = rest.substr(dollarPos + 1);
         } else {
             // Legacy format: PBKDF2$base64 (assume 600000 from old code)

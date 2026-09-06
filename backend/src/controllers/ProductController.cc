@@ -12,7 +12,16 @@
 #include "../utils/JwtUtil.h"
 using namespace drogon;
 
-extern std::shared_ptr<drogon::orm::DbClient> g_db;
+// P1 FIX: g_db/g_jwt declared in utils/Globals.h — no per-file re-extern
+// (function-local externs below kept for minimal diff).
+
+// P1: escape LIKE wildcards so a user search for "%"/"_" cannot broaden ILIKE
+// into a full-table scan. Backslash is the ESCAPE char in the SQL below.
+static std::string escapeLike(const std::string& s) {
+    std::string o; o.reserve(s.size());
+    for (char c : s) { if (c == '%' || c == '_' || c == '\\') o.push_back('\\'); o.push_back(c); }
+    return o;
+}
 
 void ProductController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     // Keep the Drogon reactor free of synchronous I/O. The legacy body is
@@ -77,22 +86,37 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     for (auto &c : normSearch) c = std::tolower((unsigned char)c);
     const std::string rawKey = merchantId + ":" + category + ":" + normSearch + ":" + cursor + ":" + std::to_string(limit);
     const std::string cacheKey = ::utils::LruCache::versionedKey("products", rawKey);
-    if (auto cached = ::utils::LruCache::instance().get(cacheKey)) {
+    // P0 FIX: cached envelope is "cursor\nhasMore(0/1)\ntotal\nbody" so HIT keeps pagination headers.
+    auto serveCached = [&](const std::string& cached, const char* hitVal) -> bool {
+        std::string cursorOut, bodyOut, hasMoreOut = "false", totalOut;
+        if (!cached.empty() && cached[0] != '[') {
+            size_t p1 = cached.find('\n');
+            size_t p2 = p1 == std::string::npos ? std::string::npos : cached.find('\n', p1 + 1);
+            size_t p3 = p2 == std::string::npos ? std::string::npos : cached.find('\n', p2 + 1);
+            if (p1 != std::string::npos && p2 != std::string::npos && p3 != std::string::npos) {
+                cursorOut = cached.substr(0, p1);
+                hasMoreOut = cached.substr(p1 + 1, p2 - p1 - 1) == "1" ? "true" : "false";
+                totalOut = cached.substr(p2 + 1, p3 - p2 - 1);
+                bodyOut = cached.substr(p3 + 1);
+            } else { bodyOut = cached; }
+        } else { bodyOut = cached; }
         auto resp = HttpResponse::newHttpResponse();
-        resp->setBody(*cached);
+        resp->setBody(bodyOut);
         resp->addHeader("Content-Type", "application/json");
-        resp->addHeader("X-Cache", "HIT");
-        cb(resp); return;
+        resp->addHeader("X-Cache", hitVal);
+        resp->addHeader("X-Has-More", hasMoreOut);
+        if (!cursorOut.empty()) resp->addHeader("X-Next-Cursor", cursorOut);
+        if (!totalOut.empty()) resp->addHeader("X-Total-Count", totalOut);
+        cb(resp); return true;
+    };
+    if (auto cached = ::utils::LruCache::instance().get(cacheKey)) {
+        serveCached(*cached, "HIT"); return;
     }
 
     std::string redisVal;
     if (::utils::RedisCache::instance().get(cacheKey, redisVal)) {
-        auto resp = HttpResponse::newHttpResponse();
-        resp->setBody(redisVal);
-        resp->addHeader("Content-Type", "application/json");
-        resp->addHeader("X-Cache", "HIT-REDIS");
         ::utils::LruCache::instance().put(cacheKey, redisVal, 10);
-        cb(resp); return;
+        serveCached(redisVal, "HIT-REDIS"); return;
     }
 
     try {
@@ -117,7 +141,15 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 pp["rating"] = row["rating"].isNull() ? 4.8 : row["rating"].as<double>();
                 if (!row["logo_uri"].isNull()) pp["logo_uri"] = row["logo_uri"].as<std::string>();
                 if (!row["images_uris"].isNull()) pp["images_uris"] = row["images_uris"].as<std::string>();
+                try { pp["reels_uri"] = row["reels_uri"].isNull() ? "" : row["reels_uri"].as<std::string>(); } catch (...) { pp["reels_uri"] = ""; }
+                try { pp["merchant_phone"] = row["merchant_phone"].isNull() ? "" : row["merchant_phone"].as<std::string>(); } catch (...) { pp["merchant_phone"] = ""; }
+                try { pp["address"] = row["address"].isNull() ? "" : row["address"].as<std::string>(); } catch (...) { pp["address"] = ""; }
+                try { pp["commercial_zone"] = row["commercial_zone"].isNull() ? "" : row["commercial_zone"].as<std::string>(); } catch (...) { pp["commercial_zone"] = ""; }
+                try { pp["facebook_link"] = row["facebook_link"].isNull() ? "" : row["facebook_link"].as<std::string>(); } catch (...) { pp["facebook_link"] = ""; }
+                try { pp["instagram_link"] = row["instagram_link"].isNull() ? "" : row["instagram_link"].as<std::string>(); } catch (...) { pp["instagram_link"] = ""; }
+                try { pp["whatsapp_number"] = row["whatsapp_number"].isNull() ? "" : row["whatsapp_number"].as<std::string>(); } catch (...) { pp["whatsapp_number"] = ""; }
                 if (!row["date_added"].isNull()) pp["date_added"] = Json::Int64(row["date_added"].as<long long>());
+                try { if (!row["created_at"].isNull()) pp["created_at"] = row["created_at"].as<std::string>(); } catch (...) {}
                 if (!row["latitude"].isNull()) pp["latitude"] = row["latitude"].as<double>();
                 if (!row["longitude"].isNull()) pp["longitude"] = row["longitude"].as<double>();
                 if (!row["barcode_value"].isNull()) pp["barcode_value"] = row["barcode_value"].as<std::string>();
@@ -139,7 +171,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         if (!merchantId.empty()) { cond += " AND merchant_id=$" + std::to_string(args.size() + 4); args.push_back(merchantId); }
         if (!category.empty()) { cond += " AND category=$" + std::to_string(args.size() + 4); args.push_back(category); }
         std::string pat;
-        if (!search.empty()) { pat = "%" + search + "%"; cond += " AND (title ILIKE $" + std::to_string(args.size() + 4) + " OR description ILIKE $" + std::to_string(args.size() + 4) + ")"; args.push_back(pat); }
+        if (!search.empty()) { pat = "%" + escapeLike(search) + "%"; const std::string ph = std::to_string(args.size() + 4); cond += " AND (title ILIKE $" + ph + " ESCAPE '\\' OR description ILIKE $" + ph + " ESCAPE '\\')"; args.push_back(pat); }
         const std::string cols = "SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,merchant_id,merchant_name,likes,rating,date_added,latitude,longitude,barcode_value,barcode_image_uri,barcode_type ";
         const std::string tail = boundary + " ORDER BY date_added DESC,id DESC LIMIT " + std::to_string(fetchLimit);
         if (args.empty()) {
@@ -173,8 +205,9 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         resp->addHeader("X-Cache", "MISS");
         resp->addHeader("X-Has-More", hasMore ? "true" : "false");
         if (!nextCursor.empty()) resp->addHeader("X-Next-Cursor", nextCursor);
-        ::utils::LruCache::instance().put(cacheKey, body, 10);
-        ::utils::RedisCache::instance().set(cacheKey, body, 10);
+        const std::string cacheVal = nextCursor + "\n" + (hasMore ? "1" : "0") + "\n" + std::to_string(arr.size()) + "\n" + body;
+        ::utils::LruCache::instance().put(cacheKey, cacheVal, 10);
+        ::utils::RedisCache::instance().set(cacheKey, cacheVal, 10);
         cb(resp);
     } catch (const std::exception& e) {
         LOG_ERROR << "Product list error: " << e.what();
@@ -357,6 +390,9 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
         if (chk.empty()) { Json::Value e; e["error"]="not found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         if (chk[0]["merchant_id"].as<std::string>() != uid) { Json::Value e; e["error"]="forbidden"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
         db->execSqlSync("UPDATE products SET is_deleted=true WHERE id=$1", id);
+        // P1: explicit detail-key invalidation + version bump (either alone
+        // leaves a stale "product:<id>" readable for up to 30s).
+        ::utils::LruCache::instance().del("product:" + id);
         ::utils::LruCache::incrementProductVersion();
         Json::Value out; out["message"]="deleted";
         cb(HttpResponse::newHttpJsonResponse(out));

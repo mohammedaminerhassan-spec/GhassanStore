@@ -34,6 +34,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import androidx.compose.ui.res.painterResource
 import com.example.data.database.ProductEntity
 import com.example.data.database.ReelEntity
 import com.example.ui.components.*
@@ -198,7 +201,12 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
     ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (product.logoUri.isNotBlank() && product.logoUri != "default_logo") {
-                AsyncImage(model = product.logoUri, contentDescription = null, modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
+                // P1 Coil: placeholder + crossfade + size(800).
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current).data(product.logoUri).crossfade(true).size(800, 800).build(),
+                    placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                    error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                    contentDescription = product.title, modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
             } else {
                 Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(BrandLight.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.Inventory, contentDescription = null, tint = BrandLight, modifier = Modifier.size(24.dp))
@@ -237,7 +245,11 @@ private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgr
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(Color.DarkGray), contentAlignment = Alignment.Center) {
                 if (reel.thumbnailUri.isNotBlank()) {
-                    AsyncImage(model = reel.thumbnailUri, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(800, 800).build(),
+                        placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        contentDescription = "Reel thumbnail", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
                     Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
                 }

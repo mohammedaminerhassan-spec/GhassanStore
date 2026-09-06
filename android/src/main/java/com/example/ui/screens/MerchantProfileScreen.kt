@@ -35,6 +35,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import androidx.compose.ui.res.painterResource
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.ProfileViewModel
@@ -148,7 +151,12 @@ fun MerchantProfileScreen(
                 contentAlignment = Alignment.Center
             ) {
                 if (avatarUrl.isNotBlank()) {
-                    AsyncImage(model = avatarUrl, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    // P1 Coil: placeholder + crossfade + size(800).
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current).data(avatarUrl).crossfade(true).size(800, 800).build(),
+                        placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
                     Text(
                         verifiedMerchantName.take(1).uppercase(),
@@ -577,7 +585,11 @@ private fun ProductProfileThumbnail(
                 Text(product.title.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
             }
         } else {
-            AsyncImage(model = product.logoUri, contentDescription = product.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current).data(product.logoUri).crossfade(true).size(800, 800).build(),
+                placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                contentDescription = product.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
         // Price overlay
         Box(
@@ -610,7 +622,11 @@ private fun ReelProfileThumbnail(
         // Real thumbnail from DB — use thumbnailUri first, then videoUri as fallback key
         val thumbUrl = reel.thumbnailUri.takeIf { it.isNotBlank() } ?: reel.videoUri
         if (thumbUrl.isNotBlank()) {
-            AsyncImage(model = thumbUrl, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current).data(thumbUrl).crossfade(true).size(800, 800).build(),
+                placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
             Box(modifier = Modifier.fillMaxSize().background(Color(0xFF1E293B)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Default.PlayCircle, contentDescription = null, tint = Color.White.copy(alpha = 0.5f), modifier = Modifier.size(32.dp))

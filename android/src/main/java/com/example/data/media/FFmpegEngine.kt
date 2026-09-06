@@ -91,7 +91,8 @@ object FFmpegEngine {
                 return@use fd.statSize
             } ?: 0L
             if (srcFile <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
-            if (srcFile > 512L * 1024L * 1024L) return@withContext Result.failure(Exception("Media file is too large"))
+            // P0 FIX pre-flight: reject >1GB (was 512MB) with clear message for dialog.
+            if (srcFile > 1024L * 1024L * 1024L) return@withContext Result.failure(Exception("Video too large (max 1GB)"))
 
             // ── Probe original properties ─────────────────────────
             val session = FFprobeKit.getMediaInformation(inputPath)
@@ -101,6 +102,14 @@ object FFmpegEngine {
             val origHeight = videoStream?.height?.toInt() ?: 0
             val origFps = getVideoFps(context, inputUri)
             val durationMs = ((info?.duration?.toDoubleOrNull() ?: 0.0) * 1000).toLong()
+            // P0 FIX pre-flight: reject >180s + check usableSpace for dialog.
+            if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
+            try {
+                val usable = MediaStorage.getExportsDir(context).usableSpace
+                if (usable in 1 until srcFile) {
+                    return@withContext Result.failure(Exception("Not enough storage space"))
+                }
+            } catch (_: Exception) {}
 
             // ── Decision: only compress what actually needs it ───
             val needsCompression =
@@ -136,8 +145,13 @@ object FFmpegEngine {
             // be blown up to 720p — only downscale tall sources.
             val scaleArg = if (origHeight > 720) "-vf \"scale=-2:720\" " else ""
             val fpsArg = if (targetFps > 0 && (origFps == null || origFps > 30f)) "-r $targetFps " else ""
+            // P0 FIX tuned flags: capped bitrate + yuv420p + GOP for streaming,
+            // keeping veryfast/crf/scale/faststart.
             val command = "-y -i ${escapePath(inputPath)} " +
                     "-c:v libx264 -preset veryfast -crf 26 " +
+                    "-maxrate 2000k -bufsize 4000k " +
+                    "-pix_fmt yuv420p -profile:v high -level 4.0 " +
+                    "-g 60 -keyint_min 30 " +
                     scaleArg +
                     fpsArg +
                     "-c:a aac -b:a 128k " +

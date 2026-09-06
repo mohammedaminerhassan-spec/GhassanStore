@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.core.domain.Result
 import com.example.data.database.ReelEntity
@@ -16,8 +17,16 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class ReelViewModel @Inject constructor(
     application: Application,
+    private val savedStateHandle: SavedStateHandle,
     private val reelRepository: ReelRepositoryInterface
 ) : AndroidViewModel(application) {
+
+    // P1 rotation survival: selected video URI as string in SavedStateHandle.
+    val selectedVideoUri: StateFlow<String?> =
+        savedStateHandle.getStateFlow("selected_video_uri", null)
+    fun setSelectedVideoUri(uriString: String?) {
+        savedStateHandle["selected_video_uri"] = uriString
+    }
 
     private val _reels = MutableStateFlow<List<ReelEntity>>(emptyList())
     val reels: StateFlow<List<ReelEntity>> = _reels

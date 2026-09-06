@@ -15,7 +15,6 @@ import com.example.data.media.MediaStorage
 import com.example.core.security.SecureStorage
 import com.example.core.security.StorageKeys
 import com.example.core.security.PasswordHasher
-import com.example.data.ai.remote.FacebookLoginRequestDto
 import com.example.data.ai.remote.GoogleLoginRequestDto
 import com.example.data.ai.remote.LoginRequestDto
 import com.example.data.ai.remote.LoginResponseDto
@@ -173,8 +172,9 @@ class ShopRepository @Inject constructor(
             )
             if (response.isSuccessful) {
                 val body = response.body()
-                if (body != null && !body.token.isNullOrEmpty()) {
-                    applySession(body.token!!, body.refreshToken, body.user)
+                val token = body?.token
+                if (body != null && !token.isNullOrEmpty()) {
+                    applySession(token, body.refreshToken, body.user)
                     return@withContext SignupResult.SUCCESS
                 }
                 return@withContext SignupResult.NETWORK_ERROR
@@ -206,8 +206,9 @@ class ShopRepository @Inject constructor(
             // Root-cause fix: profile fields were accepted as parameters but
             // never sent — every Google-created account had blank name/avatar.
             val response = authApiService.googleLogin(GoogleLoginRequestDto(idToken, email, name, avatarUrl))
-            if (response.isSuccessful && !response.body()?.token.isNullOrEmpty()) {
-                applyBackendSession(response.body()!!)
+            val googleBody = response.body()
+            if (response.isSuccessful && !googleBody?.token.isNullOrEmpty() && googleBody != null) {
+                applyBackendSession(googleBody)
                 true
             } else {
                 false
@@ -217,12 +218,29 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    suspend fun performFacebookLogin(accessToken: String): Boolean {
-        if (accessToken.isBlank()) return false
+    // Facebook login now flows through Firebase Auth (OAuthProvider "facebook.com",
+    // no native FB SDK). The parameter is a Firebase ID token, NOT a Facebook
+    // access token. Tries the new firebase-login endpoint first, then falls back
+    // to legacy facebook-login until the backend implements firebase-login.
+    suspend fun performFacebookLogin(firebaseIdToken: String): Boolean {
+        if (firebaseIdToken.isBlank()) return false
         return try {
-            val response = authApiService.facebookLogin(FacebookLoginRequestDto(accessToken))
-            if (response.isSuccessful && !response.body()?.token.isNullOrEmpty()) {
-                applyBackendSession(response.body()!!)
+            val firebaseResponse = try {
+                authApiService.firebaseLogin(
+                    com.example.data.ai.remote.FirebaseLoginRequestDto(firebaseIdToken)
+                )
+            } catch (_: Exception) { null }
+            val fbBody = firebaseResponse?.body()
+            if (firebaseResponse?.isSuccessful == true && !fbBody?.token.isNullOrEmpty() && fbBody != null) {
+                applyBackendSession(fbBody)
+                return true
+            }
+            val response = authApiService.facebookLogin(
+                com.example.data.ai.remote.FacebookLoginRequestDto(firebaseIdToken)
+            )
+            val legacyBody = response.body()
+            if (response.isSuccessful && !legacyBody?.token.isNullOrEmpty() && legacyBody != null) {
+                applyBackendSession(legacyBody)
                 true
             } else {
                 false
@@ -337,7 +355,8 @@ class ShopRepository @Inject constructor(
         secureStorage.remove(SecureStorage.KEY_USER_ID)
         com.example.data.ai.remote.TokenStore.clearToken()
         com.example.data.calls.CallSignaling.stop()
-        com.example.data.auth.FacebookAuth.logout()
+        // Firebase sign-out clears the Facebook OAuth session (no native FB SDK).
+        try { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() } catch (_: Exception) {}
         _currentUser.value = null
     }
 
@@ -369,7 +388,8 @@ class ShopRepository @Inject constructor(
         secureStorage.remove(SecureStorage.KEY_USER_ID)
         com.example.data.ai.remote.TokenStore.clearToken()
         com.example.data.calls.CallSignaling.stop()
-        com.example.data.auth.FacebookAuth.logout()
+        // Firebase sign-out clears the Facebook OAuth session (no native FB SDK).
+        try { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() } catch (_: Exception) {}
         _currentUser.value = null
     }
 
@@ -799,6 +819,49 @@ class ShopRepository @Inject constructor(
         }
     }
 
+    /**
+     * P1 view-count: debounced server increment for views_count (write-only).
+     * Called after a reel is visible >3s with a 1/user/day SharedPrefs guard in
+     * the UI. Best-effort: failures are swallowed (offline-first).
+     * TODO(backend): confirm POST /reels/{id}/view route exists in Drogon.
+     */
+    suspend fun reportReelView(reelId: String): Boolean = withContext(Dispatchers.IO) {
+        if (reelId.isBlank()) return@withContext false
+        return@withContext try {
+            val resp = aiApiService.reportReelView(reelId)
+            if (resp.isSuccessful) {
+                val local = shopDao.getReelById(reelId)
+                if (local != null) shopDao.updateReelViews(reelId, local.viewsCount + 1)
+                true
+            } else false
+        } catch (_: Exception) { false }
+    }
+
+    /** P1 cursor helper: server sends X-Next-Cursor + X-Has-More (case-insensitive). */
+    private fun parseCursorHeaders(headers: okhttp3.Headers): Pair<String?, Boolean> {
+        val next = (headers["X-Next-Cursor"] ?: headers["x-next-cursor"])?.takeIf { it.isNotBlank() }
+        val hasMoreRaw = headers["X-Has-More"] ?: headers["x-has-more"]
+        val hasMore = when {
+            hasMoreRaw != null -> hasMoreRaw.equals("true", ignoreCase = true)
+            else -> next != null
+        }
+        return next to hasMore
+    }
+
+    private fun prefs(): SharedPreferences =
+        context.getSharedPreferences("ghassanstore_cursor", Context.MODE_PRIVATE)
+
+    fun getStoredCursor(feed: String): String? =
+        try { prefs().getString("cursor_$feed", null)?.takeIf { it.isNotBlank() } } catch (_: Exception) { null }
+
+    fun storeCursor(feed: String, cursor: String?) {
+        try {
+            prefs().edit().apply {
+                if (cursor.isNullOrBlank()) remove("cursor_$feed") else putString("cursor_$feed", cursor)
+            }.apply()
+        } catch (_: Exception) {}
+    }
+
     fun isReelLiked(reelId: String): Boolean = likedReels.value.contains(reelId)
     fun getLikedReelIds(): Flow<Set<String>> = likedReels.asStateFlow()
 
@@ -1129,7 +1192,14 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    suspend fun uploadMedia(fileUri: String, mimeType: String, privateMedia: Boolean = false): String? = withContext(Dispatchers.IO) {
+    // P0 FIX: real upload progress via CountingRequestBody. Reels pass
+    // type=product (privateMedia=false); chat voice/files pass private.
+    suspend fun uploadMedia(
+        fileUri: String,
+        mimeType: String,
+        privateMedia: Boolean = false,
+        onProgress: ((Float) -> Unit)? = null
+    ): String? = withContext(Dispatchers.IO) {
         var tempPath: String? = null
         try {
             var localPath = fileUri
@@ -1143,8 +1213,11 @@ class ShopRepository @Inject constructor(
             val file = java.io.File(localPath)
             if (!file.exists() || !file.isFile) return@withContext null
 
-            val requestFile = file.asRequestBody(mimeType.toMediaTypeOrNull())
+            val baseBody = file.asRequestBody(mimeType.toMediaTypeOrNull())
+            val requestFile: okhttp3.RequestBody =
+                if (onProgress != null) CountingRequestBody(baseBody, onProgress) else baseBody
             val body = okhttp3.MultipartBody.Part.createFormData("file", file.name, requestFile)
+            // Reel 403 fix: reels must use type=product (never null).
             val response = aiApiService.uploadMedia(if (privateMedia) "private" else "product", body)
             if (response.isSuccessful) response.body()?.cdn_url else null
         } catch (_: Exception) {
@@ -1160,7 +1233,7 @@ class ShopRepository @Inject constructor(
 
     // Uploads a local file to the media endpoint and returns the CDN URL.
     // Remote URLs and blank input are returned unchanged (best-effort).
-    private suspend fun uploadToCdn(localUri: String): String {
+    suspend fun uploadToCdn(localUri: String, onProgress: ((Float) -> Unit)? = null): String {
         if (localUri.isBlank() || isRemoteUri(localUri)) return localUri
         val mime = when {
             localUri.endsWith(".mp4") || localUri.endsWith(".webm") -> "video/mp4"
@@ -1169,7 +1242,40 @@ class ShopRepository @Inject constructor(
             localUri.endsWith(".mp3") || localUri.endsWith(".aac") || localUri.endsWith(".m4a") -> "audio/mpeg"
             else -> "image/jpeg"
         }
-        return uploadMedia(localUri, mime) ?: localUri
+        return uploadMedia(localUri, mime, privateMedia = false, onProgress = onProgress) ?: localUri
+    }
+
+    /**
+     * P0 FIX: reel publish wiring — creates the reel on the server with the SAME
+     * local Room id (no duplicate on sync). Caller keeps the local Room row as
+     * queue, uploads video/thumb via [uploadToCdn] first, then calls this.
+     * Returns true on success (caller marks SYNCED / finishReelUpload).
+     */
+    suspend fun createReelOnServer(
+        reelId: String,
+        productId: String,
+        videoUrl: String,
+        description: String,
+        thumbnailUrl: String = videoUrl,
+        audioUrl: String = ""
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (reelId.isBlank() || videoUrl.isBlank()) return@withContext false
+        return@withContext try {
+            val user = currentUser.value
+            val resp = aiApiService.createReelOnServer(
+                com.example.data.ai.dto.CreateReelRequest(
+                    id = reelId,
+                    productId = productId,
+                    videoUri = videoUrl,
+                    description = description,
+                    merchantId = user?.id ?: "",
+                    merchantName = user?.name ?: ""
+                )
+            )
+            resp.isSuccessful
+        } catch (_: Exception) {
+            false
+        }
     }
 
     suspend fun syncMessagesFromServer(conversationId: String, limit: Int = 100) = withContext(Dispatchers.IO) {
@@ -1249,13 +1355,19 @@ class ShopRepository @Inject constructor(
     // Returns true when the server was reachable (even with zero rows), false
     // on transport failure so WorkManager retry is meaningful. Return value
     // may be ignored by UI callers (fire-and-forget refresh).
-    suspend fun syncProductsFromServer(): Boolean = withContext(Dispatchers.IO) {
+    // P1 cursor feed: server ignores ?page=, uses opaque cursor from
+    // X-Next-Cursor/X-Has-More headers. Null cursor == first page (backward
+    // compat). Loops until hasMore=false, capped at [maxPages] (default 5 for
+    // UI refresh; SyncWorker passes 50 for full background sync). Last cursor
+    // is persisted per feed so the next run resumes.
+    suspend fun syncProductsFromServer(maxPages: Int = 5): Boolean = withContext(Dispatchers.IO) {
         try {
             // Bounded local id set — cap to 1000 to avoid OOM on large catalogs
             val localIds = shopDao.getProductsSync(limit = 1000, offset = 0).map { it.id }.toSet().toMutableSet()
-            var cursor: String? = null
+            var cursor: String? = getStoredCursor("products")
             var pageCount = 0
-            while (pageCount++ < 50) { // Bounded incremental sync; no OFFSET scan.
+            var hasMore = true
+            while (hasMore && pageCount++ < maxPages) { // Bounded incremental sync; no OFFSET scan.
                 val response = try {
                     aiApiService.getProducts(page = null, limit = 50, cursor = cursor)
                 } catch (e: java.io.IOException) {
@@ -1317,10 +1429,13 @@ class ShopRepository @Inject constructor(
                         }
                     }
                 }
-                // Case-insensitive header lookup (OkHttp normalizes to lowercase)
-                cursor = response.headers()["X-Next-Cursor"]?.takeIf { it.isNotBlank() }
-                    ?: response.headers()["x-next-cursor"]?.takeIf { it.isNotBlank() }
-                if (cursor == null) break
+                // P1: case-insensitive header lookup (OkHttp normalizes to lowercase).
+                // Stop when X-Has-More=false even if a cursor is present.
+                val (nextCursor, more) = parseCursorHeaders(response.headers())
+                cursor = nextCursor
+                hasMore = more && cursor != null && serverProducts.isNotEmpty()
+                storeCursor("products", cursor)
+                if (!hasMore) break
                 kotlinx.coroutines.delay(50)
             }
             true
@@ -1328,13 +1443,14 @@ class ShopRepository @Inject constructor(
         catch (_: Exception) { true }
     }
 
-    suspend fun syncReelsFromServer(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun syncReelsFromServer(maxPages: Int = 5): Boolean = withContext(Dispatchers.IO) {
         try {
             // Cap local ids to 1000 to avoid loading all reels into RAM (was OOM)
             val localIds = shopDao.getAllReelsSync().take(1000).map { it.id }.toSet().toMutableSet()
-            var cursor: String? = null
+            var cursor: String? = getStoredCursor("reels")
             var pageCount = 0
-            while (pageCount++ < 50) {
+            var hasMore = true
+            while (hasMore && pageCount++ < maxPages) {
                 val response = try {
                     aiApiService.getReels(page = null, limit = 100, cursor = cursor)
                 } catch (e: java.io.IOException) {
@@ -1374,14 +1490,65 @@ class ShopRepository @Inject constructor(
                         ))
                     }
                 }
-                cursor = response.headers()["X-Next-Cursor"]?.takeIf { it.isNotBlank() }
-                    ?: response.headers()["x-next-cursor"]?.takeIf { it.isNotBlank() }
-                if (cursor == null) break
+                // P1: honor X-Has-More=false; persist cursor per feed.
+                val (nextCursor, more) = parseCursorHeaders(response.headers())
+                cursor = nextCursor
+                hasMore = more && cursor != null && serverReels.isNotEmpty()
+                storeCursor("reels", cursor)
+                if (!hasMore) break
                 kotlinx.coroutines.delay(50)
             }
             true
         } catch (e: java.io.IOException) { false }
         catch (_: Exception) { true }
+    }
+
+    /**
+     * P1 SyncWorker: flush offline queues. Products: local_* rows created while
+     * offline. Reels: Room has no dedicated ReelUploadEntity/pending table, so
+     * we flush local `reel_*` rows whose videoUri is still a local file
+     * (content:// or /data/) as the PENDING queue.
+     * TODO(room): add ReelUploadEntity(status=PENDING) table + migration, then
+     * query it here instead of scanning reels.
+     */
+    suspend fun flushOfflineQueue(): Boolean = withContext(Dispatchers.IO) {
+        var ok = true
+        try {
+            val pendingProducts = shopDao.getProductsSync(limit = 100, offset = 0)
+                .filter { it.id.startsWith("local_") }
+            for (p in pendingProducts) {
+                try {
+                    val resp = aiApiService.createProductOnServer(
+                        com.example.data.ai.dto.CreateProductRequest(
+                            title = p.title, description = p.description, price = p.price,
+                            currency = p.currency, category = p.category, quantity = p.quantity,
+                            logoUri = p.logoUri
+                        )
+                    )
+                    if (!resp.isSuccessful) ok = false
+                } catch (_: Exception) { ok = false }
+            }
+        } catch (_: Exception) { ok = false }
+        try {
+            val pendingReels = shopDao.getAllReelsSync()
+                .filter { it.id.startsWith("reel_") && !isRemoteUri(it.videoUri) }
+                .take(20)
+            for (r in pendingReels) {
+                try {
+                    val videoUrl = uploadToCdn(r.videoUri)
+                    if (videoUrl.isBlank() || !isRemoteUri(videoUrl)) { ok = false; continue }
+                    val thumbUrl = if (r.thumbnailUri.isNotBlank() && r.thumbnailUri != r.videoUri) {
+                        uploadToCdn(r.thumbnailUri).ifBlank { videoUrl }
+                    } else videoUrl
+                    val created = createReelOnServer(
+                        reelId = r.id, productId = r.productId, videoUrl = videoUrl,
+                        description = r.description, thumbnailUrl = thumbUrl, audioUrl = r.audioUri
+                    )
+                    if (!created) ok = false
+                } catch (_: Exception) { ok = false }
+            }
+        } catch (_: Exception) { ok = false }
+        ok
     }
 
 }

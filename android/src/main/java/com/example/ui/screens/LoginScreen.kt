@@ -45,21 +45,31 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
+import com.example.core.util.ConnectivityUtil
+import com.example.ui.components.AppRadius
+import com.example.ui.components.AppSpacing
+import com.example.ui.theme.Brand
+import com.example.ui.theme.BrandLight
+import com.example.ui.theme.Error
+import com.example.ui.theme.LocalAppColors
 import com.example.ui.viewmodel.AuthViewModel
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.data.repository.LoginResult
 import com.example.data.repository.SignupResult
 import com.example.R
-import com.example.data.auth.FacebookAuth
+import com.google.firebase.auth.FacebookAuthProvider
+import com.google.firebase.auth.OAuthCredential
+import com.google.firebase.auth.OAuthProvider
+import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
-import androidx.browser.customtabs.CustomTabsIntent
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-// ── Brand colours ─────────────────────────────────────────────────────────────
-private val PurpleMain = Color(0xFF8B5CF6)
-private val PurpleDeep = Color(0xFF7C3AED)
+// ── Brand colours (aliases of the shared Design-System tokens in ui/theme) ─────
+private val PurpleMain = BrandLight
+private val PurpleDeep = Brand
 private val PurpleLight = Color(0xFFC084FC)
 private val GlassBg = Color(0x450D0A20)
 private val FieldContainerBg = Color(0x35000000)
@@ -86,8 +96,11 @@ fun LoginScreen(
     var phone by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var showConfirmPassword by remember { mutableStateOf(false) }
-    var showForgotPassword by remember { mutableStateOf(false) }
+    // forgotMode: when true → HIDE social buttons + register tabs, show only
+    // email/phone field + back-arrow UP (sahm lfo9) to restore.
+    var forgotMode by remember { mutableStateOf(false) }
     var forgotPasswordStep by remember { mutableIntStateOf(1) }
+    // Holds email-OR-phone identifier in forgot mode (email aw nmra f khana whda)
     var forgotPasswordEmail by remember { mutableStateOf("") }
     var agreedToPolicy by remember { mutableStateOf(false) }
 
@@ -140,18 +153,58 @@ fun LoginScreen(
         if (signupResult == SignupResult.SUCCESS) onLoginSuccess()
     }
 
-    // ── Facebook Sign-In ──────────────────────────────────────────────
-    DisposableEffect(Unit) {
-        FacebookAuth.registerCallback(
-            onSuccess = { token -> authViewModel.facebookSignIn(token) },
-            onError = { msg ->
-                if (msg != "cancelled") {
+    // ── Facebook Sign-In via Firebase Auth (no native FB SDK) ─────────────
+    // Flow: OAuthProvider("facebook.com") → Firebase sign-in → access token →
+    // FacebookAuthProvider.getCredential(token) → signInWithCredential →
+    // Firebase ID token → backend via AuthViewModel.facebookSignIn().
+    // Requires the Facebook provider enabled in the Firebase console.
+    val fbScope = rememberCoroutineScope()
+    var fbLoading by remember { mutableStateOf(false) }
+    fun performFirebaseFacebookLogin() {
+        if (!agreedToPolicy) {
+            Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val activity = context as? Activity
+        if (activity == null) {
+            Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (fbLoading) return
+        fbLoading = true
+        fbScope.launch {
+            try {
+                val provider = OAuthProvider.newBuilder("facebook.com").apply {
+                    scopes = listOf("email", "public_profile")
+                }.build()
+                val authResult = FirebaseAuth.getInstance()
+                    .startActivityForSignInWithProvider(activity, provider)
+                    .await()
+                // Explicit Facebook credential round-trip: re-issue the Firebase
+                // session from the Facebook access token, then mint the ID token.
+                val fbAccessToken = (authResult.credential as? OAuthCredential)?.accessToken.orEmpty()
+                val idToken = if (fbAccessToken.isNotBlank()) {
+                    val fbCredential = FacebookAuthProvider.getCredential(fbAccessToken)
+                    FirebaseAuth.getInstance().signInWithCredential(fbCredential).await()
+                        .user?.getIdToken(true)?.await()?.token
+                } else {
+                    authResult.user?.getIdToken(true)?.await()?.token
+                }
+                if (!idToken.isNullOrBlank()) {
+                    authViewModel.facebookSignIn(idToken)
+                } else {
                     Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
                 }
+            } catch (e: Exception) {
+                android.util.Log.w("FacebookLogin", "Firebase Facebook sign-in failed", e)
+                // User dismissal of the provider tab is silent; real errors toast.
+                val msg = e.message.orEmpty()
+                if (!msg.contains("cancel", ignoreCase = true) && !msg.contains("clos", ignoreCase = true)) {
+                    Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                fbLoading = false
             }
-        )
-        onDispose {
-            FacebookAuth.unregisterCallback()
         }
     }
 
@@ -230,8 +283,8 @@ fun LoginScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
 
-                        // ── Top Segmented Tab Switcher ─────────────────────────
-                        if (!showForgotPassword) {
+                        // ── Top Segmented Tab Switcher (hidden in forgotMode) ──
+                        if (!forgotMode) {
                             AuthSegmentedTabs(
                                 isSignupMode = isSignupMode,
                                 lang = lang,
@@ -240,8 +293,8 @@ fun LoginScreen(
                             Spacer(Modifier.height(18.dp))
                         }
 
-                        // ── Form Area / Forgot Password Flow ──────────────────
-                        if (showForgotPassword) {
+                        // ── Form Area / Forgot Password Flow (forgotMode hides social + register) ──
+                        if (forgotMode) {
                             ForgotPasswordFlow(
                                 step = forgotPasswordStep,
                                 email = forgotPasswordEmail,
@@ -249,10 +302,12 @@ fun LoginScreen(
                                 onStepChange = { forgotPasswordStep = it },
                                 authViewModel = authViewModel,
                                 onBackToLogin = {
-                                    showForgotPassword = false
+                                    forgotMode = false
                                     forgotPasswordStep = 1
                                     forgotPasswordEmail = ""
-                                }
+                                },
+                                // After reset-password + auto-login with NEW password → enter Home.
+                                onResetComplete = { onLoginSuccess() }
                             )
                         } else {
                             AnimatedContent(
@@ -313,19 +368,39 @@ fun LoginScreen(
                                             text = Localization.getString("create_account", lang),
                                             isLoading = isLoading
                                         ) {
-                                            if (agreedToPolicy) {
+                                            if (!agreedToPolicy) {
+                                                Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
+                                                return@AuthPrimaryButton
+                                            }
+                                            if (email.trim().isBlank() || password.isBlank()) {
+                                                Toast.makeText(context, Localization.getString("error_invalid_email", lang), Toast.LENGTH_SHORT).show()
+                                                return@AuthPrimaryButton
+                                            }
+                                            if (password != confirmPassword) {
+                                                Toast.makeText(context, Localization.getString("confirm_password", lang), Toast.LENGTH_SHORT).show()
+                                                return@AuthPrimaryButton
+                                            }
+                                            if (!ConnectivityUtil.isOnline(context)) {
+                                                Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
+                                                return@AuthPrimaryButton
+                                            }
+                                            try {
                                                 authViewModel.signupWithEmail(
-                                                    email,
-                                                    name.ifBlank { email.substringBefore("@") },
-                                                    phone,
+                                                    email.trim(),
+                                                    name.ifBlank { email.trim().substringBefore("@") },
+                                                    phone.trim(),
                                                     password
                                                 )
-                                            } else {
-                                                Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
+                                            } catch (_: Exception) {
+                                                Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
                                             }
                                         }
                                     } else {
-                                        // ── LOGIN FIELDS (email OR phone) ──────
+                                        // ── UNIFIED LOGIN: ONE field email-or-phone (email aw nmra f khana whda) ──
+                                        // Detection: contains '@' → email login, else normalize Moroccan
+                                        // phone (06/07 → +2126/+2127, keep +212, strip spaces/dashes)
+                                        // then call existing backend login (identifier supports both).
+                                        // Firebase phone OTP path is used only in forgot-flow (SMS reset).
                                         AuthTextField(
                                             value = email,
                                             onValueChange = { email = it },
@@ -361,7 +436,9 @@ fun LoginScreen(
                                                     interactionSource = remember { MutableInteractionSource() },
                                                     indication = null
                                                 ) {
-                                                    showForgotPassword = true
+                                                    // "نسيت كلمة السر": hide social + register, show only
+                                                    // email/phone field with back-arrow UP to restore.
+                                                    forgotMode = true
                                                     forgotPasswordStep = 1
                                                     forgotPasswordEmail = email
                                                 }
@@ -372,10 +449,36 @@ fun LoginScreen(
                                             text = Localization.getString("login_btn", lang),
                                             isLoading = isLoading
                                         ) {
-                                            if (agreedToPolicy) {
-                                                authViewModel.loginWithEmail(email, password)
-                                            } else {
+                                            if (!agreedToPolicy) {
                                                 Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
+                                                return@AuthPrimaryButton
+                                            }
+                                            val rawId = email.trim()
+                                            if (rawId.isBlank()) {
+                                                Toast.makeText(context, Localization.getString("login_hint", lang), Toast.LENGTH_SHORT).show()
+                                                return@AuthPrimaryButton
+                                            }
+                                            if (password.isBlank()) {
+                                                Toast.makeText(context, Localization.getString("password_hint", lang), Toast.LENGTH_SHORT).show()
+                                                return@AuthPrimaryButton
+                                            }
+                                            if (!ConnectivityUtil.isOnline(context)) {
+                                                Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
+                                                return@AuthPrimaryButton
+                                            }
+                                            try {
+                                                if (rawId.contains('@')) {
+                                                    authViewModel.loginWithEmail(rawId, password)
+                                                } else {
+                                                    val normalized = try {
+                                                        normalizeMoroccanPhone(rawId)
+                                                    } catch (_: Exception) {
+                                                        rawId
+                                                    }
+                                                    authViewModel.loginWithEmail(normalized.ifBlank { rawId }, password)
+                                                }
+                                            } catch (_: Exception) {
+                                                Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
                                             }
                                         }
                                     }
@@ -396,25 +499,7 @@ fun LoginScreen(
                                         googleLauncher.launch(googleSignInClient.signInIntent)
                                     }
                                 },
-                                onFacebookClick = {
-                                    if (!agreedToPolicy) {
-                                        Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        // P0-5 FIX: فضّل API الحديثة (RegistryOwner) على Activity المهملة
-                                        val registryOwner = context as? androidx.activity.result.ActivityResultRegistryOwner
-                                        if (registryOwner != null) {
-                                            FacebookAuth.login(registryOwner)
-                                        } else {
-                                            val activity = context as? Activity
-                                            if (activity != null) {
-                                                @Suppress("DEPRECATION")
-                                                FacebookAuth.login(activity)
-                                            } else {
-                                                Toast.makeText(context, "Facebook login غير متوفر", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-                                }
+                                onFacebookClick = { performFirebaseFacebookLogin() }
                             )
                             Spacer(Modifier.height(16.dp))
 
@@ -750,14 +835,15 @@ private fun LoginErrorText(currentError: String?) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFFEF4444).copy(alpha = 0.15f), RoundedCornerShape(12.dp))
-                .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .background(Error.copy(alpha = 0.15f), RoundedCornerShape(AppRadius.md))
+                .border(1.dp, Error.copy(alpha = 0.4f), RoundedCornerShape(AppRadius.md))
+                .padding(horizontal = 14.dp, vertical = AppSpacing.sm),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.ErrorOutline, null, tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
+            Icon(Icons.Default.ErrorOutline, contentDescription = "خطأ", tint = Error, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
-            Text(text = currentError ?: "", color = Color.White, fontSize = 12.sp)
+            // P1 light-theme: error text uses theme onBackground (was hardcoded White).
+            Text(text = currentError ?: "", color = LocalAppColors.current.onBackground, fontSize = 12.sp)
         }
     }
 }

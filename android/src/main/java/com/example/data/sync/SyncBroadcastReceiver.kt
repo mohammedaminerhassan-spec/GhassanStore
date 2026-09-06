@@ -98,7 +98,8 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
                     }
                 }
             }
-            try { cm.registerNetworkCallback(request, networkCallback!!) } catch (e: Exception) {
+            val callback = networkCallback ?: return
+            try { cm.registerNetworkCallback(request, callback) } catch (e: Exception) {
                 Log.e("SyncNetworkCallback", "Failed to register callback", e)
             }
         }

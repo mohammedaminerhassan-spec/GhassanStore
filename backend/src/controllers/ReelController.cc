@@ -11,8 +11,8 @@
 #include "../utils/JwtUtil.h"
 using namespace drogon;
 
-extern std::shared_ptr<services::GeminiService> g_gemini;
-extern std::shared_ptr<drogon::orm::DbClient> g_db;
+// P1 FIX: g_gemini/g_db/g_jwt declared in utils/Globals.h — no per-file
+// re-extern (function-local externs below kept for minimal diff).
 
 void ReelController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     // Keep the Drogon reactor free of synchronous I/O. The legacy body is
@@ -52,12 +52,32 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
     const int fetchLimit = std::min(limit + 1, 101);
     const std::string rawKey = merchantId + ":" + cursor + ":" + std::to_string(limit);
     const std::string cacheKey = ::utils::LruCache::versionedKey("reels", rawKey);
+    // P0 FIX: cached envelope is "cursor\nhasMore(0/1)\ntotal\nbody" so HIT keeps pagination headers.
+    auto serveCached = [&](const std::string& cached, const char* hitVal) {
+        std::string cursorOut, bodyOut, hasMoreOut = "false", totalOut;
+        if (!cached.empty() && cached[0] != '[') {
+            size_t p1 = cached.find('\n');
+            size_t p2 = p1 == std::string::npos ? std::string::npos : cached.find('\n', p1 + 1);
+            size_t p3 = p2 == std::string::npos ? std::string::npos : cached.find('\n', p2 + 1);
+            if (p1 != std::string::npos && p2 != std::string::npos && p3 != std::string::npos) {
+                cursorOut = cached.substr(0, p1);
+                hasMoreOut = cached.substr(p1 + 1, p2 - p1 - 1) == "1" ? "true" : "false";
+                totalOut = cached.substr(p2 + 1, p3 - p2 - 1);
+                bodyOut = cached.substr(p3 + 1);
+            } else { bodyOut = cached; }
+        } else { bodyOut = cached; }
+        auto r = HttpResponse::newHttpResponse(); r->setBody(bodyOut); r->addHeader("Content-Type", "application/json"); r->addHeader("X-Cache", hitVal);
+        r->addHeader("X-Has-More", hasMoreOut);
+        if (!cursorOut.empty()) r->addHeader("X-Next-Cursor", cursorOut);
+        if (!totalOut.empty()) r->addHeader("X-Total-Count", totalOut);
+        cb(r);
+    };
     if (auto c = ::utils::LruCache::instance().get(cacheKey)) {
-        auto r = HttpResponse::newHttpResponse(); r->setBody(*c); r->addHeader("Content-Type", "application/json"); r->addHeader("X-Cache", "HIT"); cb(r); return;
+        serveCached(*c, "HIT"); return;
     }
     std::string rv;
     if (::utils::RedisCache::instance().get(cacheKey, rv)) {
-        auto r = HttpResponse::newHttpResponse(); r->setBody(rv); r->addHeader("Content-Type", "application/json"); r->addHeader("X-Cache", "HIT-REDIS"); ::utils::LruCache::instance().put(cacheKey, rv, 10); cb(r); return;
+        ::utils::LruCache::instance().put(cacheKey, rv, 10); serveCached(rv, "HIT-REDIS"); return;
     }
 
     try {
@@ -85,6 +105,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
                 if (!r["merchant_avatar"].isNull()) j["merchant_avatar"] = r["merchant_avatar"].as<std::string>();
                 j["views_count"] = r["views_count"].isNull() ? 0 : r["views_count"].as<int>();
                 j["likes_count"] = r["likes_count"].isNull() ? 0 : r["likes_count"].as<int>();
+                try { j["comments_count"] = r["comments_count"].isNull() ? 0 : r["comments_count"].as<int>(); } catch (...) { j["comments_count"] = 0; }
                 if (!r["date_added"].isNull()) j["date_added"] = Json::Int64(r["date_added"].as<long long>());
                 arr.append(std::move(j));
             }
@@ -95,13 +116,13 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         drogon::orm::Result res{nullptr};
         if (!merchantId.empty()) {
             res = db->execSqlSync(
-                "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at "
+                "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,comments_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at "
                 "FROM reels WHERE is_deleted=false AND is_visible=true AND merchant_id=$4" + boundary +
                 " ORDER BY date_added DESC,id DESC LIMIT " + std::to_string(fetchLimit),
                 hasCursor, cursorDate, cursorId, merchantId);
         } else {
             res = db->execSqlSync(
-                "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at "
+                "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,comments_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at "
                 "FROM reels WHERE is_deleted=false AND is_visible=true" + boundary +
                 " ORDER BY date_added DESC,id DESC LIMIT " + std::to_string(fetchLimit),
                 hasCursor, cursorDate, cursorId);
@@ -125,8 +146,9 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         resp->addHeader("X-Cache", "MISS");
         resp->addHeader("X-Has-More", hasMore ? "true" : "false");
         if (!nextCursor.empty()) resp->addHeader("X-Next-Cursor", nextCursor);
-        ::utils::LruCache::instance().put(cacheKey, body, 10);
-        ::utils::RedisCache::instance().set(cacheKey, body, 10);
+        const std::string cacheVal = nextCursor + "\n" + (hasMore ? "1" : "0") + "\n" + std::to_string(arr.size()) + "\n" + body;
+        ::utils::LruCache::instance().put(cacheKey, cacheVal, 10);
+        ::utils::RedisCache::instance().set(cacheKey, cacheVal, 10);
         cb(resp);
     } catch (const std::exception& e) {
         Json::Value err; err["error"] = "internal"; /* internal exception detail intentionally not returned to clients */
@@ -273,19 +295,30 @@ void ReelController::getOneBlocking(const HttpRequestPtr&, std::function<void(co
         auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
-        // L2 cache — 10s TTL for reel detail
+        // P1 FIX: L1 (Lru) + L2 (Redis) cache — 10s TTL for reel detail.
+        // Redis is fail-fast here (1s socket timeout, throttled reconnect):
+        // a dead Redis degrades to L1+DB, never stalls the worker.
         std::string cacheKey = "reel:" + id;
-        if (auto c = ::utils::LruCache::instance().get(cacheKey)) {
+        auto serveDetail = [&](const std::string& body, const char* hitVal) {
             auto r = HttpResponse::newHttpResponse();
-            r->setBody(*c);
+            r->setBody(body);
             r->addHeader("Content-Type", "application/json");
-            r->addHeader("X-Cache", "HIT");
+            r->addHeader("X-Cache", hitVal);
             cb(r);
+        };
+        if (auto c = ::utils::LruCache::instance().get(cacheKey)) {
+            serveDetail(*c, "HIT");
+            return;
+        }
+        std::string redisBody;
+        if (::utils::RedisCache::instance().get(cacheKey, redisBody)) {
+            ::utils::LruCache::instance().put(cacheKey, redisBody, 10);
+            serveDetail(redisBody, "HIT-REDIS");
             return;
         }
         auto db = g_db ? g_db : drogon::app().getDbClient();
         auto res = db->execSqlSync(
-            "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,merchant_id,merchant_name,merchant_avatar,date_added "
+            "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,comments_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at "
             "FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true", id);
         if (res.empty()) {
             Json::Value e; e["error"]="not_found";
@@ -308,11 +341,13 @@ void ReelController::getOneBlocking(const HttpRequestPtr&, std::function<void(co
         if (!r0["merchant_avatar"].isNull()) j["merchant_avatar"]=r0["merchant_avatar"].as<std::string>();
         j["views_count"]=r0["views_count"].isNull()?0:r0["views_count"].as<int>();
         j["likes_count"]=r0["likes_count"].isNull()?0:r0["likes_count"].as<int>();
+        try { j["comments_count"]=r0["comments_count"].isNull()?0:r0["comments_count"].as<int>(); } catch (...) { j["comments_count"]=0; }
         if (!r0["date_added"].isNull()) j["date_added"]=Json::Int64(r0["date_added"].as<long long>());
         auto resp = HttpResponse::newHttpJsonResponse(j);
         resp->addHeader("X-Cache", "MISS");
         std::string body = Json::writeString(Json::StreamWriterBuilder(), j);
         ::utils::LruCache::instance().put(cacheKey, body, 10);
+        ::utils::RedisCache::instance().set(cacheKey, body, 10);
         cb(resp);
     } catch (...) {
         Json::Value err; err["error"]="internal";
@@ -353,11 +388,67 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
             auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
         }
         db->execSqlSync("UPDATE reels SET is_deleted=true WHERE id=$1", id);
+        // P1: explicit detail-key invalidation + version bump (either alone
+        // leaves a stale "reel:<id>" readable for up to 10s).
+        ::utils::LruCache::instance().del("reel:" + id);
+        ::utils::RedisCache::instance().del("reel:" + id);
         ::utils::LruCache::incrementReelVersion();
         Json::Value out; out["message"]="deleted";
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (...) {
         Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+    }
+}
+
+void ReelController::addView(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req, id](auto&& workerCb) {
+            this->addViewBlocking(req, std::move(workerCb), id);
+        },
+        std::move(cb));
+}
+
+void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    std::string auth = req->getHeader("Authorization");
+    std::string uid;
+    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    if (uid.empty()) {
+        Json::Value e; e["error"] = "unauthorized";
+        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+    }
+    if (id.empty() || id.size() > 128) {
+        Json::Value e; e["error"] = "invalid_id";
+        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    try {
+        // Debounce 1/user/day via L1 (reportReelView 3s + 24h guard client-side).
+        const std::string debounceKey = "view:" + uid + ":" + id;
+        if (::utils::LruCache::instance().get(debounceKey)) {
+            auto db = g_db ? g_db : drogon::app().getDbClient();
+            auto cur = db->execSqlSync("SELECT views_count FROM reels WHERE id=$1 AND is_deleted=false", id);
+            Json::Value out;
+            out["views_count"] = cur.empty() ? 0 : cur[0]["views_count"].as<int>();
+            out["deduped"] = true;
+            cb(HttpResponse::newHttpJsonResponse(out));
+            return;
+        }
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        auto res = db->execSqlSync(
+            "UPDATE reels SET views_count=views_count+1 WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
+        if (res.empty()) {
+            Json::Value e; e["error"] = "not_found";
+            auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+        }
+        ::utils::LruCache::instance().put(debounceKey, "1", 86400);
+        ::utils::LruCache::instance().del("reel:" + id);
+        ::utils::RedisCache::instance().del("reel:" + id);
+        Json::Value out;
+        out["views_count"] = res[0]["views_count"].as<int>();
+        out["deduped"] = false;
+        cb(HttpResponse::newHttpJsonResponse(out));
+    } catch (...) {
+        Json::Value err; err["error"] = "internal";
+        auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }

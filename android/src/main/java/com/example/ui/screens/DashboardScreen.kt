@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.blur
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.request.crossfade
 private val Purple1 = Color(0xFF7C3AED)
 private val Purple2 = Color(0xFF6366F1)
 private val Green1 = Color(0xFF10B981)
@@ -115,6 +116,13 @@ fun DashboardScreen(
     Column(
         modifier = modifier.fillMaxSize().background(LocalAppColors.current.background)
     ) {
+        // P1 shared offline banner (was only on Home/Explore).
+        val bannerCtx = androidx.compose.ui.platform.LocalContext.current
+        var offlineTick by remember { mutableStateOf(0) }
+        val isOfflineNow = remember(offlineTick) {
+            !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
+        }
+        com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { offlineTick++ })
         // إدارة المحتوى t7aydat — wajiha tkon 3lya bla blasa khawya
 
         LazyColumn(
@@ -192,8 +200,9 @@ private fun DashboardHeader(totalViews: Int, totalLikes: Int, productsCount: Int
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Column {
-                Text("إحصائيات", fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, color = Color.White)
-                Text("بيانات حقيقية لحظة بلحظة", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+                // P1 light-theme: header uses theme onBackground (was hardcoded White).
+                Text("إحصائيات", fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, color = LocalAppColors.current.onBackground)
+                Text("بيانات حقيقية لحظة بلحظة", color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp)
             }
             Box(
                 modifier = Modifier.size(44.dp).shadow(4.dp, CircleShape)
@@ -202,7 +211,8 @@ private fun DashboardHeader(totalViews: Int, totalLikes: Int, productsCount: Int
             ) {
                 Icon(
                     painter = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_statistik),
-                    contentDescription = null,
+                    // P1 a11y: stats icon needs a description.
+                    contentDescription = "إحصائيات",
                     tint = Color.Unspecified,
                     modifier = Modifier.size(26.dp)
                 )
@@ -482,17 +492,23 @@ private fun TopPerformingReelsSection(reels: List<ReelEntity>) {
             items(reels, key = { it.id }) { reel ->
                 Box(modifier = Modifier.width(130.dp).height(180.dp).shadow(3.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).background(Color.DarkGray)) {
                     if (reel.thumbnailUri.isNotBlank()) {
-                        coil3.compose.AsyncImage(model = reel.thumbnailUri, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                        // P1 Coil: placeholder + crossfade + size(800).
+                        coil3.compose.AsyncImage(
+                            model = coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(800, 800).build(),
+                            placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                            error = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                            contentDescription = "Reel thumbnail", modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
                     }
                     Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))))
                     Column(modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)) {
                         Text(reel.description, color = Color.White, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(4.dp))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Rounded.Visibility, null, tint = Color.LightGray, modifier = Modifier.size(10.dp))
-                            Text("${reel.viewsCount}", color = Color.LightGray, fontSize = 10.sp)
-                            Icon(Icons.Rounded.Favorite, null, tint = Red1, modifier = Modifier.size(10.dp))
-                            Text("${reel.likesCount}", color = Color.LightGray, fontSize = 10.sp)
+                            // P1 light-theme: muted stats use theme color (was LightGray).
+                            Icon(Icons.Rounded.Visibility, contentDescription = "مشاهدات", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(10.dp))
+                            Text("${reel.viewsCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 10.sp)
+                            Icon(Icons.Rounded.Favorite, contentDescription = "إعجابات", tint = Red1, modifier = Modifier.size(10.dp))
+                            Text("${reel.likesCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 10.sp)
                         }
                     }
                 }

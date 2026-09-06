@@ -156,6 +156,12 @@ fun VideoCallScreen(
 
     // ── Lifecycle: create (outgoing) or join (incoming) ─────────────────
     LaunchedEffect(Unit) {
+        // P0 FIX: guard createCall("") — blank callee would 400/500 server-side.
+        if (userId.isBlank() && CallSessionManager.session.value == null) {
+            Toast.makeText(context, "تعذر بدء المكالمة: معرف المستخدم فارغ", Toast.LENGTH_SHORT).show()
+            onEndCall()
+            return@LaunchedEffect
+        }
         val existing = CallSessionManager.session.value
         if (existing != null) {
             ensurePermissions()
@@ -183,10 +189,17 @@ fun VideoCallScreen(
     }
 
     // ── Agora RTC cleanup on screen leave (memory-leak guard) ────────────
-    DisposableEffect(Unit) {
+    // P0 FIX: was DisposableEffect(Unit) capturing null manager (leak). Key on the
+    // actual instance so dispose leaves the real engine.
+    val latestVideoManager by rememberUpdatedState(agoraManager)
+    DisposableEffect(agoraManager) {
+        val managerToLeave = agoraManager
         onDispose {
-            try { agoraManager?.leave() } catch (_: Exception) {}
-            CallSessionManager.clear()
+            try { managerToLeave?.leave() } catch (_: Exception) {}
+            if (managerToLeave != null) {
+                try { CallSessionManager.clear() } catch (_: Exception) {}
+            }
+            @Suppress("UNUSED_EXPRESSION") latestVideoManager
         }
     }
 

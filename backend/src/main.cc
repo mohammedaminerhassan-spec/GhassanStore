@@ -12,7 +12,39 @@
 #include "utils/Cache.h"
 #include <memory>
 #include <cstdlib>
+#include <chrono>
 #include <filesystem>
+
+// P1 FIX: startup sweeper — chunked/resumable uploads stage *.part files under
+// uploads/tmp; a crash leaves orphans that would pile up forever. Delete
+// *.part files older than 24h at startup. Best-effort: never fatal, never
+// touches finished objects (only *.part in tmp dirs).
+static void sweepStaleUploadTmp() {
+    const char* dirs[] = {"./uploads/tmp", "/app/uploads/tmp"};
+    for (const char* dir : dirs) {
+        try {
+            std::error_code ec;
+            if (!std::filesystem::is_directory(dir, ec) || ec) continue;
+            const auto now = std::filesystem::file_time_type::clock::now();
+            int removed = 0;
+            std::filesystem::directory_iterator it(dir, ec), end;
+            for (; it != end; it.increment(ec)) {
+                if (ec) break;
+                try {
+                    if (!it->is_regular_file(ec) || ec) continue;
+                    if (it->path().extension() != ".part") continue;
+                    auto mtime = std::filesystem::last_write_time(it->path(), ec);
+                    if (ec) continue;
+                    if (now - mtime > std::chrono::hours(24)) {
+                        std::filesystem::remove(it->path(), ec);
+                        if (!ec) ++removed;
+                    }
+                } catch (...) {}
+            }
+            if (removed > 0) LOG_INFO << "Upload tmp sweeper: removed " << removed << " stale *.part in " << dir;
+        } catch (...) {}
+    }
+}
 
 // Global smart pointers — no leaks
 std::shared_ptr<::utils::JwtUtil> g_jwt;
@@ -22,6 +54,20 @@ std::shared_ptr<services::GeminiService> g_gemini;
 std::shared_ptr<services::GroqService> g_groq;
 std::shared_ptr<services::AgoraService> g_agora;
 std::shared_ptr<drogon::orm::DbClient> g_db;
+
+// P0 FIX: libpq keyword/value connInfo breaks on space/quote in password.
+// Quote values with single quotes, escaping backslash and single-quote.
+static std::string escapeConnArg(const std::string& v) {
+    std::string o;
+    o.reserve(v.size() + 2);
+    o.push_back('\'');
+    for (char c : v) {
+        if (c == '\\' || c == '\'') o.push_back('\\');
+        o.push_back(c);
+    }
+    o.push_back('\'');
+    return o;
+}
 
 int main() {
     // Env — fail-closed for JWT (64 hex = 32 bytes, OWASP strong)
@@ -116,10 +162,17 @@ int main() {
             bool isNeon = host.find("neon.tech") != std::string::npos || query.find("neon") != std::string::npos;
             bool needSSL = query.find("sslmode=require") != std::string::npos || isNeon;
             // URL decode user/pass minimally
-            connInfo = "host=" + host + " port=" + port + " dbname=" + dbname + " user=" + user + " password=" + pass;
+            connInfo = "host=" + host + " port=" + port + " dbname=" + escapeConnArg(dbname) + " user=" + escapeConnArg(user) + " password=" + escapeConnArg(pass);
             if (needSSL) connInfo += " sslmode=require";
             // Neon pooler + scale-to-zero يحتاج timeout أطول (cold start 5s)
             connInfo += isNeon ? " connect_timeout=30 keepalives=1 keepalives_idle=30" : " connect_timeout=10";
+            // Neon pooler (pgbouncer) REJECTS startup options like statement_timeout:
+            // "unsupported startup parameter in options ... remove this parameter".
+            // Drogon newPgClient auto-reconnects forever, so a rejected startup
+            // package hangs every execSqlSync (nginx 504). Set timeouts per-query
+            // with SET LOCAL inside transactions instead (see controllers).
+            const bool isPooled = isNeon || host.find("-pooler.") != std::string::npos || query.find("pgbouncer") != std::string::npos;
+            if (!isPooled) connInfo += " options='-c statement_timeout=30000 -c idle_in_transaction_session_timeout=30000'";
             LOG_INFO << "Creating DB client from DATABASE_URL host=" << host << " db=" << dbname << (isNeon ? " (Neon pooled, 30s timeout)" : "");
         } else {
             const char* env = std::getenv("ENV");
@@ -143,6 +196,9 @@ int main() {
     }
     if (!g_db) { LOG_FATAL << "DB client null after newPgClient"; return 1; }
     g_authService = std::make_shared<services::AuthService>(g_db, g_jwt);
+    // P1 FIX (documented in config.json.template): config.json
+    // number_of_threads is only the fallback — DROGON_THREADS env wins here
+    // (CPU_THREADS tunes WorkerPools instead, not the reactors).
     // Oracle Free 2 OCPU/12GB — حتى مع 2 cores نحتاج 4 threads للـ WS لأنها I/O bound
     // لـ 50k concurrent WS: 4 threads * 16384 = 65536, 6 threads = 98304
     if (const char* envThreads = std::getenv("DROGON_THREADS")) {
@@ -156,6 +212,8 @@ int main() {
     }
     // Start segregated worker pools — per spec B.2 (5 pools)
     ::utils::WorkerPools::startAll();
+    // P1 FIX: drop crashed-upload orphans before serving traffic.
+    sweepStaleUploadTmp();
     LOG_INFO << "WorkerPools started (cpu/critical/notif/ai/analytics) + LRU ready "
               << (::utils::RedisCache::instance().isAvailable() ? " + Redis L2" : " (in-memory only)");
     // Graceful shutdown — تحرير ذاكرة قبل الإغلاق ومنع تسريب في valgrind
@@ -179,7 +237,8 @@ int main() {
         // nginx access logs ↔ backend logs on a single key.
         std::string corr = req->getHeader("X-Correlation-ID");
         if (corr.empty()) corr = req->getHeader("X-Request-ID");
-        if (corr.empty() || corr.size() > 128) corr = drogon::utils::getUuid();
+        // P0 FIX: reflected header — strip CRLF injection (replace with fresh UUID).
+        if (corr.empty() || corr.size() > 128 || corr.find('\r') != std::string::npos || corr.find('\n') != std::string::npos) corr = drogon::utils::getUuid();
         resp->addHeader("X-Request-ID", corr);
         const std::string origin = req->getHeader("Origin");
         const char* env = std::getenv("ENV");
@@ -190,11 +249,22 @@ int main() {
             origin == "https://api.ghassanstore.ma";
         // Development tunnels/local origins are accepted only when ENV=dev.
         // Never expose a wildcard tunnel-origin policy in production.
+        // P1 FIX: boundary check — a plain "http://localhost" prefix match also
+        // accepted "http://localhost.evil.com". Require end-of-string, ':' or
+        // '/' right after the host.
+        auto isLocalhostOrigin = [](const std::string& o) {
+            constexpr char kPrefix[] = "http://localhost";
+            constexpr size_t kLen = sizeof(kPrefix) - 1;
+            if (o.rfind(kPrefix, 0) != 0) return false;
+            if (o.size() == kLen) return true;
+            char c = o[kLen];
+            return c == ':' || c == '/';
+        };
         const bool developmentOrigin = dev && (
             origin.find("trycloudflare.com") != std::string::npos ||
             origin.find("ngrok-free.dev") != std::string::npos ||
             origin.find("ngrok.io") != std::string::npos ||
-            origin.rfind("http://localhost", 0) == 0 ||
+            isLocalhostOrigin(origin) ||
             origin.rfind("http://192.168.", 0) == 0);
         const bool allowed = origin.empty() || productionOrigin || developmentOrigin;
         if (!origin.empty() && allowed) {
@@ -210,7 +280,28 @@ int main() {
             resp->addHeader("Access-Control-Max-Age", "86400");
             resp->addHeader("Access-Control-Expose-Headers", "X-Next-Cursor, X-Has-More, X-Total-Count");
         }
-        if (req->method() == drogon::Options) resp->setStatusCode(drogon::k204NoContent);
+        // P1 FIX: hardening headers — defense in depth. nginx is the authority
+        // (it sets X-Frame-Options DENY + X-Content-Type-Options nosniff
+        // globally, see nginx.conf server block); the backend repeats the two
+        // that are safe without TLS so direct-to-backend traffic (dev, health
+        // probes) is covered too. HSTS is intentionally NOT set here — the
+        // backend listener is plain HTTP and HSTS without TLS would be wrong;
+        // enable it at the TLS edge (nginx/Cloudflare) only.
+        resp->addHeader("X-Content-Type-Options", "nosniff");
+        resp->addHeader("X-Frame-Options", "DENY");
+        // P1 FIX: unconditional OPTIONS→204 masked 404s (a preflight to a
+        // nonexistent path looked like success). Answer 204 only for allowed
+        // origins + allowed methods; otherwise passthrough so the routed
+        // status (typically 404) reaches the caller.
+        if (req->method() == drogon::Options) {
+            bool methodOk = true;
+            const std::string acrm = req->getHeader("Access-Control-Request-Method");
+            if (!acrm.empty()) {
+                methodOk = (acrm == "GET" || acrm == "POST" || acrm == "PUT" ||
+                            acrm == "PATCH" || acrm == "DELETE" || acrm == "OPTIONS");
+            }
+            if (allowed && methodOk) resp->setStatusCode(drogon::k204NoContent);
+        }
     });
 
     LOG_INFO << "GhassanStore Backend starting — JWT, FCM(libcurl), Gemini2.5, Groq, Agora only";

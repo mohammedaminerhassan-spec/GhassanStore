@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <memory>
 #include <unordered_map>
 #include <list>
 #include <mutex>
@@ -20,6 +21,8 @@ class LruCache {
 public:
     static LruCache& instance();
     std::optional<std::string> get(const std::string& key);
+    // P1: zero-copy hit — shares ownership of the cached bytes, no 256KB copy.
+    std::shared_ptr<const std::string> getShared(const std::string& key);
     void put(const std::string& key, const std::string& value, int ttlSec = 10);
     void put(const std::string& key, std::string&& value, int ttlSec = 10);
     void del(const std::string& key);
@@ -33,7 +36,9 @@ public:
 private:
     LruCache();
     struct Entry {
-        std::string value;
+        // P1: shared ownership — get() copies once into the return value,
+        // getShared() copies nothing; no duplicate 256KB buffers per hit.
+        std::shared_ptr<const std::string> value;
         std::chrono::steady_clock::time_point expiry;
         std::list<std::string>::iterator lruIt;
     };
@@ -61,7 +66,9 @@ public:
     bool get(const std::string& key, std::string& out);
     bool set(const std::string& key, const std::string& val, int ttlSec);
     bool del(const std::string& key);
-    bool isAvailable() const { return available_; }
+    bool isAvailable() const { return available_.load(); }
+    // Probe opportunity: try one reconnect when marked unavailable (throttled).
+    bool probe();
     // pool stats
     size_t poolSize() const { return pool_.size(); }
 private:
@@ -74,7 +81,13 @@ private:
     mutable std::mutex poolMtx_;
     std::condition_variable poolCv_;
     size_t maxPool_ = 8;
-    bool available_ = false;
+    std::atomic<bool> available_{false};
+    // P0 FIX: consecutive-failure tracking — available_ goes false only after
+    // >3 consecutive command failures (not on a single transient blip).
+    std::atomic<int> consecFails_{0};
+    std::atomic<long long> lastProbeSec_{0};
+    void recordSuccess();
+    void recordFailure();
     std::string host_ = "127.0.0.1";
     int port_ = 6379;
     bool initPool();

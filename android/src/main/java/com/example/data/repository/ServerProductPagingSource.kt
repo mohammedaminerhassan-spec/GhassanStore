@@ -35,6 +35,14 @@ class ServerProductPagingSource(
             )
             if (!res.isSuccessful) return LoadResult.Error(Exception("Server ${res.code()}"))
             val dtos = res.body() ?: emptyList()
+            val headers = res.headers()
+            // P1: honor X-Has-More=false (server may still echo a cursor).
+            val nextCursor = (headers["X-Next-Cursor"] ?: headers["x-next-cursor"])?.takeIf { it.isNotBlank() }
+            val hasMoreHeader = headers["X-Has-More"] ?: headers["x-has-more"]
+            val hasMore = when {
+                hasMoreHeader != null -> hasMoreHeader.equals("true", ignoreCase = true)
+                else -> nextCursor != null && dtos.isNotEmpty()
+            }
             val entities = dtos.map { dto ->
                 ProductEntity(
                     id = dto.id, title = dto.title, description = dto.description,
@@ -54,7 +62,8 @@ class ServerProductPagingSource(
             LoadResult.Page(
                 data = entities,
                 prevKey = null,
-                nextKey = (res.headers()["X-Next-Cursor"] ?: res.headers()["x-next-cursor"])?.takeIf { it.isNotBlank() }
+                // Backward compat: null cursor == first page; end when hasMore=false.
+                nextKey = if (hasMore) nextCursor else null
             )
         } catch (e: Exception) {
             LoadResult.Error(e)

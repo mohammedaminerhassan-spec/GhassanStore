@@ -52,4 +52,7 @@ object StorageKeys {
     // AI / generic
     const val GEMINI_API_KEY = "gemini_api_key"
     const val GROQ_API_SECRET = "groq_api_secret"
+
+    // FCM push retry (P0 FIX)
+    const val PENDING_FCM_TOKEN = "pending_fcm_token"
 }

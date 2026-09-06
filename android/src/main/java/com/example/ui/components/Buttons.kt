@@ -182,7 +182,7 @@ fun ProfileActionButton(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
+                contentDescription = text,
                 tint = iconTint,
                 modifier = Modifier.size(16.dp)
             )
@@ -190,7 +190,7 @@ fun ProfileActionButton(
                 text = text,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White
+                color = LocalAppColors.current.onSurface
             )
         }
     }

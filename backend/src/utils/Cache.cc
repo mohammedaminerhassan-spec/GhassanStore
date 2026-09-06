@@ -1,4 +1,5 @@
 #include "Cache.h"
+#include <chrono>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
@@ -100,24 +101,30 @@ void LruCache::Shard::evictIfNeeded() {
     // P1-9 FIX: حد بايتات دقيق لكل shard (20MB / 16 ≈ 1.25MB) + حد عدد
     constexpr size_t PER_SHARD_BYTES = (20*1024*1024) / 16;
     while ((map.size() > perShardMax || bytes > PER_SHARD_BYTES) && !lru.empty()) {
-        auto key = lru.back(); lru.pop_back();
+        const std::string& key = lru.back();
         auto it = map.find(key);
-        if (it != map.end()) { bytes -= it->second.value.size() + key.size(); map.erase(it); }
-        else map.erase(key);
+        if (it != map.end()) { bytes -= it->second.value->size() + key.size(); map.erase(it); }
+        lru.pop_back();
     }
 }
 
-std::optional<std::string> LruCache::get(const std::string& key) {
+std::shared_ptr<const std::string> LruCache::getShared(const std::string& key) {
     size_t idx = shardFor(key);
     auto &s = shards_[idx];
     std::lock_guard<std::mutex> lk(s.mtx);
     auto it = s.map.find(key);
-    if (it==s.map.end()) return std::nullopt;
-    if (s.isExpired(it->second)) { s.bytes -= it->second.value.size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); return std::nullopt; }
+    if (it==s.map.end()) return nullptr;
+    if (s.isExpired(it->second)) { s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); return nullptr; }
     s.lru.erase(it->second.lruIt);
     s.lru.push_front(key);
     it->second.lruIt = s.lru.begin();
     return it->second.value;
+}
+
+std::optional<std::string> LruCache::get(const std::string& key) {
+    auto shared = getShared(key);
+    if (!shared) return std::nullopt;
+    return std::string(*shared); // single copy into the return value (was: copy out of Entry)
 }
 void LruCache::put(const std::string& key, const std::string& value, int ttlSec) {
     std::string v = value;
@@ -132,19 +139,21 @@ void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
     std::lock_guard<std::mutex> lk(s.mtx);
     // P1-9 FIX: لا تقدير size*1024 — نستخدم bytes الفعلي + evictIfNeeded الدقيق
     auto it = s.map.find(key);
-    if (it!=s.map.end()) { s.bytes -= it->second.value.size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
+    if (it!=s.map.end()) { s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
     s.lru.push_front(key);
     size_t entryBytes = value.size() + key.size();
-    Entry e; e.value = std::move(value); e.expiry = std::chrono::steady_clock::now()+std::chrono::seconds(ttlSec); e.lruIt = s.lru.begin();
+    // P1: move the caller's buffer into shared ownership — zero copy on the rvalue path.
+    auto shared = std::make_shared<const std::string>(std::move(value));
+    Entry e; e.value = std::move(shared); e.expiry = std::chrono::steady_clock::now()+std::chrono::seconds(ttlSec); e.lruIt = s.lru.begin();
     s.bytes += entryBytes;
-    s.map[key]=std::move(e);
+    s.map.emplace(key, std::move(e));
     s.evictIfNeeded();
 }
 void LruCache::del(const std::string& key) {
     size_t idx = shardFor(key);
     auto &s = shards_[idx];
     std::lock_guard<std::mutex> lk(s.mtx);
-    auto it=s.map.find(key); if(it!=s.map.end()){ s.bytes -= it->second.value.size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
+    auto it=s.map.find(key); if(it!=s.map.end()){ s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
 }
 void LruCache::clear() {
     for (auto &s: shards_) { std::lock_guard<std::mutex> lk(s.mtx); s.map.clear(); s.lru.clear(); s.bytes = 0; }
@@ -177,10 +186,11 @@ bool RedisCache::initPool(){
         if (!redisAuthIfNeeded(c)) { redisFree(c); continue; }
         pool_.push_back(c);
     }
-    available_ = !pool_.empty();
-    return available_;
+    available_.store(!pool_.empty());
+    if (!pool_.empty()) consecFails_.store(0);
+    return available_.load();
 #else
-    available_=false; return false;
+    available_.store(false); return false;
 #endif
 }
 void RedisCache::clearPool(){
@@ -189,7 +199,40 @@ void RedisCache::clearPool(){
     for(auto *p: pool_) redisFree((redisContext*)p);
     pool_.clear();
 #endif
-    available_=false;
+    available_.store(false);
+}
+void RedisCache::recordSuccess() {
+    consecFails_.store(0);
+    available_.store(true);
+}
+void RedisCache::recordFailure() {
+    int f = consecFails_.fetch_add(1) + 1;
+    if (f > 3) available_.store(false);
+}
+bool RedisCache::probe() {
+    if (available_.load()) return true;
+#ifdef HAVE_HIREDIS
+    long long now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    long long last = lastProbeSec_.load();
+    // Throttle probes: at most one reconnect attempt per 10s while down.
+    if (now - last < 10) return false;
+    if (!lastProbeSec_.compare_exchange_strong(last, now)) return available_.load();
+    redisContext* c = redisConnect(host_.c_str(), port_);
+    if (!c || c->err) { if (c) redisFree(c); return false; }
+    struct timeval tv{1,0}; redisSetTimeout(c, tv);
+    if (!redisAuthIfNeeded(c)) { redisFree(c); return false; }
+    {
+        std::lock_guard<std::mutex> lk(poolMtx_);
+        if (pool_.size() < maxPool_) pool_.push_back(c);
+        else { redisFree(c); return available_.load(); }
+    }
+    consecFails_.store(0);
+    available_.store(true);
+    return true;
+#else
+    return false;
+#endif
 }
 void* RedisCache::borrowFromPool(){
 #ifdef HAVE_HIREDIS
@@ -235,16 +278,20 @@ void RedisCache::returnToPool(void* ctx){
 }
 bool RedisCache::get(const std::string& key, std::string& out){
 #ifdef HAVE_HIREDIS
+    if (!available_.load() && !probe()) return false;
     void* ctx = borrowFromPool();
-    if(!ctx) return false;
+    if(!ctx) { recordFailure(); return false; }
     redisReply* raw = (redisReply*)redisCommand((redisContext*)ctx, "GET %b", key.data(), key.size());
     bool ok=false;
     if(raw){
         std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject);
         if(r->type==REDIS_REPLY_STRING){ out.assign(r->str, r->len); ok=true; }
+        // Hit or miss both prove the connection works — only transport failure counts.
+        recordSuccess();
     } else {
         // broken connection — free via helper so an ephemeral slot is released
         freeRedisContext(ctx);
+        recordFailure();
         return false;
     }
     returnToPool(ctx);
@@ -255,8 +302,9 @@ bool RedisCache::get(const std::string& key, std::string& out){
 }
 bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec){
 #ifdef HAVE_HIREDIS
+    if (!available_.load() && !probe()) return false;
     void* ctx = borrowFromPool();
-    if(!ctx) return false;
+    if(!ctx) { recordFailure(); return false; }
     redisReply* raw=nullptr;
     if(ttlSec>0) raw=(redisReply*)redisCommand((redisContext*)ctx, "SET %b %b EX %d", key.data(), key.size(), val.data(), val.size(), ttlSec);
     else raw=(redisReply*)redisCommand((redisContext*)ctx, "SET %b %b", key.data(), key.size(), val.data(), val.size());
@@ -264,7 +312,8 @@ bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec)
     if(raw){
         std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject);
         ok=(r->type!=REDIS_REPLY_ERROR);
-    } else { freeRedisContext(ctx); return false; }
+        if (ok) recordSuccess(); else recordFailure();
+    } else { freeRedisContext(ctx); recordFailure(); return false; }
     returnToPool(ctx);
     return ok;
 #else
@@ -273,12 +322,13 @@ bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec)
 }
 bool RedisCache::del(const std::string& key){
 #ifdef HAVE_HIREDIS
+    if (!available_.load() && !probe()) return false;
     void* ctx = borrowFromPool();
-    if(!ctx) return false;
+    if(!ctx) { recordFailure(); return false; }
     redisReply* raw=(redisReply*)redisCommand((redisContext*)ctx, "DEL %b", key.data(), key.size());
     bool ok=false;
-    if(raw){ std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject); ok=true; }
-    else { freeRedisContext(ctx); return false; }
+    if(raw){ std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject); ok=(r->type!=REDIS_REPLY_ERROR); if (ok) recordSuccess(); else recordFailure(); }
+    else { freeRedisContext(ctx); recordFailure(); return false; }
     returnToPool(ctx);
     return ok;
 #else

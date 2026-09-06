@@ -118,6 +118,13 @@ CREATE TABLE IF NOT EXISTS reels (
     description TEXT NOT NULL DEFAULT '',
     views_count INTEGER NOT NULL DEFAULT 0,
     likes_count INTEGER NOT NULL DEFAULT 0,
+    -- P1 TODO: comments_count denormalized counter (likes/views pattern).
+    -- Added with DEFAULT 0 so existing rows backfill cleanly; the increment
+    -- path (comment create -> UPDATE reels SET comments_count=...) still needs
+    -- wiring — until then clients must treat a missing/stale value as 0.
+    -- views_count increments belong on the analyticsPool (coalesced), never on
+    -- the request-critical DB path.
+    comments_count INTEGER NOT NULL DEFAULT 0,
     merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
     merchant_name TEXT NOT NULL,
     merchant_avatar TEXT NOT NULL DEFAULT '',
@@ -130,6 +137,8 @@ CREATE INDEX IF NOT EXISTS idx_reels_merchant ON reels(merchant_id);
 CREATE INDEX IF NOT EXISTS idx_reels_product ON reels(product_id);
 CREATE INDEX IF NOT EXISTS idx_reels_visible ON reels(is_deleted, is_visible, date_added DESC);
 CREATE INDEX IF NOT EXISTS idx_reels_active_cursor ON reels(date_added DESC, id DESC) WHERE is_deleted=false AND is_visible=true;
+-- P1: backfill for databases created before comments_count existed (idempotent).
+ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS comments_count INTEGER NOT NULL DEFAULT 0;
 
 -- ── 4. Followers (FollowerEntity) ──
 CREATE TABLE IF NOT EXISTS followers (

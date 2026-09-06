@@ -30,6 +30,10 @@ public:
     // Google: verify id_token via Google certs (simplified: trust email from client, re-check in prod)
     AuthResult loginGoogle(const std::string& idToken, const std::string& email, const std::string& name, const std::string& avatar);
     AuthResult loginFacebook(const std::string& accessToken);
+    // Firebase: verify Firebase ID token (RS256, securetoken certs) then issue JWT.
+    // Used by Facebook-via-Firebase + phone-auth clients (no native FB SDK in APK).
+    AuthResult loginFirebase(const std::string& idToken);
+    bool verifyFirebaseIdToken(const std::string& idToken, std::string& outEmail, std::string& outName, std::string& outAvatar);
     bool storeRefreshToken(const std::string& userId, const std::string& token);
     bool revokeRefreshToken(const std::string& token);
     // P1-8 FIX: حُذفت الدالة القديمة refreshAccess (مكررة) — الوحيدة المستخدمة هي refreshAccessRotating

@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <condition_variable>
 #include <string>
 #include <memory>
 #include <mutex>
@@ -28,18 +29,21 @@ private:
     std::string getAccessToken();
     // P0 FIX: network half of getAccessToken — runs with NO lock held.
     std::string refreshAccessTokenNow();
-    // P1-5 FIX: parse service-account JSON مرة واحدة في constructor (لا في كل refresh)
-    void parseServiceAccount();
-    std::string projectId_;
-    std::string serviceAccountJson_;
-    std::string clientEmail_;
-    std::string privateKey_;
-    bool saParsed_ = false;
+    // P1: service-account identity, parsed once in the ctor and immutable
+    // afterwards (const) — no unsynchronised lazy re-parse on the hot path.
+    struct ServiceAccount { std::string clientEmail; std::string privateKey; bool ok = false; };
+    static ServiceAccount parseServiceAccountOnce(const std::string& rawJsonOrPath);
+    const std::string projectId_;
+    const ServiceAccount sa_;
     std::string cachedToken_;
-    long tokenExpiry_ = 0;
+    long tokenExpiry_ = 0; // guarded by tokenMtx_
     std::mutex tokenMtx_;
-    std::mutex refreshMtx_; // single-flight لـ 50k burst (short critical section only — never held across network I/O, see .cc)
+    std::mutex refreshMtx_; // guards refreshing_ + refreshCv_ (short critical sections only — never held across network I/O, see .cc)
+    std::condition_variable refreshCv_; // P1: concurrent senders wait efficiently for the in-flight refresh (no sleep polling)
     std::atomic<bool> refreshing_{false}; // P0 FIX: true while one thread performs the OAuth exchange outside the lock
+    // Thread-safe by design: HttpClient keeps no per-request state and reuses
+    // a thread-local CURL handle, so sharing one instance across pool threads
+    // needs no extra locking.
     std::unique_ptr<::utils::HttpClient> http_;
 };
 

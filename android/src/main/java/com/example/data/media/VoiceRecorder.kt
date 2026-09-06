@@ -30,7 +30,9 @@ class VoiceRecorder(private val context: Context) {
     val duration: StateFlow<Int> = _duration.asStateFlow()
 
     fun startRecording(): File? {
-        outputFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+        val destFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+        outputFile = destFile
+        val destPath = destFile.absolutePath
         return try {
             recorder = MediaRecorder().apply {
                 // VOICE_RECOGNITION → khafd dagig + noise suppression s7i7, b7al WhatsApp
@@ -40,7 +42,7 @@ class VoiceRecorder(private val context: Context) {
                 setAudioSamplingRate(44100)
                 setAudioEncodingBitRate(128000)
                 setAudioChannels(1)
-                setOutputFile(outputFile!!.absolutePath)
+                setOutputFile(destPath)
                 prepare()
                 start()
             }
@@ -56,7 +58,7 @@ class VoiceRecorder(private val context: Context) {
                     setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                     setAudioSamplingRate(44100)
                     setAudioEncodingBitRate(96000)
-                    setOutputFile(outputFile!!.absolutePath)
+                    setOutputFile(destPath)
                     prepare()
                     start()
                 }

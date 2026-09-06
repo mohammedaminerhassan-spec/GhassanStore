@@ -5,6 +5,7 @@
 #include <openssl/bio.h>
 #include <openssl/pem.h>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <memory>
@@ -13,63 +14,63 @@
 namespace services {
 
 FcmService::FcmService(std::string projectId, std::string serviceAccountJson)
-    : projectId_(std::move(projectId)), serviceAccountJson_(std::move(serviceAccountJson)),
+    : projectId_(std::move(projectId)),
+      sa_(parseServiceAccountOnce(serviceAccountJson)),
       http_(std::make_unique<::utils::HttpClient>()) {
-    parseServiceAccount();
 }
 
-void FcmService::parseServiceAccount() {
-    // P1-5 FIX: تُستدعى مرة واحدة فقط — تحفظ client_email_ و private_key_
+FcmService::ServiceAccount FcmService::parseServiceAccountOnce(const std::string& rawJsonOrPath) {
+    // P1-5 FIX: تُستدعى مرة واحدة فقط من constructor — النتيجة const بعد ذلك
+    ServiceAccount out;
     try {
         Json::CharReaderBuilder rb;
         Json::Value sa;
         std::string errs;
-        std::istringstream iss(serviceAccountJson_);
+        std::istringstream iss(rawJsonOrPath);
         if (!Json::parseFromStream(rb, iss, &sa, &errs)) {
-            std::ifstream f(serviceAccountJson_);
+            std::ifstream f(rawJsonOrPath);
             if (f) {
                 sa.clear();
                 Json::parseFromStream(rb, f, &sa, &errs);
             }
         }
-        clientEmail_ = sa.get("client_email","").asString();
-        privateKey_ = sa.get("private_key","").asString();
-        saParsed_ = !clientEmail_.empty() && !privateKey_.empty();
-        // امسح الـ JSON الخام من الذاكرة بعد الاستخراج (تقليل البصمة)
-        if (saParsed_) serviceAccountJson_.clear(), serviceAccountJson_.shrink_to_fit();
-    } catch (...) { saParsed_ = false; }
+        out.clientEmail = sa.get("client_email","").asString();
+        out.privateKey = sa.get("private_key","").asString();
+        out.ok = !out.clientEmail.empty() && !out.privateKey.empty();
+    } catch (...) { out.ok = false; }
+    return out;
 }
 
 std::string FcmService::getAccessToken() {
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty() && tokenExpiry_ > now + 60) return cachedToken_; }
-    // P0 FIX: previously refreshMtx_ was held across the full OAuth HTTPS exchange
-    // (up to 15s) — with only 2 notificationPool threads, one slow Google round-trip
-    // froze ALL notifications + password-reset emails. Now: single-flight election
-    // under a SHORT lock; only the winner performs network I/O WITHOUT any lock;
-    // losers wait briefly then re-read the cache (bounded 20s, then proceed stale-free).
-    bool winner = false;
+    // P1: single-flight election without sleep polling. The winner performs the
+    // OAuth exchange with NO lock held; losers wait efficiently on refreshCv_
+    // (bounded 20s) and then re-read the cache. Wakes via notify_all, so a 50k
+    // burst parks instead of spinning 100ms sleeps x200 per sender.
     {
-        std::lock_guard<std::mutex> lk(refreshMtx_);
-        if (!refreshing_.exchange(true)) winner = true;
-    }
-    if (!winner) {
-        for (int i = 0; i < 200; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            long n2 = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-            { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty() && tokenExpiry_ > n2 + 60) return cachedToken_; }
-            if (!refreshing_.load()) break;
+        std::unique_lock<std::mutex> lk(refreshMtx_);
+        if (!refreshing_.load(std::memory_order_acquire)) {
+            refreshing_.store(true, std::memory_order_release);
+            lk.unlock();
+            std::string result;
+            try {
+                result = refreshAccessTokenNow();
+            } catch (...) { result = ""; }
+            {
+                std::lock_guard<std::mutex> wlk(refreshMtx_);
+                refreshing_.store(false, std::memory_order_release);
+            }
+            refreshCv_.notify_all();
+            return result;
         }
-        { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty()) return cachedToken_; }
-        return "";
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (refreshing_.load(std::memory_order_acquire)) {
+            if (refreshCv_.wait_until(lk, deadline) == std::cv_status::timeout) break;
+        }
     }
-    // Winner path — network I/O with NO lock held. Always clears the flag.
-    std::string result;
-    try {
-        result = refreshAccessTokenNow();
-    } catch (...) { result = ""; }
-    refreshing_.store(false);
-    return result;
+    { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty()) return cachedToken_; }
+    return "";
 }
 
 // Extracted verbatim from the old getAccessToken body below the election point:
@@ -79,10 +80,11 @@ std::string FcmService::refreshAccessTokenNow() {
     // double-check after winning election — another winner may have just finished
     { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty() && tokenExpiry_ > now + 60) return cachedToken_; }
 
-    // P1-5 FIX: استخدم القيم المحفوظة من constructor — لا parse في كل refresh
-    if (!saParsed_) parseServiceAccount();
-    std::string client_email = clientEmail_;
-    std::string private_key = privateKey_;
+    // P1: identity comes from the ctor-parsed immutable ServiceAccount — no lazy
+    // re-parse (and no unsynchronised mutation) on the hot path. Fail closed.
+    if (!sa_.ok) return "";
+    const std::string& client_email = sa_.clientEmail;
+    const std::string& private_key = sa_.privateKey;
     if (client_email.empty() || private_key.empty()) return "";
 
     // Create JWT for Google OAuth2
@@ -153,18 +155,37 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
     Json::StreamWriterBuilder wb; wb["indentation"]="";
     std::string jsonStr = Json::writeString(wb, msg);
     std::vector<std::string> hdrs = {"Content-Type: application/json", "Authorization: Bearer " + access};
-    auto resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
-    if (resp.code == 401) {
-        // token expired race — force refresh once
-        { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
-        access = getAccessToken();
-        if (!access.empty()) {
+    auto isRetriable = [](long code) {
+        return code == 429 || code == 500 || code == 502 || code == 503 || code == 504;
+    };
+    ::utils::HttpClient::Response resp;
+    bool didRefresh = false;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
+        if (resp.code == 200) return true;
+        if (resp.code == 401 && !didRefresh) {
+            // token expired race — force refresh once (not counted as backoff attempt)
+            didRefresh = true;
+            { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
+            access = getAccessToken();
+            if (access.empty()) return false;
             hdrs[1] = "Authorization: Bearer " + access;
             resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
+            if (resp.code == 200) return true;
+            // 401-after-refresh is permanent (bad SA / revoked) — never retry.
+            if (resp.code == 401) return false;
         }
+        // Permanent client errors (400/404/...) — never retry.
+        if (!isRetriable(resp.code)) return false;
+        if (attempt == 2) break;
+        // Exponential backoff 1s/2s/4s + jitter 0-250ms for 429/500/502/503/504 only.
+        int backoffSec = 1 << attempt;
+        int jitterMs = std::rand() % 250;
+        std::this_thread::sleep_for(
+            std::chrono::seconds(backoffSec) + std::chrono::milliseconds(jitterMs));
     }
-    // FCM 429/503 -> caller (AsyncWorker) سيعيد المحاولة؟ نترك false ليُسجل فقط، لا نبلوك
-    return resp.code == 200;
+    // FCM 429/503 -> false after bounded retries (caller logs only, never blocks)
+    return false;
 }
 
 bool FcmService::sendCallIncoming(const std::string& token, long callId, const std::string& channel,

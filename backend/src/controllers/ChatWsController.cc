@@ -11,7 +11,7 @@
 using namespace drogon;
 
 std::array<ChatWsController::Shard, ChatWsController::kShards> ChatWsController::shards_;
-extern std::shared_ptr<::utils::JwtUtil> g_jwt;
+// P1 FIX: g_jwt declared in utils/Globals.h — no per-file re-extern.
 
 namespace {
 
@@ -73,6 +73,49 @@ bool ChatWsController::checkRateLimit(const std::string& userId){
     return true;
 }
 
+void ChatWsController::startHeartbeatOnce() {
+    static std::once_flag flag;
+    std::call_once(flag, [] {
+        // NOTE: Drogon/Trantor already handles native WS ping/pong frames at the
+        // transport layer. This is an APP-level keepalive ("ping" JSON) + idle
+        // reaper so dead sockets behind nginx (proxy_read_timeout 86400s) are
+        // reclaimed even if the TCP half-close never arrives. Pong = any client
+        // frame with {"type":"pong"} (or "ping"), which refreshes lastSeen.
+        drogon::app().getLoop()->runEvery(kPingIntervalSec, [] {
+            const auto now = std::chrono::steady_clock::now();
+            Json::Value ping;
+            ping["type"] = "ping";
+            const std::string pingStr = jsonCompact(ping);
+            struct Snapshot {
+                WebSocketConnectionPtr conn;
+                std::string userId;
+                bool idle{false};
+            };
+            std::vector<Snapshot> toPing;
+            std::vector<Snapshot> toClose;
+            for (auto& sh : shards_) {
+                std::lock_guard<std::mutex> lk(sh.mtx);
+                for (auto& [uid, set] : sh.conns) {
+                    auto seenIt = sh.lastSeen.find(uid);
+                    bool idle = (seenIt != sh.lastSeen.end() &&
+                                 std::chrono::duration_cast<std::chrono::seconds>(now - seenIt->second).count() > kIdleTimeoutSec);
+                    for (auto& c : set) {
+                        if (!c) continue;
+                        if (idle) toClose.push_back({c, uid, true});
+                        else toPing.push_back({c, uid, false});
+                    }
+                }
+            }
+            for (auto& s : toPing) {
+                try { if (s.conn && s.conn->connected()) s.conn->send(pingStr); } catch (...) {}
+            }
+            for (auto& s : toClose) {
+                try { if (s.conn && s.conn->connected()) s.conn->shutdown(); } catch (...) {}
+            }
+        });
+    });
+}
+
 void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) {
     std::string auth = req->getHeader("Authorization");
     std::string userId;
@@ -99,19 +142,33 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
     {
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);
-        auto it = s.conns.find(userId);
-        if (it != s.conns.end() && it->second && it->second->connected() && it->second != wsConn) {
-            try { it->second->shutdown(); } catch (...) {}
-        }
-        s.conns[userId] = wsConn;
+        // Multi-device: keep ALL of the user's sockets, don't kick the previous one.
+        s.conns[userId].insert(wsConn);
+        const auto now = std::chrono::steady_clock::now();
+        s.lastSeen[userId] = now;
     }
-    // Global capacity check (approximate — sum of shard sizes)
+    startHeartbeatOnce();
+    // Global capacity check (approximate — sum of live sockets across shards)
     {
         std::size_t total = 0;
-        for (auto& sh : shards_) total += sh.conns.size();
+        for (auto& sh : shards_) {
+            std::lock_guard<std::mutex> lk(sh.mtx);
+            for (auto& [uid, set] : sh.conns) total += set.size();
+        }
         if (total > kMaxConnections) overCapacity = true;
     }
     if (overCapacity) {
+        // Roll back the insert above so a rejected socket doesn't linger.
+        auto& s = shards_[shardIdx(userId)];
+        std::lock_guard<std::mutex> lk(s.mtx);
+        auto it = s.conns.find(userId);
+        if (it != s.conns.end()) {
+            it->second.erase(wsConn);
+            if (it->second.empty()) {
+                s.conns.erase(it);
+                s.lastSeen.erase(userId);
+            }
+        }
         try { wsConn->shutdown(); } catch (...) {}
         return;
     }
@@ -144,6 +201,12 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     const std::string senderId = (ctx && *ctx) ? **ctx : std::string{};
     if (senderId.empty()) { wsConn->shutdown(); return; }
     if (!checkRateLimit(senderId)) return;
+    // Any authenticated frame proves liveness — refresh idle timer.
+    {
+        auto& s = shards_[shardIdx(senderId)];
+        std::lock_guard<std::mutex> lk(s.mtx);
+        s.lastSeen[senderId] = std::chrono::steady_clock::now();
+    }
 
     const std::string msgType = j.get("type", "").asString();
 
@@ -205,9 +268,12 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     ::utils::LruCache::instance().put(cacheKey, m.user1 + "|" + m.user2, 60);
                     if (senderId != m.user1 && senderId != m.user2) return;
                     const std::string targetId = senderId == m.user1 ? m.user2 : m.user1;
-                    drogon::app().getLoop()->queueInLoop([targetId, sendTyping]() {
+                    // P0 FIX: getLoop() may be null off-loop — fall back to direct send.
+                    auto* loop = drogon::app().getLoop();
+                    if (loop) loop->queueInLoop([targetId, sendTyping]() {
                         sendTyping(targetId);
                     });
+                    else sendTyping(targetId);
                 } catch (const std::exception& e) {
                     LOG_WARN << "Typing member lookup failed: " << e.what();
                 } catch (...) {}
@@ -242,11 +308,15 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     LOG_WARN << "WebSocket conversation control failed: " << e.what();
                     return;
                 }
-                drogon::app().getLoop()->queueInLoop([wsConn, msgType, allowed]() {
+                // P0 FIX: getLoop() may be null off-loop — fall back to direct send.
+                auto ackFn = [wsConn, msgType, allowed]() {
                     Json::Value out; out["type"] = msgType + "_ack"; out["ok"] = allowed;
                     if (!allowed) out["error"] = "forbidden";
                     try { if (wsConn && wsConn->connected()) wsConn->send(jsonCompact(out)); } catch (...) {}
-                });
+                };
+                auto* loop = drogon::app().getLoop();
+                if (loop) loop->queueInLoop(std::move(ackFn));
+                else ackFn();
             });
         if (!accepted) return;
         return;
@@ -436,7 +506,8 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 return;
             }
 
-            drogon::app().getLoop()->queueInLoop([result, convId, senderId, text, mediaUrl, mType, idempotencyKey, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson]() {
+            // P0 FIX: getLoop() may be null off-loop — fall back to direct send.
+            auto deliverFn = [result, convId, senderId, text, mediaUrl, mType, idempotencyKey, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson]() {
                 if (!result.ok) return;
 
                 Json::Value ack;
@@ -478,7 +549,10 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     ChatWsController::sendToUser(result.targetId, jsonStr);
                     ChatWsController::sendToUser(senderId, jsonStr);
                 }
-            });
+            };
+            auto* loop = drogon::app().getLoop();
+            if (loop) loop->queueInLoop(std::move(deliverFn));
+            else deliverFn();
         });
 
     // Saturation is explicit. We do not block the reactor and we do not silently
@@ -499,9 +573,19 @@ void ChatWsController::handleConnectionClosed(const WebSocketConnectionPtr& wsCo
         auto& s = shards_[shardIdx(uid)];
         std::lock_guard<std::mutex> lk(s.mtx);
         auto it = s.conns.find(uid);
-        if (it != s.conns.end() && it->second == wsConn) s.conns.erase(it);
-        s.msgCount.erase(uid);
-        s.lastMsgTime.erase(uid);
+        if (it != s.conns.end()) {
+            it->second.erase(wsConn);
+            if (it->second.empty()) {
+                s.conns.erase(it);
+                s.lastSeen.erase(uid);
+            }
+        }
+        // Rate-limit state is per-user: keep it while other devices are live,
+        // clear it only when the last socket for this user closes.
+        if (s.conns.find(uid) == s.conns.end()) {
+            s.msgCount.erase(uid);
+            s.lastMsgTime.erase(uid);
+        }
     }
     try { wsConn->clearContext(); } catch (...) {}
 }
@@ -510,24 +594,35 @@ bool ChatWsController::isUserConnected(const std::string& userId) {
     auto& s = shards_[shardIdx(userId)];
     std::lock_guard<std::mutex> lk(s.mtx);
     auto it = s.conns.find(userId);
-    return it != s.conns.end() && it->second && it->second->connected();
+    if (it == s.conns.end()) return false;
+    for (auto& c : it->second) {
+        try { if (c && c->connected()) return true; } catch (...) {}
+    }
+    return false;
 }
 
 bool ChatWsController::sendToUser(const std::string& userId, const std::string& rawJson) {
-    WebSocketConnectionPtr conn;
+    std::vector<WebSocketConnectionPtr> targets;
     {
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);
         auto it = s.conns.find(userId);
-        if (it == s.conns.end() || !it->second || !it->second->connected()) return false;
-        conn = it->second;
+        if (it == s.conns.end() || it->second.empty()) return false;
+        targets.reserve(it->second.size());
+        for (auto& c : it->second) {
+            try { if (c && c->connected()) targets.push_back(c); } catch (...) {}
+        }
+        if (targets.empty()) return false;
     }
-    try {
-        conn->send(rawJson);
-        return true;
-    } catch (...) {
-        return false;
+    // Fan-out outside the shard lock — a slow device must not block others.
+    bool anySent = false;
+    for (auto& c : targets) {
+        try {
+            c->send(rawJson);
+            anySent = true;
+        } catch (...) {}
     }
+    return anySent;
 }
 
 bool ChatWsController::sendToUser(const std::string& userId, const Json::Value& message) {

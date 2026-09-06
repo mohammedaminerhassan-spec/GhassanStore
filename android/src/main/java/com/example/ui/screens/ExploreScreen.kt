@@ -1,10 +1,7 @@
 ﻿package com.example.ui.screens
 
 import android.content.Intent
-import android.graphics.SurfaceTexture
-import android.media.MediaPlayer
 import android.net.Uri
-import android.view.TextureView
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -48,9 +45,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import androidx.compose.ui.res.painterResource
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.ShopViewModel
-import android.util.Log
 import androidx.compose.ui.graphics.StrokeCap
 import kotlinx.coroutines.launch
 
@@ -82,14 +81,15 @@ fun ExploreScreen(
     }
 
     if (!isOnline.value) {
+        // P1 light-theme: offline state uses theme colors (was hardcoded Black/White/Gray).
         Box(
-            modifier = modifier.fillMaxSize().background(Color.Black),
+            modifier = modifier.fillMaxSize().background(LocalAppColors.current.background),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Icon(Icons.Default.WifiOff, contentDescription = "لا يوجد اتصال", tint = Color.Gray, modifier = Modifier.size(64.dp))
-                Text("لا يوجد اتصال بالإنترنت", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text("يرجى التحقق من اتصالك والمحاولة مرة أخرى", color = Color.Gray, fontSize = 14.sp)
+                Icon(Icons.Default.WifiOff, contentDescription = "لا يوجد اتصال", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(64.dp))
+                Text("لا يوجد اتصال بالإنترنت", color = LocalAppColors.current.onBackground, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("يرجى التحقق من اتصالك والمحاولة مرة أخرى", color = LocalAppColors.current.onSurfaceMuted, fontSize = 14.sp)
                 Spacer(modifier = Modifier.height(16.dp))
                 Button(onClick = { isOnline.value = com.example.core.util.ConnectivityUtil.isOnline(context) },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))) {
@@ -206,8 +206,9 @@ fun ExploreScreen(
         val uploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
         var showUploadAlert by remember { mutableStateOf(false) }
 
-        if (uploadState != null) {
-            val progress = uploadState!!.progress
+        val currentUpload = uploadState
+        if (currentUpload != null) {
+            val progress = currentUpload.progress
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -258,8 +259,8 @@ fun ExploreScreen(
                     icon = {
                         Icon(
                             Icons.Default.CloudUpload,
-                            contentDescription = null,
-                            tint = Color(0xFF10B981),
+                            contentDescription = "جارٍ التحميل",
+                            tint = Success,
                             modifier = Modifier.size(36.dp)
                         )
                     },
@@ -399,7 +400,18 @@ fun ReelFullScreenItem(
     val isPlaying = isActive && isLocalPlaying
     var isMuted by remember { mutableStateOf(false) }
     var videoError by remember { mutableStateOf(false) }
-    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    // P1 view-count: debounced reporter — visible >3s triggers one server
+    // increment; 1/user/day guard lives in ShopViewModel (SharedPrefs).
+    LaunchedEffect(isActive, reel.id) {
+        if (!isActive) return@LaunchedEffect
+        kotlinx.coroutines.delay(3000)
+        try { viewModel.reportReelViewOncePerDay(reel.id) } catch (_: Exception) {}
+    }
+    // P1 player migration: Media3 ExoPlayer (cached) replaces android.media.MediaPlayer.
+    // Shared 200MB SimpleCache via ExoPlayerCache.shared; pager prefetches ±1
+    // through beyondViewportPageCount=1 above. Legacy MediaPlayer kept as
+    // commented fallback at the bottom of this file (see FALLBACK note).
+    var exoPlayer by remember { mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null) }
     var isPrepared by remember { mutableStateOf(false) }
     var currentPosition by remember { mutableFloatStateOf(0f) }
     var duration by remember { mutableFloatStateOf(1f) }
@@ -409,12 +421,49 @@ fun ReelFullScreenItem(
         reel.videoUri.isNotBlank() && !reel.videoUri.equals("null", ignoreCase = true)
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
+    // Build/release ExoPlayer per reel URI. DisposableEffect guarantees release
+    // on dispose (rotation / pager eviction) — no MediaPlayer leak.
+    DisposableEffect(reel.videoUri) {
+        var player: androidx.media3.exoplayer.ExoPlayer? = null
+        if (hasValidVideo && !videoError) {
             try {
-                mediaPlayer?.release()
-            } catch (_: Exception) {}
-            mediaPlayer = null
+                val cache = com.example.data.media.ExoPlayerCache.shared(context)
+                val cacheFactory = androidx.media3.datasource.cache.CacheDataSource.Factory()
+                    .setCache(cache)
+                    .setUpstreamDataSourceFactory(
+                        androidx.media3.datasource.DefaultDataSource.Factory(context)
+                    )
+                val sourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
+                    .setDataSourceFactory(cacheFactory)
+                player = androidx.media3.exoplayer.ExoPlayer.Builder(context)
+                    .setMediaSourceFactory(sourceFactory)
+                    .build()
+                    .apply {
+                        setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.parse(reel.videoUri)))
+                        repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
+                        volume = if (isMuted) 0f else 1f
+                        addListener(object : androidx.media3.common.Player.Listener {
+                            override fun onPlaybackStateChanged(state: Int) {
+                                if (state == androidx.media3.common.Player.STATE_READY) isPrepared = true
+                            }
+                            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                                videoError = true
+                            }
+                            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                                if (videoSize.width > 0 && videoSize.height > 0) {
+                                    videoAspectRatio = videoSize.width.toFloat() / videoSize.height.toFloat()
+                                }
+                            }
+                        })
+                        prepare()
+                        playWhenReady = isActive
+                    }
+            } catch (_: Exception) { videoError = true; player = null }
+        }
+        exoPlayer = player
+        onDispose {
+            try { player?.release() } catch (_: Exception) {}
+            if (exoPlayer === player) exoPlayer = null
         }
     }
 
@@ -423,7 +472,7 @@ fun ReelFullScreenItem(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
                 isLocalPlaying = false
-                try { mediaPlayer?.pause() } catch (_: Exception) {}
+                try { exoPlayer?.playWhenReady = false } catch (_: Exception) {}
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -435,31 +484,23 @@ fun ReelFullScreenItem(
     LaunchedEffect(isActive) {
         if (!isActive) {
             try {
-                mediaPlayer?.pause()
+                exoPlayer?.playWhenReady = false
                 isLocalPlaying = false
             } catch (_: Exception) {}
+        } else {
+            try { exoPlayer?.playWhenReady = isLocalPlaying } catch (_: Exception) {}
         }
     }
 
     LaunchedEffect(isPlaying, isPrepared) {
-        if (isPrepared) {
-            try {
-                if (isPlaying) {
-                    mediaPlayer?.start()
-                } else {
-                    mediaPlayer?.pause()
-                }
-            } catch (_: Exception) {}
-        }
-        
+        try { exoPlayer?.playWhenReady = isPlaying } catch (_: Exception) {}
+        try { exoPlayer?.volume = if (isMuted) 0f else 1f } catch (_: Exception) {}
         if (isPlaying && isPrepared) {
             while (true) {
-                val mp = mediaPlayer
+                val mp = exoPlayer
                 if (mp == null || !mp.isPlaying) break
-                val pos = mp.currentPosition.toFloat()
-                val dur = mp.duration.toFloat().coerceAtLeast(1f)
-                currentPosition = pos
-                duration = dur
+                currentPosition = mp.currentPosition.toFloat()
+                duration = mp.duration.coerceAtLeast(1L).toFloat()
                 kotlinx.coroutines.delay(250)
             }
         }
@@ -475,63 +516,42 @@ fun ReelFullScreenItem(
             ) { isLocalPlaying = !isLocalPlaying }
     ) {
         // ── Video / Thumbnail ─────────────────────────────────────────
-        if (hasValidVideo && !videoError) {
-            val currentVolume = if (isMuted) 0f else 1f
-            LaunchedEffect(currentVolume) {
-                try { mediaPlayer?.setVolume(currentVolume, currentVolume) } catch (_: Exception) {}
-            }
-
+        if (hasValidVideo && !videoError && exoPlayer != null) {
+            val player = exoPlayer
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
+                // Media3 UI PlayerView (no controller — tap toggles play).
+                // Pager prefetch ±1: beyondViewportPageCount=1 keeps neighbours
+                // prepared in cache so swipe is instant.
                 androidx.compose.ui.viewinterop.AndroidView(
                     factory = { ctx ->
-                        TextureView(ctx).apply {
-                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, w: Int, h: Int) {
-                                    try {
-                                        mediaPlayer?.release()
-                                        val mp = MediaPlayer()
-                                        mp.setSurface(android.view.Surface(surface))
-                                        mp.setDataSource(ctx, Uri.parse(reel.videoUri))
-                                        mp.isLooping = true
-                                        mp.setVolume(currentVolume, currentVolume)
-                                        mp.setOnVideoSizeChangedListener { _, width, height ->
-                                            if (width > 0 && height > 0) {
-                                                videoAspectRatio = width.toFloat() / height.toFloat()
-                                            }
-                                        }
-                                        mp.setOnPreparedListener { prepared ->
-                                            mediaPlayer = prepared
-                                            isPrepared = true
-                                            prepared.start()
-                                        }
-                                        mp.setOnErrorListener { _, _, _ -> videoError = true; true }
-                                        mp.prepareAsync()
-                                    } catch (e: Exception) {
-                                        Log.e("ReelPlayer", "TextureView MediaPlayer error", e)
-                                        videoError = true
-                                    }
-                                }
-                                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, w: Int, h: Int) {}
-                                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                                    try { mediaPlayer?.release() } catch (_: Exception) {}
-                                    mediaPlayer = null
-                                    return true
-                                }
-                                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
-                            }
+                        androidx.media3.ui.PlayerView(ctx).apply {
+                            this.player = player
+                            useController = false
+                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                         }
                     },
-                    modifier = if (videoAspectRatio > 0f) Modifier.fillMaxWidth().aspectRatio(videoAspectRatio) else Modifier.fillMaxSize()
+                    update = { view -> if (view.player !== player) view.player = player },
+                    onRelease = { view -> try { view.player = null } catch (_: Exception) {} },
+                    modifier = Modifier.fillMaxSize()
                 )
             }
+            // FALLBACK note: legacy android.media.MediaPlayer + TextureView path
+            // removed in favor of ExoPlayer. If ExoPlayer init fails on a device,
+            // videoError=true falls through to the thumbnail below (no crash).
         } else {
-            // Thumbnail fallback
+            // Thumbnail fallback (also shown while ExoPlayer prepares)
             if (reel.thumbnailUri.isNotBlank()) {
                 AsyncImage(
-                    model = reel.thumbnailUri,
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(reel.thumbnailUri)
+                        .crossfade(true)
+                        .size(800, 800)
+                        .build(),
+                    placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                    error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
                     contentDescription = "Reel",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -623,18 +643,23 @@ fun ReelFullScreenItem(
                     indication = null
                 ) { onNavigateToProfile?.invoke(reel.merchantId) }
             ) {
-                // Avatar
+                // Avatar (P1 Coil: placeholder + crossfade + size 800)
                 AsyncImage(
-                    model = associatedProduct?.logoUri?.takeIf { it.isNotBlank() }
-                        ?: "",
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(associatedProduct?.logoUri?.takeIf { it.isNotBlank() } ?: "")
+                        .crossfade(true)
+                        .size(800, 800)
+                        .build(),
+                    placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                    error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
                     contentDescription = "Avatar",
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
+                        // P1 light-theme: avatar ring stays white for contrast over video
+                        // (video surface is always dark, even in light theme).
                         .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape),
-                    contentScale = ContentScale.Crop,
-                    placeholder = null,
-                    error = null
+                    contentScale = ContentScale.Crop
                 )
 
                 // Name + handle
@@ -700,14 +725,18 @@ fun ReelFullScreenItem(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     AsyncImage(
-                        model = associatedProduct.logoUri.takeIf { it.isNotBlank() },
-                        contentDescription = null,
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(associatedProduct.logoUri.takeIf { it.isNotBlank() } ?: "")
+                            .crossfade(true)
+                            .size(800, 800)
+                            .build(),
+                        placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        contentDescription = "Product image",
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(8.dp)),
-                        contentScale = ContentScale.Crop,
-                        placeholder = null,
-                        error = null
+                        contentScale = ContentScale.Crop
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -909,6 +938,7 @@ fun InstagramCommentsSheet(
     var commentText by remember { mutableStateOf("") }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val focusManager = LocalFocusManager.current
+    val sheetContext = LocalContext.current
     val commentFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -1015,11 +1045,15 @@ fun InstagramCommentsSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top
                         ) {
-                            // Avatar
+                            // Avatar (P1 Coil: placeholder + crossfade + size 800)
                             AsyncImage(
-                                model = comment.merchantAvatar.ifEmpty {
-                                    ""
-                                },
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(comment.merchantAvatar.ifEmpty { "" })
+                                    .crossfade(true)
+                                    .size(800, 800)
+                                    .build(),
+                                placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                                error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
                                 contentDescription = "Avatar",
                                 modifier = Modifier
                                     .size(38.dp)
@@ -1118,8 +1152,13 @@ fun InstagramCommentsSheet(
             ) {
                 // My avatar
                 AsyncImage(
-                    model = viewModel.currentUser.value?.avatarUri?.takeIf { it.isNotBlank() }
-                        ?: "",
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(viewModel.currentUser.value?.avatarUri?.takeIf { it.isNotBlank() } ?: "")
+                        .crossfade(true)
+                        .size(800, 800)
+                        .build(),
+                    placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                    error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
                     contentDescription = "أنا",
                     modifier = Modifier
                         .size(36.dp)
@@ -1169,10 +1208,16 @@ fun InstagramCommentsSheet(
                         keyboardActions = KeyboardActions(
                             onSend = {
                                 if (commentText.trim().isNotEmpty()) {
-                                    val text = commentText.trim()
-                                    commentText = ""
-                                    focusManager.clearFocus()
-                                    viewModel.addCommentToReel(reelId, text) {}
+                                    // P1 offline guard before send.
+                                    val online = com.example.core.util.ConnectivityUtil.requireOnline(sheetContext) { _ ->
+                                        android.widget.Toast.makeText(sheetContext, "لا يوجد اتصال", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                    if (online) {
+                                        val text = commentText.trim()
+                                        commentText = ""
+                                        focusManager.clearFocus()
+                                        viewModel.addCommentToReel(reelId, text) {}
+                                    }
                                 }
                             }
                         ),

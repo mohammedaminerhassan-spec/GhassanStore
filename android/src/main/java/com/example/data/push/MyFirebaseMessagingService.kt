@@ -89,6 +89,11 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
+        // P0 FIX FCM retry: persist token string so SyncWorker can flush when VALIDATED.
+        try {
+            applicationContext.getSharedPreferences("ghassanstore_fcm", android.content.Context.MODE_PRIVATE)
+                .edit().putString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, token).apply()
+        } catch (_: Exception) {}
         serviceScope.launch {
             try { CallRepository.registerPushToken(token) } catch (_: Exception) {}
         }

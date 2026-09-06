@@ -178,12 +178,15 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    fun facebookSignIn(accessToken: String) {
+    // Facebook login via Firebase Auth (no native FB SDK). The token is a
+    // Firebase ID token obtained after FacebookAuthProvider.getCredential +
+    // signInWithCredential; ShopRepository forwards it to the backend.
+    fun facebookSignIn(firebaseIdToken: String) {
         _isLoading.value = true
         _error.value = null
         viewModelScope.launch {
             try {
-                val ok = shopRepository.performFacebookLogin(accessToken)
+                val ok = shopRepository.performFacebookLogin(firebaseIdToken)
                 if (ok) {
                     _loginResult.value = LoginResult.SUCCESS
                     com.example.data.calls.CallSignaling.start()

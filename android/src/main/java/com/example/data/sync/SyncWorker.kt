@@ -13,11 +13,16 @@ import timber.log.Timber
 class SyncWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
-    private val shopRepository: ShopRepository
+    private val shopRepository: ShopRepository,
+    private val authApiService: com.example.data.ai.remote.AuthApiService
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
         return try {
+            // P0 FIX FCM retry: flush pending token when VALIDATED (connected).
+            flushPendingPushToken()
+            // P1: flush offline create-queues before pulling (products + reels PENDING).
+            try { shopRepository.flushOfflineQueue() } catch (_: Exception) {}
             val syncType = inputData.getString("sync_type") ?: "full"
             when (syncType) {
                 "products" -> syncProducts()
@@ -31,11 +36,31 @@ class SyncWorker @AssistedInject constructor(
         }
     }
 
+    private suspend fun flushPendingPushToken() {
+        try {
+            val prefs = applicationContext.getSharedPreferences("ghassanstore_fcm", Context.MODE_PRIVATE)
+            val pending = prefs.getString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, null)
+            if (pending.isNullOrBlank()) return
+            val resp = try {
+                authApiService.registerPush(
+                    com.example.data.ai.remote.PushRegisterRequestDto(pending, "android")
+                )
+            } catch (_: Exception) { null }
+            if (resp?.isSuccessful == true) {
+                prefs.edit().remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN).apply()
+            } else {
+                // Fallback via CallRepository instance (uses same endpoint).
+                try { com.example.data.calls.CallRepository.registerPushToken(pending) } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+    }
+
     private suspend fun syncProducts() {
         // shopRepository now returns false on transport failure (previously it
         // swallowed everything, so retry was dead). Throw to trigger retry.
+        // P1: background full sync uses deep cursor window (50 pages); UI uses 5.
         val ok = try {
-            shopRepository.syncProductsFromServer()
+            shopRepository.syncProductsFromServer(maxPages = 50)
         } catch (e: Exception) {
             Timber.e(e, "syncProducts failed")
             throw e
@@ -46,7 +71,7 @@ class SyncWorker @AssistedInject constructor(
 
     private suspend fun syncReels() {
         val ok = try {
-            shopRepository.syncReelsFromServer()
+            shopRepository.syncReelsFromServer(maxPages = 50)
         } catch (e: Exception) {
             Timber.e(e, "syncReels failed")
             throw e

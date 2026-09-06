@@ -5,6 +5,7 @@ import android.net.Uri
 import android.content.Intent
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.core.security.StorageKeys
 import com.example.data.database.ChatHistoryEntity
@@ -46,6 +47,7 @@ data class ReelUploadState(
 @HiltViewModel
 class ShopViewModel @Inject constructor(
     application: Application,
+    private val savedStateHandle: SavedStateHandle,
     val repository: ShopRepository,
     private val secureStorage: com.example.core.security.SecureStorage,
     private val engagementRepository: EngagementRepository,
@@ -97,22 +99,49 @@ class ShopViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // ── Reel Upload Progress (Facebook stories-style indicator) ───
+    // P0 FIX: real upload StateFlow driven by OkHttp CountingRequestBody
+    // (replaces fake 0.2/0.5/0.8 stages). Compress progress from FFmpeg stays separate.
+    // ViewModel-scoped (NOT composable remember) so rotation + process
+    // recreation via SavedStateHandle keep progress visible. For WorkManager
+    // uploads, observe getWorkInfoByIdLiveData(uploadWorkId) in the UI.
     private val _reelUploadState = MutableStateFlow<ReelUploadState?>(null)
     val reelUploadState: StateFlow<ReelUploadState?> = _reelUploadState.asStateFlow()
 
+    // P1 rotation survival: draft video URI lives in SavedStateHandle (uri string),
+    // not composable remember — survives rotation + process death.
+    val draftVideoUri: StateFlow<String?> =
+        savedStateHandle.getStateFlow("draft_video_uri", null)
+    fun setDraftVideoUri(uriString: String?) {
+        savedStateHandle["draft_video_uri"] = uriString
+    }
+
+    // P1: WorkManager upload id so ReelEditorScreen can observe
+    // getWorkInfoByIdLiveData across rotation.
+    private val _uploadWorkId = MutableStateFlow<java.util.UUID?>(null)
+    val uploadWorkId: StateFlow<java.util.UUID?> = _uploadWorkId.asStateFlow()
+    fun setUploadWorkId(id: java.util.UUID?) { _uploadWorkId.value = id }
+
+    private val _reelUploadProgress = MutableStateFlow(0f)
+    val reelUploadProgress: StateFlow<Float> = _reelUploadProgress.asStateFlow()
+
     fun startReelUpload(reelId: String) {
+        _reelUploadProgress.value = 0.05f
         _reelUploadState.value = ReelUploadState(reelId = reelId, progress = 0.1f)
     }
 
     fun updateReelUploadProgress(reelId: String, progress: Float) {
-        _reelUploadState.value = ReelUploadState(reelId = reelId, progress = progress.coerceIn(0f, 1f))
+        val p = progress.coerceIn(0f, 1f)
+        _reelUploadProgress.value = p
+        _reelUploadState.value = ReelUploadState(reelId = reelId, progress = p)
     }
 
     fun finishReelUpload() {
+        _reelUploadProgress.value = 1f
         _reelUploadState.value = _reelUploadState.value?.copy(progress = 1f, isDone = true)
         viewModelScope.launch {
             kotlinx.coroutines.delay(2000)
             _reelUploadState.value = null
+            _reelUploadProgress.value = 0f
         }
     }
 
@@ -121,6 +150,7 @@ class ShopViewModel @Inject constructor(
         viewModelScope.launch {
             kotlinx.coroutines.delay(3000)
             _reelUploadState.value = null
+            _reelUploadProgress.value = 0f
         }
     }
 
@@ -749,12 +779,30 @@ class ShopViewModel @Inject constructor(
     }
 
     /**
+     * P1 view-count: debounced server increment with 1/user/day guard via
+     * SharedPrefs timestamp. Call after reel visible >3s. Best-effort.
+     */
+    fun reportReelViewOncePerDay(reelId: String) {
+        if (reelId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val app = getApplication<Application>()
+                val prefs = app.getSharedPreferences("ghassanstore_views", Context.MODE_PRIVATE)
+                val key = "view_$reelId"
+                val last = prefs.getLong(key, 0L)
+                if (System.currentTimeMillis() - last < 24L * 60L * 60L * 1000L) return@launch
+                val ok = repository.reportReelView(reelId)
+                if (ok) prefs.edit().putLong(key, System.currentTimeMillis()).apply()
+            } catch (_: Exception) {}
+        }
+    }
+
+    /**
      * P1 FIX: deep-link fallback — fetch a single reel from the server when it is
      * not in the local top-500 (new, unlisted, or not-yet-synced). Inserts into
      * Room so the UI (collecting sortedReels) picks it up reactively.
      */
-    fun fetchReelById(reelId: String) {
-        viewModelScope.launch {
+    fun fetchReelById(reelId: String) {        viewModelScope.launch {
             try {
                 val resp = aiApiService.getReelById(reelId)
                 if (!resp.isSuccessful) return@launch

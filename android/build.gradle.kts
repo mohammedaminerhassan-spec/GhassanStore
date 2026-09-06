@@ -30,6 +30,12 @@ android {
         versionCode = computedVersionCode
         versionName = "1.0.${computedVersionCode}"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // P0 FIX ABI: ffmpeg-kit + agora ship large native .so per ABI.
+        // Keep universal APK (splits disabled below) but restrict to the two
+        // Play-relevant ABIs to avoid x86 bulk in release.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     signingConfigs {
@@ -68,7 +74,9 @@ android {
         }
     }
 
-    // Single universal APK containing all CPU architectures (like the old working APK).
+    // Single universal APK (filtered to arm64-v8a + armeabi-v7a via ndk abiFilters
+    // above — keeps ffmpeg size sane without per-ABI splits). Enable per-ABI splits
+    // later if universal APK exceeds Play limits.
     splits {
         abi {
             isEnable = false
@@ -167,6 +175,8 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.retrofit)
   implementation(libs.firebase.messaging)
+  // Firebase Auth: phone OTP (verifyPhoneNumber/signInWithCredential) + Facebook OAuthProvider.
+  implementation(libs.firebase.auth)
   // Crashlytics: no-op until enabled in Firebase console + runtime opt-in
   // (see GhassanStoreApplication). NDK lib unwraps ffmpeg/agora native crashes.
   implementation(libs.firebase.crashlytics)
@@ -186,6 +196,12 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.androidx.paging.runtime)
   implementation(libs.androidx.paging.compose)
+  // P1 reels player: Media3 ExoPlayer + cache + UI (1.4.x). Pager prefetches ±1
+  // via ExoPlayerManager; ReelFullScreenItem falls back to MediaPlayer if init fails.
+  implementation(libs.media3.exoplayer)
+  implementation(libs.media3.cache)
+  implementation(libs.media3.database)
+  implementation(libs.media3.ui)
   implementation(libs.androidx.splashscreen)
   implementation(libs.timber)
   testImplementation(libs.androidx.compose.ui.test.junit4)
@@ -219,7 +235,8 @@ dependencies {
   implementation(libs.androidx.security.crypto)
   implementation(libs.androidx.browser)
   implementation("com.github.jeziellago:compose-markdown:0.5.2")
-  implementation("com.facebook.android:facebook-android-sdk:17.0.2")
+  // NOTE: native Facebook SDK removed — Facebook login goes through
+  // Firebase Auth OAuthProvider (no com.facebook.android dep).
   // Senior recommendations: LeakCanary debug-only + ProfileInstaller for baseline profiles
   debugImplementation(libs.leakcanary)
   implementation(libs.profileinstaller)

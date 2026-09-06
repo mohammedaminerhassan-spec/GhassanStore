@@ -88,3 +88,14 @@ data class ConversationReadDto(
 ) {
     val count: Int get() = unreadCount + unreadCountSnake
 }
+
+// P1 moderation contract: backend ModerationController.cc accepts both query
+// params (legacy) and JSON body (preferred — JSON takes precedence server-side).
+// New callers must use this @Body DTO to avoid URL length limits on description.
+@JsonClass(generateAdapter = true)
+data class ModerationCheckRequest(
+    @Json(name = "title") val title: String = "",
+    @Json(name = "category") val category: String = "",
+    @Json(name = "description") val description: String = "",
+    @Json(name = "language") val language: String = "ar"
+)

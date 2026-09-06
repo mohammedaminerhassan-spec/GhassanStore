@@ -11,8 +11,7 @@
 #include "../utils/RequestOffload.h"
 using namespace drogon;
 
-extern std::shared_ptr<::utils::JwtUtil> g_jwt;
-extern std::shared_ptr<drogon::orm::DbClient> g_db;
+// P1 FIX: g_jwt/g_db declared in utils/Globals.h — no per-file re-extern.
 
 static bool validateMagicBytes(const std::string& path, const std::string& ext) {
     std::ifstream in(path, std::ios::binary);
@@ -68,7 +67,10 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     // P0 Fix: require JWT + file validation (whitelist, size, uuid name)
     std::string auth = req->getHeader("Authorization");
     std::string uid;
-    if (auth.rfind("Bearer ",0)==0) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    if (auth.rfind("Bearer ",0)==0) {
+        if (!g_jwt) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        uid = g_jwt->verifyAccessToken(auth.substr(7));
+    }
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     drogon::MultiPartParser parser;
     if (parser.parse(req) != 0) {
@@ -88,7 +90,8 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     // Extra path-traversal guard + ext strict whitelist
     for (auto &f : files) {
         auto orig = f.getFileName();
-        if (orig.find("..") != std::string::npos || orig.find('/') != std::string::npos || orig.find('\\') != std::string::npos) {
+        if (orig.find("..") != std::string::npos || orig.find('/') != std::string::npos || orig.find('\\') != std::string::npos ||
+            orig.find('\r') != std::string::npos || orig.find('\n') != std::string::npos || orig.find(':') != std::string::npos || orig.size() > 128) {
             Json::Value e; e["error"]="invalid filename"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
         }
     }
@@ -149,7 +152,8 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
         auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized);
         cb(r); return;
     }
-    if (filename.find("..") != std::string::npos || filename.find('/') != std::string::npos || filename.find('\\') != std::string::npos || filename.size() > 180) {
+    if (filename.find("..") != std::string::npos || filename.find('/') != std::string::npos || filename.find('\\') != std::string::npos ||
+        filename.find('\r') != std::string::npos || filename.find('\n') != std::string::npos || filename.find(':') != std::string::npos || filename.size() > 128) {
         Json::Value e; e["error"] = "invalid filename";
         auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest);
         cb(r); return;

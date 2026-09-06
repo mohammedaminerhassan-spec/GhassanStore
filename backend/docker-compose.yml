@@ -160,7 +160,7 @@ services:
         hard: 65536
 
   cloudflare:
-    image: cloudflare/cloudflared:latest
+    image: cloudflare/cloudflared:2025.1.1
     container_name: ghassanstore_cloudflare
     restart: unless-stopped
     # Canonical BASE_URL = ngrok domain (https://uniformed-porous-idly.ngrok-free.dev/).

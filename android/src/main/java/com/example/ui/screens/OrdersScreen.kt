@@ -50,8 +50,16 @@ fun OrdersScreen(
             )
         }
     ) { innerPadding ->
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            // P1 shared offline banner (was only on Home/Explore).
+            val bannerCtx = androidx.compose.ui.platform.LocalContext.current
+            var offlineTick by remember { mutableStateOf(0) }
+            val isOfflineNow = remember(offlineTick) {
+                !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
+            }
+            com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { offlineTick++ })
         if (orders.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(innerPadding).background(LocalAppColors.current.background), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(modifier = Modifier.size(80.dp).clip(RoundedCornerShape(20.dp)).background(BrandLight.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.ShoppingBag, contentDescription = null, tint = BrandLight, modifier = Modifier.size(40.dp))
@@ -62,7 +70,7 @@ fun OrdersScreen(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(innerPadding).background(LocalAppColors.current.background),
+                modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -71,6 +79,7 @@ fun OrdersScreen(
                 }
             }
         }
+        } // Column (offline banner + content)
     }
 }
 

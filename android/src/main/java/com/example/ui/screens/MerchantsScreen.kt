@@ -105,7 +105,7 @@ fun MerchantsScreen(
                 )
                 Text(
                     "استكشف التجار والمحلات",
-                    color = Color(0xFF9CA3AF),
+                    color = LocalAppColors.current.onSurfaceMuted,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 4.dp)
                 )
@@ -116,21 +116,21 @@ fun MerchantsScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .shadow(2.dp, RoundedCornerShape(14.dp))
-                .clip(RoundedCornerShape(14.dp))
+                .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm)
+                .shadow(2.dp, RoundedCornerShape(AppRadius.md))
+                .clip(RoundedCornerShape(AppRadius.md))
                 .background(LocalAppColors.current.surfaceVariant)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = AppSpacing.md),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
             ) {
-                Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFF9CA3AF), modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.Search, contentDescription = "بحث", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(20.dp))
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("ابحث عن متجر...", fontSize = 14.sp, color = Color(0xFF6B7280)) },
+                    placeholder = { Text("ابحث عن متجر...", fontSize = 14.sp, color = LocalAppColors.current.onSurfaceMuted) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedBorderColor = Color.Transparent,
@@ -154,7 +154,7 @@ fun MerchantsScreen(
                 val isSelected = selectedTab == index
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(AppRadius.pill))
                         .background(
                             if (isSelected) Brush.linearGradient(listOf(Purple1, Purple2))
                             else Brush.linearGradient(listOf(
@@ -204,14 +204,14 @@ fun MerchantsScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
                                 Icons.Rounded.Storefront,
-                                contentDescription = null,
-                                tint = Color(0xFF6B7280),
+                                contentDescription = "لا توجد متاجر",
+                                tint = LocalAppColors.current.onSurfaceMuted,
                                 modifier = Modifier.size(48.dp)
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(AppSpacing.md))
                             Text(
                                 "لا توجد متاجر بعد",
-                                color = Color(0xFF9CA3AF),
+                                color = LocalAppColors.current.onSurfaceMuted,
                                 fontSize = 16.sp
                             )
                         }
@@ -278,7 +278,7 @@ private fun MerchantCard(
                     if (merchant.avatarUri.isNotBlank()) {
                         AsyncImage(
                             model = merchant.avatarUri,
-                            contentDescription = null,
+                            contentDescription = merchant.name,
                             modifier = Modifier.fillMaxSize().clip(CircleShape),
                             contentScale = ContentScale.Crop
                         )
@@ -310,17 +310,17 @@ private fun MerchantCard(
                 // Follow button
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(AppRadius.sm))
                         .then(
-                            if (isFollowing) Modifier.background(Color(0xFF374151))
+                            if (isFollowing) Modifier.background(LocalAppColors.current.surfaceHigh)
                             else Modifier.background(Brush.linearGradient(listOf(Purple1, Purple2)))
                         )
                         .clickable { onFollowToggle() }
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm)
                 ) {
                     Text(
                         if (isFollowing) "متابَع" else "متابعة",
-                        color = if (isFollowing) Color(0xFF9CA3AF) else Color.White,
+                        color = if (isFollowing) LocalAppColors.current.onSurfaceMuted else Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -354,7 +354,7 @@ private fun StatItem(label: String, value: String, color: Color) {
         Text(
             label,
             fontSize = 11.sp,
-            color = Color(0xFF9CA3AF)
+            color = LocalAppColors.current.onSurfaceMuted
         )
     }
 }

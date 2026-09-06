@@ -12,8 +12,7 @@
 #include <string>
 #include <sstream>
 
-extern std::shared_ptr<::utils::JwtUtil> g_jwt;
-extern std::shared_ptr<drogon::orm::DbClient> g_db;
+// P1 FIX: g_jwt/g_db declared in utils/Globals.h — no per-file re-extern.
 
 namespace {
 using namespace drogon;
@@ -62,16 +61,19 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
+                // P1: unread counts via one derived-table LEFT JOIN + GROUP BY —
+                // the old correlated subquery executed once per conversation (x100).
                 const auto rows = db->execSqlSync(
                     "SELECT c.id, c.user1_id, c.user2_id, "
                     "COALESCE(o.name,'' ) AS other_name, COALESCE(o.avatar_uri,'') AS other_avatar, "
-                    "c.last_message, c.last_message_at, c.is_online, "
-                    "(SELECT COUNT(*) FROM messages m "
-                    " LEFT JOIN conversation_reads cr ON cr.conversation_id=c.id AND cr.user_id=$1 "
-                    " WHERE m.conversation_id=c.id AND m.sender_id<>$1 "
-                    " AND m.conversation_seq>COALESCE(cr.last_read_seq,0)) AS unread_count "
+                    "COALESCE(c.last_message,'') AS last_message, COALESCE(c.last_message_at,0) AS last_message_at, COALESCE(c.is_online,false) AS is_online, "
+                    "COALESCE(u.uc,0) AS unread_count "
                     "FROM conversations c "
                     "JOIN merchants o ON o.id = CASE WHEN c.user1_id=$1 THEN c.user2_id ELSE c.user1_id END "
+                    "LEFT JOIN (SELECT m.conversation_id AS cid, COUNT(*) AS uc FROM messages m "
+                    " LEFT JOIN conversation_reads cr ON cr.conversation_id=m.conversation_id AND cr.user_id=$1 "
+                    " WHERE m.sender_id<>$1 "
+                    " AND m.conversation_seq>COALESCE(cr.last_read_seq,0) GROUP BY m.conversation_id) u ON u.cid=c.id "
                     "WHERE c.user1_id=$1 OR c.user2_id=$1 "
                     "ORDER BY c.last_message_at DESC LIMIT 100", uid);
                 Json::Value out(Json::arrayValue);
@@ -97,8 +99,14 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
     if (!validId(id)) { cb(errorResp(k400BadRequest, "invalid_conversation")); return; }
-    int limit = std::clamp(req->getParameter("limit").empty() ? 50 : std::atoi(req->getParameter("limit").c_str()), 1, 100);
-    int offset = std::max(0, req->getParameter("offset").empty() ? 0 : std::atoi(req->getParameter("offset").c_str()));
+    // P1: stoi (throws, caught) instead of atoi (silent 0 on garbage) + clamps.
+    int limit = 50, offset = 0;
+    try {
+        if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
+        if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
+    } catch (...) {}
+    limit = std::clamp(limit, 1, 100);
+    offset = std::clamp(offset, 0, 100000);
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [uid,id,limit,offset](auto&& done) {
             try {
@@ -108,8 +116,8 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                 if (access.empty()) { done(errorResp(k403Forbidden, "forbidden")); return; }
                 auto rows = db->execSqlSync(
                     "SELECT m.id,m.sender_id,COALESCE(u.name,'') AS sender_name,COALESCE(u.avatar_uri,'') AS sender_avatar,"
-                    "m.message_text,m.message_type,m.media_url,m.is_read,m.timestamp,m.conversation_seq,"
-                    "m.duration_seconds,m.file_name,m.file_size,m.mime_type,m.thumbnail_url,m.product_json "
+                    "COALESCE(m.message_text,'') AS message_text,COALESCE(m.message_type,'text') AS message_type,COALESCE(m.media_url,'') AS media_url,m.is_read,m.timestamp,m.conversation_seq,"
+                    "m.duration_seconds,COALESCE(m.file_name,'') AS file_name,m.file_size,COALESCE(m.mime_type,'') AS mime_type,COALESCE(m.thumbnail_url,'') AS thumbnail_url,COALESCE(m.product_json,'') AS product_json "
                     "FROM messages m JOIN merchants u ON u.id=m.sender_id "
                     "WHERE m.conversation_id=$1 ORDER BY m.conversation_seq ASC LIMIT " + std::to_string(limit + 1) + " OFFSET " + std::to_string(offset), id);
                 const bool hasMore = rows.size() > static_cast<size_t>(limit);

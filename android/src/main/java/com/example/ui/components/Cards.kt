@@ -110,7 +110,7 @@ fun GsProfileCard(
             if (avatarUrl != null) {
                 coil3.compose.AsyncImage(
                     model = avatarUrl,
-                    contentDescription = null,
+                    contentDescription = name,
                     modifier = Modifier
                         .size(56.dp)
                         .clip(CircleShape)
@@ -147,7 +147,7 @@ fun GsProfileCard(
             }
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                contentDescription = null,
+                contentDescription = name,
                 tint = LocalAppColors.current.onSurfaceMuted
             )
         }

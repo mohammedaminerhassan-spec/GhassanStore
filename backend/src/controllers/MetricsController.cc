@@ -4,6 +4,8 @@
 #include "../utils/Cache.h"
 #include "../utils/WorkerPools.h"
 #include <chrono>
+#include <cstdio>
+#include <memory>
 #include <sstream>
 using namespace drogon;
 
@@ -14,15 +16,15 @@ const auto kStartTime = std::chrono::steady_clock::now();
 long rssKb() {
 #ifdef __linux__
     // VmRSS from /proc/self/status — best-effort, -1 when unreadable.
+    // P1 FIX: unique_ptr<FILE, fclose> — exception-safe, no raw fclose path.
     try {
-        FILE* f = fopen("/proc/self/status", "r");
+        std::unique_ptr<FILE, decltype(&fclose)> f(fopen("/proc/self/status", "r"), &fclose);
         if (!f) return -1;
         char line[256];
         long rss = -1;
-        while (fgets(line, sizeof(line), f)) {
+        while (fgets(line, sizeof(line), f.get())) {
             if (sscanf(line, "VmRSS: %ld", &rss) == 1) break;
         }
-        fclose(f);
         return rss;
     } catch (...) { return -1; }
 #else
@@ -31,7 +33,14 @@ long rssKb() {
 }
 } // namespace
 
-void MetricsController::metrics(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    // P0 FIX: localhost-only — metrics expose internals, never public.
+    if (req->peerAddr().toIp() != "127.0.0.1") {
+        auto r = HttpResponse::newHttpResponse();
+        r->setStatusCode(k403Forbidden);
+        cb(r);
+        return;
+    }
     // No offload needed: everything below is an atomic/lock-free snapshot.
     const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - kStartTime).count();
@@ -44,6 +53,10 @@ void MetricsController::metrics(const drogon::HttpRequestPtr&, std::function<voi
         << "ghassanstore_worker_queue_depth{pool=\"cpu\"} " << ::utils::WorkerPools::cpuPool().queueSize() << "\n"
         << "ghassanstore_worker_queue_depth{pool=\"critical\"} " << ::utils::WorkerPools::criticalPool().queueSize() << "\n"
         << "ghassanstore_worker_queue_depth{pool=\"notification\"} " << ::utils::WorkerPools::notificationPool().queueSize() << "\n"
+        // P1 FIX: media/webhook pools exist (WorkerPools.h) but had no gauges —
+        // upload saturation / PayPal webhook backlog were invisible to alerts.
+        << "ghassanstore_worker_queue_depth{pool=\"media\"} " << ::utils::WorkerPools::mediaPool().queueSize() << "\n"
+        << "ghassanstore_worker_queue_depth{pool=\"webhook\"} " << ::utils::WorkerPools::webhookPool().queueSize() << "\n"
         << "ghassanstore_worker_queue_depth{pool=\"ai\"} " << ::utils::WorkerPools::aiPool().queueSize() << "\n"
         << "ghassanstore_worker_queue_depth{pool=\"analytics\"} " << ::utils::WorkerPools::analyticsPool().queueSize() << "\n"
         << "# HELP ghassanstore_redis_available 1 when the Redis L2 pool has live connections.\n"

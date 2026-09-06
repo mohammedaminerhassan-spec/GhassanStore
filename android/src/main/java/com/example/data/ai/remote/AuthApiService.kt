@@ -61,6 +61,13 @@ data class GoogleLoginRequestDto(
 
 data class FacebookLoginRequestDto(val access_token: String = "")
 
+// Firebase Facebook login: client signs in via Firebase Auth OAuthProvider
+// (facebook.com) and sends the Firebase ID token. Backend must verify it
+// against the Firebase project (Admin SDK) and issue the app JWT.
+// NOTE: backend route does not exist yet — ShopRepository tries it first
+// and falls back to legacy facebookLogin until the backend adds it.
+data class FirebaseLoginRequestDto(val id_token: String = "")
+
 data class EmailExistsResponseDto(val exists: Boolean = false)
 
 data class PushRegisterRequestDto(val fcm_token: String = "", val platform: String = "android")
@@ -123,6 +130,9 @@ interface AuthApiService {
 
     @POST("api/v1/auth/facebook-login")
     suspend fun facebookLogin(@Body request: FacebookLoginRequestDto): Response<LoginResponseDto>
+
+    @POST("api/v1/auth/firebase-login")
+    suspend fun firebaseLogin(@Body request: FirebaseLoginRequestDto): Response<LoginResponseDto>
 
     @GET("api/v1/auth/me")
     suspend fun getMe(@Header("Authorization") auth: String): Response<LoginResponseDto>

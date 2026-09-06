@@ -12,6 +12,7 @@ public:
         ADD_METHOD_TO(AuthController::registerUser, "/api/v1/auth/register", drogon::Post);
         ADD_METHOD_TO(AuthController::googleLogin, "/api/v1/auth/google-login", drogon::Post);
         ADD_METHOD_TO(AuthController::facebookLogin, "/api/v1/auth/facebook-login", drogon::Post);
+        ADD_METHOD_TO(AuthController::firebaseLogin, "/api/v1/auth/firebase-login", drogon::Post);
         ADD_METHOD_TO(AuthController::logout, "/api/v1/auth/logout", drogon::Post);
         ADD_METHOD_TO(AuthController::refresh, "/api/v1/auth/refresh", drogon::Post);
         ADD_METHOD_TO(AuthController::me, "/api/v1/auth/me", drogon::Get);
@@ -29,6 +30,7 @@ public:
     void registerUser(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void googleLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void facebookLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb); // verified via Graph API, issues JWT
+    void firebaseLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb); // Firebase ID token (Facebook/phone), issues JWT
     void logout(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void refresh(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     // Session restore for Android fetchMe() — returns LoginResponseDto-compatible body

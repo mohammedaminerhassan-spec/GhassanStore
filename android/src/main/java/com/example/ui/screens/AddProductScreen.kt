@@ -1,9 +1,12 @@
 ﻿package com.example.ui.screens
 
 import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -90,6 +93,33 @@ fun AddProductScreen(
         if (uris.isNotEmpty()) productImages = productImages + uris.map { it.toString() }
     }
 
+    // P0 FIX permissions: READ_MEDIA_IMAGES/VIDEO/AUDIO (consistent with ReelEditor).
+    val addProductMediaPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        if (perms.values.none { it }) {
+            Toast.makeText(context, "إذن الوسائط مطلوب لاختيار الصور", Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun ensureAddProductMediaPermission(onGranted: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val hasImages = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+            val hasVideo = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+            val hasAudio = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (!hasImages || !hasVideo || !hasAudio) {
+                addProductMediaPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.READ_MEDIA_IMAGES,
+                        Manifest.permission.READ_MEDIA_VIDEO,
+                        Manifest.permission.READ_MEDIA_AUDIO
+                    )
+                )
+            }
+        }
+        // System picker works even without grant — proceed optimistically.
+        onGranted()
+    }
+
     val categories = listOf("إلكترونيات", "سيارات", "ملابس", "منازل", "هواتف", "حواسيب", "ساعات", "عقارات", "أدوات", "صحة وجمال", "رياضة", "كتب", "ألعاب", "خدمات", "أخرى")
     val currencies = listOf("MAD", "USD", "EUR", "GBP", "SAR")
 
@@ -127,7 +157,7 @@ fun AddProductScreen(
                     .clip(RoundedCornerShape(16.dp))
                     .border(2.dp, BrandLight.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                     .background(LocalAppColors.current.surfaceVariant)
-                    .clickable { multiplePhotoPickerLauncher.launch("image/*") },
+                    .clickable { ensureAddProductMediaPermission { multiplePhotoPickerLauncher.launch("image/*") } },
                 contentAlignment = Alignment.Center
             ) {
                 if (productImages.isNotEmpty()) {

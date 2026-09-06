@@ -2,6 +2,7 @@
 #include "../utils/JwtUtil.h"
 #include <openssl/hmac.h>
 #include <openssl/evp.h>
+#include <openssl/rand.h>
 #include <chrono>
 #include <sstream>
 #include <iomanip>
@@ -49,13 +50,22 @@ std::string AgoraService::buildToken(const std::string& appId, const std::string
     uint32_t ts = (uint32_t)expireTs;
     if (ts < now) ts = now + 3600;
 
-    // salt عشوائي (4 bytes)
-    std::random_device rd;
-    uint32_t salt = (static_cast<uint32_t>(rd()) << 16) ^ static_cast<uint32_t>(rd());
-    if (salt == 0) salt = 0xA3D42F7B;
+    // P1 FIX: salt عشوائي (4 bytes) — RAND_bytes (OpenSSL CSPRNG) بدل
+    // random_device<<16^rd() الضعيف (predictable على بعض المنصات).
+    uint32_t salt = 0;
+    if (RAND_bytes(reinterpret_cast<unsigned char*>(&salt), sizeof(salt)) != 1 || salt == 0) {
+        std::random_device rd;
+        salt = (static_cast<uint32_t>(rd()) << 16) ^ static_cast<uint32_t>(rd());
+        if (salt == 0) salt = 0xA3D42F7B;
+    }
 
     // privileges: 1=join_channel, 2=publish_audio, 3=publish_video, 4=publish_data
     // (نستخدم نفس expireTs لكل الصلاحيات — 1h)
+    // P1 FIX (least-privilege note): granting all 4 privs for 1h is kept for
+    // the call flow (both peers publish audio/video), but prefer narrowing when
+    // the role is known: audience/livestream-viewer -> privilege 1 only;
+    // voice-only -> 1+2; 1:1 video without data channel -> 1+2+3. Narrow at
+    // the CallController call-site when roles land (no token-format change).
     uint32_t privExp = (uint32_t)expireTs;
     std::string privilege;
     privilege += packUint32(1) + packUint32(privExp);

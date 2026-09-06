@@ -4,3 +4,13 @@
 .env
 build
 .cmake
+config.json
+uploads/
+logs/
+*.log
+tunnel*.log
+cloudflared.exe
+*.cmd
+*.bat
+database/backup-*.sql
+.cmake/

@@ -18,12 +18,21 @@ interface AiApiService {
     suspend fun getHealth(): Response<HealthResponseDto>
 
     // ── Content Moderation ────────────────────────────────
+    // Backend ModerationController.cc reads BOTH query params (legacy) and JSON
+    // body (JSON takes precedence). Keep the @Query variant for backward compat
+    // and prefer the @Body variant for new callers (avoids URL length limits).
+    @Deprecated("Use moderateContentJson; kept for backward compat")
     @POST("api/v1/moderation/check")
     suspend fun moderateContent(
         @Query("title") title: String,
         @Query("category") category: String,
         @Query("description") description: String,
         @Query("language") language: String
+    ): Response<com.example.data.ai.dto.ContentModerationResponseDto>
+
+    @POST("api/v1/moderation/check")
+    suspend fun moderateContentJson(
+        @Body request: com.example.data.ai.dto.ModerationCheckRequest
     ): Response<com.example.data.ai.dto.ContentModerationResponseDto>
 
     // ── Product Analysis ──────────────────────────────────
@@ -120,10 +129,12 @@ interface AiApiService {
     ): Response<MessagesListResponseDto>
 
     // ── Media Upload ──────────────────────────────────────
+    // P0 FIX (reel 403): reels must pass `type=product` — default keeps old
+    // callers safe while reel video+thumb explicitly send product.
     @Multipart
     @POST("api/v1/media/upload")
     suspend fun uploadMedia(
-        @Query("type") type: String? = null,
+        @Query("type") type: String = "product",
         @Part file: okhttp3.MultipartBody.Part
     ): Response<MediaUploadResponseDto>
 
@@ -276,6 +287,15 @@ interface AiApiService {
         @Path("id") reelId: String,
         @Body request: ReelLikeRequestDto
     ): Response<ReelLikeResponseDto>
+
+    // P1 view-count: server exposes views_count write-only. Debounced client
+    // reporter calls this after a reel is visible >3s (1/user/day guard in
+    // ExploreScreen via SharedPrefs). TODO(backend): confirm POST
+    // /reels/{id}/view exists; if not, add Drogon route mirroring /like.
+    @POST("api/v1/reels/{id}/view")
+    suspend fun reportReelView(
+        @Path("id") reelId: String
+    ): Response<OkResponseDto>
 
     @DELETE("api/v1/reels/{id}")
     suspend fun deleteReelOnServer(
