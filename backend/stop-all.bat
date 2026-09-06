@@ -1,7 +1,13 @@
 @echo off
 title GhassanStore - STOP ALL
 color 0C
-cd /d "%~dp0"
+REM -- Locate backend dir (works even if this .bat was copied to Desktop) --
+set "COMPOSE_DIR=%~dp0"
+if exist "%COMPOSE_DIR%docker-compose.yml" goto dirfound
+if exist "%COMPOSE_DIR%backend\docker-compose.yml" set "COMPOSE_DIR=%COMPOSE_DIR%backend\" & goto dirfound
+set "COMPOSE_DIR=C:\Users\Ghassan PC\Documents\Ghassanstore v1\backend\"
+:dirfound
+cd /d "%COMPOSE_DIR%"
 
 echo.
 echo  ===============================================

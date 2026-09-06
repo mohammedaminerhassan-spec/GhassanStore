@@ -1,11 +1,25 @@
 @echo off
 title GhassanStore - START ALL
 color 0A
-cd /d "%~dp0"
+REM -- Locate backend dir (works even if this .bat was copied to Desktop) --
+set "COMPOSE_DIR=%~dp0"
+if exist "%COMPOSE_DIR%docker-compose.yml" goto dirfound
+if exist "%COMPOSE_DIR%backend\docker-compose.yml" set "COMPOSE_DIR=%COMPOSE_DIR%backend\" & goto dirfound
+set "COMPOSE_DIR=C:\Users\Ghassan PC\Documents\Ghassanstore v1\backend\"
+:dirfound
+cd /d "%COMPOSE_DIR%"
+if not exist "%COMPOSE_DIR%docker-compose.yml" (
+    echo [ERROR] docker-compose.yml not found in %COMPOSE_DIR%
+    pause
+    exit /b 1
+)
+set "NGROK_BIN=%COMPOSE_DIR%..\tools\ngrok.exe"
+if not exist "%NGROK_BIN%" set "NGROK_BIN=ngrok.exe"
 
 echo.
 echo  ===============================================
 echo   GhassanStore - START ALL (1 file)
+echo   DIR: %COMPOSE_DIR%
 echo   1) Docker: redis -^> backend -^> nginx -^> cloudflare
 echo   2) ngrok reserved domain -^> localhost:8088
 echo   URL: https://uniformed-porous-idly.ngrok-free.dev
@@ -51,8 +65,6 @@ tasklist /FI "IMAGENAME eq ngrok.exe" 2>NUL | find /I "ngrok.exe" >NUL
 if %errorlevel%==0 (
     echo [OK] ngrok deja khdam - same URL stays active
 ) else (
-    set "NGROK_BIN=ngrok.exe"
-    if exist "%~dp0..\tools\ngrok.exe" set "NGROK_BIN=%~dp0..\tools\ngrok.exe"
     start "GhassanStore Tunnel" /MIN "%NGROK_BIN%" http --authtoken=3Iuxs8pR628QVxAXqDwVCEAC3UK_5bAN6uFYDAqxH5UZH17Zy --url=uniformed-porous-idly.ngrok-free.dev 8088
     timeout /t 12 /nobreak >nul
 )
