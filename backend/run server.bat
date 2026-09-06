@@ -1,6 +1,7 @@
 @echo off
 title GhassanStore - START ALL
 color 0A
+chcp 65001 >nul 2>&1
 REM -- Locate backend dir (works even if this .bat was copied to Desktop) --
 set "COMPOSE_DIR=%~dp0"
 if exist "%COMPOSE_DIR%docker-compose.yml" goto dirfound
@@ -81,7 +82,7 @@ if %errorlevel%==0 (
 )
 
 REM -- 3. Public check --
-curl.exe -s -o NUL -w "public:%{http_code}" --max-time 60 https://uniformed-porous-idly.ngrok-free.dev/api/v1/health/live
+curl.exe -s -o NUL -w "public:%%{http_code}" --max-time 60 https://uniformed-porous-idly.ngrok-free.dev/api/v1/health/live
 echo.
 echo.
 echo  ===============================================
