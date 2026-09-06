@@ -18,19 +18,31 @@ echo   Domain thabit: start-all.bat w rj3 b nafs domaine.
 echo  ===============================================
 echo.
 
-echo [1/2] Stopping ngrok tunnel ...
+echo [1/4] Stopping ngrok + cloudflared tunnels ...
 taskkill /F /IM ngrok.exe >nul 2>&1
-echo [OK] tunnel w9ef
+taskkill /F /IM cloudflared.exe >nul 2>&1
+echo [OK] tunnels w9fo
 
-echo [2/2] Stopping docker stack ...
+echo [2/4] Stopping docker stack ...
 docker compose down
 if %errorlevel% neq 0 (
     echo [WARN] compose down failed - check Docker Desktop.
     pause
     exit /b 1
 )
+echo [OK] containers w9fo
+
+echo [3/4] Freeing WSL RAM (vmmem) ...
+wsl --shutdown >nul 2>&1
+echo [OK] vmmem freed
+
+echo [4/4] Quitting Docker Desktop (frees ~2-3GB RAM) ...
+taskkill /F /IM "Docker Desktop.exe" >nul 2>&1
+timeout /t 5 /nobreak >nul
+taskkill /F /IM com.docker.backend.exe >nul 2>&1
+echo [OK] Docker Desktop w9ef
 echo.
 echo  [OK] Kolxi w9ef (images ba9in, data f Neon ma mstch).
-echo  Bax trj3: start-all.bat
+echo  Bax trj3: double-click "run server" (kaych3l Docker بوحدو).
 echo.
 pause

@@ -26,13 +26,24 @@ echo   URL: https://uniformed-porous-idly.ngrok-free.dev
 echo  ===============================================
 echo.
 
-REM -- 0. Docker daemon check --
+REM -- 0. Docker daemon check (auto-start Desktop since stop-server quits it) --
 docker info >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [ERROR] Docker Desktop mashi khdam! Hel Docker Desktop 9bel w 3awd.
+if %errorlevel%==0 goto dockerok
+echo [INFO] Docker Desktop wa9ef - kanch3lo بوحدو, tsna shwia...
+start "" "C:\Program Files\Docker\Docker\Docker Desktop.exe" >nul 2>&1
+set DTRIES=0
+:dockerwait
+timeout /t 10 /nobreak >nul
+docker info >nul 2>&1
+if %errorlevel%==0 goto dockerok
+set /a DTRIES+=1
+if %DTRIES% GEQ 24 (
+    echo [ERROR] Docker ma-sh3lch (4min). Hel Docker Desktop yeddan w 3awd.
     pause
     exit /b 1
 )
+goto dockerwait
+:dockerok
 echo [OK] Docker khdam
 
 REM -- 1. Stack (Neon DB, bla volumes) --
