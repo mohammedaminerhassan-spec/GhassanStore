@@ -10,7 +10,8 @@ std::string GeminiService::callGemini(const std::string& prompt) {
     if (apiKey_.empty() || apiKey_=="YOUR_GEMINI_API_KEY_HERE") return "";
     // Keep the API key in the header only; query-string credentials can leak into
     // proxy/access logs. HttpClient sends x-goog-api-key for non-bearer auth.
-    std::string url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent";
+    // Verified 2026-09: gemini-3.6-flash does NOT exist (404) — use gemini-2.5-flash.
+    std::string url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
     Json::Value req;
     req["contents"][0]["parts"][0]["text"]=prompt;
     Json::StreamWriterBuilder wb; wb["indentation"]="";

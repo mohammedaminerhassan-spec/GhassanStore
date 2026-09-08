@@ -61,7 +61,9 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
     std::string orderId = (*j).get("id", "").asString();
     if (productId.empty() || productId.size() > 128) { cb(err(k400BadRequest, "invalid_product")); return; }
     if (qty < 1 || qty > 999) { cb(err(k400BadRequest, "invalid_quantity")); return; }
-    if (idem.size() > 128) idem.resize(128);
+    // P1 FIX: الاقتطاع الصامت resize(128) كان يصادم مفتاحين مختلفين بنفس البادئة
+    // كتكرار كاذب. ارفض بصوت عالٍ ليفهم العميل.
+    if (idem.size() > 128) { cb(err(k400BadRequest, "invalid_idempotency_key")); return; }
     if (orderId.empty()) orderId = drogon::utils::getUuid();
     if (orderId.size() > 128) { cb(err(k400BadRequest, "invalid_id")); return; }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [uid, productId, qty, idem, orderId]() {
@@ -74,7 +76,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                     auto prev = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.buyer_id=$1 AND o.idempotency_key=$2 LIMIT 1", uid, idem);
                     if (!prev.empty()) { Json::Value out; out["order"] = rowToOrder(prev[0]); out["duplicate"] = true; return HttpResponse::newHttpJsonResponse(out); }
                 } catch (...) {}
-                auto prevId = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 LIMIT 1", orderId);
+                auto prevId = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 AND o.buyer_id=$2 LIMIT 1", orderId, uid);
                 if (!prevId.empty()) { Json::Value out; out["order"] = rowToOrder(prevId[0]); out["duplicate"] = true; return HttpResponse::newHttpJsonResponse(out); }
             }
             // Lock product row, validate stock, decrement atomically (P0: inside trx — FOR UPDATE is a no-op without one).
@@ -99,9 +101,15 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 // Unique violation on retry → return existing (idempotent).
                 // NOTE: DrogonDbException does NOT derive std::exception — must
                 // catch it explicitly, otherwise retries 500 instead of deduping.
+                // P1 FIX: ابحث بالمفتاح أولاً — طلبان متزامنان بنفس idempotency_key
+                // لكن orderId مختلفين كان الثاني يفشل 500 بدل إرجاع الأول.
                 try { trx->rollback(); } catch (...) {}
                 try {
-                    auto prev = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 LIMIT 1", orderId);
+                    if (!idem.empty()) {
+                        auto prevK = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.buyer_id=$1 AND o.idempotency_key=$2 LIMIT 1", uid, idem);
+                        if (!prevK.empty()) { Json::Value out; out["order"] = rowToOrder(prevK[0]); out["duplicate"] = true; return HttpResponse::newHttpJsonResponse(out); }
+                    }
+                    auto prev = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 AND o.buyer_id=$2 LIMIT 1", orderId, uid);
                     if (!prev.empty()) { Json::Value out; out["order"] = rowToOrder(prev[0]); out["duplicate"] = true; return HttpResponse::newHttpJsonResponse(out); }
                 } catch (...) {}
                 throw;

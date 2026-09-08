@@ -18,7 +18,7 @@ struct ModerationResult {
 class GeminiService {
 public:
     explicit GeminiService(std::string apiKey);
-    // moderate reels/content — gemini-2.5-flash
+    // moderate reels/content — gemini-3.6-flash
     ModerationResult moderate(const std::string& title, const std::string& category,
                               const std::string& description, const std::string& lang);
     std::string chatSalesCoach(const std::string& merchantName, int products, int reels,

@@ -12,6 +12,8 @@ if not exist "docker-compose.yml" (
     exit /b 1
 )
 set NGROK_BIN=%COMPOSE_DIR%..\tools\ngrok.exe
+if not exist "%NGROK_BIN%" set NGROK_BIN=%COMPOSE_DIR%..\..\tools\ngrok.exe
+if not exist "%NGROK_BIN%" set NGROK_BIN=C:\Users\Ghassan PC\Documents\tools\ngrok.exe
 if not exist "%NGROK_BIN%" set NGROK_BIN=ngrok.exe
 
 echo.
@@ -66,9 +68,10 @@ echo [OK] backend healthy
 echo [3/3] Starting ngrok tunnel ...
 tasklist /FI "IMAGENAME eq ngrok.exe" 2>NUL | find /I "ngrok.exe" >NUL
 if %errorlevel%==0 (
-    echo [OK] ngrok already running
+    echo [OK] ngrok already running - showing existing tunnel window
+    echo      (Web Interface: http://127.0.0.1:4040)
 ) else (
-    start "GhassanStore Tunnel" /MIN "%NGROK_BIN%" http --authtoken=3Iuxs8pR628QVxAXqDwVCEAC3UK_5bAN6uFYDAqxH5UZH17Zy --url=uniformed-porous-idly.ngrok-free.dev 8088
+    start "GhassanStore Tunnel" "%NGROK_BIN%" http --authtoken=3Iuxs8pR628QVxAXqDwVCEAC3UK_5bAN6uFYDAqxH5UZH17Zy --url=uniformed-porous-idly.ngrok-free.dev 8088
     timeout /t 12 /nobreak >nul
 )
 

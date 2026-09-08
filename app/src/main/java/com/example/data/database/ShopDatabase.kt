@@ -1,0 +1,681 @@
+package com.example.data.database
+
+import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.BuildConfig
+import com.example.core.util.MediaUtils
+import com.example.data.ai.local.AiCacheDao
+import com.example.data.ai.local.AiCacheEntity
+import com.example.data.ai.local.AiCacheType
+import kotlinx.coroutines.flow.Flow
+
+// --- Entities ---
+
+@Entity(
+    tableName = "products",
+    indices = [Index("merchantId"), Index("category")]
+)
+data class ProductEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val description: String,
+    val category: String,
+    val quantity: Int,
+    val price: Double,
+    val currency: String,
+    val logoUri: String,
+    val imagesUris: String = "",
+    val reelsUri: String,
+    val merchantId: String,
+    val merchantName: String,
+    val merchantPhone: String,
+    val likes: Int = 0,
+    val rating: Float = 4.8f,
+    val dateAdded: Long = System.currentTimeMillis(),
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val address: String = "",
+    val commercialZone: String = "",
+    val facebookLink: String = "",
+    val instagramLink: String = "",
+    val whatsappNumber: String = "",
+    // Barcode/QR tswira dyal lmantog l7a9i9i — khfif w zwin
+    val barcodeValue: String = "",
+    val barcodeImageUri: String = "",
+    val barcodeType: String = "" // QR_CODE / EAN_13 / CODE_128 ...
+) {
+    fun resolved() = copy(
+        logoUri = MediaUtils.resolveMediaUrl(logoUri),
+        imagesUris = MediaUtils.resolveMediaUrls(imagesUris),
+        reelsUri = MediaUtils.resolveMediaUrl(reelsUri),
+        barcodeImageUri = MediaUtils.resolveMediaUrl(barcodeImageUri)
+    )
+}
+
+@Entity(
+    tableName = "reels",
+    indices = [Index("merchantId")]
+)
+data class ReelEntity(
+    @PrimaryKey val id: String,
+    val productId: String,
+    val videoUri: String,
+    val thumbnailUri: String = "",
+    val audioUri: String = "",
+    val description: String,
+    val viewsCount: Int = 0,
+    val likesCount: Int = 0,
+    val merchantId: String,
+    val merchantName: String,
+    val merchantAvatar: String,
+    val isDeleted: Boolean = false,
+    val isVisible: Boolean = true,
+    val dateAdded: Long = System.currentTimeMillis()
+) {
+    fun resolved() = copy(
+        videoUri = MediaUtils.resolveMediaUrl(videoUri),
+        thumbnailUri = MediaUtils.resolveMediaUrl(thumbnailUri),
+        audioUri = MediaUtils.resolveMediaUrl(audioUri),
+        merchantAvatar = MediaUtils.resolveMediaUrl(merchantAvatar)
+    )
+}
+
+@Entity(tableName = "merchants")
+data class MerchantEntity(
+    @PrimaryKey val id: String, // email or google-id
+    val name: String,
+    val phone: String,
+    val email: String,
+    val avatarUri: String,
+    val coverUri: String,
+    val followersCount: Int = 0,
+    val productsCount: Int = 0,
+    val reelsCount: Int = 0,
+    val isGoogleAccount: Boolean = false,
+    val isBanned: Boolean = false,
+    val isVerified: Boolean = false,
+    val hasSubscription: Boolean = false
+) {
+    fun resolved() = copy(
+        avatarUri = MediaUtils.resolveMediaUrl(avatarUri),
+        coverUri = MediaUtils.resolveMediaUrl(coverUri)
+    )
+}
+
+@Entity(tableName = "local_credentials")
+data class LocalCredentialEntity(
+    @PrimaryKey val userId: String,
+    val passwordHash: String,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "chat_history")
+data class ChatHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val sender: String, // "user" or "model"
+    val message: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "comments",
+    indices = [Index("reelId")]
+)
+data class CommentEntity(
+    @PrimaryKey val id: String,
+    val reelId: String,
+    val merchantId: String,
+    val merchantName: String,
+    val merchantAvatar: String,
+    val commentText: String,
+    val imageUrl: String = "",
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "messages",
+    indices = [Index("conversationId"), Index("idempotencyKey"), Index(value = ["conversationId", "conversationSeq"])]
+)
+data class MessageEntity(
+    @PrimaryKey val id: String,
+    val conversationId: String,
+    val senderId: String,
+    val messageText: String = "",
+    val messageType: String = "text",
+    val mediaUrl: String = "",
+    val isRead: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis(),
+    val idempotencyKey: String = "",
+    val status: String = "SENT",
+    val conversationSeq: Long = 0L,
+    val durationSeconds: Int = 0,
+    val fileName: String = "",
+    val fileSize: Long = 0L,
+    val mimeType: String = "",
+    val thumbnailUrl: String = "",
+    val productJson: String = ""
+)
+
+@Entity(
+    tableName = "conversations",
+    indices = [Index(value = ["user1Id", "user2Id"])]
+)
+data class ConversationEntity(
+    @PrimaryKey val id: String,
+    val user1Id: String,
+    val user2Id: String,
+    val otherUserName: String = "",
+    val otherUserAvatar: String = "",
+    val lastMessage: String = "",
+    val lastMessageAt: Long = System.currentTimeMillis(),
+    val unreadCount: Int = 0,
+    val isOnline: Boolean = false,
+    val lastSeq: Long = 0L
+)
+
+@Entity(
+    tableName = "followers",
+    indices = [Index("followerId"), Index("followingId")]
+)
+data class FollowerEntity(
+    @PrimaryKey val id: String,
+    val followerId: String,
+    val followingId: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "local_notifications")
+data class NotificationEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val body: String,
+    val type: String = "INFO",
+    val isRead: Boolean = false,
+    val metadataJson: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+// --- DAOs ---
+
+@Dao
+interface ShopDao {
+
+    @Query("DELETE FROM products")
+    suspend fun clearProducts()
+
+    @Query("DELETE FROM reels")
+    suspend fun clearReels()
+
+    @Query("DELETE FROM merchants")
+    suspend fun clearMerchants()
+
+    @Query("DELETE FROM comments")
+    suspend fun clearComments()
+
+    @Query("DELETE FROM messages")
+    suspend fun clearMessages()
+
+    @Query("DELETE FROM conversations")
+    suspend fun clearConversations()
+
+    @Query("DELETE FROM followers")
+    suspend fun clearFollowers()
+
+    @Query("DELETE FROM local_notifications")
+    suspend fun clearNotifications()
+
+    @androidx.room.Transaction
+    suspend fun clearAllData() {
+        clearProducts()
+        clearReels()
+        clearMerchants()
+        clearChatHistory()
+        clearComments()
+        clearMessages()
+        clearConversations()
+        clearFollowers()
+        clearNotifications()
+        clearCredentials()
+        clearAiCache()
+    }
+
+    @Query("DELETE FROM local_credentials")
+    suspend fun clearCredentials()
+
+    @Query("DELETE FROM ai_cache")
+    suspend fun clearAiCache()
+    // Products
+    @Query("SELECT * FROM products ORDER BY dateAdded DESC")
+    fun getAllProducts(): Flow<List<ProductEntity>>
+
+    @Query("SELECT * FROM products ORDER BY dateAdded DESC LIMIT :limit OFFSET :offset")
+    suspend fun getProductsSync(limit: Int, offset: Int): List<ProductEntity>
+
+    @Query("SELECT * FROM products WHERE id = :id")
+    suspend fun getProductById(id: String): ProductEntity?
+
+    // P4: Room PagingSource للـRemoteMediator (لا تغيير سكيما — استعلام فقط).
+    // ESCAPE '\\' لأن المستودع يهرب % _ \ في q قبل التمرير.
+    @Query("SELECT * FROM products WHERE (:q = '' OR title LIKE '%' || :q || '%' ESCAPE '\\' OR description LIKE '%' || :q || '%' ESCAPE '\\') ORDER BY dateAdded DESC, id DESC")
+    fun pagingSearch(q: String): androidx.paging.PagingSource<Int, ProductEntity>
+
+    @Query("SELECT * FROM products WHERE merchantId = :merchantId ORDER BY dateAdded DESC")
+    fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>>
+
+    @Query("SELECT * FROM products WHERE merchantId = :merchantId ORDER BY dateAdded DESC LIMIT :limit OFFSET :offset")
+    suspend fun getProductsByMerchantSync(merchantId: String, limit: Int, offset: Int): List<ProductEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertProduct(product: ProductEntity)
+
+    @Update
+    suspend fun updateProduct(product: ProductEntity)
+
+    @Delete
+    suspend fun deleteProduct(product: ProductEntity)
+
+    @Query("DELETE FROM products WHERE id = :id")
+    suspend fun deleteProductById(id: String)
+
+    // Reels
+    @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 ORDER BY dateAdded DESC")
+    fun getAllReels(): Flow<List<ReelEntity>>
+
+    @Query("SELECT * FROM reels WHERE id = :id")
+    suspend fun getReelById(id: String): ReelEntity?
+
+    @Query("SELECT * FROM reels WHERE merchantId = :merchantId ORDER BY dateAdded DESC")
+    fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>>
+
+    @Query("SELECT * FROM reels ORDER BY dateAdded DESC")
+    suspend fun getAllReelsSync(): List<ReelEntity>
+
+    @Query("SELECT * FROM reels ORDER BY dateAdded DESC LIMIT :limit")
+    suspend fun getAllReelsSync(limit: Int): List<ReelEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReel(reel: ReelEntity)
+
+    @Query("UPDATE reels SET likesCount = :likesCount WHERE id = :reelId")
+    suspend fun updateReelLikes(reelId: String, likesCount: Int)
+
+    @Query("UPDATE reels SET viewsCount = :viewsCount WHERE id = :reelId")
+    suspend fun updateReelViews(reelId: String, viewsCount: Int)
+
+    @Delete
+    suspend fun deleteReel(reel: ReelEntity)
+
+    // Merchants
+    @Query("SELECT * FROM merchants WHERE id = :id")
+    suspend fun getMerchantById(id: String): MerchantEntity?
+
+    @Query("SELECT * FROM local_credentials WHERE userId = :userId")
+    suspend fun getLocalCredential(userId: String): LocalCredentialEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLocalCredential(credential: LocalCredentialEntity)
+
+    @Query("SELECT COUNT(*) FROM merchants")
+    suspend fun getMerchantsCount(): Int
+
+    @Query("SELECT COUNT(*) FROM products")
+    suspend fun getProductsCount(): Int
+
+    @Query("SELECT * FROM merchants ORDER BY name ASC")
+    fun getAllMerchants(): Flow<List<MerchantEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMerchant(merchant: MerchantEntity)
+
+    @Update
+    suspend fun updateMerchant(merchant: MerchantEntity)
+
+    // Chat
+    @Query("SELECT * FROM chat_history ORDER BY timestamp ASC")
+    fun getChatHistory(): Flow<List<ChatHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChatMessage(message: ChatHistoryEntity)
+
+    @Query("DELETE FROM chat_history")
+    suspend fun clearChatHistory()
+
+    // Comments
+    @Query("SELECT * FROM comments WHERE reelId = :reelId ORDER BY timestamp ASC")
+    fun getCommentsForReel(reelId: String): Flow<List<CommentEntity>>
+
+    @Query("SELECT * FROM comments WHERE id = :id LIMIT 1")
+    suspend fun getCommentById(id: String): CommentEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertComment(comment: CommentEntity)
+
+    @Query("DELETE FROM comments WHERE id = :id")
+    suspend fun deleteCommentById(id: String)
+
+    // Messages
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY conversationSeq ASC, timestamp ASC")
+    fun getMessages(conversationId: String): Flow<List<MessageEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessage(message: MessageEntity)
+
+    @Query("UPDATE messages SET isRead = 1 WHERE conversationId = :conversationId AND senderId != :myId")
+    suspend fun markMessagesAsRead(conversationId: String, myId: String)
+
+    // Conversations
+    @Query("SELECT * FROM conversations WHERE user1Id = :userId OR user2Id = :userId ORDER BY lastMessageAt DESC")
+    fun getConversations(userId: String): Flow<List<ConversationEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConversation(conversation: ConversationEntity)
+
+    @Query("UPDATE conversations SET lastMessage = :msg, lastMessageAt = :time WHERE id = :convId")
+    suspend fun updateConversationLastMessage(convId: String, msg: String, time: Long)
+
+    @Query("SELECT * FROM conversations WHERE (user1Id = :user1 AND user2Id = :user2) OR (user1Id = :user2 AND user2Id = :user1) LIMIT 1")
+    suspend fun findConversationBetween(user1: String, user2: String): ConversationEntity?
+
+    @Query("SELECT * FROM conversations WHERE id = :id")
+    fun getConversationById(id: String): Flow<ConversationEntity?>
+
+    @Query("UPDATE conversations SET unreadCount = 0 WHERE id = :convId")
+    suspend fun resetConversationUnread(convId: String)
+
+    @Query("UPDATE conversations SET unreadCount = unreadCount + 1 WHERE id = :convId")
+    suspend fun incrementConversationUnread(convId: String)
+
+    // Followers
+    @Query("SELECT * FROM followers WHERE followerId = :myId AND followingId = :targetId")
+    suspend fun getFollowRelation(myId: String, targetId: String): FollowerEntity?
+
+    @Query("SELECT followingId FROM followers WHERE followerId = :myId")
+    fun getFollowingIds(myId: String): Flow<List<String>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFollower(follower: FollowerEntity)
+
+    @Query("DELETE FROM followers WHERE followerId = :myId AND followingId = :targetId")
+    suspend fun removeFollower(myId: String, targetId: String)
+
+    @Query("SELECT COUNT(*) FROM followers WHERE followingId = :userId")
+    suspend fun getFollowerCount(userId: String): Int
+
+    @Query("SELECT COUNT(*) FROM followers WHERE followingId = :userId")
+    fun getFollowerCountFlow(userId: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM followers WHERE followerId = :userId")
+    suspend fun getFollowingCount(userId: String): Int
+
+    // Notifications
+    @Query("SELECT * FROM local_notifications ORDER BY createdAt DESC")
+    fun getNotifications(): Flow<List<NotificationEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNotification(notification: NotificationEntity)
+
+    @Query("UPDATE local_notifications SET isRead = 1 WHERE id = :id")
+    suspend fun markNotificationAsRead(id: String)
+
+    @Query("UPDATE local_notifications SET isRead = 1")
+    suspend fun markAllNotificationsAsRead()
+
+    @Query("DELETE FROM local_notifications WHERE id = :id")
+    suspend fun deleteNotification(id: String)
+
+    // Soft-delete reel
+    @Query("UPDATE reels SET isDeleted = 1 WHERE id = :reelId")
+    suspend fun softDeleteReel(reelId: String)
+}
+
+// --- AppDatabase ---
+
+@Database(
+    entities = [
+        ProductEntity::class,
+        ReelEntity::class,
+        MerchantEntity::class,
+        LocalCredentialEntity::class,
+        ChatHistoryEntity::class,
+        CommentEntity::class,
+        AiCacheEntity::class,
+        MessageEntity::class,
+        ConversationEntity::class,
+        FollowerEntity::class,
+        NotificationEntity::class
+    ],
+    version = 14,
+    exportSchema = false
+)
+@androidx.room.TypeConverters(Converters::class)
+abstract class ShopDatabase : RoomDatabase() {
+    abstract fun shopDao(): ShopDao
+    abstract fun aiCacheDao(): AiCacheDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: ShopDatabase? = null
+
+        fun getDatabase(context: android.content.Context): ShopDatabase {
+            return INSTANCE ?: synchronized(this) {
+                val builder = androidx.room.Room.databaseBuilder(
+                    context.applicationContext,
+                    ShopDatabase::class.java,
+                    "ghassanstore_db"
+                )
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                // Destructive downgrade only in debug — release throws so we
+                // notice before shipping data-loss to production users.
+                if (BuildConfig.DEBUG) {
+                    builder.fallbackToDestructiveMigrationOnDowngrade()
+                }
+                // P0 FIX: users on DB v1-4 previously crashed with
+                // IllegalStateException (missing migration to 13). Destructive fallback
+                // only for those legacy paths — modern 5→13 migrations still run safely.
+                builder.fallbackToDestructiveMigrationFrom(1, 2, 3, 4)
+                val instance = builder.build()
+                INSTANCE = instance
+                instance
+            }
+        }
+    }
+}
+
+// ── Safe Migration 5 → 6 ─────────────────────────────────
+// Adds the ai_cache table without destroying existing data.
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `ai_cache` (
+                `cacheKey` TEXT NOT NULL PRIMARY KEY,
+                `cacheType` TEXT NOT NULL,
+                `jsonPayload` TEXT NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                `expiresAt` INTEGER NOT NULL,
+                `version` INTEGER NOT NULL DEFAULT 1
+            )
+        """.trimIndent())
+    }
+}
+
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // Add isDeleted, isVisible to reels
+        db.execSQL("ALTER TABLE `reels` ADD COLUMN `isDeleted` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `reels` ADD COLUMN `isVisible` INTEGER NOT NULL DEFAULT 1")
+
+        // Create messages table
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `messages` (
+                `id` TEXT NOT NULL PRIMARY KEY,
+                `conversationId` TEXT NOT NULL,
+                `senderId` TEXT NOT NULL,
+                `messageText` TEXT NOT NULL DEFAULT '',
+                `messageType` TEXT NOT NULL DEFAULT 'text',
+                `mediaUrl` TEXT NOT NULL DEFAULT '',
+                `isRead` INTEGER NOT NULL DEFAULT 0,
+                `timestamp` INTEGER NOT NULL
+            )
+        """.trimIndent())
+
+        // Create conversations table
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `conversations` (
+                `id` TEXT NOT NULL PRIMARY KEY,
+                `user1Id` TEXT NOT NULL,
+                `user2Id` TEXT NOT NULL,
+                `otherUserName` TEXT NOT NULL DEFAULT '',
+                `otherUserAvatar` TEXT NOT NULL DEFAULT '',
+                `lastMessage` TEXT NOT NULL DEFAULT '',
+                `lastMessageAt` INTEGER NOT NULL,
+                `unreadCount` INTEGER NOT NULL DEFAULT 0,
+                `isOnline` INTEGER NOT NULL DEFAULT 0
+            )
+        """.trimIndent())
+
+        // Create followers table
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `followers` (
+                `id` TEXT NOT NULL PRIMARY KEY,
+                `followerId` TEXT NOT NULL,
+                `followingId` TEXT NOT NULL,
+                `createdAt` INTEGER NOT NULL
+            )
+        """.trimIndent())
+
+        // Create local_notifications table
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `local_notifications` (
+                `id` TEXT NOT NULL PRIMARY KEY,
+                `title` TEXT NOT NULL,
+                `body` TEXT NOT NULL,
+                `type` TEXT NOT NULL DEFAULT 'INFO',
+                `isRead` INTEGER NOT NULL DEFAULT 0,
+                `metadataJson` TEXT NOT NULL DEFAULT '',
+                `createdAt` INTEGER NOT NULL
+            )
+        """.trimIndent())
+    }
+}
+
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // Location + social links on products
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `latitude` REAL NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `longitude` REAL NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `address` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `commercialZone` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `facebookLink` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `instagramLink` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `whatsappNumber` TEXT NOT NULL DEFAULT ''")
+    }
+}
+
+
+// Safe Migration 8 → 9
+// Removes authentication/session material from the merchant business entity.
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `local_credentials` (
+                `userId` TEXT NOT NULL,
+                `passwordHash` TEXT NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`userId`)
+            )
+        """.trimIndent())
+
+        db.execSQL("""
+            CREATE TABLE `merchants_new` (
+                `id` TEXT NOT NULL,
+                `name` TEXT NOT NULL,
+                `phone` TEXT NOT NULL,
+                `email` TEXT NOT NULL,
+                `avatarUri` TEXT NOT NULL,
+                `coverUri` TEXT NOT NULL,
+                `followersCount` INTEGER NOT NULL,
+                `productsCount` INTEGER NOT NULL,
+                `reelsCount` INTEGER NOT NULL,
+                `isGoogleAccount` INTEGER NOT NULL,
+                `isBanned` INTEGER NOT NULL,
+                `isVerified` INTEGER NOT NULL,
+                `hasSubscription` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+        """.trimIndent())
+
+        db.execSQL("""
+            INSERT INTO `merchants_new` (
+                `id`,`name`,`phone`,`email`,`avatarUri`,`coverUri`,
+                `followersCount`,`productsCount`,`reelsCount`,`isGoogleAccount`,
+                `isBanned`,`isVerified`,`hasSubscription`
+            )
+            SELECT `id`,`name`,`phone`,`email`,`avatarUri`,`coverUri`,
+                   `followersCount`,`productsCount`,`reelsCount`,`isGoogleAccount`,
+                   `isBanned`,`isVerified`,`hasSubscription`
+            FROM `merchants`
+        """.trimIndent())
+
+        db.execSQL("DROP TABLE `merchants`")
+        db.execSQL("ALTER TABLE `merchants_new` RENAME TO `merchants`")
+    }
+}
+
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `barcodeValue` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `barcodeImageUri` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `barcodeType` TEXT NOT NULL DEFAULT ''")
+    }
+}
+
+val MIGRATION_10_11 = object : Migration(10, 11) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `idempotencyKey` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `status` TEXT NOT NULL DEFAULT 'SENT'")
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `conversationSeq` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `conversations` ADD COLUMN `lastSeq` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `idx_messages_idempotency` ON `messages`(`idempotencyKey`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `idx_messages_conv_seq` ON `messages`(`conversationId`, `conversationSeq` ASC)")
+    }
+}
+
+
+val MIGRATION_11_12 = object : Migration(11, 12) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `durationSeconds` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `fileName` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `fileSize` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `mimeType` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `thumbnailUrl` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `productJson` TEXT NOT NULL DEFAULT ''")
+    }
+}
+
+// ── Migration 12 → 13: query indices (no data change) ─────────────────────
+// Matches the @Entity(indices=...) declarations above. Room validates index
+// names at open time, so names must equal Room's default
+// `index_<table>_<columns>` convention exactly.
+val MIGRATION_12_13 = object : Migration(12, 13) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_merchantId` ON `products` (`merchantId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_category` ON `products` (`category`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reels_merchantId` ON `reels` (`merchantId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_comments_reelId` ON `comments` (`reelId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_conversationId` ON `messages` (`conversationId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_idempotencyKey` ON `messages` (`idempotencyKey`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_conversationId_conversationSeq` ON `messages` (`conversationId`, `conversationSeq`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_conversations_user1Id_user2Id` ON `conversations` (`user1Id`, `user2Id`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_followers_followerId` ON `followers` (`followerId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_followers_followingId` ON `followers` (`followingId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_cache_cacheType` ON `ai_cache` (`cacheType`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_cache_expiresAt` ON `ai_cache` (`expiresAt`)")
+    }
+}
+
+val MIGRATION_13_14 = object : Migration(13, 14) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `comments` ADD COLUMN `imageUrl` TEXT NOT NULL DEFAULT ''")
+    }
+}

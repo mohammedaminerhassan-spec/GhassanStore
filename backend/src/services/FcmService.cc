@@ -5,11 +5,9 @@
 #include <openssl/bio.h>
 #include <openssl/pem.h>
 #include <chrono>
-#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <memory>
-#include <thread>
 
 namespace services {
 
@@ -178,11 +176,14 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
         // Permanent client errors (400/404/...) — never retry.
         if (!isRetriable(resp.code)) return false;
         if (attempt == 2) break;
-        // Exponential backoff 1s/2s/4s + jitter 0-250ms for 429/500/502/503/504 only.
-        int backoffSec = 1 << attempt;
-        int jitterMs = std::rand() % 250;
-        std::this_thread::sleep_for(
-            std::chrono::seconds(backoffSec) + std::chrono::milliseconds(jitterMs));
+        // P0 FIX: NO sleep/backoff on the caller thread. The old code did
+        // sleep(1s/2s/4s+jitter) here while running on notificationPool
+        // (2 threads) — two slow FCM sends froze ALL notifications up to 7s
+        // per task and piled the bounded queue. Notifications are P2
+        // non-critical → fail-fast with bounded immediate retries; the HTTP
+        // call itself already has connect/read timeouts in HttpClient.
+        // Delayed retry with backoff belongs to a dedicated background
+        // scheduler, not the request/notification path.
     }
     // FCM 429/503 -> false after bounded retries (caller logs only, never blocks)
     return false;

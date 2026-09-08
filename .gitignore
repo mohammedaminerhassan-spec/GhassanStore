@@ -60,6 +60,11 @@ app_phone_state.png
 *.pem
 *.key
 *.crt
+# P0 service-account keys (any name/spelling — the "firbase" typo variant was
+# committed with a REAL private key; untracked + rotation required, see §4)
+*-firbase-service-*.json
+*service-account*.json
+*service_account*.json
 my-upload-key.jks.BACKUP_DO_NOT_COMMIT
 my-upload-key.jks.bak-alias
 *.bak-alias

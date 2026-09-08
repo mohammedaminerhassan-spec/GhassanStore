@@ -9,6 +9,8 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
     const char* key = std::getenv("RESEND_API_KEY");
     const char* from = std::getenv("RESET_FROM_EMAIL");
     if (!key || !*key || !from || !*from || to.empty()) return false;
+    // P2 FIX: حدود صارمة قبل الذهاب للمزود — عنوان/موضوع ضخم يكلف ويكسر API.
+    if (to.size() > 320 || subject.size() > 200 || textBody.size() > 10000) return false;
     Json::Value body;
     body["from"] = from;
     body["to"] = Json::arrayValue;

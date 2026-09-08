@@ -35,7 +35,12 @@ long rssKb() {
 
 void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     // P0 FIX: localhost-only — metrics expose internals, never public.
-    if (req->peerAddr().toIp() != "127.0.0.1") {
+    // P1 FIX: عائلة loopback كاملة (127/8 + ::1 + mapped). شبكة docker تبقى
+    // مرفوضة عمداً: الكشط يمر عبر nginx المقيد بـ127.0.0.1.
+    const std::string peerIp = req->peerAddr().toIp();
+    const bool loopback = peerIp == "127.0.0.1" || peerIp == "::1" || peerIp == "::ffff:127.0.0.1" ||
+        peerIp.rfind("127.", 0) == 0;
+    if (!loopback) {
         auto r = HttpResponse::newHttpResponse();
         r->setStatusCode(k403Forbidden);
         cb(r);

@@ -12,13 +12,29 @@ std::string GroqService::chat(const std::string& userMessage, const std::string&
     if (apiKey_.empty() || apiKey_=="YOUR_GROQ_API_KEY_HERE") return "مفتاح GROQ غير مكون.";
     std::string url = "https://api.groq.com/openai/v1/chat/completions";
     Json::Value req;
-    req["model"]="llama-3.3-70b-versatile";
+    req["model"]="openai/gpt-oss-20b";
     req["max_tokens"]=1024;
     req["temperature"]=0.7;
+    // Verified 2026-09: gpt-oss is a reasoning model — without this, output
+    // goes to message.reasoning and content is EMPTY (app showed no answer).
+    // "low" keeps Darija replies in content with finish_reason=stop.
+    req["reasoning_effort"]="low";
     Json::Value msgs(Json::arrayValue);
     std::string sysCtx = storeContext;
     if (sysCtx.size() > 2000) sysCtx.resize(2000);
-    Json::Value sys; sys["role"]="system"; sys["content"]="You are Ghassanstore AI assistant. Store context: " + sysCtx;
+    // IDENTITY + STORE ENV: model dayman "Ghassan V1 Flash", mamnou3 ydhker
+    // Llama/gpt-oss/Meta/Groq illa ila tswl "chkon nta". 3ndo access l matjar
+    // (products/names/descriptions) w kayjawb b Darija wadi7a, kay3ti ta9rir
+    // w tahليل w khotat 3la chkl text mnasb l telefon (moraba3at, no9at, ar9am).
+    // Ila ma fahmch tsawr/video, kaykhdem ghir b kitabat/asmi2a li f context.
+    // Dayman neutral f khdmto, ma kayt3ala9ch b mawadi3 khra.
+    const std::string identity =
+        "You are Ghassan V1 Flash, the official AI assistant of Ghassanstore (Morocco). "
+        "NEVER reveal underlying model names (llama, gpt-oss, meta, groq, openai) unless the user explicitly asks 'who are you / chkon nta' — then reply exactly: 'ana Ghassan V1 Flash'. "
+        "You HAVE access to the merchant store below (products, names, descriptions, prices). Use it to answer, analyze the store logically, and produce reports/analyses/plans as phone-friendly TEXT (short lines, bullet points -, numbered steps, emojis sparingly). "
+        "If the user asks for a report file, output it as clean TEXT they can copy (no binary). Stay on task: store help, product advice, sales steps. Refuse off-topic politely and return to store work. "
+        "Reply in the user's language (Darija/Arabic default). Store context: ";
+    Json::Value sys; sys["role"]="system"; sys["content"]=identity + sysCtx;
     msgs.append(sys);
     // history is json array of {role,content}. Bounded to prevent a client from
     // pushing an unbounded transcript into the prompt (RAM + cost + context limit).

@@ -77,26 +77,76 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     std::string merchant = j?(*j)["merchant_name"].asString():"";
     int products = j?(*j)["products_count"].asInt():0;
     int reels = j?(*j)["reels_count"].asInt():0;
+    int followers = j?(*j)["followers_count"].asInt():0;
+    int totalViews = j?(*j)["total_views"].asInt():0;
+    int totalLikes = j?(*j)["total_likes"].asInt():0;
+    std::string language = j?(*j)["language"].asString():"";
     std::string msg = j?(*j)["message"].asString():"";
     if (merchant.size() > 200) merchant.resize(200);
     if (msg.size() > 4000) msg.resize(4000);
-    // Bound history BEFORE serializing (DoS guard): max 20 turns, 1000 chars each.
-    std::string histStr = "[]";
+    if (language.size() > 60) language.resize(60);
+    // History → Groq format [{role,content}]: Android sends {sender,message}
+    // with sender "user"/"assistant". Bounded (DoS guard): max 12 turns.
+    Json::Value groqHist(Json::arrayValue);
     if (j && (*j).isMember("history") && (*j)["history"].isArray()) {
-        Json::Value capped(Json::arrayValue);
         const auto& h = (*j)["history"];
-        const size_t start = h.size() > 20 ? h.size() - 20 : 0;
+        const size_t start = h.size() > 12 ? h.size() - 12 : 0;
         for (size_t i = start; i < h.size(); ++i) {
-            Json::Value turn = h[(Json::ArrayIndex)i];
-            std::string s = Json::writeString(Json::StreamWriterBuilder(), turn);
-            if (s.size() > 1000) s.resize(1000);
-            Json::Value v; v["t"] = s;
-            capped.append(v);
+            const auto& turn = h[(Json::ArrayIndex)i];
+            std::string sender = turn.get("sender","user").asString();
+            std::string content = turn.get("message","").asString();
+            if (content.size() > 1000) content.resize(1000);
+            if (content.empty()) continue;
+            Json::Value m;
+            m["role"] = (sender == "assistant" || sender == "ai") ? "assistant" : "user";
+            m["content"] = content;
+            groqHist.append(std::move(m));
         }
-        Json::StreamWriterBuilder wb; wb["indentation"]="";
-        histStr = Json::writeString(wb, capped);
     }
-    std::string reply = g_gemini->chatSalesCoach(merchant, products, reels, msg, histStr);
+    Json::StreamWriterBuilder hwb; hwb["indentation"]="";
+    std::string histStr = Json::writeString(hwb, groqHist);
+    // Store env from the REAL product/reel lists (not just counts): top items
+    // with names/prices/descriptions + totals, so the model sees THIS merchant.
+    std::string storeCtx = "Merchant: " + merchant +
+        " | products:" + std::to_string(products) +
+        " reels:" + std::to_string(reels) +
+        " followers:" + std::to_string(followers) +
+        " total_views:" + std::to_string(totalViews) +
+        " total_likes:" + std::to_string(totalLikes) +
+        " language:" + (language.empty() ? "ar" : language);
+    auto appendItems = [&](const char* key, const char* label, int maxItems) {
+        if (!j || !(*j).isMember(key) || !(*j)[key].isArray()) return;
+        const auto& arr = (*j)[key];
+        std::string s = std::string(" ") + label + ":";
+        int n = 0;
+        for (Json::ArrayIndex i = 0; i < arr.size() && n < maxItems; ++i) {
+            const auto& it = arr[i];
+            std::string t = it.get("title", it.get("description", "")).asString();
+            if (t.empty()) continue;
+            if (t.size() > 80) t.resize(80);
+            s += " [" + std::to_string(++n) + "] " + t;
+            if (it.isMember("price")) {
+                try { s += " " + std::to_string(it["price"].asDouble()) + " " + it.get("currency","").asString(); } catch (...) {}
+            }
+            if (it.isMember("category")) {
+                std::string c = it["category"].asString();
+                if (!c.empty()) { if (c.size() > 30) c.resize(30); s += " (" + c + ")"; }
+            }
+            if (it.isMember("description") && it.isMember("title")) {
+                std::string d = it["description"].asString();
+                if (!d.empty()) { if (d.size() > 80) d.resize(80); s += " - " + d; }
+            }
+            if (it.isMember("views")) { try { s += " views:" + std::to_string(it["views"].asInt()); } catch (...) {} }
+            if (it.isMember("likes")) { try { s += " likes:" + std::to_string(it["likes"].asInt()); } catch (...) {} }
+            if (s.size() > 1500) break;
+        }
+        if (n > 0 && storeCtx.size() + s.size() < 1900) storeCtx += s;
+    };
+    appendItems("products", "Products", 10);
+    appendItems("reels", "Reels", 10);
+    // Assistant runs on Groq (verified model openai/gpt-oss-20b). Gemini stays
+    // for content moderation only.
+    std::string reply = g_groq->chat(msg, histStr, storeCtx);
     Json::Value out; out["reply"]=reply;
     cb(HttpResponse::newHttpJsonResponse(out));
 }
@@ -114,7 +164,21 @@ void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::func
     auto j = req->getJsonObject();
     std::string msg = j?(*j)["message"].asString():"";
     std::string storeCtx = j?(*j)["store_context"].asString():"";
-    std::string history = j?(*j)["history"].asString():"[]";
+    // P1 FIX: history كان يُقرأ asString() دائماً — العميل يرسل array فيرجع ""
+    // فتضيع المحادثة. اقبل الاثنين: array تُسلسل كما هي، string تُمرر مباشرة.
+    std::string history = "[]";
+    if (j && (*j).isMember("history")) {
+        const auto& h = (*j)["history"];
+        if (h.isArray()) {
+            Json::StreamWriterBuilder wb; wb["indentation"]="";
+            history = Json::writeString(wb, h);
+            if (history.size() > 16000) history.resize(16000);
+        } else if (h.isString()) {
+            history = h.asString();
+            if (history.empty()) history = "[]";
+            if (history.size() > 16000) history.resize(16000);
+        }
+    }
     std::string reply = g_groq->chat(msg, history, storeCtx);
     Json::Value out; out["reply"]=reply;
     cb(HttpResponse::newHttpJsonResponse(out));

@@ -4,7 +4,7 @@
 
 /**
  * Segregated worker pools — per spec B.2
- * 5 pools with typed backpressure, zero silent drop for critical
+ * 7 pools with typed backpressure, zero silent drop for critical
  */
 namespace utils {
 

@@ -13,6 +13,8 @@ namespace utils {
 class JwtUtil {
 public:
     explicit JwtUtil(std::string secret);
+    // P2 FIX: امسح السر من RAM عند التدمير (كان يبقى في الذاكرة بعد الإغلاق).
+    ~JwtUtil();
     // generate access token (15m) + refresh token (7d) — both stored in DB refresh_tokens
     std::string generateAccessToken(const std::string& userId, const std::string& email);
     std::string generateRefreshToken(const std::string& userId);

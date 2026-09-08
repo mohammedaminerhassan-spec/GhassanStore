@@ -23,4 +23,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "GhassanStore"
 include(":app")
-project(":app").projectDir = file("android")
+project(":app").projectDir = file("app")

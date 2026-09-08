@@ -8,21 +8,21 @@
 namespace utils {
 
 // P1 FIX: resolve the reply EventLoop on the REACTOR thread (here, before
-// enqueue) via getIOLoop(0) — never via app().getLoop() from the worker.
-// getLoop() returns the calling thread's loop (nullptr off-loop), so resolving
-// it inside the worker bounced callbacks onto an arbitrary/foreign loop.
-// Capturing the reactor loop upfront keeps every queueInLoop hop on the I/O
-// thread that owns the connection.
+// enqueue). All offload* callers are controller handlers running ON a reactor
+// thread, so getLoop() returns the connection's own loop — the balanced choice.
+// The old order (getIOLoop(0) first) piled every reply onto loop0. getIOLoop(0)
+// stays as fallback for non-reactor callers. Never call this from a worker:
+// getLoop() there returns the calling thread's loop (nullptr off-loop).
 inline trantor::EventLoop* reactorLoop() {
     trantor::EventLoop* loop = nullptr;
     try {
-        loop = drogon::app().getIOLoop(0);
+        loop = drogon::app().getLoop();
     } catch (...) {
         loop = nullptr;
     }
     if (!loop) {
         try {
-            loop = drogon::app().getLoop();
+            loop = drogon::app().getIOLoop(0);
         } catch (...) {
             loop = nullptr;
         }

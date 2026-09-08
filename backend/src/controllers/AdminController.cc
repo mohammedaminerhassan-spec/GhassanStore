@@ -107,9 +107,10 @@ void AdminController::usersBlocking(const HttpRequestPtr& req, std::function<voi
         if (page < 1) page = 1;
         if (page > 10000) page = 10000;
         int limit = 50; long long offset=(static_cast<long long>(page)-1)*limit;
-        auto res = db->execSqlSync("SELECT id,name,email,products_count,reels_count,is_verified,has_subscription FROM merchants ORDER BY created_at DESC LIMIT " + std::to_string(limit) + " OFFSET " + std::to_string(offset));
+        auto res = db->execSqlSync("SELECT id,name,email,products_count,reels_count,is_verified,has_subscription,is_banned,is_admin FROM merchants ORDER BY created_at DESC LIMIT " + std::to_string(limit) + " OFFSET " + std::to_string(offset));
         Json::Value arr(Json::arrayValue);
-        for(auto &r: res){ Json::Value u; u["id"]=r["id"].as<std::string>(); u["name"]=r["name"].as<std::string>(); try{u["email"]=r["email"].as<std::string>();}catch(...){} u["products_count"]=r["products_count"].as<int>(); u["reels_count"]=r["reels_count"].as<int>(); arr.append(u); }
+        // P1 FIX: الأدمن يرى is_banned/is_admin (إضافية فقط — لا حذف لحقول العقد).
+        for(auto &r: res){ Json::Value u; u["id"]=r["id"].as<std::string>(); u["name"]=r["name"].as<std::string>(); try{u["email"]=r["email"].as<std::string>();}catch(...){} u["products_count"]=r["products_count"].as<int>(); u["reels_count"]=r["reels_count"].as<int>(); try{u["is_banned"]=r["is_banned"].as<bool>();}catch(...){ try{u["is_banned"]=r["is_banned"].as<std::string>()=="t";}catch(...){ u["is_banned"]=false; } } try{u["is_admin"]=r["is_admin"].as<bool>();}catch(...){ try{u["is_admin"]=r["is_admin"].as<std::string>()=="t"||r["is_admin"].as<std::string>()=="1";}catch(...){ u["is_admin"]=false; } } arr.append(u); }
         Json::Value out; out["users"]=arr; out["page"]=page;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch(const std::exception& e){ Json::Value err; err["error"]="internal"; auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r); }

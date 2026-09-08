@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_set>
+#include <trantor/utils/Logger.h>
 #ifdef HAVE_HIREDIS
 #include <hiredis/hiredis.h>
 #endif
@@ -133,7 +134,18 @@ void LruCache::put(const std::string& key, const std::string& value, int ttlSec)
 void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
     // P1.21 FIX: byte-cap — reject oversize values (>256KB) to avoid RAM bomb via L1
     constexpr size_t MAX_ENTRY_BYTES = 256*1024;
-    if (value.size() > MAX_ENTRY_BYTES) return; // drop oversize
+    // P2 FIX: الرفض الصامت كان يخفي حمل DB دائم (قوائم 50 منتج لا تُخزن أبداً
+    // بلا أي أثر). سجل مخنوق (مرة/60s) — الرؤية بلا log spam كل 10s TTL.
+    if (value.size() > MAX_ENTRY_BYTES) {
+        static std::atomic<long long> lastWarnSec{0};
+        const long long now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (now - lastWarnSec.load(std::memory_order_acquire) >= 60 &&
+            lastWarnSec.exchange(now, std::memory_order_acq_rel) <= now - 60) {
+            LOG_WARN << "LruCache oversize reject (" << value.size() << "B > 256KB) key=" << key.substr(0, 64);
+        }
+        return; // drop oversize
+    }
     size_t idx = shardFor(key);
     auto &s = shards_[idx];
     std::lock_guard<std::mutex> lk(s.mtx);

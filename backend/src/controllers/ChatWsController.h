@@ -11,6 +11,12 @@ using namespace drogon;
 
 class ChatWsController : public drogon::WebSocketController<ChatWsController> {
 public:
+    // P1 FIX: ميّز اتصالات التحليلات عن الشات — المساران كانا يشتركان نفس
+    // الـregistry فيبعث عميل تحليلات رسائل شات. الـflag يُضبط من path الطلب.
+    struct WsCtx {
+        std::string userId;
+        bool analytics = false;
+    };
     void handleNewMessage(const WebSocketConnectionPtr& wsConn, std::string&& message, const WebSocketMessageType& type) override;
     void handleConnectionClosed(const WebSocketConnectionPtr& wsConn) override;
     void handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) override;

@@ -1,5 +1,6 @@
 ﻿#include "ConversationController.h"
 #include "ChatWsController.h"
+#include "../services/FcmService.h"
 #include "../utils/Globals.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/RequestOffload.h"
@@ -107,21 +108,53 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
     } catch (...) {}
     limit = std::clamp(limit, 1, 100);
     offset = std::clamp(offset, 0, 100000);
+    // P3: keyset cursor (additive — offset path unchanged for old clients).
+    // cursor = base64url("<seq>:<id>"), forward-only, immune to insert-shift.
+    const std::string cursorParam = req->getParameter("cursor");
+    bool hasCursor = false;
+    long long cursorSeq = 0;
+    std::string cursorMsgId;
+    if (!cursorParam.empty()) {
+        if (cursorParam.size() > 512) { cb(errorResp(k400BadRequest, "invalid_cursor")); return; }
+        const std::string decoded = ::utils::JwtUtil::base64UrlDecode(cursorParam);
+        const auto sep = decoded.find(':');
+        if (sep == std::string::npos) { cb(errorResp(k400BadRequest, "invalid_cursor")); return; }
+        try {
+            cursorSeq = std::stoll(decoded.substr(0, sep));
+            cursorMsgId = decoded.substr(sep + 1);
+            if (cursorMsgId.empty() || cursorMsgId.size() > 128 || cursorSeq < 0) { cb(errorResp(k400BadRequest, "invalid_cursor")); return; }
+            hasCursor = true;
+        } catch (...) { cb(errorResp(k400BadRequest, "invalid_cursor")); return; }
+    }
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
-        [uid,id,limit,offset](auto&& done) {
+        [uid,id,limit,offset,hasCursor,cursorSeq,cursorMsgId](auto&& done) {
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
                 auto access = db->execSqlSync("SELECT 1 FROM conversations WHERE id=$1 AND (user1_id=$2 OR user2_id=$2)", id, uid);
                 if (access.empty()) { done(errorResp(k403Forbidden, "forbidden")); return; }
-                auto rows = db->execSqlSync(
-                    "SELECT m.id,m.sender_id,COALESCE(u.name,'') AS sender_name,COALESCE(u.avatar_uri,'') AS sender_avatar,"
-                    "COALESCE(m.message_text,'') AS message_text,COALESCE(m.message_type,'text') AS message_type,COALESCE(m.media_url,'') AS media_url,m.is_read,m.timestamp,m.conversation_seq,"
-                    "m.duration_seconds,COALESCE(m.file_name,'') AS file_name,m.file_size,COALESCE(m.mime_type,'') AS mime_type,COALESCE(m.thumbnail_url,'') AS thumbnail_url,COALESCE(m.product_json,'') AS product_json "
-                    "FROM messages m JOIN merchants u ON u.id=m.sender_id "
-                    "WHERE m.conversation_id=$1 ORDER BY m.conversation_seq ASC LIMIT " + std::to_string(limit + 1) + " OFFSET " + std::to_string(offset), id);
+                drogon::orm::Result rows{nullptr};
+                if (hasCursor) {
+                    rows = db->execSqlSync(
+                        "SELECT m.id,m.sender_id,COALESCE(u.name,'') AS sender_name,COALESCE(u.avatar_uri,'') AS sender_avatar,"
+                        "COALESCE(m.message_text,'') AS message_text,COALESCE(m.message_type,'text') AS message_type,COALESCE(m.media_url,'') AS media_url,m.is_read,m.timestamp,m.conversation_seq,"
+                        "m.duration_seconds,COALESCE(m.file_name,'') AS file_name,m.file_size,COALESCE(m.mime_type,'') AS mime_type,COALESCE(m.thumbnail_url,'') AS thumbnail_url,COALESCE(m.product_json,'') AS product_json "
+                        "FROM messages m JOIN merchants u ON u.id=m.sender_id "
+                        "WHERE m.conversation_id=$1 AND (m.conversation_seq > $2::bigint OR (m.conversation_seq=$2::bigint AND m.id > $3)) "
+                        "ORDER BY m.conversation_seq ASC, m.id ASC LIMIT " + std::to_string(limit + 1), id, std::to_string(cursorSeq), cursorMsgId);
+                } else {
+                    rows = db->execSqlSync(
+                        "SELECT m.id,m.sender_id,COALESCE(u.name,'') AS sender_name,COALESCE(u.avatar_uri,'') AS sender_avatar,"
+                        "COALESCE(m.message_text,'') AS message_text,COALESCE(m.message_type,'text') AS message_type,COALESCE(m.media_url,'') AS media_url,m.is_read,m.timestamp,m.conversation_seq,"
+                        "m.duration_seconds,COALESCE(m.file_name,'') AS file_name,m.file_size,COALESCE(m.mime_type,'') AS mime_type,COALESCE(m.thumbnail_url,'') AS thumbnail_url,COALESCE(m.product_json,'') AS product_json "
+                        "FROM messages m JOIN merchants u ON u.id=m.sender_id "
+                        "WHERE m.conversation_id=$1 ORDER BY m.conversation_seq ASC LIMIT " + std::to_string(limit + 1) + " OFFSET " + std::to_string(offset), id);
+                }
                 const bool hasMore = rows.size() > static_cast<size_t>(limit);
                 Json::Value out; out["hasMore"] = hasMore; out["messages"] = Json::Value(Json::arrayValue);
+                // P3: next_cursor (additive) lets clients migrate off OFFSET.
+                long long lastSeq = 0;
+                std::string lastId;
                 for (size_t i=0; i<std::min<size_t>(rows.size(), static_cast<size_t>(limit)); ++i) {
                     const auto& r = rows[i]; Json::Value m;
                     m["id"] = r["id"].as<std::string>();
@@ -142,7 +175,11 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                     m["conversationSeq"] = Json::Int64(r["conversation_seq"].as<long long>());
                     m["isRead"] = r["is_read"].as<bool>();
                     m["createdAt"] = Json::Int64(r["timestamp"].as<long long>());
+                    try { lastSeq = r["conversation_seq"].as<long long>(); lastId = r["id"].as<std::string>(); } catch (...) {}
                     out["messages"].append(std::move(m));
+                }
+                if (hasMore && !lastId.empty()) {
+                    out["next_cursor"] = ::utils::JwtUtil::base64UrlEncode(std::to_string(lastSeq) + ":" + lastId);
                 }
                 done(HttpResponse::newHttpJsonResponse(out));
             } catch (...) { done(errorResp(k503ServiceUnavailable, "messages_failed")); }
@@ -176,8 +213,12 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
         cb(errorResp(k400BadRequest, "invalid_message")); return;
     }
     const std::string idempotency = idem.empty() ? drogon::utils::getUuid() : idem;
+    // P0 FIX (crash): capture the reactor loop on the reactor thread BEFORE
+    // enqueue. getLoop() from a worker returns the calling thread's loop
+    // (nullptr off-loop) — the old code dereferenced it unconditionally.
+    auto* replyLoop = ::utils::reactorLoop();
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
-        [uid,id,idempotency,text,type,media,durationSeconds,fileName,fileSize,mimeType,thumbnailUrl,productJson](auto&& done) {
+        [uid,id,idempotency,text,type,media,durationSeconds,fileName,fileSize,mimeType,thumbnailUrl,productJson,replyLoop](auto&& done) {
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
@@ -216,7 +257,43 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 if (!product.isNull() && product.isObject()) out["message"]["product"] = product;
                 out["message"]["conversation_seq"]=Json::Int64(seq); out["message"]["createdAt"]=Json::Int64(ts);
                 const std::string encoded = Json::writeString(Json::StreamWriterBuilder(), out);
-                drogon::app().getLoop()->queueInLoop([uid,target,encoded]{ ChatWsController::sendToUser(uid, encoded); if (target!=uid) ChatWsController::sendToUser(target, encoded); });
+                // P0 FIX: never dereference getLoop() from a worker. Use the
+                // reactor loop captured before enqueue; fall back to direct
+                // send (Drogon send is thread-safe) when it is null.
+                auto fanout = [uid,target,encoded]{ ChatWsController::sendToUser(uid, encoded); if (target!=uid) ChatWsController::sendToUser(target, encoded); };
+                if (replyLoop) replyLoop->queueInLoop(std::move(fanout));
+                else fanout();
+                // FCM fallback (text/voice/video/file): WS may not reach killed app.
+                // Best-effort background, never blocks ack. Deep-link extras for chat screen.
+                {
+                    std::string fUid = uid, fTarget = target, fText = text.empty() ? "📎 مرفق" : text;
+                    std::string fConv = id; std::string fType = type;
+                    ::utils::WorkerPools::notificationPool().enqueue([fUid,fTarget,fText,fConv,fType]{
+                        try {
+                            auto db = g_db; if (!db || !g_fcm) return;
+                            std::string senderName = fUid;
+                            std::string senderAvatar;
+                            try {
+                                auto sr = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", fUid);
+                                if (!sr.empty()) { senderName = sr[0]["name"].as<std::string>(); senderAvatar = sr[0]["avatar_uri"].as<std::string>(); }
+                            } catch (...) {}
+                            auto toks = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1", fTarget);
+                            Json::Value ex; ex["conversation_id"]=fConv; ex["sender_id"]=fUid;
+                            ex["actor_id"]=fUid; ex["actor_name"]=senderName; ex["actor_avatar"]=senderAvatar;
+                            Json::StreamWriterBuilder wb; wb["indentation"]="";
+                            const std::string extra = Json::writeString(wb, ex);
+                            std::string preview = fText.size() > 120 ? fText.substr(0, 120) : fText;
+                            for (auto &row : toks) {
+                                try { g_fcm->sendToToken(row["token"].as<std::string>(), senderName, preview, "message", extra); } catch (...) {}
+                            }
+                            try {
+                                Json::Value meta; meta["type"]="message";
+                                db->execSqlSync("INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
+                                    drogon::utils::getUuid(), fTarget, senderName, preview, "message", Json::writeString(wb, meta));
+                            } catch (...) {}
+                        } catch (...) {}
+                    });
+                }
                 Json::Value ack; ack["id"]=msgId; ack["createdAt"]=Json::Int64(ts); ack["duplicate"]=duplicate;
                 done(HttpResponse::newHttpJsonResponse(ack));
             } catch (...) { done(errorResp(k503ServiceUnavailable, "message_send_failed")); }

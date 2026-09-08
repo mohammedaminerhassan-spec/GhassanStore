@@ -235,6 +235,7 @@ CREATE TABLE IF NOT EXISTS comments (
     merchant_name TEXT NOT NULL,
     merchant_avatar TEXT NOT NULL DEFAULT '',
     comment_text TEXT NOT NULL,
+    image_url TEXT NOT NULL DEFAULT '',
     timestamp BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW()) * 1000,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

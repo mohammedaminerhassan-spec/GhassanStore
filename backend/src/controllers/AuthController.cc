@@ -186,7 +186,9 @@ bool isDevEnvironment() {
 }
 
 void queueVerificationEmail(const std::string& userId, const std::string& email) {
-    ::utils::WorkerPools::notificationPool().enqueue([userId, email]() {
+    // P1 FIX: راقب إرجاع enqueue — عند تشبع notificationPool كان الإيميل يُفقد
+    // بصمت. الرفض يُسجل الآن (المسار best-effort بطبيعته: العميل يطلب إعادة).
+    const bool accepted = ::utils::WorkerPools::notificationPool().enqueue([userId, email]() {
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
             if (!db || email.empty()) return;
@@ -206,6 +208,7 @@ void queueVerificationEmail(const std::string& userId, const std::string& email)
             LOG_WARN << "Verification email failed for user=" << userId << ": " << e.what();
         }
     });
+    if (!accepted) LOG_WARN << "Verification email dropped (notificationPool saturated) for user=" << userId;
 }
 }
 
@@ -226,9 +229,10 @@ void AuthController::login(const HttpRequestPtr& req, std::function<void(const H
         Json::Value out; out["error"] = "too_many_attempts";
         auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
-    const std::string password = json ? (*json)["password"].asString() : "";
-    ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [identifier, password]() {
+    std::string password = json ? (*json)["password"].asString() : "";
+    ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [identifier, password = std::move(password)]() mutable {
         auto res = g_authService->loginNormal(identifier, password);
+        OPENSSL_cleanse(password.data(), password.size());
         Json::Value out;
         if (res.ok) {
             out["token"] = res.accessToken;
@@ -252,9 +256,10 @@ void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(
     const std::string email = json ? (*json)["email"].asString() : "";
     const std::string name = json ? (*json)["name"].asString() : "";
     const std::string phone = json ? (*json)["phone"].asString() : "";
-    const std::string password = json ? (*json)["password"].asString() : "";
-    ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [email, name, phone, password]() {
+    std::string password = json ? (*json)["password"].asString() : "";
+    ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [email, name, phone, password = std::move(password)]() mutable {
         auto res = g_authService->signupNormal(email, name, phone, password);
+        OPENSSL_cleanse(password.data(), password.size());
         Json::Value out;
         if (res.ok) {
             out["token"] = res.accessToken;
@@ -529,7 +534,7 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
     }
     if (code.empty()) {
         // Resend path used by Android. Do not reveal account existence.
-        ::utils::WorkerPools::notificationPool().enqueue([email]() {
+        const bool accepted = ::utils::WorkerPools::notificationPool().enqueue([email]() {
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) return;
@@ -538,6 +543,7 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
                 queueVerificationEmail(users[0]["id"].as<std::string>(), email);
             } catch (...) {}
         });
+        if (!accepted) LOG_WARN << "Verification resend dropped (notificationPool saturated)";
         Json::Value out; out["message"] = "If the address can be verified, a new code has been sent.";
         cb(HttpResponse::newHttpJsonResponse(out));
         return;
@@ -694,7 +700,7 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
     const bool wantEmail = isEmailIdent(rawIdent);
     const std::string normEmail = wantEmail ? normalizeEmail(rawIdent) : std::string{};
     const std::string normPhone = wantEmail ? std::string{} : normalizePhone(rawIdent);
-    ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [rawIdent, normEmail, normPhone, wantEmail, code, newPassword]() {
+    ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [rawIdent, normEmail, normPhone, wantEmail, code, newPassword = std::move(newPassword)]() mutable {
         Json::Value out;
         // CPU-DoS guard: constant-time code pre-check BEFORE ~150ms PBKDF2 so
         // random codes cannot burn cpuPool. Transactional FOR UPDATE below is
@@ -726,7 +732,8 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
             }
         } catch (...) { out["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
         std::string hash;
-        if (!services::PasswordService::hashPbkdf2(newPassword, hash)) { out["error"]="password_policy_failed"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); return r; }
+        if (!services::PasswordService::hashPbkdf2(newPassword, hash)) { OPENSSL_cleanse(newPassword.data(), newPassword.size()); out["error"]="password_policy_failed"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); return r; }
+        OPENSSL_cleanse(newPassword.data(), newPassword.size());
         try {
             auto trx=db->newTransaction();
             if (!trx) { out["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }

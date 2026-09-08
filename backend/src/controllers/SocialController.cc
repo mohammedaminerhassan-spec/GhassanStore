@@ -28,10 +28,13 @@ static long nowMs() {
 
 // Senior 50k fix: كلشي async — لا يبلوك request thread أبداً
 // قبل: INSERT sync كان يبلوك 5ms * 50k = انهيار. الآن enqueue فوري => request يرجع في <1ms
+// Deep-link extras: actor/reel/product ids bach Android notification tap
+// ydi nichan (profile/reel/product/chat). type LOWERCASE contract m3a app.
 static void pushNotification(const std::string& userId, const std::string& title,
-                             const std::string& body, const std::string& type) {
-    std::string uid = userId, t=title, b=body, ty=type;
-    ::utils::WorkerPools::notificationPool().enqueue([uid,t,b,ty]{
+                             const std::string& body, const std::string& type,
+                             const std::string& extraJson = "") {
+    std::string uid = userId, t=title, b=body, ty=type, ex=extraJson;
+    ::utils::WorkerPools::notificationPool().enqueue([uid,t,b,ty,ex]{
         try {
             auto db = g_db;
             if (db) {
@@ -60,7 +63,7 @@ static void pushNotification(const std::string& userId, const std::string& title
             }
             if (g_fcm) {
                 for (const auto& tok : tokens) {
-                    g_fcm->sendToToken(tok, t, b, ty);
+                    g_fcm->sendToToken(tok, t, b, ty, ex);
                 }
             }
         } catch (...) {}
@@ -107,13 +110,23 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
         }
         std::string fid = me + "_" + target;
         db->execSqlSync(
-            "INSERT INTO followers (id,follower_id,following_id,created_at) VALUES ($1,$2,$3,$4::bigint) ON CONFLICT (id) DO NOTHING",
+            "WITH ins AS ("
+            " INSERT INTO followers (id,follower_id,following_id,created_at) VALUES ($1,$2,$3,$4::bigint)"
+            " ON CONFLICT (id) DO NOTHING RETURNING id"
+            ")"
+            " UPDATE merchants SET followers_count = followers_count + 1"
+            " WHERE id = $3 AND EXISTS (SELECT 1 FROM ins)",
             fid, me, target, std::to_string(nowMs()));
-        // Notification to target
-        std::string myName = me;
-        auto nres = db->execSqlSync("SELECT name FROM merchants WHERE id=$1", me);
-        if (!nres.empty()) myName = nres[0]["name"].as<std::string>();
-        pushNotification(target, "متابعة جديدة", myName + " بدأ يتابعك ✓", "FOLLOW");
+        // Notification to target — with deep-link extras (actor_id/name/avatar)
+        // bach tap ydi l profile. type lowercase contract m3a Android.
+        std::string myName = me, myAvatar;
+        try {
+            auto nres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", me);
+            if (!nres.empty()) { myName = nres[0]["name"].as<std::string>(); myAvatar = nres[0]["avatar_uri"].as<std::string>(); }
+        } catch (...) {}
+        Json::Value fex; fex["actor_id"] = me; fex["actor_name"] = myName; fex["actor_avatar"] = myAvatar;
+        { Json::StreamWriterBuilder fwb; fwb["indentation"] = "";
+          pushNotification(target, myName, myName + " بدأ يتابعك ✓", "follow", Json::writeString(fwb, fex)); }
         Json::Value out; out["ok"]=true;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
@@ -138,7 +151,14 @@ void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function
     if (me.empty()) { unauthorized(cb); return; }
     try {
         auto db = g_db;
-        db->execSqlSync("DELETE FROM followers WHERE follower_id=$1 AND following_id=$2", me, id);
+        db->execSqlSync(
+            "WITH del AS ("
+            " DELETE FROM followers WHERE follower_id=$1 AND following_id=$2"
+            " RETURNING id"
+            ")"
+            " UPDATE merchants SET followers_count = GREATEST(followers_count - 1, 0)"
+            " WHERE id = $2 AND EXISTS (SELECT 1 FROM del)",
+            me, id);
         Json::Value out; out["ok"]=true;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
@@ -186,22 +206,34 @@ void SocialController::followingBlocking(const HttpRequestPtr& req, std::functio
 // Shared implementation
 static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>& cb) {
     std::string me;
-    {
+    if (g_jwt) {
         std::string auth = req->getHeader("Authorization");
         if (auth.rfind("Bearer ", 0) == 0) me = g_jwt->verifyAccessToken(auth.substr(7));
     }
     if (me.empty()) {
-        auto r = HttpResponse::newHttpResponse();
+        // P2 FIX: جسم فارغ كان يكسر عقد JSON في أندرويد (نفس إصلاح السطر ~71).
+        Json::Value e; e["error"] = "unauthorized";
+        auto r = HttpResponse::newHttpJsonResponse(e);
         r->setStatusCode(k401Unauthorized);
         cb(r);
         return;
     }
+    // P3: pagination إضافية (الافتراضي 100/0 = السلوك القديم حرفياً).
+    int limit = 100, offset = 0;
+    try {
+        if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
+        if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
+    } catch (...) {}
+    limit = std::clamp(limit, 1, 100);
+    offset = std::clamp(offset, 0, 100000);
     try {
         auto db = g_db;
         auto res = db->execSqlSync(
-            "SELECT id,title,body,type,is_read,created_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100", me);
+            "SELECT id,title,body,type,is_read,created_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT " + std::to_string(limit + 1) + " OFFSET " + std::to_string(offset), me);
+        const bool hasMore = res.size() > static_cast<size_t>(limit);
         Json::Value arr(Json::arrayValue);
-        for (auto &row : res) {
+        for (size_t i = 0; i < res.size() && i < static_cast<size_t>(limit); ++i) {
+            auto row = res[i];
             Json::Value n;
             n["id"]=row["id"].as<std::string>();
             n["title"]=row["title"].as<std::string>();
@@ -219,7 +251,7 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
             try { n["created_at"]=Json::Int64(row["created_at"].as<long long>()); } catch (...) {}
             arr.append(n);
         }
-        Json::Value out; out["notifications"]=arr; out["count"]=(int)arr.size();
+        Json::Value out; out["notifications"]=arr; out["count"]=(int)arr.size(); out["hasMore"]=hasMore;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
         Json::Value err; err["error"]="internal";
@@ -318,16 +350,26 @@ void SocialController::listComments(const HttpRequestPtr& req, std::function<voi
         std::move(cb));
 }
 
-void SocialController::listCommentsBlocking(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
+void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
+    // P3: pagination إضافية (الافتراضي 200/0 = السلوك القديم حرفياً).
+    int limit = 200, offset = 0;
+    try {
+        if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
+        if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
+    } catch (...) {}
+    limit = std::clamp(limit, 1, 200);
+    offset = std::clamp(offset, 0, 100000);
     try {
         // Only visible, non-deleted reels expose comments (pending-moderation hidden).
         auto res = g_db->execSqlSync(
-            "SELECT c.id,c.reel_id,c.merchant_id,c.merchant_name,c.merchant_avatar,c.comment_text,c.timestamp FROM comments c "
+            "SELECT c.id,c.reel_id,c.merchant_id,c.merchant_name,c.merchant_avatar,c.comment_text,c.image_url,c.timestamp FROM comments c "
             "JOIN reels r ON r.id=c.reel_id WHERE c.reel_id=$1 AND r.is_visible=true AND r.is_deleted=false "
-            "ORDER BY c.timestamp ASC LIMIT 200",
+            "ORDER BY c.timestamp ASC LIMIT " + std::to_string(limit + 1) + " OFFSET " + std::to_string(offset),
             reelId);
+        const bool hasMore = res.size() > static_cast<size_t>(limit);
         Json::Value arr(Json::arrayValue);
-        for (auto &row : res) {
+        for (size_t i = 0; i < res.size() && i < static_cast<size_t>(limit); ++i) {
+            auto row = res[i];
             Json::Value c;
             c["id"]=row["id"].as<std::string>();
             c["reel_id"]=row["reel_id"].as<std::string>();
@@ -335,10 +377,11 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr&, std::function
             c["merchant_name"]=row["merchant_name"].as<std::string>();
             try { c["merchant_avatar"]=row["merchant_avatar"].as<std::string>(); } catch (...) {}
             c["text"]=row["comment_text"].as<std::string>();
+            try { c["image_url"]=row["image_url"].as<std::string>(); } catch (...) { c["image_url"]=""; }
             try { c["timestamp"]=Json::Int64(row["timestamp"].as<long long>()); } catch (...) {}
             arr.append(c);
         }
-        Json::Value out; out["comments"]=arr; out["count"]=(int)arr.size();
+        Json::Value out; out["comments"]=arr; out["count"]=(int)arr.size(); out["hasMore"]=hasMore;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
         Json::Value err; err["error"]="internal";
@@ -363,8 +406,10 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     auto j = req->getJsonObject();
     std::string text = j ? (*j).get("text","").asString() : "";
     if (text.empty()) text = j ? (*j).get("comment","").asString() : "";
-    if (text.empty() || text.size() > 2000) {
-        Json::Value e; e["error"]="invalid text";
+    std::string imageUrl = j ? (*j).get("image_url","").asString() : "";
+    if (imageUrl.empty() && j) imageUrl = (*j).get("imageUrl","").asString();
+    if ((text.empty() && imageUrl.empty()) || text.size() > 2000) {
+        Json::Value e; e["error"]="invalid: provide text or image";
         auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
@@ -379,15 +424,15 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         std::string cid = drogon::utils::getUuid();
         long ts = nowMs();
         db->execSqlSync(
-            "INSERT INTO comments (id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7::bigint)",
-            cid, reelId, me, myName, avatar, text, std::to_string(ts));
+            "INSERT INTO comments (id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,image_url,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::bigint)",
+            cid, reelId, me, myName, avatar, text, imageUrl, std::to_string(ts));
 
         // Notify reel owner (UTF-8 safe truncation: substr may split multi-byte).
         auto rres = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1", reelId);
         if (!rres.empty()) {
             std::string ownerId = rres[0]["merchant_id"].as<std::string>();
             if (ownerId != me) {
-                std::string preview = myName + ": " + text;
+                std::string preview = text.empty() ? (myName + ": صورة") : (myName + ": " + text);
                 // Truncate by characters (not bytes) to keep UTF-8 valid.
                 size_t count = 0, cut = preview.size();
                 for (size_t i = 0; i < preview.size();) {
@@ -396,13 +441,15 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
                     if (count >= 60) { cut = i; break; }
                     i += len; ++count;
                 }
-                pushNotification(ownerId, "تعليق جديد", preview.substr(0, cut), "COMMENT");
+                pushNotification(ownerId, "تعليق جديد", preview.substr(0, cut), "comment",
+                    [&]{ Json::Value x; x["reel_id"]=reelId; x["actor_id"]=me; x["actor_name"]=myName; x["actor_avatar"]=avatar;
+                        Json::StreamWriterBuilder wb; wb["indentation"]=""; return Json::writeString(wb, x); }());
             }
         }
 
         Json::Value out;
         out["id"]=cid; out["reel_id"]=reelId; out["merchant_id"]=me; out["merchant_name"]=myName;
-        out["merchant_avatar"]=avatar; out["text"]=text; out["timestamp"]=Json::Int64(ts);
+        out["merchant_avatar"]=avatar; out["text"]=text; out["image_url"]=imageUrl; out["timestamp"]=Json::Int64(ts);
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
         Json::Value err; err["error"]="internal";
@@ -502,7 +549,14 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
             if (!owner.empty()) {
                 const std::string ownerId = owner[0]["merchant_id"].as<std::string>();
                 if (ownerId != me) {
-                    pushNotification(ownerId, "إعجاب جديد ❤️", "أحدهم أعجب بـ ريلزك", "LIKE");
+                    std::string likerName = me, likerAvatar;
+                    try {
+                        auto lr = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", me);
+                        if (!lr.empty()) { likerName = lr[0]["name"].as<std::string>(); likerAvatar = lr[0]["avatar_uri"].as<std::string>(); }
+                    } catch (...) {}
+                    Json::Value lx; lx["reel_id"]=reelId; lx["actor_id"]=me; lx["actor_name"]=likerName; lx["actor_avatar"]=likerAvatar;
+                    Json::StreamWriterBuilder lwb; lwb["indentation"]="";
+                    pushNotification(ownerId, "إعجاب جديد ❤️", likerName + " أعجب بـ ريلزك", "like", Json::writeString(lwb, lx));
                 }
             }
         }
@@ -569,8 +623,10 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
             try { m["followers_count"]=row["followers_count"].as<int>(); } catch (...) { m["followers_count"]=0; }
             try { m["products_count"]=row["products_count"].as<int>(); } catch (...) { m["products_count"]=0; }
             try { m["reels_count"]=row["reels_count"].as<int>(); } catch (...) { m["reels_count"]=0; }
-            try { m["is_verified"]=row["is_verified"].as<std::string>()=="t"; } catch (...) { m["is_verified"]=false; }
-            try { m["has_subscription"]=row["has_subscription"].as<std::string>()=="t"; } catch (...) { m["has_subscription"]=false; }
+            // P2 FIX: جرّب bool الأصلي أولاً (نفس نمط الإشعارات) — المقارنة النصية
+            // وحدها كانت ترمي false خطأً عندما يرجع السائق bool.
+            try { m["is_verified"]=row["is_verified"].as<bool>(); } catch (...) { try { m["is_verified"]=row["is_verified"].as<std::string>()=="t"||row["is_verified"].as<std::string>()=="true"||row["is_verified"].as<std::string>()=="1"; } catch (...) { m["is_verified"]=false; } }
+            try { m["has_subscription"]=row["has_subscription"].as<bool>(); } catch (...) { try { m["has_subscription"]=row["has_subscription"].as<std::string>()=="t"||row["has_subscription"].as<std::string>()=="true"||row["has_subscription"].as<std::string>()=="1"; } catch (...) { m["has_subscription"]=false; } }
             arr.append(m);
         }
         Json::Value out; out["users"]=arr; out["count"]=(int)arr.size();

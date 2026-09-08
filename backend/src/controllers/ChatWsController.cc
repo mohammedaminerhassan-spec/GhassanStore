@@ -137,7 +137,7 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
         return;
     }
 
-    wsConn->setContext(std::make_shared<std::string>(userId));
+    wsConn->setContext(std::make_shared<WsCtx>(WsCtx{userId, req->getPath().find("analytics") != std::string::npos}));
     bool overCapacity = false;
     {
         auto& s = shards_[shardIdx(userId)];
@@ -183,7 +183,14 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                                          std::string&& message,
                                          const WebSocketMessageType& type) {
     if (type != WebSocketMessageType::Text) return;
-    if (message.empty() || message.size() > 8192) return;
+    if (message.empty()) return;
+    if (message.size() > 71680) {
+        try {
+            Json::Value e; e["type"] = "error"; e["error"] = "message_too_large";
+            if (wsConn && wsConn->connected()) wsConn->send(jsonCompact(e));
+        } catch (...) {}
+        return;
+    }
 
     Json::Value j;
     std::string errs;
@@ -197,8 +204,8 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     };
     if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) { sendWsError("invalid_json"); return; }
 
-    const auto ctx = wsConn->getContext<std::shared_ptr<std::string>>();
-    const std::string senderId = (ctx && *ctx) ? **ctx : std::string{};
+    const auto ctx = wsConn->getContext<std::shared_ptr<WsCtx>>();
+    const std::string senderId = (ctx && *ctx) ? (*ctx)->userId : std::string{};
     if (senderId.empty()) { wsConn->shutdown(); return; }
     if (!checkRateLimit(senderId)) return;
     // Any authenticated frame proves liveness — refresh idle timer.
@@ -209,6 +216,13 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     }
 
     const std::string msgType = j.get("type", "").asString();
+
+    // P1 FIX: اتصال التحليلات receive-only (عميل Android لا يبعث شيئاً) —
+    // ارفض frames الكتابة (رسائل/typing/signal/subscribe) عليه بصراحة.
+    if (ctx && *ctx && (*ctx)->analytics && msgType != "pong" && msgType != "ping") {
+        sendWsError("forbidden");
+        return;
+    }
 
     if (msgType == "pong" || msgType == "ping") {
         Json::Value out; out["type"] = "pong";
@@ -448,6 +462,16 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     const std::string existingSender = existing[0]["sender_id"].as<std::string>();
                     if (existingConversation != convId || existingSender != senderId) {
                         LOG_WARN << "Idempotency key collision detected for chat message";
+                        // P1 FIX: الاصطدام القديم كان يعود بصمت في worker فيعلق
+                        // المرسل ويعيد للأبد. أخبر المرسل صراحة (Drogon send
+                        // thread-safe فيُستدعى مباشرة من worker بأمان).
+                        try {
+                            Json::Value colErr;
+                            colErr["type"] = "error";
+                            colErr["code"] = "IDEMPOTENCY_COLLISION";
+                            colErr["idempotency_key"] = idempotencyKey;
+                            ChatWsController::sendToUser(senderId, colErr);
+                        } catch (...) {}
                         return;
                     }
 
@@ -567,9 +591,9 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
 }
 
 void ChatWsController::handleConnectionClosed(const WebSocketConnectionPtr& wsConn) {
-    const auto ctx = wsConn->getContext<std::shared_ptr<std::string>>();
+    const auto ctx = wsConn->getContext<std::shared_ptr<WsCtx>>();
     if (ctx && *ctx) {
-        const std::string uid = **ctx;
+        const std::string uid = (*ctx)->userId;
         auto& s = shards_[shardIdx(uid)];
         std::lock_guard<std::mutex> lk(s.mtx);
         auto it = s.conns.find(uid);

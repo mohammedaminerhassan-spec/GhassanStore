@@ -398,7 +398,23 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                 trx->rollback(); return drogon::HttpResponse::newHttpResponse();
             }
             const std::string status = (eventType == "PAYMENT.CAPTURE.COMPLETED") ? "completed" : (eventType == "CHECKOUT.ORDER.COMPLETED" ? "received" : "received");
-            trx->execSqlSync("INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_event_id,paypal_order_id) VALUES ($1,$2,$3,$4,'paypal',$5,$6,$7) ON CONFLICT (paypal_event_id) DO NOTHING",
+
+            // FIX: Idempotent webhook — if a payment for this order was already
+            // successfully activated, skip to prevent permanent activation loss
+            // when a second verified event arrives for the same paypal_order_id.
+            if (!orderId.empty()) {
+                auto existingPay = trx->execSqlSync(
+                    "SELECT id FROM payments WHERE paypal_order_id=$1 AND status='completed' LIMIT 1", orderId);
+                if (!existingPay.empty()) {
+                    return drogon::HttpResponse::newHttpResponse();
+                }
+            }
+
+            // FIX: ON CONFLICT DO NOTHING handles both paypal_event_id and
+            // paypal_order_id unique constraints gracefully. Previously only
+            // paypal_event_id was handled — a different event for the same order
+            // would hard-fail the insert and permanently lose activation.
+            trx->execSqlSync("INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_event_id,paypal_order_id) VALUES ($1,$2,$3,$4,'paypal',$5,$6,$7) ON CONFLICT DO NOTHING",
                              drogon::utils::getUuid(), userId, amountVal, currencyVal, status, eventId, orderId);
             if (status == "completed") {
                 trx->execSqlSync("UPDATE subscriptions SET status='cancelled' WHERE user_id=$1 AND status='active'", userId);

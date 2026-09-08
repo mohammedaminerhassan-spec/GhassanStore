@@ -54,6 +54,11 @@ void AsyncWorker::stop() {
         std::lock_guard<std::mutex> lk(mtx_);
         remaining.swap(q_);
     }
+    // P2 FIX: رؤية الإغلاق — عدد المهام المصرفة synchronously كان مخفياً
+    // (إغلاق بطيء بلا تفسير عند امتلاء critical). لا تغيير سلوكي.
+    if (!remaining.empty()) {
+        LOG_WARN << "AsyncWorker draining " << remaining.size() << " queued tasks synchronously on shutdown";
+    }
     while (!remaining.empty()) {
         auto task = std::move(remaining.front());
         remaining.pop();

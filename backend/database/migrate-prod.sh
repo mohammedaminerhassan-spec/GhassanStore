@@ -1,7 +1,7 @@
 #!/bin/sh
 # ═══════════════════════════════════════════════════════════════════
 # migrate-prod.sh — idempotent production migration runner (Neon / Oracle-hosted Postgres).
-# Applies schema → 02 → 03 → 04 → 05 (orders) → 06 (cleanup) IN ORDER.
+# Applies schema → 02 → 03 → 04 → 05 (orders) → 06 (cleanup) → 07 (media quota) → 08 (money type) IN ORDER.
 # Every file is IF EXISTS / IF NOT EXISTS guarded, so re-runs are safe.
 #
 # Usage:
@@ -49,11 +49,11 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 if [ "$DO_BACKUP" = "1" ]; then
   command -v pg_dump >/dev/null 2>&1 || { echo "[migrate] FATAL: pg_dump not found (needed for pre-migration backup)." >&2; exit 1; }
   BACKUP_FILE="$SCRIPT_DIR/backup-pre-migrate-$STAMP.sql"
-  echo "[migrate] 0/7 backup → $BACKUP_FILE"
+  echo "[migrate] 0/8 backup → $BACKUP_FILE"
   pg_dump "$DATABASE_URL" -F p -f "$BACKUP_FILE"
   echo "[migrate] backup OK ($(wc -c < "$BACKUP_FILE" 2>/dev/null || echo ?) bytes)"
 else
-  echo "[migrate] 0/7 backup SKIPPED (--no-backup)"
+  echo "[migrate] 0/8 backup SKIPPED (--no-backup)"
 fi
 
 apply() {
@@ -71,12 +71,14 @@ apply() {
   fi
 }
 
-apply "1/6" "schema.sql"            "SELECT count(*) FROM information_schema.tables WHERE table_name='merchants'" "1"
-apply "2/6" "02_hardening.sql"      "SELECT count(*) FROM pg_indexes WHERE indexname='ux_conversations_pair'" "1"
-apply "3/6" "03_audit_hardening.sql" "SELECT count(*) FROM information_schema.tables WHERE table_name='refresh_tokens'" "1"
-apply "4/6" "04_repair.sql"         "SELECT count(*) FROM pg_indexes WHERE indexname='ux_one_active_subscription_per_user'" "1"
-apply "5/6" "05_orders.sql"         "SELECT count(*) FROM information_schema.tables WHERE table_name='orders'" "1"
-apply "6/6" "06_cleanup.sql"        "SELECT count(*) FROM information_schema.tables WHERE table_name='push_devices'" "0"
+apply "1/8" "schema.sql"            "SELECT count(*) FROM information_schema.tables WHERE table_name='merchants'" "1"
+apply "2/8" "02_hardening.sql"      "SELECT count(*) FROM pg_indexes WHERE indexname='ux_conversations_pair'" "1"
+apply "3/8" "03_audit_hardening.sql" "SELECT count(*) FROM information_schema.tables WHERE table_name='refresh_tokens'" "1"
+apply "4/8" "04_repair.sql"         "SELECT count(*) FROM pg_indexes WHERE indexname='ux_one_active_subscription_per_user'" "1"
+apply "5/8" "05_orders.sql"         "SELECT count(*) FROM information_schema.tables WHERE table_name='orders'" "1"
+apply "6/8" "06_cleanup.sql"        "SELECT count(*) FROM information_schema.tables WHERE table_name='push_devices'" "0"
+apply "7/8" "07_media_quota.sql"    "SELECT count(*) FROM information_schema.tables WHERE table_name='user_upload_bytes'" "1"
+apply "8/8" "08_money_type.sql"    "SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND column_name='total_price' AND data_type='numeric'" "1"
 
-echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup verified."
+echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup + money type verified."
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"

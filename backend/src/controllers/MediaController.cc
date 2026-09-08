@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <algorithm>
+#include <atomic>
 #include "../utils/Globals.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/WorkerPools.h"
@@ -51,7 +53,39 @@ static bool validateMagicBytes(const std::string& path, const std::string& ext) 
     if (ext == ".m4a") {
         return n >= 8 && header[4] == 'f' && header[5] == 't' && header[6] == 'y' && header[7] == 'p';
     }
+    // P1 FIX: مسجل أندرويد الافتراضي ينتج ogg/3gp/wav — رفضها كان يكسر رفع
+    // الرسائل الصوتية. تحقق سحري صارم لكل صيغة (لا ثقة بالامتداد وحده).
+    if (ext == ".ogg" || ext == ".oga" || ext == ".opus") {
+        return header[0]=='O' && header[1]=='g' && header[2]=='g' && header[3]=='S';
+    }
+    if (ext == ".3gp" || ext == ".3g2") {
+        // حاوية ISO-BMFF مثل mp4 — امسح أول 64 بايت عن ftyp.
+        if (n >= 8 && header[4]=='f' && header[5]=='t' && header[6]=='y' && header[7]=='p') return true;
+        unsigned char probe[64] = {0};
+        std::ifstream pin(path, std::ios::binary);
+        if (!pin) return false;
+        pin.read(reinterpret_cast<char*>(probe), sizeof(probe));
+        size_t m = pin.gcount();
+        for (size_t i = 0; i + 4 <= m; ++i) {
+            if (probe[i]=='f' && probe[i+1]=='t' && probe[i+2]=='y' && probe[i+3]=='p') return true;
+        }
+        return false;
+    }
+    if (ext == ".wav") {
+        return n>=12 && header[0]=='R' && header[1]=='I' && header[2]=='F' && header[3]=='F'
+            && header[8]=='W' && header[9]=='A' && header[10]=='V' && header[11]=='E';
+    }
     return false;
+}
+
+// P1 FIX: مسار مطلق حسب البيئة — الحفظ النسبي "./uploads" هش حسب cwd
+// (systemd/docker/dev). /app/uploads أولاً (صورة الإنتاج)، ثم ./uploads.
+static std::string uploadBase() {
+    try {
+        std::error_code ec;
+        if (std::filesystem::is_directory("/app/uploads", ec) && !ec) return "/app/uploads";
+    } catch (...) {}
+    return "./uploads";
 }
 
 void MediaController::upload(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -109,7 +143,8 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         Json::Value e; e["error"]="conflicting media privacy"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     const bool isPrivate = typeParam != "product";
-    std::string subDir = isPrivate ? "./uploads/private" : "./uploads/products";
+    const std::string base = uploadBase();
+    std::string subDir = isPrivate ? (base + "/private") : (base + "/products");
     try {
         std::filesystem::create_directories(subDir);
     } catch (...) {}
@@ -122,18 +157,61 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         if (pos != std::string::npos) ext = orig.substr(pos);
         // whitelist + normalize to lower
         for (auto &c: ext) c = std::tolower(c);
-        if (ext!=".jpg" && ext!=".jpeg" && ext!=".png" && ext!=".webp" && ext!=".mp4" && ext!=".mp3" && ext!=".aac" && ext!=".m4a" && ext!=".pdf") ext=".bin";
+        if (ext!=".jpg" && ext!=".jpeg" && ext!=".png" && ext!=".webp" && ext!=".mp4" && ext!=".mp3" && ext!=".aac" && ext!=".m4a" && ext!=".ogg" && ext!=".oga" && ext!=".opus" && ext!=".3gp" && ext!=".3g2" && ext!=".wav" && ext!=".pdf") ext=".bin";
         if (ext==".bin") { Json::Value e; e["error"]="unsupported file type"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        // P1 FIX: حارس مساحة القرص — مستخدم موثق واحد 16MB×∞ كان يملأ القرص.
+        // حد 512MB احترازي قبل الكتابة (best-effort، لا يغني عن quota لكل مستخدم).
+        try {
+            auto sp = std::filesystem::space(subDir);
+            if (sp.available < static_cast<std::uintmax_t>(512) * 1024 * 1024) {
+                LOG_WARN << "Upload rejected: low disk space";
+                Json::Value e; e["error"]="storage_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            }
+        } catch (...) {}
+        // P3 FIX: quota يومية لكل مستخدم (انظر 07_media_quota.sql) — حجز ذري
+        // قبل الكتابة، وتحرير best-effort عند أي فشل لاحق. بلا جدول (قاعدة
+        // قبل الترحيل) نكمل مفتوحين: حد الملف + حارس القرص ما زالا يحميان.
+        const long long fileLen = static_cast<long long>(f.fileLength());
+        long long quotaMb = 512;
+        if (const char* qe = std::getenv("UPLOAD_DAILY_QUOTA_MB")) { try { quotaMb = std::stoll(qe); } catch (...) {} }
+        quotaMb = std::clamp(quotaMb, 16LL, 10240LL);
+        auto quotaDb = g_db ? g_db : drogon::app().getDbClient();
+        bool quotaReserved = false;
+        auto releaseQuota = [&]() {
+            if (!quotaReserved || !quotaDb) return;
+            try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) {}
+            quotaReserved = false;
+        };
+        if (quotaDb) {
+            try {
+                auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint) AS total", uid, std::to_string(fileLen));
+                const long long total = qr.empty() ? 0 : qr[0]["total"].as<long long>();
+                if (total > quotaMb * 1024 * 1024) {
+                    try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) {}
+                    Json::Value e; e["error"]="quota_exceeded"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+                }
+                quotaReserved = true;
+            } catch (...) {
+                static std::atomic<bool> quotaWarned{false};
+                if (!quotaWarned.exchange(true)) LOG_WARN << "Upload quota table unavailable (apply 07_media_quota.sql) — continuing with file/disk caps only";
+            }
+        }
         std::string newName = drogon::utils::getUuid() + ext;
         std::string savePath = subDir + "/" + newName;
-        f.saveAs(savePath);
+        try {
+            f.saveAs(savePath);
+        } catch (...) {
+            releaseQuota();
+            Json::Value e; e["error"]="upload failed"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
+        }
         // Confirm file written and valid
         try {
             auto sz = std::filesystem::file_size(savePath);
-            if (sz == 0) { std::filesystem::remove(savePath); Json::Value e; e["error"]="upload failed"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return; }
-            if (!validateMagicBytes(savePath, ext)) { std::filesystem::remove(savePath); Json::Value e; e["error"]="invalid file content"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+            if (sz == 0) { std::filesystem::remove(savePath); releaseQuota(); Json::Value e; e["error"]="upload failed"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return; }
+            if (!validateMagicBytes(savePath, ext)) { std::filesystem::remove(savePath); releaseQuota(); Json::Value e; e["error"]="invalid file content"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
         } catch(...) {
             std::filesystem::remove(savePath);
+            releaseQuota();
             Json::Value e; e["error"]="upload validation failed"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
         cdnUrl = isPrivate ? ("/api/v1/media/private/" + newName) : ("/uploads/products/" + newName);
@@ -159,7 +237,7 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
         cb(r); return;
     }
     const std::string mediaUrl = "/api/v1/media/private/" + filename;
-    const std::string filePath = "./uploads/private/" + filename;
+    const std::string filePath = uploadBase() + "/private/" + filename;
     ::utils::offloadResponse(::utils::WorkerPools::mediaPool(), [uid, mediaUrl, filePath]() {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
@@ -171,11 +249,13 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
             auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); return r;
         }
         // A private attachment is accessible only if the authenticated user sent/received
-        // a message containing this exact media URL. This gives chat files an application-level ACL.
+        // a message containing this exact media URL. P1 FIX: thumbnails were checked
+        // against media_url only, so private voice/file thumbnails returned 403.
+        // Check both columns (same row-level authorization, no wider access).
         try {
             auto access = db->execSqlSync(
                 "SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id "
-                "WHERE m.media_url=$1 AND (c.user1_id=$2 OR c.user2_id=$2) LIMIT 1", mediaUrl, uid);
+                "WHERE (m.media_url=$1 OR m.thumbnail_url=$1) AND (c.user1_id=$2 OR c.user2_id=$2) LIMIT 1", mediaUrl, uid);
             if (access.empty()) {
                 Json::Value e; e["error"] = "forbidden";
                 auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); return r;

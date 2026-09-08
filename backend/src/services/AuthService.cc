@@ -237,7 +237,7 @@ AuthResult AuthService::loginGoogle(const std::string& idToken, const std::strin
                         try {
                             auto linked = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
                             if (linked.empty()) return {false,"","","","account_exists",{}};
-                        } catch (...) {}
+                        } catch (...) { return {false,"","","","internal_error",{}}; }
                     }
                 }
             } catch (const std::exception& e) {
@@ -252,7 +252,7 @@ AuthResult AuthService::loginGoogle(const std::string& idToken, const std::strin
                     try {
                         auto linked = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
                         if (linked.empty()) return {false,"","","","account_exists",{}};
-                    } catch (...) {}
+                    } catch (...) { return {false,"","","","internal_error",{}}; }
                 }
                 try {
                     db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3", name, avatar, id);
@@ -389,7 +389,7 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                             try {
                                 auto linked = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
                                 if (linked.empty()) return {false,"","","","account_exists",{}};
-                            } catch (...) {}
+                            } catch (...) { return {false,"","","","internal_error",{}}; }
                         }
                     }
                 } catch (const std::exception&) {
@@ -411,7 +411,7 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                                 try {
                                     auto linked2 = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
                                     if (linked2.empty()) return {false,"","","","account_exists",{}};
-                                } catch (...) {}
+                                } catch (...) { return {false,"","","","internal_error",{}}; }
                             }
                         }
                     } catch (const std::exception& e2) {
@@ -426,7 +426,7 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                     try {
                         auto linked = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
                         if (linked.empty()) return {false,"","","","account_exists",{}};
-                    } catch (...) {}
+                    } catch (...) { return {false,"","","","internal_error",{}}; }
                 }
                 // Update avatar/name if needed
                 try {

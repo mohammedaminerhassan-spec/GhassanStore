@@ -3,8 +3,6 @@
 #include <memory>
 #include "../services/AuthService.h"
 
-using namespace drogon;
-
 class AuthController : public drogon::HttpController<AuthController> {
 public:
     METHOD_LIST_BEGIN
@@ -26,22 +24,20 @@ public:
         ADD_METHOD_TO(AuthController::agoraToken, "/api/v1/agora/token", drogon::Post);
     METHOD_LIST_END
 
-    void login(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    void registerUser(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    void googleLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    void facebookLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb); // verified via Graph API, issues JWT
-    void firebaseLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb); // Firebase ID token (Facebook/phone), issues JWT
-    void logout(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    void refresh(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    // Session restore for Android fetchMe() — returns LoginResponseDto-compatible body
-    void me(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    // Server-authoritative account deletion (cascades via FK ON DELETE CASCADE)
-    void deleteAccount(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    void checkEmail(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    void verifyEmail(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    void requestPasswordReset(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    void verifyResetCode(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    void resetPassword(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    void pushRegister(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    void agoraToken(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
+    void login(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void registerUser(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void googleLogin(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void facebookLogin(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void firebaseLogin(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void logout(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void refresh(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void me(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void deleteAccount(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void checkEmail(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void verifyEmail(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void requestPasswordReset(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void verifyResetCode(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void resetPassword(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void pushRegister(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void agoraToken(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
 };

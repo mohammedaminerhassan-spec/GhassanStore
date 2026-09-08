@@ -12,6 +12,11 @@ namespace utils {
 
 JwtUtil::JwtUtil(std::string secret) : secret_(std::move(secret)) {}
 
+// P2 FIX: لا تترك مادة المفتاح في heap بعد التدمير (cold-boot/RAM analysis).
+JwtUtil::~JwtUtil() {
+    try { OPENSSL_cleanse(secret_.data(), secret_.size()); } catch (...) {}
+}
+
 std::string JwtUtil::base64UrlEncode(const std::string& input) {
     // smart pointer for BIO chain
     int inLen = static_cast<int>(input.size());
@@ -99,8 +104,12 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
         jti.reserve(32);
         for (unsigned char c : jbuf) { jti.push_back(hexd[c >> 4]); jti.push_back(hexd[c & 15]); }
     } else {
-        jti = std::to_string(iatSec) + "-" + userId;
+        // P2 FIX: fail-closed — التخمين القديم (iat-userId) كان يعيد خلق ثغرة
+        // تطابق التوكنات. المنادون يعالجون "" كفشل إصدار (buildSuccess يفشل).
+        OPENSSL_cleanse(jbuf, sizeof(jbuf));
+        return "";
     }
+    OPENSSL_cleanse(jbuf, sizeof(jbuf));
     payload["sub"]=userId; payload["jti"]=jti; payload["iat"]=Json::Int64(iatSec); payload["exp"]=Json::Int64(expSec); payload["type"]="refresh";
     std::string h = Json::writeString(w, header);
     std::string p = Json::writeString(w, payload);

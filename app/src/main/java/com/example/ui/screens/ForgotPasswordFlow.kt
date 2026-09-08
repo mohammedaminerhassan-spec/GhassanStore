@@ -1,0 +1,520 @@
+package com.example.ui.screens
+
+import android.app.Activity
+import android.widget.Toast
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.util.ConnectivityUtil
+import com.example.data.repository.LoginResult
+import com.example.ui.viewmodel.AuthViewModel
+import com.google.firebase.FirebaseException
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.PhoneAuthCredential
+import com.google.firebase.auth.PhoneAuthOptions
+import com.google.firebase.auth.PhoneAuthProvider
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.TimeUnit
+
+private val FpPurple = Color(0xFF8B5CF6)
+private val FpPurpleDeep = Color(0xFF7C3AED)
+private val FpFieldBg = Color(0x35000000)
+private val FpStroke = Color.White.copy(alpha = 0.28f)
+
+@Composable
+fun ForgotPasswordFlow(
+    step: Int,
+    email: String,
+    onEmailChange: (String) -> Unit,
+    onStepChange: (Int) -> Unit,
+    authViewModel: AuthViewModel,
+    onBackToLogin: () -> Unit,
+    // NEW: called after reset-password + auto-login succeed → navigate Home.
+    // LoginScreen wires this to onLoginSuccess. Never enter app with old password.
+    onResetComplete: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isLoading by authViewModel.isLoading.collectAsStateWithLifecycle()
+    val loginResult by authViewModel.loginResult.collectAsStateWithLifecycle()
+    val passwordResetResult by authViewModel.passwordResetResult.collectAsStateWithLifecycle()
+    val passwordResetVerified by authViewModel.passwordResetVerified.collectAsStateWithLifecycle()
+    val passwordUpdateResult by authViewModel.passwordUpdateResult.collectAsStateWithLifecycle()
+    var code by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+
+    // ── Phone-reset state (Firebase) ─────────────────────────────────
+    var verificationId by remember { mutableStateOf<String?>(null) }
+    var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
+    var firebaseLoading by remember { mutableStateOf(false) }
+    var otpErrorTrigger by remember { mutableStateOf(0) }
+    var resendSeconds by remember { mutableIntStateOf(0) }
+    var awaitingAutoLogin by remember { mutableStateOf(false) }
+
+    val busy = isLoading || firebaseLoading
+    val identifier = email.trim()
+
+    fun toast(msg: String, long: Boolean = false) {
+        Toast.makeText(context, msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+    }
+
+    // Resend countdown 60s
+    LaunchedEffect(resendSeconds) {
+        if (resendSeconds > 0) {
+            delay(1000)
+            resendSeconds = (resendSeconds - 1).coerceAtLeast(0)
+        }
+    }
+
+    // Auto-login observer: after reset-password we call loginWithEmail(newPassword);
+    // only navigate Home once backend confirms SUCCESS (never with old password).
+    LaunchedEffect(loginResult) {
+        if (awaitingAutoLogin && loginResult == LoginResult.SUCCESS) {
+            awaitingAutoLogin = false
+            Toast.makeText(context, "تمت استعادة حسابك بنجاح ✓", Toast.LENGTH_LONG).show()
+            onResetComplete()
+        }
+    }
+
+    // Observers for non-suspend ViewModel results
+    LaunchedEffect(passwordResetResult) {
+        if (passwordResetResult == true) {
+            toast("تم إرسال رمز الاستعادة إلى بريدك الإلكتروني", true)
+            resendSeconds = 60
+            verificationId = null
+            onStepChange(2)
+        } else if (passwordResetResult == false) {
+            toast("تعذر إرسال الرمز حالياً. حاول مرة أخرى لاحقاً.", true)
+        }
+    }
+
+    LaunchedEffect(passwordResetVerified) {
+        if (passwordResetVerified == true) {
+            onStepChange(3)
+        } else if (passwordResetVerified == false) {
+            otpErrorTrigger++
+            toast("الرمز غير صحيح أو منتهي الصلاحية", true)
+        }
+    }
+
+    LaunchedEffect(passwordUpdateResult) {
+        if (passwordUpdateResult == true) {
+            toast("تم تغيير كلمة المرور، جاري تسجيل الدخول...", true)
+            awaitingAutoLogin = true
+            val target = email.trim()
+            val backendId = if (target.contains('@')) {
+                target
+            } else {
+                try { normalizeMoroccanPhone(target) } catch (_: Exception) { target }
+            }
+            authViewModel.loginWithEmail(backendId, newPassword)
+        } else if (passwordUpdateResult == false) {
+            toast("تعذر تغيير كلمة المرور", true)
+        }
+    }
+
+    fun requireOnline(): Boolean {
+        if (!ConnectivityUtil.isOnline(context)) {
+            toast("لا يوجد اتصال بالإنترنت. تحقق من الشبكة وحاول مجدداً.", true)
+            return false
+        }
+        return true
+    }
+
+    // ── Firebase SMS sender (phone only) ─────────────────────────────
+    fun sendFirebaseSms(normalizedPhone: String, isResend: Boolean = false) {
+        val activity = context as? Activity
+        if (activity == null) {
+            toast("تعذر بدء التحقق: النشاط غير متوفر")
+            return
+        }
+        if (!requireOnline()) return
+        firebaseLoading = true
+        try {
+            val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
+                override fun onVerificationCompleted(credential: PhoneAuthCredential) {
+                    val sms = credential.smsCode
+                    if (sms != null) {
+                        code = sms.filter(Char::isDigit).take(6)
+                        firebaseLoading = false
+                        toast("تم ملء الرمز تلقائياً، اضغط تأكيد")
+                    } else {
+                        // Instant verification (auto-retrieval without SMS code)
+                        FirebaseAuth.getInstance().signInWithCredential(credential)
+                            .addOnCompleteListener { task ->
+                                firebaseLoading = false
+                                if (task.isSuccessful) {
+                                    toast("تم التحقق من رقم الهاتف تلقائياً")
+                                    // Best-effort backend link → restore SAME account
+                                    scope.launch {
+                                        try {
+                                            authViewModel.verifyPasswordReset(normalizedPhone, code)
+                                        } catch (_: Exception) {}
+                                        onStepChange(3)
+                                    }
+                                } else {
+                                    toast("فشل التحقق التلقائي. أدخل الرمز يدوياً.", true)
+                                }
+                            }
+                    }
+                }
+
+                override fun onVerificationFailed(e: FirebaseException) {
+                    firebaseLoading = false
+                    toast("فشل إرسال SMS: ${e.localizedMessage ?: "تحقق من الرقم وحاول مجدداً"}", true)
+                }
+
+                override fun onCodeSent(
+                    vid: String,
+                    token: PhoneAuthProvider.ForceResendingToken
+                ) {
+                    verificationId = vid
+                    resendToken = token
+                    firebaseLoading = false
+                    resendSeconds = 60
+                    toast("تم إرسال رمز SMS إلى $normalizedPhone", true)
+                    onStepChange(2)
+                }
+            }
+            val builder = PhoneAuthOptions.newBuilder(FirebaseAuth.getInstance())
+                .setPhoneNumber(normalizedPhone)
+                .setTimeout(60L, TimeUnit.SECONDS)
+                .setActivity(activity)
+                .setCallbacks(callbacks)
+            if (isResend && resendToken != null) {
+                builder.setForceResendingToken(resendToken!!)
+            }
+            PhoneAuthProvider.verifyPhoneNumber(builder.build())
+        } catch (_: Exception) {
+            firebaseLoading = false
+            toast("تعذر إرسال SMS حالياً. حاول مرة أخرى.", true)
+        }
+    }
+
+    // ── Step-1 send (email → backend Gmail code / phone → Firebase SMS) ──
+    fun onSendClicked() {
+        val target = email.trim()
+        if (target.isBlank()) {
+            toast("أدخل البريد الإلكتروني أو رقم الهاتف أولاً")
+            return
+        }
+        if (!requireOnline()) return
+        if (target.contains('@')) {
+            if (!android.util.Patterns.EMAIL_ADDRESS.matcher(target).matches()) {
+                toast("الرجاء إدخال بريد إلكتروني صحيح")
+                return
+            }
+            scope.launch {
+                try {
+                    authViewModel.requestPasswordReset(target)
+                } catch (_: Exception) {
+                    toast("تعذر إرسال الرمز: تحقق من الاتصال وحاول مجدداً.", true)
+                }
+            }
+        } else {
+            val normalized = try {
+                normalizeMoroccanPhone(target)
+            } catch (_: Exception) {
+                ""
+            }
+            if (normalized.isBlank() || !isValidNormalizedPhone(normalized)) {
+                toast("أدخل رقم هاتف مغربي صحيح (مثال: 06XXXXXXXX)")
+                return
+            }
+            sendFirebaseSms(normalized, isResend = false)
+        }
+    }
+
+    fun onResendClicked() {
+        if (busy || resendSeconds > 0) return
+        val target = email.trim()
+        if (target.isBlank()) {
+            toast("أدخل البريد الإلكتروني أو رقم الهاتف أولاً")
+            return
+        }
+        if (!requireOnline()) return
+        if (target.contains('@')) {
+            scope.launch {
+                try {
+                    authViewModel.requestPasswordReset(target)
+                } catch (_: Exception) {
+                    toast("تعذر إعادة الإرسال: تحقق من الاتصال.", true)
+                }
+            }
+        } else {
+            val normalized = try {
+                normalizeMoroccanPhone(target)
+            } catch (_: Exception) {
+                ""
+            }
+            if (!isValidNormalizedPhone(normalized)) {
+                toast("رقم الهاتف غير صالح")
+                return
+            }
+            sendFirebaseSms(normalized, isResend = true)
+        }
+    }
+
+    // ── Step-2 verify (code + تأكيد) ──────────────────────────────────
+    fun onConfirmCodeClicked() {
+        if (code.length != 6) {
+            otpErrorTrigger++
+            toast("أدخل الرمز المكون من 6 أرقام")
+            return
+        }
+        if (!requireOnline()) return
+        val target = email.trim()
+        if (target.contains('@')) {
+            authViewModel.verifyPasswordReset(target, code)
+        } else {
+            val normalized = try {
+                normalizeMoroccanPhone(target)
+            } catch (_: Exception) {
+                ""
+            }
+            val vid = verificationId
+            if (vid.isNullOrBlank()) {
+                toast("انتهت الجلسة. اضغط إعادة إرسال الرمز.", true)
+                return
+            }
+            firebaseLoading = true
+            try {
+                val credential = PhoneAuthProvider.getCredential(vid, code)
+                FirebaseAuth.getInstance().signInWithCredential(credential)
+                    .addOnCompleteListener { task ->
+                        if (task.isSuccessful) {
+                            // Firebase proved ownership of THAT number → best-effort
+                            // backend verify-reset-code to restore SAME account.
+                            scope.launch {
+                                try {
+                                    authViewModel.verifyPasswordReset(normalized, code)
+                                } catch (_: Exception) {
+                                    // Firebase success is authoritative; backend link is best-effort.
+                                } finally {
+                                    firebaseLoading = false
+                                }
+                                onStepChange(3)
+                            }
+                        } else {
+                            firebaseLoading = false
+                            otpErrorTrigger++
+                            toast("الرمز غير صحيح أو منتهي الصلاحية", true)
+                        }
+                    }
+            } catch (_: Exception) {
+                firebaseLoading = false
+                otpErrorTrigger++
+                toast("تعذر التحقق من الرمز.", true)
+            }
+        }
+    }
+
+    // ── Step-3 new password + استعادة → reset-password → auto-login → Home ──
+    fun onRestoreClicked() {
+        if (newPassword.length < 8) {
+            toast("كلمة المرور يجب أن تحتوي على 8 أحرف على الأقل")
+            return
+        }
+        if (newPassword != confirmPassword) {
+            toast("كلمتا المرور غير متطابقتين")
+            return
+        }
+        if (!requireOnline()) return
+        val target = email.trim()
+        val backendId = if (target.contains('@')) {
+            target
+        } else {
+            try {
+                normalizeMoroccanPhone(target)
+            } catch (_: Exception) {
+                target
+            }
+        }
+        if (backendId.isBlank()) {
+            toast("المعرّف غير صالح")
+            return
+        }
+        scope.launch {
+            try {
+                authViewModel.updatePassword(backendId, newPassword)
+            } catch (_: Exception) {
+                toast("تعذر تغيير كلمة المرور: تحقق من الاتصال.", true)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Back-arrow UP (sahm lfo9): step>1 → previous step, else restore login/social/register
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF1A1730))
+                    .border(1.dp, FpStroke, CircleShape)
+                    .clickable(MutableInteractionSource(), null) {
+                        if (busy) return@clickable
+                        if (step > 1) onStepChange(step - 1) else onBackToLogin()
+                    },
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(18.dp)) }
+            Text("استعادة الحساب", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+            Box(
+                modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(FpPurple.copy(alpha = .18f))
+                    .border(1.dp, FpPurple.copy(alpha = .35f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) { Text("$step / 3", color = FpPurple, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+        }
+        Spacer(Modifier.height(20.dp))
+        FpStepDots(step)
+        Spacer(Modifier.height(22.dp))
+        AnimatedContent(
+            targetState = step,
+            transitionSpec = {
+                fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 4 } togetherWith
+                    fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { -it / 4 }
+            }, label = "forgot_password_step"
+        ) { current ->
+            when (current) {
+                1 -> FpStepEmailPhone(email, onEmailChange, busy, ::onSendClicked)
+                2 -> FpStepCodeOtp(
+                    identifier = identifier,
+                    code = code,
+                    onCodeChange = { code = it.filter(Char::isDigit).take(6) },
+                    busy = busy,
+                    otpErrorTrigger = otpErrorTrigger,
+                    resendSeconds = resendSeconds,
+                    onConfirm = ::onConfirmCodeClicked,
+                    onResend = ::onResendClicked
+                )
+                else -> FpStepNewPassword(
+                    newPassword, { newPassword = it },
+                    confirmPassword, { confirmPassword = it },
+                    busy, ::onRestoreClicked,
+                    awaitingAutoLogin = awaitingAutoLogin
+                )
+            }
+        }
+    }
+}
+
+@Composable private fun FpStepDots(current: Int) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        (1..3).forEach { s ->
+            Box(Modifier.height(6.dp).width(if (s == current) 28.dp else 8.dp).clip(RoundedCornerShape(50)).background(
+                if (s <= current) Brush.horizontalGradient(listOf(Color(0xFFAB3CF7), FpPurpleDeep))
+                else Brush.horizontalGradient(listOf(Color(0xFF2A2350), Color(0xFF2A2350)))
+            ))
+        }
+    }
+}
+
+@Composable private fun FpStepEmailPhone(identifier: String, onIdentifierChange: (String) -> Unit, isLoading: Boolean, onSend: () -> Unit) {
+    FpStepShell(Icons.Default.Email, "نسيت كلمة السر؟", "أدخل بريدك الإلكتروني أو رقم هاتفك — سنرسل لك رمزاً مؤقتاً") {
+        FpOutlinedField(identifier, onIdentifierChange, "البريد الإلكتروني أو رقم الهاتف", { Icon(Icons.Default.Email, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) })
+        Spacer(Modifier.height(6.dp)); FpPrimaryButton("إرسال", isLoading, onSend)
+    }
+}
+
+@Composable private fun FpStepCodeOtp(
+    identifier: String,
+    code: String,
+    onCodeChange: (String) -> Unit,
+    busy: Boolean,
+    otpErrorTrigger: Int,
+    resendSeconds: Int,
+    onConfirm: () -> Unit,
+    onResend: () -> Unit
+) {
+    val channel = if (identifier.contains('@')) "بريدك الإلكتروني" else "رقم هاتفك"
+    FpStepShell(Icons.Default.Key, "أدخل رمز التحقق", "أرسلنا رمزاً من 6 أرقام إلى $channel") {
+        if (identifier.isNotBlank()) {
+            Text(
+                text = identifier,
+                color = FpPurple.copy(alpha = 0.9f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        OtpBoxes(
+            otp = code,
+            onOtpChange = onCodeChange,
+            enabled = !busy,
+            errorTrigger = otpErrorTrigger
+        )
+        Spacer(Modifier.height(6.dp))
+        FpPrimaryButton("تأكيد", busy, onConfirm)
+        Spacer(Modifier.height(10.dp))
+        OtpResendRow(secondsLeft = resendSeconds, isLoading = busy, onResend = onResend)
+    }
+}
+
+@Composable private fun FpStepNewPassword(
+    password: String,
+    onPassword: (String) -> Unit,
+    confirm: String,
+    onConfirm: (String) -> Unit,
+    isLoading: Boolean,
+    onSave: () -> Unit,
+    awaitingAutoLogin: Boolean = false
+) {
+    FpStepShell(Icons.Default.Lock, "كلمة مرور جديدة", "اختر كلمة مرور قوية لا تقل عن 8 أحرف — لن تدخل التطبيق بالكلمة القديمة") {
+        FpOutlinedField(password, onPassword, "كلمة المرور الجديدة", { Icon(Icons.Default.Lock, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) }, visualTransformation = PasswordVisualTransformation())
+        FpOutlinedField(confirm, onConfirm, "تأكيد كلمة المرور", { Icon(Icons.Default.Lock, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) }, visualTransformation = PasswordVisualTransformation())
+        Spacer(Modifier.height(6.dp)); FpPrimaryButton(if (awaitingAutoLogin) "جاري تسجيل الدخول..." else "استعادة", isLoading, onSave)
+    }
+}
+
+@Composable private fun FpStepShell(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(70.dp).clip(CircleShape).background(Brush.radialGradient(listOf(FpPurpleDeep.copy(.4f), Color(0xFF1A1730)))), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = FpPurple, modifier = Modifier.size(34.dp))
+        }
+        Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+        Text(subtitle, color = Color(0xFF9090AA), fontSize = 13.sp, textAlign = TextAlign.Center)
+        content()
+    }
+}
+
+@Composable private fun FpOutlinedField(value: String, onValueChange: (String) -> Unit, placeholder: String, leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null, visualTransformation: VisualTransformation = VisualTransformation.None) {
+    OutlinedTextField(value, onValueChange, modifier = Modifier.fillMaxWidth().height(58.dp), placeholder = { Text(placeholder, color = Color.White.copy(.65f), fontSize = 14.sp) }, leadingIcon = leadingIcon, trailingIcon = trailingIcon, visualTransformation = visualTransformation, singleLine = true, shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = FpPurple.copy(.65f), unfocusedBorderColor = FpStroke, focusedContainerColor = FpFieldBg, unfocusedContainerColor = FpFieldBg, focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = FpPurple))
+}
+
+@Composable private fun FpPrimaryButton(text: String, isLoading: Boolean, onClick: () -> Unit) {
+    Box(Modifier.fillMaxWidth().height(54.dp).shadow(16.dp, RoundedCornerShape(18.dp), ambientColor = FpPurple.copy(.45f), spotColor = FpPurpleDeep.copy(.35f)).clip(RoundedCornerShape(18.dp)).background(Brush.horizontalGradient(if(isLoading) listOf(Color(0xFF4C3A7A),Color(0xFF3D2D6B)) else listOf(Color(0xFFAB3CF7),FpPurpleDeep,Color(0xFF6366F1)))).clickable(MutableInteractionSource(), null, enabled=!isLoading){onClick()}, contentAlignment=Alignment.Center){ if(isLoading) CircularProgressIndicator(color=Color.White.copy(.8f),strokeWidth=2.5.dp,modifier=Modifier.size(24.dp)) else Text(text,color=Color.White,fontWeight=FontWeight.Bold,fontSize=15.sp) }
+}

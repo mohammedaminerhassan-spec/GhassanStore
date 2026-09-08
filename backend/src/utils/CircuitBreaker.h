@@ -23,6 +23,8 @@ public:
             std::lock_guard<std::mutex> lk(mtx_);
             if (now - openedAt_ >= timeout_) {
                 state_.store(State::HalfOpen, std::memory_order_release);
+                probeInFlight_ = true;
+                probeStart_ = now;
                 return true; // probe واحد
             }
             return false; // fail-fast — لا نبلوك thread
@@ -30,8 +32,11 @@ public:
         // HalfOpen: نسمح بطلب واحد فقط (الباقي fail-fast)
         {
             std::lock_guard<std::mutex> lk(mtx_);
-            if (probeInFlight_) return false;
+            // P2 FIX: probe مات thread صاحبها بلا onSuccess/onFailure كان يعلق
+            // القاطع في HALF_OPEN للأبد. مهلة = openTimeout ثم probe جديد.
+            if (probeInFlight_ && std::chrono::steady_clock::now() - probeStart_ < timeout_) return false;
             probeInFlight_ = true;
+            probeStart_ = std::chrono::steady_clock::now();
             return true;
         }
     }
@@ -67,6 +72,7 @@ private:
     std::chrono::steady_clock::time_point openedAt_{};
     std::mutex mtx_;
     bool probeInFlight_ = false;
+    std::chrono::steady_clock::time_point probeStart_{};
 };
 
 } // namespace utils

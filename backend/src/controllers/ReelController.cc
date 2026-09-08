@@ -210,11 +210,21 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         } catch (const drogon::orm::DrogonDbException&) { throw; } catch (...) { /* pre-check best-effort */ }
         // Insert pending moderation (is_visible=false, is_deleted=false).
         // Root-cause fix: empty product_id must be NULL (FK), not ''.
+        // P2 FIX: فحص ثم إدخال بلا معاملة — حذف المنتج بينهما كان يرمي 500 FK.
+        // عند فشل الإدخال أعد الفحص: منتج مفقود → 404 دقيقة، وإلا ارمِ (500 حقيقي).
         if (!product_id.empty()) {
             auto prow = db->execSqlSync("SELECT 1 FROM products WHERE id=$1", product_id);
             if (prow.empty()) { Json::Value e; e["error"]="product_not_found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
-            db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,description,merchant_id,merchant_name,is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,false)",
-                            id, product_id, video_uri, thumb, desc, merchant_id, merchant_name);
+            try {
+                db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,description,merchant_id,merchant_name,is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,false)",
+                                id, product_id, video_uri, thumb, desc, merchant_id, merchant_name);
+            } catch (...) {
+                try {
+                    auto recheck = db->execSqlSync("SELECT 1 FROM products WHERE id=$1", product_id);
+                    if (recheck.empty()) { Json::Value e; e["error"]="product_not_found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
+                } catch (...) {}
+                throw;
+            }
         } else {
             db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,description,merchant_id,merchant_name,is_visible) VALUES ($1,NULL,$2,$3,$4,$5,$6,false)",
                             id, video_uri, thumb, desc, merchant_id, merchant_name);

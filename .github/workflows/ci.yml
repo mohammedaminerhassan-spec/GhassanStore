@@ -31,7 +31,7 @@ jobs:
       - run: ./gradlew :app:testDebugUnitTest --stacktrace --tests "com.example.data.repository.*" --tests "com.example.ui.viewmodel.ProductViewModelTest"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: unit-test-report, path: android/build/reports/tests/testDebugUnitTest/ }
+        with: { name: unit-test-report, path: app/build/reports/tests/testDebugUnitTest/ }
 
   android-build:
     runs-on: ubuntu-latest
@@ -51,7 +51,7 @@ jobs:
           echo 'KEY_PASSWORD=changeit' >> "$GITHUB_ENV"
           echo 'KEY_ALIAS=ghassanstore' >> "$GITHUB_ENV"
           echo 'RELEASE_BASE_URL=https://example.invalid/' >> "$GITHUB_ENV"
-          printf 'STORE_PASSWORD=changeit\nKEY_PASSWORD=changeit\nKEY_ALIAS=ghassanstore\nKEYSTORE_PATH=${{ github.workspace }}/ci-upload-key.jks\nRELEASE_BASE_URL=https://example.invalid/\n' > android/secrets.properties
+          printf 'STORE_PASSWORD=changeit\nKEY_PASSWORD=changeit\nKEY_ALIAS=ghassanstore\nKEYSTORE_PATH=${{ github.workspace }}/ci-upload-key.jks\nRELEASE_BASE_URL=https://example.invalid/\n' > app/secrets.properties
       - name: Sanitize source-controlled secrets
         run: |
           test ! -f my-upload-key.jks
@@ -60,8 +60,8 @@ jobs:
           test ! -f .env
       - name: Create CI Firebase config if project config is not committed
         run: |
-          if [ ! -f android/google-services.json ]; then
-            cat > android/google-services.json <<'JSON'
+          if [ ! -f app/google-services.json ]; then
+            cat > app/google-services.json <<'JSON'
           {
             "project_info": {"project_number": "000000000000", "project_id": "ci-ghassanstore", "storage_bucket": "ci-ghassanstore.appspot.com"},
             "client": [{"client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000000", "android_client_info": {"package_name": "com.exemple.ghassanstore"}}, "api_key": [{"current_key": "CI_ONLY_NOT_A_REAL_KEY"}], "services": {}}]
@@ -71,7 +71,7 @@ jobs:
       - run: ./gradlew :app:assembleDebug --stacktrace
       - run: ./gradlew :app:bundleRelease --stacktrace
       - uses: actions/upload-artifact@v4
-        with: { name: apk-debug, path: android/build/outputs/apk/debug/*.apk }
+        with: { name: apk-debug, path: app/build/outputs/apk/debug/*.apk }
 
   backend-sanitize:
     runs-on: ubuntu-latest

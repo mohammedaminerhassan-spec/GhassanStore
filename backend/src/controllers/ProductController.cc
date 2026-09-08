@@ -45,9 +45,11 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
 
     std::string merchantId = req->getParameter("merchant_id");
     if (merchantId.empty()) merchantId = req->getParameter("merchantId");
-    if (merchantId.size() > 128) merchantId.resize(128);
+    // P2 FIX: المعرف مطابق — الاقتطاع الصامت قد يطابق كياناً خاطئاً. ارفض.
+    // (البحث النصي search يبقى اقتطاعاً: fuzzy لا هوية.)
+    if (merchantId.size() > 128) { Json::Value e; e["error"] = "invalid_merchant"; auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string category = req->getParameter("category");
-    if (category.size() > 100) category.resize(100);
+    if (category.size() > 100) { Json::Value e; e["error"] = "invalid_category"; auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string search = req->getParameter("search");
     if (search.size() > 200) search.resize(200); // bound cache key + ILIKE cost
 
@@ -55,6 +57,11 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     // deterministic keyset boundary and therefore remains stable while rows
     // are inserted before the user's current position.
     const std::string cursor = req->getParameter("cursor");
+    // P2 FIX: حد أحجام الكورسر — بارامتر بلا حد يضخم مفاتيح LRU/Redis.
+    if (cursor.size() > 512) {
+        Json::Value e; e["error"] = "invalid_cursor";
+        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
     bool hasCursor = false;
     long long cursorDate = 0;
     std::string cursorId;
@@ -68,6 +75,10 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         try {
             cursorDate = std::stoll(decoded.substr(0, sep));
             cursorId = decoded.substr(sep + 1);
+            if (cursorId.size() > 128) {
+                Json::Value e; e["error"] = "invalid_cursor";
+                auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+            }
             hasCursor = !cursorId.empty();
         } catch (...) {
             Json::Value e; e["error"] = "invalid_cursor";

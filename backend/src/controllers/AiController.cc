@@ -26,9 +26,12 @@ std::string userId(const HttpRequestPtr& req) {
 HttpResponsePtr err(HttpStatusCode code,const char* msg){ Json::Value e; e["error"]=msg; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(code); return r; }
 long long nowMs(){ return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 float clamp01(double x){ return static_cast<float>(std::clamp(x,0.0,1.0)); }
-// P1: escape LIKE wildcards so a user query cannot broaden ILIKE into a
+    // P1: escape LIKE wildcards so a user query cannot broaden ILIKE into a
 // full-table scan. Backslash is the ESCAPE char in the SQL below.
 std::string escapeLike(const std::string& s){ std::string o; o.reserve(s.size()); for(char c:s){ if(c=='%'||c=='_'||c=='\\') o.push_back('\\'); o.push_back(c);} return o; }
+// P2: سقف صفحات rankedFeed — OFFSET العميق (page*size حتى 5M صف) مسح DoS على
+// criticalPool. المسار المرشح (cand) في الذاكرة ≤200 فلا يتأثر.
+constexpr int kRankedMaxPage = 200;
 }
 
 #define AI_AUTH_OR_RETURN(req, cb) do { if(userId(req).empty()){ (cb)(err(k401Unauthorized,"unauthorized")); return; } } while(false)
@@ -48,7 +51,7 @@ void AiController::productAnalyze(const HttpRequestPtr& req, std::function<void(
         arrayHasImages = !body["image_uris"].asString().empty();
     if (productId.size()>128 || title.size()>200 || desc.size()>5000 || category.size()>100 || price<0) { cb(err(k400BadRequest,"invalid_product_analysis")); return; }
     const bool hasImages = arrayHasImages || body.get("logo_uri","").asString().size()>0;
-    ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [productId,title,desc,category,price,hasImages](auto&& done){
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(), [productId,title,desc,category,price,hasImages](auto&& done){
         try{
             double market=price;
             auto db=g_db?g_db:drogon::app().getDbClient();
@@ -93,6 +96,9 @@ void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const
         // up front (bound placeholders are used for 1-2 id fast paths).
         if (!s.empty() && s.size() <= 128 && s.find('\'') == std::string::npos && s.find('\\') == std::string::npos && cand.size() < 200) cand.push_back(s);
     }
+    // P2: ارفض الصفحات العميقة على مسار SQL-OFFSET (مسح حتى 5M صف يشل
+    // criticalPool). مسار المرشحين في الذاكرة (≤200) لا OFFSET فيه فيُعفى.
+    if (cand.empty() && page > kRankedMaxPage) { cb(err(k400BadRequest, "page_too_deep")); return; }
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),[page,size,cand](auto&& done){ try{ auto db=g_db?g_db:drogon::app().getDbClient(); if(!db){done(err(k503ServiceUnavailable,"database_unavailable"));return;} Json::Value out; out["section"]="ranked"; out["page"]=page; out["items"]=Json::Value(Json::arrayValue);
     std::string sql="SELECT id,likes,rating,date_added FROM products WHERE is_deleted=false";
     if (!cand.empty()) {
@@ -171,13 +177,14 @@ if(!interests.empty()){
   Json::Value collected(Json::arrayValue);
   for (auto &cat : interests) {
       try {
-          auto r = db->execSqlSync("SELECT id,title,price,currency,logo_uri,merchant_name,category,likes FROM products WHERE is_deleted=false AND category=$1 ORDER BY likes DESC,date_added DESC LIMIT 100", cat);
+          auto r = db->execSqlSync("SELECT id,title,price,currency,logo_uri,merchant_name,category,likes,date_added FROM products WHERE is_deleted=false AND category=$1 ORDER BY likes DESC,date_added DESC LIMIT 100", cat);
           for (auto &row : r) {
               Json::Value x; x["id"]=row["id"].as<std::string>(); x["title"]=row["title"].as<std::string>();
               x["price"]=row["price"].as<double>(); x["currency"]=row["currency"].as<std::string>();
               x["logo_uri"]=row["logo_uri"].as<std::string>(); x["merchant_name"]=row["merchant_name"].as<std::string>();
               x["category"]=row["category"].as<std::string>(); x["likes"]=row["likes"].as<int>();
-              x["date_added"]=Json::Int64(0);
+              // P2 FIX: القيمة الحقيقية — التصفير القديم كسر حداثة FOR_YOU.
+              try { x["date_added"]=Json::Int64(row["date_added"].as<long long>()); } catch (...) { x["date_added"]=Json::Int64(0); }
               collected.append(x);
           }
       } catch (...) { /* skip bad category, keep recommendations alive */ }
@@ -191,7 +198,7 @@ if(!interests.empty()){
 }
 auto rows=db->execSqlSync("SELECT id,title,price,currency,logo_uri,merchant_name,category,likes FROM products WHERE is_deleted=false ORDER BY likes DESC,date_added DESC LIMIT 100");Json::Value sec(Json::objectValue);sec["type"]="TRENDING";sec["title"]="الأكثر رواجاً";sec["subtitle"]="اختيارات حسب التفاعل";sec["algorithm"]="POPULARITY";sec["items"]=fillItems(rows,limit,"TRENDING","منتج رائج");out["sections"].append(sec);return HttpResponse::newHttpJsonResponse(out);}catch(...){return err(k503ServiceUnavailable,"recommendations_failed");}},std::move(cb));}
 
-void AiController::visionAnalyze(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){if(userId(req).empty()){cb(err(k401Unauthorized,"unauthorized"));return;}auto j=req->getJsonObject();if(!j||(*j).get("image_base64","").asString().empty()){cb(err(k400BadRequest,"image_required"));return;}const auto b64=(*j).get("image_base64","").asString();if(b64.size()>12*1024*1024){cb(err(k413RequestEntityTooLarge,"image_too_large"));return;}::utils::offloadCallback(::utils::WorkerPools::aiPool(),[](auto&& done){Json::Value o;o["image_score"]=0.6f;o["is_blurry"]=false;o["blur_score"]=0.4f;o["lighting_score"]=0.6f;o["background_score"]=0.6f;o["visibility_score"]=0.8f;o["angle_score"]=0.6f;o["is_cropped"]=false;o["appears_fake"]=false;o["fake_confidence"]=0.0f;o["resolution_width"]=0;o["resolution_height"]=0;o["resolution_quality"]="UNKNOWN";o["issues"]=Json::Value(Json::arrayValue);done(HttpResponse::newHttpJsonResponse(o));},std::move(cb));}
+void AiController::visionAnalyze(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){if(userId(req).empty()){cb(err(k401Unauthorized,"unauthorized"));return;}auto j=req->getJsonObject();if(!j||(*j).get("image_base64","").asString().empty()){cb(err(k400BadRequest,"image_required"));return;}const auto b64=(*j).get("image_base64","").asString();if(b64.size()>12*1024*1024){cb(err(k413RequestEntityTooLarge,"image_too_large"));return;}::utils::offloadCallback(::utils::WorkerPools::aiPool(),[](auto&& done){Json::Value o;o["image_score"]=0.6f;o["is_blurry"]=false;o["blur_score"]=0.4f;o["lighting_score"]=0.6f;o["background_score"]=0.6f;o["visibility_score"]=0.8f;o["angle_score"]=0.6f;o["is_cropped"]=false;o["appears_fake"]=false;o["fake_confidence"]=0.0f;o["resolution_width"]=0;o["resolution_height"]=0;o["resolution_quality"]="UNKNOWN";o["issues"]=Json::Value(Json::arrayValue);o["model"]="heuristic-stub-v1";o["note"]="vision model unavailable — heuristic placeholder, do not use for moderation decisions";done(HttpResponse::newHttpJsonResponse(o));},std::move(cb));}
 
 void AiController::analyticsReport(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}std::string type=req->getParameter("type");::utils::offloadResponse(::utils::WorkerPools::analyticsPool(),[uid,type](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{
 auto c=db->execSqlSync("SELECT COUNT(*) AS n,COUNT(*) FILTER (WHERE is_deleted=false) AS active FROM products WHERE merchant_id=$1",uid);
