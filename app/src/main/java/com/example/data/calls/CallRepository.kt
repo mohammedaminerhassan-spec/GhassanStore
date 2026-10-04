@@ -10,9 +10,6 @@ import com.example.data.ai.remote.PushRegisterRequestDto
 import javax.inject.Inject
 import javax.inject.Singleton
 
-// ─────────────────────────────────────────────────────────────────────────
-// Hilt-injected repository for call endpoints and Agora RTC token generation.
-// ─────────────────────────────────────────────────────────────────────────
 @Singleton
 class CallRepository @Inject constructor(
     private val authApiService: AuthApiService

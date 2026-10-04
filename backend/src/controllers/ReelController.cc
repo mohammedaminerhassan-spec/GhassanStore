@@ -11,12 +11,8 @@
 #include "../utils/JwtUtil.h"
 using namespace drogon;
 
-// P1 FIX: g_gemini/g_db/g_jwt declared in utils/Globals.h — no per-file
-// re-extern (function-local externs below kept for minimal diff).
-
 void ReelController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
-    // temporarily isolated behind a bounded worker during migration.
+
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req](auto&& workerCb) {
             this->listBlocking(req, std::move(workerCb));
@@ -38,6 +34,11 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
     bool hasCursor = false;
     long long cursorDate = 0;
     std::string cursorId;
+
+    if (cursor.size() > 512) {
+        Json::Value e; e["error"] = "invalid_cursor";
+        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
     if (!cursor.empty()) {
         const std::string decoded = ::utils::JwtUtil::base64UrlDecode(cursor);
         const auto sep = decoded.find(':');
@@ -52,7 +53,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
     const int fetchLimit = std::min(limit + 1, 101);
     const std::string rawKey = merchantId + ":" + cursor + ":" + std::to_string(limit);
     const std::string cacheKey = ::utils::LruCache::versionedKey("reels", rawKey);
-    // P0 FIX: cached envelope is "cursor\nhasMore(0/1)\ntotal\nbody" so HIT keeps pagination headers.
+
     auto serveCached = [&](const std::string& cached, const char* hitVal) {
         std::string cursorOut, bodyOut, hasMoreOut = "false", totalOut;
         if (!cached.empty() && cached[0] != '[') {
@@ -93,9 +94,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
                 j["description"] = r["description"].isNull() ? "" : r["description"].as<std::string>();
                 if (!r["video_uri"].isNull()) j["video_uri"] = r["video_uri"].as<std::string>();
                 if (!r["thumbnail_uri"].isNull()) j["thumbnail_uri"] = r["thumbnail_uri"].as<std::string>();
-                // P0 FIX: SELECT fetched product_id but builder dropped it → every synced
-                // reel had productId="" and broke Reel↔Product links. Now emitted.
-                // audio_uri/is_visible/created_at likewise required by ReelSyncDto.
+
                 if (!r["product_id"].isNull()) j["product_id"] = r["product_id"].as<std::string>(); else j["product_id"] = "";
                 j["audio_uri"] = "";
                 j["is_visible"] = true;
@@ -151,14 +150,13 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         ::utils::RedisCache::instance().set(cacheKey, cacheVal, 10);
         cb(resp);
     } catch (const std::exception& e) {
-        Json::Value err; err["error"] = "internal"; /* internal exception detail intentionally not returned to clients */
+        Json::Value err; err["error"] = "internal";
         auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
 void ReelController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
-    // temporarily isolated behind a bounded worker during migration.
+
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req](auto&& workerCb) {
             this->createBlocking(req, std::move(workerCb));
@@ -167,7 +165,7 @@ void ReelController::create(const HttpRequestPtr& req, std::function<void(const 
 }
 
 void ReelController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // P0 Fix: require JWT
+
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ",0)==0) { extern std::shared_ptr<::utils::JwtUtil> g_jwt; uid = g_jwt->verifyAccessToken(auth.substr(7)); }
@@ -183,35 +181,35 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     if (desc.size() > 2000) desc = desc.substr(0,2000);
     std::string cat = (*j).get("category","").asString();
     std::string lang = (*j).get("language","ar").asString();
-    // P0 fix: moderation async — request يرجع فورا (<10ms) و Gemini يخدم ف background
-    // قبل: sync 15s block. الآن: insert is_visible=false ثم update async
+
     try {
         std::string id = (*j).get("id","").asString();
         if (id.empty()) id = drogon::utils::getUuid();
+
+        if (id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
         std::string merchant_id = (*j).get("merchant_id","").asString();
         if (merchant_id.empty()) merchant_id = (*j).get("merchantId","").asString();
         if (merchant_id.empty()) merchant_id = uid;
         std::string merchant_name = (*j).get("merchant_name","").asString();
         if (merchant_name.empty()) merchant_name = (*j).get("merchantName","").asString();
         if (merchant_name.empty()) merchant_name = merchant_id;
+        if (merchant_name.size() > 200) merchant_name.resize(200);
         std::string video_uri = (*j).get("video_uri","").asString();
         if (video_uri.empty()) video_uri = (*j).get("videoUri","").asString();
         if (video_uri.empty()) video_uri = (*j).get("video_url","").asString();
+        if (video_uri.empty() || video_uri.size() > 2048) { Json::Value e; e["error"]="invalid video"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
         std::string thumb = (*j).get("thumbnail_uri","").asString();
         if (thumb.empty()) thumb = (*j).get("thumbnailUri","").asString();
+        if (thumb.size() > 2048) thumb.resize(2048);
         std::string product_id = (*j).get("product_id","").asString();
         if (product_id.empty()) product_id = (*j).get("productId","").asString();
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        // P0 FIX: client-supplied ids previously INSERTed blindly → duplicate
-        // key 500. Now: 409 with the existing row (matches ProductController).
+
         try {
             auto dup = db->execSqlSync("SELECT id FROM reels WHERE id=$1", id);
             if (!dup.empty()) { Json::Value e; e["error"]="reel_exists"; e["id"]=id; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
-        } catch (const drogon::orm::DrogonDbException&) { throw; } catch (...) { /* pre-check best-effort */ }
-        // Insert pending moderation (is_visible=false, is_deleted=false).
-        // Root-cause fix: empty product_id must be NULL (FK), not ''.
-        // P2 FIX: فحص ثم إدخال بلا معاملة — حذف المنتج بينهما كان يرمي 500 FK.
-        // عند فشل الإدخال أعد الفحص: منتج مفقود → 404 دقيقة، وإلا ارمِ (500 حقيقي).
+        } catch (const drogon::orm::DrogonDbException&) { throw; } catch (...) {  }
+
         if (!product_id.empty()) {
             auto prow = db->execSqlSync("SELECT 1 FROM products WHERE id=$1", product_id);
             if (prow.empty()) { Json::Value e; e["error"]="product_not_found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
@@ -232,7 +230,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         ::utils::LruCache::incrementReelVersion();
         Json::Value out; out["id"]=id; out["message"]="created - pending moderation"; out["status"]="pending";
         cb(HttpResponse::newHttpJsonResponse(out));
-        // Async moderation — B.2 aiPool, no blocking
+
         std::string ctitle=title, ccat=cat, cdesc=desc, clang=lang, cid=id;
         ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid]{
             try {
@@ -256,7 +254,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
 }
 
 void ReelController::moderate(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // This calls a paid AI provider; only authenticated sessions may use it.
+
     {
         std::string auth = req->getHeader("Authorization");
         extern std::shared_ptr<::utils::JwtUtil> g_jwt;
@@ -267,9 +265,7 @@ void ReelController::moderate(const HttpRequestPtr& req, std::function<void(cons
             auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
         }
     }
-    // Keep the Drogon reactor free of synchronous I/O. Moderation calls a paid
-    // AI provider (up to ~15s) so it must run on aiPool, never criticalPool
-    // (which would starve DB transactions).
+
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
         [this, req](auto&& workerCb) {
             this->moderateBlocking(req, std::move(workerCb));
@@ -305,9 +301,7 @@ void ReelController::getOneBlocking(const HttpRequestPtr&, std::function<void(co
         auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
-        // P1 FIX: L1 (Lru) + L2 (Redis) cache — 10s TTL for reel detail.
-        // Redis is fail-fast here (1s socket timeout, throttled reconnect):
-        // a dead Redis degrades to L1+DB, never stalls the worker.
+
         std::string cacheKey = "reel:" + id;
         auto serveDetail = [&](const std::string& body, const char* hitVal) {
             auto r = HttpResponse::newHttpResponse();
@@ -340,8 +334,7 @@ void ReelController::getOneBlocking(const HttpRequestPtr&, std::function<void(co
         if (!r0["description"].isNull()) j["description"]=r0["description"].as<std::string>();
         if (!r0["video_uri"].isNull()) j["video_uri"]=r0["video_uri"].as<std::string>();
         if (!r0["thumbnail_uri"].isNull()) j["thumbnail_uri"]=r0["thumbnail_uri"].as<std::string>();
-        // P0 FIX: emit product_id/audio_uri/is_visible/created_at like list() so
-        // ReelViewScreen deep-links and sync never lose the product link.
+
         try { if (!r0["product_id"].isNull()) j["product_id"]=r0["product_id"].as<std::string>(); else j["product_id"]=""; } catch (...) { j["product_id"]=""; }
         j["audio_uri"]="";
         j["is_visible"]=true;
@@ -398,8 +391,7 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
             auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
         }
         db->execSqlSync("UPDATE reels SET is_deleted=true WHERE id=$1", id);
-        // P1: explicit detail-key invalidation + version bump (either alone
-        // leaves a stale "reel:<id>" readable for up to 10s).
+
         ::utils::LruCache::instance().del("reel:" + id);
         ::utils::RedisCache::instance().del("reel:" + id);
         ::utils::LruCache::incrementReelVersion();
@@ -432,7 +424,7 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
         auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
-        // Debounce 1/user/day via L1 (reportReelView 3s + 24h guard client-side).
+
         const std::string debounceKey = "view:" + uid + ":" + id;
         if (::utils::LruCache::instance().get(debounceKey)) {
             auto db = g_db ? g_db : drogon::app().getDbClient();

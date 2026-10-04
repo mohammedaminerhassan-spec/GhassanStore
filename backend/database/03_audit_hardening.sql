@@ -1,28 +1,17 @@
--- ══════════════════════════════════════════════════════════════════════════════════--
--- GhassanStore — 03_audit_hardening.sql
--- Addresses P1 & P2 findings from Ghassanstore_Audit.md:
---   - Multi-device push_tokens support (one user can have multiple devices/tokens)
---   - Canonical auth_identities table (provider, provider_subject)
---   - Database-enforced single active subscription per user (partial unique index)
---   - Strict data constraints on calls and payment amounts
--- ══════════════════════════════════════════════════════════════════════════════════--
-
--- 1. Ensure required extensions
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- 2. Multi-device push_tokens migration
 DO $$
 BEGIN
-    -- If push_tokens still has 'id' as primary key for user_id (old single-device schema)
+
     IF EXISTS (
-        SELECT 1 FROM information_schema.columns 
+        SELECT 1 FROM information_schema.columns
         WHERE table_name = 'push_tokens' AND column_name = 'id'
     ) AND NOT EXISTS (
-        SELECT 1 FROM information_schema.columns 
+        SELECT 1 FROM information_schema.columns
         WHERE table_name = 'push_tokens' AND column_name = 'user_id'
     ) THEN
-        -- Rename column id to user_id and alter table to allow multi-device
+
         ALTER TABLE push_tokens RENAME COLUMN id TO user_id;
         ALTER TABLE push_tokens DROP CONSTRAINT IF EXISTS push_tokens_pkey;
         ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS device_id UUID DEFAULT gen_random_uuid();
@@ -30,7 +19,6 @@ BEGIN
     END IF;
 END $$;
 
--- Create table if fresh install
 CREATE TABLE IF NOT EXISTS push_devices (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -42,7 +30,6 @@ CREATE TABLE IF NOT EXISTS push_devices (
     UNIQUE(user_id, token)
 );
 
--- If push_tokens exists and has user_id, ensure correct columns and indexes
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'push_tokens') THEN
@@ -59,7 +46,6 @@ END $$;
 CREATE INDEX IF NOT EXISTS idx_push_tokens_user_id ON push_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_push_tokens_token ON push_tokens(token);
 
--- 3. Canonical auth_identities table (provider, provider_subject)
 CREATE TABLE IF NOT EXISTS auth_identities (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -72,8 +58,6 @@ CREATE TABLE IF NOT EXISTS auth_identities (
 CREATE INDEX IF NOT EXISTS idx_auth_identities_user ON auth_identities(user_id);
 CREATE INDEX IF NOT EXISTS idx_auth_identities_provider ON auth_identities(provider, provider_subject);
 
--- 4. Database-enforced single active subscription per user
--- Clean up any historical duplicate active subscriptions before index creation
 DO $$
 BEGIN
     UPDATE subscriptions
@@ -91,7 +75,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_one_active_subscription_per_user
 ON subscriptions(user_id)
 WHERE status = 'active';
 
--- 5. Hardening CHECK constraints on calls
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -107,7 +90,6 @@ BEGIN
     END IF;
 END $$;
 
--- 6. Hardening CHECK constraints on payments
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -117,7 +99,6 @@ BEGIN
     END IF;
 END $$;
 
--- Enforce case-insensitive email uniqueness against signup/login normalization.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_merchants_email_ci ON merchants (lower(email)) WHERE email IS NOT NULL AND email <> '';
 
 DO $$ BEGIN

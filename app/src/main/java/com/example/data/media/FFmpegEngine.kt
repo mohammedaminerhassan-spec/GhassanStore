@@ -16,9 +16,6 @@ import kotlin.coroutines.resume
 object FFmpegEngine {
     private const val TAG = "FFmpegEngine"
 
-    /**
-     * Result of the smart reel preparation pipeline.
-     */
     data class ReelPrepareResult(
         val outputUri: Uri,
         val wasReencoded: Boolean,
@@ -34,7 +31,15 @@ object FFmpegEngine {
             get() = if (sizeBefore > 0) (1f - sizeAfter.toFloat() / sizeBefore.toFloat()) * 100f else 0f
     }
 
-    private fun escapePath(path: String): String = "\"${path.replace("\"", "\\\"")}\""
+    private fun fitTier(h: Int) =
+        "scale=w='if(gt(iw,ih),-2,min($h,iw))':h='if(gt(iw,ih),$h,-2)',scale=trunc(iw/2)*2:trunc(ih/2)*2"
+
+    private fun escapePath(path: String?): String {
+        // P0 FIX: getSafParameter returns null on API24 SAF — NPE = native crash.
+        if (path.isNullOrBlank()) throw IllegalArgumentException("Invalid media path (SAF null)")
+        val sanitized = path.filter { c -> c.code >= 0x20 && c.code != 0x7F }
+        return "\"${sanitized.replace("\"", "\\\"")}\""
+    }
 
     private suspend fun executeCancellableFFmpeg(
         command: String,
@@ -73,12 +78,6 @@ object FFmpegEngine {
         }
     }
 
-    /**
-     * Smart reel preparation:
-     * - If the video is bigger than 720p OR faster than 30fps → re-encode it to 720p @ ≤30fps
-     *   (real FFmpeg transcode, veryfast preset, with live progress).
-     * - Otherwise → passthrough: the original is kept untouched (no re-encode, instant).
-     */
     suspend fun prepareReelVideo(
         context: Context,
         inputUri: Uri,
@@ -86,15 +85,15 @@ object FFmpegEngine {
     ): Result<ReelPrepareResult> = withContext(Dispatchers.IO) {
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = try { FFmpegKitConfig.getSafParameter(context, inputUri, "r") } catch (_: Exception) { null }
+            if (inputPath.isNullOrBlank()) return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
             val srcFile = context.contentResolver.openFileDescriptor(inputUri, "r")?.use { fd ->
                 return@use fd.statSize
             } ?: 0L
             if (srcFile <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
-            // P0 FIX pre-flight: reject >1GB (was 512MB) with clear message for dialog.
+
             if (srcFile > 1024L * 1024L * 1024L) return@withContext Result.failure(Exception("Video too large (max 1GB)"))
 
-            // ── Probe original properties ─────────────────────────
             val session = FFprobeKit.getMediaInformation(inputPath)
             val info = session.mediaInformation
             val videoStream = info?.streams?.find { it.type == "video" }
@@ -102,7 +101,7 @@ object FFmpegEngine {
             val origHeight = videoStream?.height?.toInt() ?: 0
             val origFps = getVideoFps(context, inputUri)
             val durationMs = ((info?.duration?.toDoubleOrNull() ?: 0.0) * 1000).toLong()
-            // P0 FIX pre-flight: reject >180s + check usableSpace for dialog.
+
             if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
             try {
                 val usable = MediaStorage.getExportsDir(context).usableSpace
@@ -111,8 +110,6 @@ object FFmpegEngine {
                 }
             } catch (_: Exception) {}
 
-            // ── Decision: only compress what actually needs it ───
-            // Detects >720p (height>720 OR width>1280 for landscape) OR >30fps.
             val needsCompression =
                 origHeight > 720 || origWidth > 1280 || (origFps != null && origFps > 30)
 
@@ -134,21 +131,16 @@ object FFmpegEngine {
                 )
             }
 
-            // ── Real transcode: 720p @ ≤30fps ─────────────────────
             val targetFps = if (origFps != null && origFps > 30f) 30 else origFps?.toInt()?.coerceAtLeast(1) ?: 30
 
             outputFile = File(
                 MediaStorage.getExportsDir(context),
-                "reel_${System.currentTimeMillis()}.mp4"
+                "reel_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
 
-            // Never upscale: a small-but-high-fps clip (e.g. 480p60) must not
-            // be blown up to 720p — only downscale tall/wide sources.
-            val scaleArg = if (origHeight > 720 || origWidth > 1280) "-vf \"scale=-2:720\" " else ""
+            val scaleArg = if (origHeight > 720 || origWidth > 1280) "-vf \"${fitTier(720)}\" " else ""
             val fpsArg = if (targetFps > 0 && (origFps == null || origFps > 30f)) "-r $targetFps " else ""
-            // MAX compression: crf 28 (was 26 ~ -40% size), audio 96k (was 128k),
-            // fastdecode tune + stripped metadata + smaller GOP for streaming.
-            // 720p60 50MB -> ~8-12MB typ. Keeps veryfast (speed) + faststart.
+
             val command = "-y -i ${escapePath(inputPath)} " +
                     "-c:v libx264 -preset veryfast -crf 28 " +
                     "-maxrate 1500k -bufsize 3000k " +
@@ -208,9 +200,6 @@ object FFmpegEngine {
         return "%.1f %s".format(v, units[i])
     }
 
-    /**
-     * Detects the frame rate of a video using ffprobe.
-     */
     suspend fun getVideoFps(context: Context, inputUri: android.net.Uri): Double? = withContext(Dispatchers.IO) {
         try {
             val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
@@ -233,11 +222,6 @@ object FFmpegEngine {
         }
     }
 
-    /**
-     * Determines the target frame rate based on original FPS.
-     * ≥55fps → 30fps, ≥25fps → 24fps, <25fps → keep original (no upscaling)
-     * Default quality target for reels: 24fps
-     */
     private fun getTargetFps(originalFps: Double?): Int {
         if (originalFps == null) return 24
         return when {
@@ -247,11 +231,6 @@ object FFmpegEngine {
         }
     }
 
-    /**
-     * Main reel compression function. Senior fix: cancellable + file-stream only (no ByteArray), tmp cleanup on fail/cancel.
-     * Default: 720p @ 24fps. If the original video is already lower resolution/fps → keep as-is.
-     * Uses libx264 + AAC, SAF-compatible URI access.
-     */
     suspend fun compressVideoForReel(
         context: Context,
         inputUri: android.net.Uri,
@@ -261,42 +240,39 @@ object FFmpegEngine {
         try {
             val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
 
-            // Detect original properties
             val originalFps = getVideoFps(context, inputUri)
             val targetFps = getTargetFps(originalFps)
 
-            // Detect original resolution via ffprobe to avoid upscaling
             val session = FFprobeKit.getMediaInformation(inputPath)
             val info = session.mediaInformation
             val videoStream = info?.streams?.find { it.type == "video" }
             val origWidth = videoStream?.width?.toInt() ?: 0
             val origHeight = videoStream?.height?.toInt() ?: 0
 
-            // Build scale filter — only downscale, never upscale
             val (scaleFilter, crf) = when (targetQuality) {
                 "1080p" -> {
                     if (origHeight <= 1080)
                         Pair("scale=trunc(iw/2)*2:trunc(ih/2)*2", 22)
                     else
-                        Pair("scale=-2:1080", 22)
+                        Pair(fitTier(1080), 22)
                 }
                 "480p" -> {
                     if (origHeight <= 480)
                         Pair("scale=trunc(iw/2)*2:trunc(ih/2)*2", 30)
                     else
-                        Pair("scale=-2:480", 30)
+                        Pair(fitTier(480), 30)
                 }
                 else -> {
                     if (origHeight > 0 && origHeight <= 720)
                         Pair("scale=trunc(iw/2)*2:trunc(ih/2)*2", 26)
                     else
-                        Pair("scale=-2:720", 26)
+                        Pair(fitTier(720), 26)
                 }
             }
 
             outputFile = File(
                 MediaStorage.getExportsDir(context),
-                "reel_${System.currentTimeMillis()}.mp4"
+                "reel_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
 
             val command = "-y -i ${escapePath(inputPath)} " +
@@ -310,7 +286,7 @@ object FFmpegEngine {
             Log.i(TAG, "Reel compress: ${origWidth}x${origHeight} ${originalFps?.toInt()}fps → $targetQuality ${targetFps}fps | cmd: $command")
 
             val result = executeCancellableFFmpeg(command, outputFile)
-            if (ReturnCode.isSuccess(result.returnCode)) {
+            if (ReturnCode.isSuccess(result.returnCode) && (outputFile?.length() ?: 0L) > 0L) {
                 Log.i(TAG, "Reel compressed → ${outputFile.absolutePath}")
                 Result.success(outputFile)
             } else {
@@ -327,9 +303,6 @@ object FFmpegEngine {
         }
     }
 
-    /**
-     * Compresses a video with automatic frame rate reduction.
-     */
     suspend fun compressVideoSmart(
         context: Context,
         inputUri: android.net.Uri,
@@ -348,14 +321,14 @@ object FFmpegEngine {
             val fpsInfo = if (originalFps != null) " (${originalFps.toInt()}fps → ${targetFps}fps)" else ""
             outputFile = File(
                 MediaStorage.getExportsDir(context),
-                "compressed_${System.currentTimeMillis()}.mp4"
+                "compressed_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
             val command = "-y -i ${escapePath(inputPath)} -c:v libx264 -preset veryfast -crf $crf " +
                           "-r $targetFps -c:a aac -b:a 128k ${escapePath(outputFile.absolutePath)}"
 
             Log.i(TAG, "Compressing$fpsInfo: $command")
             val session = executeCancellableFFmpeg(command, outputFile)
-            if (ReturnCode.isSuccess(session.returnCode)) {
+            if (ReturnCode.isSuccess(session.returnCode) && (outputFile?.length() ?: 0L) > 0L) {
                 Log.i(TAG, "Video compressed → ${outputFile.absolutePath}$fpsInfo")
                 Result.success(outputFile)
             } else {
@@ -371,7 +344,6 @@ object FFmpegEngine {
         }
     }
 
-    // ── Video Compression ──────────────────────────────────
     suspend fun compressVideo(
         context: Context,
         inputUri: android.net.Uri,
@@ -387,13 +359,13 @@ object FFmpegEngine {
             val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
             outputFile = File(
                 MediaStorage.getExportsDir(context),
-                "compressed_${System.currentTimeMillis()}.mp4"
+                "compressed_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
             val command = "-y -i ${escapePath(inputPath)} -c:v libx264 -preset veryfast -crf $crf " +
                           "-c:a aac -b:a 128k ${escapePath(outputFile.absolutePath)}"
 
             val session = executeCancellableFFmpeg(command, outputFile)
-            if (ReturnCode.isSuccess(session.returnCode)) {
+            if (ReturnCode.isSuccess(session.returnCode) && (outputFile?.length() ?: 0L) > 0L) {
                 Log.i(TAG, "Video compressed → ${outputFile.absolutePath}")
                 Result.success(outputFile)
             } else {
@@ -409,10 +381,6 @@ object FFmpegEngine {
         }
     }
 
-    /**
-     * Compresses a video with an explicit target resolution scale.
-     * @param qualityLabel "1080p", "720p", or "480p" — maps to scale filters.
-     */
     suspend fun compressVideoWithScale(
         context: Context,
         inputUri: android.net.Uri,
@@ -435,14 +403,14 @@ object FFmpegEngine {
             val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
             outputFile = File(
                 MediaStorage.getExportsDir(context),
-                "compressed_${System.currentTimeMillis()}.mp4"
+                "compressed_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
             val command = "-y -i ${escapePath(inputPath)} -c:v libx264 -preset veryfast -crf $crf -vf \"$scaleFilter\" " +
                           "-c:a aac -b:a 96k ${escapePath(outputFile.absolutePath)}"
 
             Log.i(TAG, "Compress with scale ($qualityLabel): $command")
             val session = executeCancellableFFmpeg(command, outputFile)
-            if (ReturnCode.isSuccess(session.returnCode)) {
+            if (ReturnCode.isSuccess(session.returnCode) && (outputFile?.length() ?: 0L) > 0L) {
                 Log.i(TAG, "Video compressed → ${outputFile.absolutePath} ($qualityLabel)")
                 Result.success(outputFile)
             } else {
@@ -458,13 +426,6 @@ object FFmpegEngine {
         }
     }
 
-    // ── Audio Extraction ───────────────────────────────────
-    /**
-     * Extracts audio from a video file and saves it as an MP3.
-     * @param context  Android context.
-     * @param inputUri The URI of the source video.
-     * @return Result wrapping the output MP3 File.
-     */
     suspend fun extractAudio(
         context: Context,
         inputUri: android.net.Uri
@@ -474,12 +435,12 @@ object FFmpegEngine {
             val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
             outputFile = File(
                 MediaStorage.getExportsDir(context),
-                "audio_${System.currentTimeMillis()}.mp3"
+                "audio_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp3"
             )
             val command = "-y -i ${escapePath(inputPath)} -vn -acodec libmp3lame -q:a 2 ${escapePath(outputFile.absolutePath)}"
 
             val session = executeCancellableFFmpeg(command, outputFile)
-            if (ReturnCode.isSuccess(session.returnCode)) {
+            if (ReturnCode.isSuccess(session.returnCode) && (outputFile?.length() ?: 0L) > 0L) {
                 Log.i(TAG, "Audio extracted → ${outputFile.absolutePath}")
                 Result.success(outputFile)
             } else {
@@ -495,14 +456,6 @@ object FFmpegEngine {
         }
     }
 
-    // ── Thumbnail Generation ───────────────────────────────
-    /**
-     * Captures a JPEG frame from a video at a given time offset.
-     * @param context      Android context.
-     * @param inputUri     The URI of the source video.
-     * @param timeSeconds  Time offset in seconds for the thumbnail frame.
-     * @return Result wrapping the output JPEG File.
-     */
     suspend fun generateThumbnail(
         context: Context,
         inputUri: android.net.Uri,
@@ -513,12 +466,12 @@ object FFmpegEngine {
             val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
             outputFile = File(
                 MediaStorage.getThumbnailsDir(context),
-                "thumb_${System.currentTimeMillis()}.jpg"
+                "thumb_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
             )
             val command = "-y -i ${escapePath(inputPath)} -ss $timeSeconds -vframes 1 -q:v 2 ${escapePath(outputFile.absolutePath)}"
 
             val session = executeCancellableFFmpeg(command, outputFile)
-            if (ReturnCode.isSuccess(session.returnCode)) {
+            if (ReturnCode.isSuccess(session.returnCode) && (outputFile?.length() ?: 0L) > 0L) {
                 Log.i(TAG, "Thumbnail generated → ${outputFile.absolutePath}")
                 Result.success(outputFile)
             } else {
@@ -534,11 +487,6 @@ object FFmpegEngine {
         }
     }
 
-    // ── Video Info ─────────────────────────────────────────
-    /**
-     * Returns basic metadata about a media file (duration in seconds, bitrate).
-     * Returns null if the probe fails.
-     */
     suspend fun getMediaInfo(
         context: Context,
         inputUri: android.net.Uri

@@ -27,7 +27,6 @@ class AuthViewModel @Inject constructor(
     private val secureStorage: SecureStorage
 ) : AndroidViewModel(application) {
 
-
     private val _loginResult = MutableStateFlow<LoginResult?>(null)
     val loginResult: StateFlow<LoginResult?> = _loginResult.asStateFlow()
 
@@ -59,7 +58,7 @@ class AuthViewModel @Inject constructor(
     val currentUser = shopRepository.currentUser
 
     init {
-        // Check premium status from backend on startup
+
         viewModelScope.launch {
             val user = shopRepository.currentUser.value
             if (user != null) {
@@ -79,11 +78,6 @@ class AuthViewModel @Inject constructor(
         secureStorage.putString(StorageKeys.LANG_CODE, language.code)
     }
 
-    /**
-     * Premium state is server-authoritative.
-     * This legacy method intentionally cannot activate premium locally.
-     * It only re-reads the authoritative subscription endpoint.
-     */
     @Deprecated("Premium activation is server-authoritative; use the payment repository and refresh status.")
     fun activatePremium(@Suppress("UNUSED_PARAMETER") planId: String) {
         viewModelScope.launch {
@@ -94,10 +88,6 @@ class AuthViewModel @Inject constructor(
     private val _subscriptionPlan = MutableStateFlow(secureStorage.getString(StorageKeys.SUBSCRIPTION_PLAN, "") ?: "")
     val subscriptionPlan: StateFlow<String> = _subscriptionPlan.asStateFlow()
 
-    /**
-     * Refresh premium state from the backend. SecureStorage is only a cache for
-     * rendering, never an authority capable of granting premium access.
-     */
     fun refreshPremiumStatus() {
         val userId = currentUser.value?.id ?: return
         viewModelScope.launch {
@@ -106,7 +96,7 @@ class AuthViewModel @Inject constructor(
                 _isPremium.value = active
                 if (!active) _subscriptionPlan.value = ""
             } catch (_: Exception) {
-                // Keep the last server-derived in-memory value on transient failures.
+
             }
         }
     }
@@ -115,7 +105,7 @@ class AuthViewModel @Inject constructor(
         _isLoading.value = true
         _error.value = null
         viewModelScope.launch {
-            // Root-cause fix: an unexpected throw left _isLoading=true forever.
+
             try {
                 val result = authRepository.performEmailPasswordLogin(email, password)
                 _loginResult.value = result
@@ -180,9 +170,6 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    // Facebook login via Firebase Auth (no native FB SDK). The token is a
-    // Firebase ID token obtained after FacebookAuthProvider.getCredential +
-    // signInWithCredential; ShopRepository forwards it to the backend.
     fun facebookSignIn(firebaseIdToken: String) {
         _isLoading.value = true
         _error.value = null
@@ -301,11 +288,7 @@ class AuthViewModel @Inject constructor(
     }
 
     fun logout() {
-        // ROOT FIX for logout flicker (auth -> home in same second):
-        // _loginResult stayed SUCCESS after logout, so LoginScreen's
-        // LaunchedEffect(loginResult) instantly called onLoginSuccess()
-        // when we navigated to Login. Clear all one-shot auth states FIRST,
-        // then wipe the session. Order matters: UI states before repo.
+
         _loginResult.value = null
         _signupResult.value = null
         _error.value = null

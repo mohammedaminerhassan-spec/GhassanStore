@@ -77,14 +77,13 @@ class ProfileViewModel @Inject constructor(
                 else -> {}
             }
         }
-        // P4 FIX: premium من الخادم (مصدر الحقيقة) لا الكاش وحده — الكاش قد
-        // يبقى true بعد انتهاء الاشتراك. best-effort بلا حجب الشاشة.
+
         viewModelScope.launch {
             try {
                 val active = shopRepository.checkPremiumStatus(userId)
                 _isPremium.value = active
                 try { secureStorage.putBoolean(StorageKeys.IS_PREMIUM, active) } catch (_: Exception) {}
-            } catch (_: Exception) { /* offline — keep cached value */ }
+            } catch (_: Exception) {  }
         }
     }
 
@@ -94,13 +93,13 @@ class ProfileViewModel @Inject constructor(
     private var profileJob: Job? = null
 
     fun visitMerchantProfile(merchantId: String) {
-        // Cancel previous collectors to avoid memory leak on rapid visits
+
         followerJob?.cancel()
         productsJob?.cancel()
         reelsJob?.cancel()
         profileJob?.cancel()
         _isProfileLoading.value = true
-        // Refresh premium state from storage (may have changed on the subscription screen)
+
         _isPremium.value = secureStorage.getBoolean(StorageKeys.IS_PREMIUM, false)
         _subscriptionPlan.value = secureStorage.getString(StorageKeys.SUBSCRIPTION_PLAN, "") ?: ""
         profileJob = viewModelScope.launch {
@@ -119,7 +118,7 @@ class ProfileViewModel @Inject constructor(
                 _visitorFollowers.value = count
             }
         }
-        // جلب منتجات و ريلز التاجر من السيرفر مباشرة — bounded limit 20 to avoid OOM
+
         productsJob = viewModelScope.launch {
             var serverOk = false
             try {

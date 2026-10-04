@@ -12,7 +12,6 @@ import com.example.domain.model.Merchant
 import com.example.domain.model.AppConversation
 import com.example.domain.model.AppMessage
 
-// ── Product ──────────────────────────────────────────────────────────────
 fun ProductEntity.toDomain(): Product = Product(
     id = id, title = title, description = description, category = category,
     quantity = quantity, price = price, currency = currency,
@@ -35,7 +34,6 @@ fun Product.toEntity(): ProductEntity = ProductEntity(
     barcodeValue = barcodeValue, barcodeImageUri = MediaUtils.resolveMediaUrl(barcodeImageUri), barcodeType = barcodeType
 )
 
-// ── Reel ─────────────────────────────────────────────────────────────────
 fun ReelEntity.toDomain(): Reel = Reel(
     id = id, productId = productId, videoUri = MediaUtils.resolveMediaUrl(videoUri), thumbnailUri = MediaUtils.resolveMediaUrl(thumbnailUri), audioUri = MediaUtils.resolveMediaUrl(audioUri),
     description = description, viewsCount = viewsCount, likesCount = likesCount,
@@ -50,7 +48,6 @@ fun Reel.toEntity(): ReelEntity = ReelEntity(
     isDeleted = isDeleted, isVisible = isVisible, dateAdded = dateAdded
 )
 
-// ── Merchant ─────────────────────────────────────────────────────────────
 fun MerchantEntity.toDomain(): Merchant = Merchant(
     id = id, name = name, phone = phone, email = email, avatarUri = MediaUtils.resolveMediaUrl(avatarUri), coverUri = MediaUtils.resolveMediaUrl(coverUri),
     followersCount = followersCount, productsCount = productsCount, reelsCount = reelsCount,
@@ -63,7 +60,6 @@ fun Merchant.toEntity(): MerchantEntity = MerchantEntity(
     isGoogleAccount = isGoogleAccount, isBanned = isBanned, isVerified = isVerified, hasSubscription = hasSubscription
 )
 
-// ── Conversation ─────────────────────────────────────────────────────────
 fun ConversationEntity.toDomain(): AppConversation = AppConversation(
     id = id, user1Id = user1Id, user2Id = user2Id, otherUserName = otherUserName, otherUserAvatar = otherUserAvatar,
     lastMessage = lastMessage, lastMessageAt = lastMessageAt, unreadCount = unreadCount, isOnline = isOnline,
@@ -76,7 +72,6 @@ fun AppConversation.toEntity(): ConversationEntity = ConversationEntity(
     lastSeq = lastSeq
 )
 
-// ── Message ──────────────────────────────────────────────────────────────
 fun MessageEntity.toDomain(): AppMessage = AppMessage(
     id = id, conversationId = conversationId, senderId = senderId, messageText = messageText,
     messageType = messageType, mediaUrl = mediaUrl, isRead = isRead, timestamp = timestamp,

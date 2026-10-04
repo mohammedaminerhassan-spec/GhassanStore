@@ -38,9 +38,6 @@ import com.example.ui.viewmodel.ConversationUiModel
 import kotlin.math.abs
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-// ═══════════════════════════════════════════════════════════════
-//  PREMIUM MESSAGES SCREEN — Gradient avatars, glow badges, animation
-// ═══════════════════════════════════════════════════════════════
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,7 +71,7 @@ fun MessagesScreen(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-        // P1 shared offline banner (was only on Home/Explore).
+
         val bannerCtx = androidx.compose.ui.platform.LocalContext.current
         val isOfflineNow by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)) {
             val cm = bannerCtx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -95,7 +92,7 @@ fun MessagesScreen(
             isOffline = isOfflineNow,
             onRetry = { chatViewModel.fetchConversations() }
         )
-        // ── Premium Top Bar ──────────────────────────────────────
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -110,7 +107,7 @@ fun MessagesScreen(
                 .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md)
                 .statusBarsPadding()
         ) {
-            // Back button
+
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -152,7 +149,6 @@ fun MessagesScreen(
                 }
             }
 
-            // New chat button (top right)
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -177,7 +173,6 @@ fun MessagesScreen(
             }
         }
 
-        // ── Premium Search Bar ───────────────────────────────────
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -233,7 +228,6 @@ fun MessagesScreen(
             }
         }
 
-        // ── Content ──────────────────────────────────────────────
         if (isLoading) {
             MessagesLoadingState()
         } else {
@@ -343,7 +337,6 @@ private fun MessagesEmptyState(hasSearchQuery: Boolean, lang: AppLanguage = AppL
     }
 }
 
-// ─── Premium Conversation Item ────────────────────────────────
 @Composable
 fun PremiumConversationItem(
     conversation: ConversationUiModel,
@@ -352,7 +345,6 @@ fun PremiumConversationItem(
 ) {
     val avatarInitial = conversation.name.take(1).uppercase()
 
-    // A richer palette with gradients
     val avatarGradients = remember(avatarInitial) {
         val palettes = listOf(
             listOf(Color(0xFF7C3AED), Color(0xFF6366F1)),
@@ -367,7 +359,6 @@ fun PremiumConversationItem(
 
     val hasUnread = conversation.unreadCount > 0
 
-    // Animate entry
     val enterAnim = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(index * 40L)
@@ -389,7 +380,7 @@ fun PremiumConversationItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)
     ) {
-        // ── Gradient Avatar ──────────────────────────────────────
+
         Box {
             Box(
                 modifier = Modifier
@@ -420,7 +411,7 @@ fun PremiumConversationItem(
                     )
                 }
             }
-            // Online indicator
+
             if (conversation.otherUserOnline) {
                 Box(
                     modifier = Modifier
@@ -435,7 +426,6 @@ fun PremiumConversationItem(
             }
         }
 
-        // ── Message Preview ──────────────────────────────────────
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -474,7 +464,7 @@ fun PremiumConversationItem(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                // Glowing unread badge
+
                 if (hasUnread) {
                     Spacer(Modifier.width(8.dp))
                     Box(
@@ -504,7 +494,6 @@ fun PremiumConversationItem(
         }
     }
 
-    // Subtle divider
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -514,7 +503,6 @@ fun PremiumConversationItem(
     )
 }
 
-// Backward-compat alias (used in older parts of nav graph)
 @Composable
 fun ConversationItem(
     conversation: ConversationUiModel,

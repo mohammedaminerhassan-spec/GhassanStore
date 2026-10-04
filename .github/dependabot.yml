@@ -1,4 +1,3 @@
-# Dependabot — weekly, grouped to avoid PR spam. Review + merge manually.
 version: 2
 updates:
   - package-ecosystem: gradle

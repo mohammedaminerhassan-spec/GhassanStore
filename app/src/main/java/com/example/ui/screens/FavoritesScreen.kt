@@ -68,7 +68,7 @@ fun FavoritesScreen(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-        // ── Header ────────────────────────────────────────────
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -97,7 +97,6 @@ fun FavoritesScreen(
             }
         }
 
-        // ── Tabs ──────────────────────────────────────────────
         TabRow(
             selectedTabIndex = selectedTab,
             containerColor = LocalAppColors.current.surface,
@@ -119,7 +118,6 @@ fun FavoritesScreen(
             }
         }
 
-        // ── Content ──────────────────────────────────────────
         when (selectedTab) {
             0 -> {
                 if (!shimmerDone) {

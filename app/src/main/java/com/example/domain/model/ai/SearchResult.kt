@@ -2,22 +2,17 @@ package com.example.domain.model.ai
 
 import com.squareup.moshi.JsonClass
 
-// ══════════════════════════════════════════════════════════
-// SEARCH RESULT — Domain Model
-// Semantic search result with relevance scoring and highlights.
-// ══════════════════════════════════════════════════════════
-
 @JsonClass(generateAdapter = true)
 data class SearchResult(
     val query: String,
-    val correctedQuery: String?,          // if typo was corrected
+    val correctedQuery: String?,
     val detectedLanguage: SearchLanguage,
     val totalResults: Int,
     val page: Int,
     val pageSize: Int,
     val hasNextPage: Boolean,
     val results: List<ProductSearchHit>,
-    val suggestions: List<SearchSuggestion>,  // autocomplete suggestions
+    val suggestions: List<SearchSuggestion>,
     val relatedSearches: List<String>,
     val searchDurationMs: Long
 )
@@ -32,33 +27,29 @@ data class ProductSearchHit(
     val currency: String,
     val logoUri: String,
     val merchantName: String,
-    val relevanceScore: Float,           // 0.0..1.0
-    val matchedTokens: List<String>,     // which words matched
-    val highlights: Map<String, String>, // field -> highlighted snippet
-    val rankingScore: Float              // combined relevance + AI ranking
+    val relevanceScore: Float,
+    val matchedTokens: List<String>,
+    val highlights: Map<String, String>,
+    val rankingScore: Float
 )
 
 @JsonClass(generateAdapter = true)
 data class SearchSuggestion(
     val text: String,
     val type: SuggestionType,
-    val score: Float,                    // confidence of suggestion
-    val productCount: Int?               // how many products match
+    val score: Float,
+    val productCount: Int?
 )
 
 enum class SuggestionType {
-    AUTOCOMPLETE,        // complete the current query
-    CORRECTION,          // typo correction
-    SYNONYM,             // alternative term
-    RELATED,             // related search term
-    TRENDING             // currently trending search
+    AUTOCOMPLETE,
+    CORRECTION,
+    SYNONYM,
+    RELATED,
+    TRENDING
 }
 
 enum class SearchLanguage { ARABIC, FRENCH, ENGLISH, DARIJA, MIXED, UNKNOWN }
-
-// ══════════════════════════════════════════════════════════
-// SEMANTIC SEARCH CONFIG
-// ══════════════════════════════════════════════════════════
 
 data class SemanticSearchRequest(
     val query: String,
@@ -77,7 +68,6 @@ enum class SearchSortBy {
     RELEVANCE, PRICE_ASC, PRICE_DESC, NEWEST, HIGHEST_RATED, TRENDING
 }
 
-// ── Arabic/Darija synonym map (expandable) ────────────────
 object SearchSynonymMap {
     val synonyms: Map<String, List<String>> = mapOf(
         "تلفون" to listOf("هاتف", "موبايل", "جوال", "phone", "smartphone"),

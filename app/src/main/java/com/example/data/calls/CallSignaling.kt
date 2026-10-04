@@ -3,9 +3,7 @@ package com.example.data.calls
 import com.example.BuildConfig
 import com.example.core.security.SecureStorage
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -15,14 +13,12 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 
-// ─────────────────────────────────────────────────────────────────────────
-// WebSocket client for call signaling: /v1/ws?token=<jwt>
-// Receives call_incoming / call_accepted / call_declined / call_ended.
-// Reconnects automatically with exponential backoff.
-// ─────────────────────────────────────────────────────────────────────────
 object CallSignaling {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // F-12 fix: no longer a detached CoroutineScope(SupervisorJob()). The scope
+    // is provided by the caller (injected ApplicationScope) so it is properly
+    // cancelled on logout/process death.
+    private var scope: CoroutineScope? = null
 
     private var webSocket: WebSocket? = null
     private var reconnectJob: Job? = null
@@ -35,15 +31,14 @@ object CallSignaling {
     @Volatile
     private var httpClient: OkHttpClient? = null
 
-    fun init(storage: SecureStorage, client: OkHttpClient) {
+    fun init(storage: SecureStorage, client: OkHttpClient, appScope: CoroutineScope) {
         secureStorage = storage
         httpClient = client
+        scope = appScope
     }
 
     fun start() {
-        // Idempotent: login (AuthViewModel) + session-observer (MainActivity)
-        // kay3ayto bjoj — bla had guard kan kaytsawb 2 sockets w leak.
-        // Kansdo l9dim w kan-cancel reconnect 9bel ma nconnectiw jdid.
+
         try { webSocket?.close(1000, "restart") } catch (_: Exception) {}
         webSocket = null
         reconnectJob?.cancel()
@@ -55,9 +50,16 @@ object CallSignaling {
 
     fun stop() {
         shouldRun = false
-        reconnectJob?.cancel()
-        webSocket?.close(1000, "app_stop")
+        try { reconnectJob?.cancel() } catch (_: Exception) {}
+        try { webSocket?.close(1000, "app_stop") } catch (_: Exception) {}
         webSocket = null
+    }
+
+    // P0 FIX: logout leak — statics held across logout kept old token/client.
+    fun logout() {
+        stop()
+        secureStorage = null
+        httpClient = null
     }
 
     private fun connect() {
@@ -72,7 +74,6 @@ object CallSignaling {
             .trimEnd('/')
         val url = "$base/v1/ws"
 
-        // Keep JWT out of the WebSocket URL so reverse-proxy/access logs cannot capture it.
         val request = Request.Builder()
             .url(url)
             .addHeader("Authorization", "Bearer $token")
@@ -107,8 +108,9 @@ object CallSignaling {
     private fun scheduleReconnect() {
         if (!shouldRun) return
         reconnectJob?.cancel()
-        reconnectJob = scope.launch {
-            delay(backoffMs)
+        reconnectJob = scope?.launch {
+
+            delay(backoffMs + kotlin.random.Random.nextLong(0L, 1_000L))
             backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
             connect()
         }
@@ -117,6 +119,10 @@ object CallSignaling {
     private fun handleMessage(text: String) {
         val event = try { JSONObject(text) } catch (e: Exception) { return }
         when (event.optString("type")) {
+            // Integration fix: answer server heartbeat so the connection stays alive.
+            "ping" -> {
+                webSocket?.send("{\"type\":\"pong\"}")
+            }
             "call_incoming" -> {
                 val session = CallSessionManager.Session(
                     callId = event.optLong("call_id", 0),

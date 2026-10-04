@@ -1,13 +1,5 @@
--- ══════════════════════════════════════════════════════════════
--- 05_orders.sql — P0 FIX: server-side orders (checkout was local-only).
--- Previously OrdersRepository stored orders in SharedPrefs `orders_json`:
--- wiped on clear-data, no stock decrement, no idempotency, no merchant view.
--- Now: durable orders with transactional stock decrement + idempotency key.
--- Mounted as 05-orders.sql in docker-compose (after 04-repair).
--- ══════════════════════════════════════════════════════════════
-
 CREATE TABLE IF NOT EXISTS orders (
-    id TEXT PRIMARY KEY,                    -- client UUID (idempotent retry safe)
+    id TEXT PRIMARY KEY,
     buyer_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
     merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
     product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
@@ -26,7 +18,6 @@ CREATE INDEX IF NOT EXISTS idx_orders_merchant ON orders(merchant_id, created_at
 CREATE INDEX IF NOT EXISTS idx_orders_product ON orders(product_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status) WHERE status IN ('pending','confirmed','shipped');
 
--- Status transitions are append-only in practice; updated_at trigger:
 CREATE OR REPLACE FUNCTION update_orders_updated_at() RETURNS trigger AS $$
 BEGIN NEW.updated_at = NOW(); RETURN NEW; END;
 $$ LANGUAGE plpgsql;

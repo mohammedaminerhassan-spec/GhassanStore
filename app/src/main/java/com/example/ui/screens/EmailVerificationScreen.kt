@@ -51,7 +51,6 @@ fun EmailVerificationScreen(
     var canResend by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    // Timer that restarts when resendTimer is reset to 60
     LaunchedEffect(resendTimer, canResend) {
         if (!canResend && resendTimer > 0) {
             while (resendTimer > 0) {
@@ -78,7 +77,7 @@ fun EmailVerificationScreen(
                 )
             )
     ) {
-        // Ambient glow
+
         Box(
             modifier = Modifier
                 .size(360.dp)
@@ -98,7 +97,6 @@ fun EmailVerificationScreen(
         ) {
             Spacer(Modifier.height(48.dp))
 
-            // Back button
             Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                 Box(
                     modifier = Modifier
@@ -114,7 +112,6 @@ fun EmailVerificationScreen(
 
             Spacer(Modifier.height(24.dp))
 
-            // Icon
             Box(
                 modifier = Modifier
                     .size(100.dp)
@@ -159,7 +156,6 @@ fun EmailVerificationScreen(
 
             Spacer(Modifier.height(32.dp))
 
-            // Code display
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -194,7 +190,6 @@ fun EmailVerificationScreen(
                 }
             }
 
-            // Hidden text field for input
             TextField(
                 value = enteredCode,
                 onValueChange = { newValue ->
@@ -223,7 +218,6 @@ fun EmailVerificationScreen(
                 singleLine = true
             )
 
-            // Make the code boxes clickable to focus
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -234,7 +228,6 @@ fun EmailVerificationScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Error
             AnimatedVisibility(visible = error != null) {
                 Text(
                     text = error ?: "",
@@ -246,7 +239,6 @@ fun EmailVerificationScreen(
 
             Spacer(Modifier.height(16.dp))
 
-            // Resend
             Row(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -260,13 +252,11 @@ fun EmailVerificationScreen(
                     modifier = if (canResend) Modifier.clickable(MutableInteractionSource(), null) {
                         canResend = false
                         resendTimer = 60
-                        // Root-cause fix: the button previously only reset the
-                        // timer and never requested a new code from the server.
+
                         scope.launch {
                             val ok = viewModel.resendCode(email)
                             error = if (!ok) {
-                                // No "resend_failed" key in Localization yet — fall
-                                // back to Arabic instead of showing a raw key.
+
                                 Localization.getString("resend_failed", lang)
                                     .takeIf { it != "resend_failed" }
                                     ?: "تعذر إرسال الرمز، حاول مجدداً"
@@ -278,7 +268,6 @@ fun EmailVerificationScreen(
 
             Spacer(Modifier.height(32.dp))
 
-            // Back to login
             Text(
                 text = Localization.getString("back_to_login", lang),
                 color = Color(0xFF8E8EA8),
@@ -288,5 +277,3 @@ fun EmailVerificationScreen(
         }
     }
 }
-
-

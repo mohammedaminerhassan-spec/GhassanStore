@@ -12,20 +12,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.sin
 
-// ═══════════════════════════════════════════════════════════════
-//  PREMIUM AUDIO WAVEFORM VISUALIZER (Animated)
-// ═══════════════════════════════════════════════════════════════
-
-/**
- * A premium animated audio waveform bar visualizer.
- * Used in VoiceCallScreen to give a live-audio feel.
- *
- * @param isActive  when true the bars animate; when false they stay flat
- * @param barCount  number of bars to render
- * @param barColor  the color of each bar
- * @param barWidth  width of each individual bar
- * @param barGap    gap between bars
- */
 @Composable
 fun AudioWaveformVisualizer(
     modifier: Modifier = Modifier,
@@ -37,7 +23,6 @@ fun AudioWaveformVisualizer(
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "waveform")
 
-    // Animate a phase offset to make the bars wave
     val phase by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = (2 * Math.PI).toFloat(),
@@ -61,7 +46,7 @@ fun AudioWaveformVisualizer(
             val barHeight = if (isActive) {
                 val angle = phase + (i.toFloat() / barCount) * 2 * Math.PI.toFloat()
                 val normalized = (sin(angle.toDouble()).toFloat() + 1f) / 2f
-                // Add a secondary frequency for richness
+
                 val normalized2 = (sin((angle * 2.3).toDouble()).toFloat() + 1f) / 2f
                 minHeight + (maxHeight - minHeight) * ((normalized * 0.6f + normalized2 * 0.4f))
             } else {

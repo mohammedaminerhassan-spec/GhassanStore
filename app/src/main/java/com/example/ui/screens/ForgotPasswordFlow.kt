@@ -57,8 +57,7 @@ fun ForgotPasswordFlow(
     onStepChange: (Int) -> Unit,
     authViewModel: AuthViewModel,
     onBackToLogin: () -> Unit,
-    // NEW: called after reset-password + auto-login succeed → navigate Home.
-    // LoginScreen wires this to onLoginSuccess. Never enter app with old password.
+
     onResetComplete: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -72,7 +71,6 @@ fun ForgotPasswordFlow(
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
 
-    // ── Phone-reset state (Firebase) ─────────────────────────────────
     var verificationId by remember { mutableStateOf<String?>(null) }
     var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
     var firebaseLoading by remember { mutableStateOf(false) }
@@ -87,7 +85,6 @@ fun ForgotPasswordFlow(
         Toast.makeText(context, msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
 
-    // Resend countdown 60s
     LaunchedEffect(resendSeconds) {
         if (resendSeconds > 0) {
             delay(1000)
@@ -95,8 +92,6 @@ fun ForgotPasswordFlow(
         }
     }
 
-    // Auto-login observer: after reset-password we call loginWithEmail(newPassword);
-    // only navigate Home once backend confirms SUCCESS (never with old password).
     LaunchedEffect(loginResult) {
         if (awaitingAutoLogin && loginResult == LoginResult.SUCCESS) {
             awaitingAutoLogin = false
@@ -105,7 +100,6 @@ fun ForgotPasswordFlow(
         }
     }
 
-    // Observers for non-suspend ViewModel results
     LaunchedEffect(passwordResetResult) {
         if (passwordResetResult == true) {
             toast("تم إرسال رمز الاستعادة إلى بريدك الإلكتروني", true)
@@ -150,7 +144,6 @@ fun ForgotPasswordFlow(
         return true
     }
 
-    // ── Firebase SMS sender (phone only) ─────────────────────────────
     fun sendFirebaseSms(normalizedPhone: String, isResend: Boolean = false) {
         val activity = context as? Activity
         if (activity == null) {
@@ -168,13 +161,13 @@ fun ForgotPasswordFlow(
                         firebaseLoading = false
                         toast("تم ملء الرمز تلقائياً، اضغط تأكيد")
                     } else {
-                        // Instant verification (auto-retrieval without SMS code)
+
                         FirebaseAuth.getInstance().signInWithCredential(credential)
                             .addOnCompleteListener { task ->
                                 firebaseLoading = false
                                 if (task.isSuccessful) {
                                     toast("تم التحقق من رقم الهاتف تلقائياً")
-                                    // Best-effort backend link → restore SAME account
+
                                     scope.launch {
                                         try {
                                             authViewModel.verifyPasswordReset(normalizedPhone, code)
@@ -220,7 +213,6 @@ fun ForgotPasswordFlow(
         }
     }
 
-    // ── Step-1 send (email → backend Gmail code / phone → Firebase SMS) ──
     fun onSendClicked() {
         val target = email.trim()
         if (target.isBlank()) {
@@ -284,7 +276,6 @@ fun ForgotPasswordFlow(
         }
     }
 
-    // ── Step-2 verify (code + تأكيد) ──────────────────────────────────
     fun onConfirmCodeClicked() {
         if (code.length != 6) {
             otpErrorTrigger++
@@ -312,13 +303,12 @@ fun ForgotPasswordFlow(
                 FirebaseAuth.getInstance().signInWithCredential(credential)
                     .addOnCompleteListener { task ->
                         if (task.isSuccessful) {
-                            // Firebase proved ownership of THAT number → best-effort
-                            // backend verify-reset-code to restore SAME account.
+
                             scope.launch {
                                 try {
                                     authViewModel.verifyPasswordReset(normalized, code)
                                 } catch (_: Exception) {
-                                    // Firebase success is authoritative; backend link is best-effort.
+
                                 } finally {
                                     firebaseLoading = false
                                 }
@@ -338,7 +328,6 @@ fun ForgotPasswordFlow(
         }
     }
 
-    // ── Step-3 new password + استعادة → reset-password → auto-login → Home ──
     fun onRestoreClicked() {
         if (newPassword.length < 8) {
             toast("كلمة المرور يجب أن تحتوي على 8 أحرف على الأقل")
@@ -376,7 +365,7 @@ fun ForgotPasswordFlow(
         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Back-arrow UP (sahm lfo9): step>1 → previous step, else restore login/social/register
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

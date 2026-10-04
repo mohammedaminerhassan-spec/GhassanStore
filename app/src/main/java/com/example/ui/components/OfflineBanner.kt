@@ -15,10 +15,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/**
- * P1 shared offline banner. Use in Messages/Orders/Dashboard/Chat
- * (Home/Explore already have their own inline variants).
- */
 @Composable
 fun OfflineBanner(
     isOffline: Boolean,

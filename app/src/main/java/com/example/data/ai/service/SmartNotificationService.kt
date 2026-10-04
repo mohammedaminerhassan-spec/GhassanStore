@@ -71,9 +71,6 @@ class SmartNotificationService @Inject constructor(
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        // Root-cause fix: NotificationCompat.Builder without setSmallIcon throws
-        // IllegalArgumentException on API 26+ ("Invalid notification (no valid
-        // small icon)") and crashes the app on the first smart notification.
         val builder = NotificationCompat.Builder(appContext, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(notification.title)
@@ -87,7 +84,6 @@ class SmartNotificationService @Inject constructor(
                     .bigText(notification.displayMessage)
             )
 
-        // Android 13+: posting without POST_NOTIFICATIONS throws SecurityException.
         if (android.os.Build.VERSION.SDK_INT < 33 ||
             androidx.core.content.ContextCompat.checkSelfPermission(
                 appContext, android.Manifest.permission.POST_NOTIFICATIONS

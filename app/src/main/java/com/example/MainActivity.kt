@@ -32,7 +32,8 @@ import javax.inject.Inject
 import javax.inject.Named
 
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-
+import com.example.core.common.ApplicationScope
+import kotlinx.coroutines.CoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -44,6 +45,10 @@ class MainActivity : ComponentActivity() {
     @Named("ws_client")
     lateinit var wsClient: okhttp3.OkHttpClient
 
+    @Inject
+    @ApplicationScope
+    lateinit var appScope: CoroutineScope
+
     private var callIntentState = mutableStateOf<Intent?>(null)
 
     private val notificationPermissionLauncher =
@@ -54,21 +59,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // Android 13+: without POST_NOTIFICATIONS no call notification can be
-        // shown, so the callee would never know about the call.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
 
-        // Call signaling + notification channels init on app start.
-        CallSignaling.init(secureStorage, wsClient)
+        CallSignaling.init(secureStorage, wsClient, appScope)
         MyFirebaseMessagingService.ensureChannels(this)
 
-        // Single entry point for call intents: onCreate seeds the state, the
-        // LaunchedEffect below consumes it exactly once. Never call
-        // handleOpenCall directly here (it caused double startIncoming).
         callIntentState.value = intent
 
         setContent {
@@ -76,15 +75,10 @@ class MainActivity : ComponentActivity() {
             val shopViewModel: ShopViewModel = hiltViewModel()
             val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
 
-            // Post-login sync fix: product/reel sync previously ran only in
-            // ShopViewModel.init (BEFORE login, no JWT) and never after
-            // LoginResult.SUCCESS, so a fresh login showed empty everything
-            // until the 15-min WorkManager fired. Fire once per null →
-            // non-null transition; reset on logout. Sync must NEVER crash login.
             var lastSyncedUserId by remember { mutableStateOf<String?>(null) }
 
-            // Senior lifecycle fix: Only start WebSocket signaling & push token registration
-            // when a valid authenticated user session is active. Stop when logged out.
+            var syncJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
             LaunchedEffect(currentUser) {
                 if (currentUser != null) {
                     CallSignaling.start()
@@ -100,7 +94,8 @@ class MainActivity : ComponentActivity() {
                     val userId = currentUser?.id
                     if (userId != null && lastSyncedUserId != userId) {
                         lastSyncedUserId = userId
-                        lifecycleScope.launch(Dispatchers.IO) {
+                        syncJob?.cancel()
+                        syncJob = lifecycleScope.launch(Dispatchers.IO) {
                             try { shopViewModel.repository.syncProductsFromServer() } catch (_: Exception) { }
                             try { shopViewModel.repository.syncReelsFromServer() } catch (_: Exception) { }
                             try { shopViewModel.repository.syncMerchantsFromServer() } catch (_: Exception) { }
@@ -108,6 +103,8 @@ class MainActivity : ComponentActivity() {
                     }
                 } else {
                     lastSyncedUserId = null
+                    syncJob?.cancel()
+                    syncJob = null
                     CallSignaling.stop()
                 }
             }
@@ -139,8 +136,6 @@ class MainActivity : ComponentActivity() {
         callIntentState.value = intent
     }
 
-    // NOTE: legacy Facebook onActivityResult bridge removed with the native FB SDK.
-
     override fun onStart() {
         super.onStart()
         com.example.data.calls.AppForeground.isForeground = true
@@ -151,11 +146,6 @@ class MainActivity : ComponentActivity() {
         com.example.data.calls.AppForeground.isForeground = false
     }
 
-    // Opens the incoming-call UI from an FCM notification tap.
-    // Supports two formats:
-    //  - our own call notification: EXTRA_* extras + action "OPEN_CALL"
-    //  - the system notification (app killed/background, raw FCM data keys)
-    //    merged into the launcher intent by the FCM SDK.
     private fun handleOpenCall(intent: Intent) {
         var callId = intent.getLongExtra(MyFirebaseMessagingService.EXTRA_CALL_ID, 0L)
         var channel = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_CHANNEL) ?: ""
@@ -190,8 +180,6 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    // FCM deep-links: follow->profile, reel/product->detail, chat/message/call->chat.
-    // Call types handled by handleOpenCall above (full call UI); here only routing.
     private fun handleNotificationDeepLink(intent: Intent) {
         val action = intent.action ?: ""
         val notifType = intent.getStringExtra("notif_type") ?: ""
@@ -231,17 +219,13 @@ class MainActivity : ComponentActivity() {
         val host = uri.host ?: return
         val path = uri.path ?: return
 
-        // P0 FIX: PayPal returns `token=EC-...` (order id) and optionally `PayerID`.
-        // Previous code read only `orderId` → real return URLs with `?token=` were ignored
-        // and capture never ran. Accept all three spellings.
         val orderId = uri.getQueryParameter("orderId")
             ?: uri.getQueryParameter("order_id")
             ?: uri.getQueryParameter("token") ?: ""
 
         when {
             host == "payment" && path.contains("success") -> {
-                // Validate before capture: an empty/deep-link-spoofed orderId
-                // must never trigger a capture call.
+
                 if (orderId.isNotBlank()) shopViewModel?.deepLinkCapturePayPal(orderId)
             }
             host == "ghassanstore.ma" && path.contains("payment/success") -> {
@@ -250,9 +234,7 @@ class MainActivity : ComponentActivity() {
             host == "api.ghassanstore.ma" && path.contains("payment/success") -> {
                 if (orderId.isNotBlank()) shopViewModel?.deepLinkCapturePayPal(orderId)
             }
-            // Payment cancelled in the browser: nothing to capture. The
-            // Subscription screen observes status on resume; just consume the
-            // intent so it is not re-handled.
+
             host == "payment" && path.contains("cancel") -> {
                 android.util.Log.i("PayPal", "payment cancelled by user")
             }

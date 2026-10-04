@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
 
-// ─── GRADIENT CARD ──────────────────────────────────────
 @Composable
 fun GradientCard(
     modifier: Modifier = Modifier,
@@ -38,7 +37,6 @@ fun GradientCard(
     )
 }
 
-// ─── STAT CARD — Premium glass + glow ─────────────────────
 @Composable
 fun StatCard(
     label: String,
@@ -87,7 +85,6 @@ fun StatCard(
     }
 }
 
-// ─── PROFILE CARD ───────────────────────────────────────
 @Composable
 fun GsProfileCard(
     name: String,

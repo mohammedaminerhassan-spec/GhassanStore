@@ -19,7 +19,6 @@ import com.example.data.repository.ShopRepository
 import com.example.core.domain.Result
 import com.example.core.localization.AppLanguage
 import com.example.data.ai.remote.AiApiService
-import com.example.data.ai.remote.AuthApiService
 import com.example.data.groq.GroqService
 import com.example.domain.usecase.ai.GetSalesCoachResponseUseCase
 import com.example.domain.repository.PayPalRepository
@@ -33,13 +32,9 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
 
-/**
- * Represents the state of an in-progress reel upload/processing.
- * Shown as a Facebook-style stories upload indicator on ExploreScreen.
- */
 data class ReelUploadState(
     val reelId: String,
-    val progress: Float, // 0.0 - 1.0
+    val progress: Float,
     val isDone: Boolean = false,
     val hasFailed: Boolean = false
 )
@@ -55,36 +50,30 @@ class ShopViewModel @Inject constructor(
     private val getSalesCoachResponse: GetSalesCoachResponseUseCase,
     private val payPalRepository: PayPalRepository,
     private val aiApiService: AiApiService,
-    private val authApiService: AuthApiService,
+
     private val groqService: GroqService
 ) : AndroidViewModel(application) {
-
-    // Languages and Theme configuration
 
     private val _appLanguage = MutableStateFlow(AppLanguage.ARABIC)
     val appLanguage: StateFlow<AppLanguage> = _appLanguage.asStateFlow()
 
-    private val _isDarkTheme = MutableStateFlow(true) // Default to elegant dark theme
+    private val _isDarkTheme = MutableStateFlow(true)
     val isDarkTheme: StateFlow<Boolean> = _isDarkTheme.asStateFlow()
 
-    // Navigation and UX Flow
     private val _currentScreen = MutableStateFlow("home")
     val currentScreen: StateFlow<String> = _currentScreen.asStateFlow()
 
-    private val _statsActiveTab = MutableStateFlow(0) // State for Statistics Screen (0=Stats, 1=Smart Chat Advisor)
+    private val _statsActiveTab = MutableStateFlow(0)
     val statsActiveTab: StateFlow<Int> = _statsActiveTab.asStateFlow()
 
     fun setStatsActiveTab(tabIndex: Int) {
         _statsActiveTab.value = tabIndex
     }
 
-    // Authentication State
     val currentUser: StateFlow<MerchantEntity?> = repository.currentUser
 
-    // Fetches fresh account details (name, email, login method) from the backend.
     suspend fun fetchCurrentAccount(): com.example.data.ai.remote.UserDto? = repository.fetchMe()
 
-    // Main Flows
     val allProducts: StateFlow<List<ProductEntity>> = repository.getAllProducts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -94,29 +83,18 @@ class ShopViewModel @Inject constructor(
     val chatMessages: StateFlow<List<ChatHistoryEntity>> = repository.getChatHistory()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // ── Merchants (At-Tujjar) ─────────────────────────────────────
     val allMerchants: StateFlow<List<MerchantEntity>> = repository.getAllMerchants()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // ── Reel Upload Progress (Facebook stories-style indicator) ───
-    // P0 FIX: real upload StateFlow driven by OkHttp CountingRequestBody
-    // (replaces fake 0.2/0.5/0.8 stages). Compress progress from FFmpeg stays separate.
-    // ViewModel-scoped (NOT composable remember) so rotation + process
-    // recreation via SavedStateHandle keep progress visible. For WorkManager
-    // uploads, observe getWorkInfoByIdLiveData(uploadWorkId) in the UI.
     private val _reelUploadState = MutableStateFlow<ReelUploadState?>(null)
     val reelUploadState: StateFlow<ReelUploadState?> = _reelUploadState.asStateFlow()
 
-    // P1 rotation survival: draft video URI lives in SavedStateHandle (uri string),
-    // not composable remember — survives rotation + process death.
     val draftVideoUri: StateFlow<String?> =
         savedStateHandle.getStateFlow("draft_video_uri", null)
     fun setDraftVideoUri(uriString: String?) {
         savedStateHandle["draft_video_uri"] = uriString
     }
 
-    // P1: WorkManager upload id so ReelEditorScreen can observe
-    // getWorkInfoByIdLiveData across rotation.
     private val _uploadWorkId = MutableStateFlow<java.util.UUID?>(null)
     val uploadWorkId: StateFlow<java.util.UUID?> = _uploadWorkId.asStateFlow()
     fun setUploadWorkId(id: java.util.UUID?) { _uploadWorkId.value = id }
@@ -160,8 +138,7 @@ class ShopViewModel @Inject constructor(
     fun toggleFollow(targetUserId: String) {
         val current = _followingIds.value.toMutableSet()
         val isFollowing = current.contains(targetUserId)
-        
-        // Optimistic UI update
+
         if (isFollowing) {
             current.remove(targetUserId)
         } else {
@@ -169,22 +146,19 @@ class ShopViewModel @Inject constructor(
         }
         _followingIds.value = current
 
-        // Persist locally + backend sync via repository (single source, correct key "following_id")
         viewModelScope.launch {
             repository.persistFollow(targetUserId, !isFollowing)
         }
     }
 
-    // ── Messages ──────────────────────────────────────────────────
     private val _messages = MutableStateFlow<List<com.example.data.ai.dto.MessageConversationDto>>(emptyList())
     val messages: StateFlow<List<com.example.data.ai.dto.MessageConversationDto>> = _messages.asStateFlow()
 
     init {
-        // Sync products & reels from backend server on startup.
-        // Independent fetches run concurrently (were sequential in one job).
+
         viewModelScope.launch { repository.syncProductsFromServer() }
         viewModelScope.launch { repository.syncReelsFromServer() }
-        // Load followed merchants from local DB
+
         viewModelScope.launch {
             repository.getFollowingIds().collect { ids ->
                 _followingIds.value = ids
@@ -201,7 +175,6 @@ class ShopViewModel @Inject constructor(
     private val _viewingMerchantReels = MutableStateFlow<List<ReelEntity>>(emptyList())
     val viewingMerchantReels: StateFlow<List<ReelEntity>> = _viewingMerchantReels.asStateFlow()
 
-    // AI Moderation & Auto Descriptor State
     private val _moderationLoading = MutableStateFlow(false)
     val moderationLoading: StateFlow<Boolean> = _moderationLoading.asStateFlow()
 
@@ -211,7 +184,6 @@ class ShopViewModel @Inject constructor(
     private val _moderationSuccessDesc = MutableStateFlow<String?>(null)
     val moderationSuccessDesc: StateFlow<String?> = _moderationSuccessDesc.asStateFlow()
 
-    // Pricing Suggestion State
     private val _suggestedPriceState = MutableStateFlow<String?>(null)
     val suggestedPriceState: StateFlow<String?> = _suggestedPriceState.asStateFlow()
 
@@ -221,13 +193,9 @@ class ShopViewModel @Inject constructor(
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
-    // Loading states for skeleton screens
     private val _isLoadingInitial = MutableStateFlow(true)
     val isLoadingInitial: StateFlow<Boolean> = _isLoadingInitial.asStateFlow()
 
-    // Subscription & Premium State — persisted via StorageKeys (single source)
-    // Premium access is granted only after a successful server status read.
-    // SecureStorage is merely a cache and can never authorize premium behavior.
     private val _isPremium = MutableStateFlow(false)
     val isPremium: StateFlow<Boolean> = _isPremium.asStateFlow()
 
@@ -236,14 +204,10 @@ class ShopViewModel @Inject constructor(
     )
     val subscriptionPlan: StateFlow<String> = _subscriptionPlan.asStateFlow()
 
-    // Subscription tier derived from plan
     val subscriptionTier: StateFlow<com.example.domain.model.SubscriptionTier> = combine(_isPremium, _subscriptionPlan) { premium, plan ->
         com.example.domain.model.SubscriptionManager.getTier(premium, plan)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.domain.model.SubscriptionTier.FREE)
 
-    /**
-     * Starts a real server-side PayPal order. Premium is not activated locally.
-     */
     fun initiatePayPalPayment(
         context: Context,
         planId: String,
@@ -332,7 +296,7 @@ class ShopViewModel @Inject constructor(
 
     @Deprecated("Premium state is server authoritative")
     fun activatePremium(@Suppress("UNUSED_PARAMETER") planId: String) {
-        // Compatibility shim for old callers: never mutate premium locally.
+
         checkSubscriptionStatus()
     }
 
@@ -340,13 +304,12 @@ class ShopViewModel @Inject constructor(
         viewModelScope.launch {
             when (val result = payPalRepository.cancelSubscription()) {
                 is Result.Success -> checkSubscriptionStatus()
-                is Result.Error -> { /* Preserve server-derived state when cancellation fails. */ }
+                is Result.Error -> {  }
                 is Result.Loading -> {}
             }
         }
     }
 
-    // Groq AI Chat State
     private val _aiChatMessages = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val aiChatMessages: StateFlow<List<Pair<String, String>>> = _aiChatMessages.asStateFlow()
 
@@ -364,15 +327,11 @@ class ShopViewModel @Inject constructor(
             val allProds = allProducts.value
             val allRls = allReels.value
             val user = currentUser.value
-            // BIA ghir dyal had compte: filter b merchantId dyal logged-in user
-            // bach matkonch lakhbata m3a accounts khrin. Ila ma kaynch user,
-            // context khawi (model mayjawbch 3la store).
+
             val myId = user?.id.orEmpty()
             val products = if (myId.isBlank()) emptyList() else allProds.filter { it.merchantId == myId }
             val reels = if (myId.isBlank()) emptyList() else allRls.filter { it.merchantId == myId }
-            // STRONG store env: counts + top product names/descriptions/prices
-            // bach Groq ychof lmatjar bessa7 (asmi2a, atmina, categories),
-            // machi ghir ar9am. Ila ma kayfhmch tsawr/video, kaykhdem b kitaba.
+
             val storeContext = buildString {
                 append("معلومات المتجر: ${products.size} منتج نشط، ${reels.size} ريلز. ")
                 append("التاجر: ${user?.name ?: "غير معروف"}. ")
@@ -408,13 +367,12 @@ class ShopViewModel @Inject constructor(
         _aiChatMessages.value = emptyList()
     }
 
-    // PDF and CSV Generators
     fun generateStatsCsv(context: android.content.Context, products: List<ProductEntity>, reels: List<ReelEntity>, onSuccess: (String) -> Unit, onError: (String) -> Unit) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
                 if (!downloadsDir.exists()) downloadsDir.mkdirs()
-                
+
                 val file = java.io.File(downloadsDir, "Ghassanstore_Stats_${System.currentTimeMillis()}.csv")
                 file.bufferedWriter().use { out ->
                     out.write("Type,Title,Views,Likes,Price\n")
@@ -425,7 +383,7 @@ class ShopViewModel @Inject constructor(
                         out.write("Reel,${it.description.replace(",", " ")},${it.viewsCount},0,0\n")
                     }
                 }
-                
+
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                     onSuccess(file.absolutePath)
                 }
@@ -441,34 +399,34 @@ class ShopViewModel @Inject constructor(
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val pdfDocument = android.graphics.pdf.PdfDocument()
-                val pageInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, 1).create() // A4
+                val pageInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, 1).create()
                 val page = pdfDocument.startPage(pageInfo)
                 val canvas = page.canvas
                 val paint = android.graphics.Paint().apply {
                     color = android.graphics.Color.BLACK
                     textSize = 16f
                 }
-                
+
                 var yPosition = 50f
                 canvas.drawText("Ghassanstore Statistics Report", 50f, yPosition, paint)
                 yPosition += 40f
                 paint.textSize = 12f
-                
+
                 canvas.drawText("Products: ${products.size}", 50f, yPosition, paint)
                 yPosition += 20f
                 canvas.drawText("Reels: ${reels.size}", 50f, yPosition, paint)
-                
+
                 pdfDocument.finishPage(page)
-                
+
                 val downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
                 if (!downloadsDir.exists()) downloadsDir.mkdirs()
                 val file = java.io.File(downloadsDir, "Ghassanstore_Stats_${System.currentTimeMillis()}.pdf")
-                
+
                 file.outputStream().use {
                     pdfDocument.writeTo(it)
                 }
                 pdfDocument.close()
-                
+
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                     onSuccess(file.absolutePath)
                 }
@@ -485,59 +443,58 @@ class ShopViewModel @Inject constructor(
     private val _profileLoading = MutableStateFlow(false)
     val profileLoading: StateFlow<Boolean> = _profileLoading.asStateFlow()
 
-    // In-app notifications
     private val _notifications = MutableStateFlow<List<InAppNotification>>(emptyList())
     val notifications: StateFlow<List<InAppNotification>> = _notifications.asStateFlow()
 
-    // Draft states — SINGLE source via DraftRepository (fix duplicate draft bug)
     val draftState: StateFlow<DraftState> = draftRepository.draftState
 
-    // Favorites — SINGLE source via EngagementRepository
     val favoriteProductIds: StateFlow<Set<String>> = engagementRepository.favoriteProductIds
     private val _showOnlyFavorites = MutableStateFlow(false)
     val showOnlyFavorites: StateFlow<Boolean> = _showOnlyFavorites.asStateFlow()
     fun toggleShowOnlyFavorites() { _showOnlyFavorites.value = !_showOnlyFavorites.value }
     fun setShowOnlyFavorites(show: Boolean) { _showOnlyFavorites.value = show }
 
-    // Search history — SINGLE source
     val searchHistory: StateFlow<List<String>> = engagementRepository.searchHistory
 
-    // Liked reels — SINGLE source
     val likedReelIds: StateFlow<Set<String>> = engagementRepository.likedReelIds
 
-    // Liked categories & reactions — SINGLE source
     val likedCategories: StateFlow<Map<String, Int>> = engagementRepository.likedCategories
     val reelReactions: StateFlow<Map<String, String>> = engagementRepository.reelReactions
 
-    // Reel → category lookup cache (derived from linked products)
     private val _reelCategoryMap = MutableStateFlow<Map<String, String>>(emptyMap())
 
-    // Sorted reels — senior 50k fix: limit + background thread to avoid OOM/UI freeze
+    private data class ReelsSortInput(
+        val reels: List<ReelEntity>,
+        val products: List<ProductEntity>,
+        val likedCats: Map<String, Int>,
+        val catMap: Map<String, String>
+    )
     val sortedReels: StateFlow<List<ReelEntity>> = combine(
         allReels, allProducts, engagementRepository.likedCategories, _reelCategoryMap
     ) { reels, products, likedCats, catMap ->
-        if (reels.isEmpty()) return@combine reels
-        // لـ 50k reels: نُقلل لـ 500 فقط بعد الفرز لتجنب 20MB list في RAM و freeze
-        withContext(Dispatchers.Default) {
-            val categoryByReel = catMap.ifEmpty {
-                products.associate { p -> p.id to p.category }
-            }
-            val now = System.currentTimeMillis()
-            // take 1000 قبل الفرز إذا كبير جداً لتقليل CPU
-            val source = if (reels.size > 2000) reels.take(2000) else reels
-            source.map { reel ->
-                val category = categoryByReel[reel.productId] ?: ""
-                val catBoost = likedCats[category] ?: 0
-                val freshness = 1.0 - ((now - reel.dateAdded) / 86400000.0 / 30.0).coerceIn(0.0, 1.0)
-                val popularity = (reel.likesCount * 3 + reel.viewsCount).toDouble() / 1000.0
-                val score = (catBoost * 10.0) + (popularity * 2.0) + (freshness * 5.0)
-                reel to score
-            }.sortedByDescending { it.second }.take(500).map { it.first }
+        ReelsSortInput(reels, products, likedCats, catMap)
+    }.map { input ->
+        if (input.reels.isEmpty()) return@map input.reels
+
+        val categoryByReel = input.catMap.ifEmpty {
+            input.products.associate { p -> p.id to p.category }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(3000), emptyList())
+        val now = System.currentTimeMillis()
+
+        val source = if (input.reels.size > 2000) input.reels.take(2000) else input.reels
+        source.map { reel ->
+            val category = categoryByReel[reel.productId] ?: ""
+            val catBoost = input.likedCats[category] ?: 0
+            val freshness = 1.0 - ((now - reel.dateAdded) / 86400000.0 / 30.0).coerceIn(0.0, 1.0)
+            val popularity = (reel.likesCount * 3 + reel.viewsCount).toDouble() / 1000.0
+            val score = (catBoost * 10.0) + (popularity * 2.0) + (freshness * 5.0)
+            reel to score
+        }.sortedByDescending { it.second }.take(200).map { it.first }
+    }.flowOn(kotlinx.coroutines.Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(3000), emptyList())
 
     init {
-        // Load settings preference via StorageKeys
+
         val langCode = secureStorage.getString(StorageKeys.LANG_CODE, AppLanguage.ARABIC.code)
         val matchedLang = AppLanguage.values().find { it.code == langCode } ?: AppLanguage.ARABIC
         _appLanguage.value = matchedLang
@@ -545,68 +502,48 @@ class ShopViewModel @Inject constructor(
         val dark = secureStorage.getBoolean(StorageKeys.IS_DARK_THEME, true)
         _isDarkTheme.value = dark
 
-        // Build reel→category map for recommendation algorithm
         viewModelScope.launch {
             allProducts.collect { products ->
                 _reelCategoryMap.value = products.associate { p -> p.id to p.category }
             }
         }
 
-        // Load reels and mark loading as done when data arrives
-        // P0 FIX: `first{isNotEmpty()}` hung forever on empty DB (leaked collector).
-        // Use timeout + firstOrNull so empty installs still resolve.
         viewModelScope.launch {
             try {
                 kotlinx.coroutines.withTimeout(2000) {
                     allReels.firstOrNull { it.isNotEmpty() }
                 }
-            } catch (_: Exception) { /* timeout → fall through to fallback below */ }
+            } catch (_: Exception) {  }
             _reelsLoading.value = false
         }
-        // Fallback: if no reels exist, stop loading after a short delay
+
         viewModelScope.launch {
             kotlinx.coroutines.delay(500)
             if (_reelsLoading.value) _reelsLoading.value = false
         }
     }
 
-    // Switch Language — via StorageKeys
-    // DEPRECATED single-source: AuthViewModel is the canonical owner of lang/theme.
-    // Hado b9aw ghir for backward-compat (Explore fallback). Jdad: use AuthViewModel.setLanguage.
-    // Kayktbo l nafs keys, walakin in-memory dyal AuthViewModel ma kayt-updateach —
-    // dakchi 3lach ExploreScreen daba katakhod lang mn AppNavigation (AuthViewModel).
     @Deprecated("Use AuthViewModel.setLanguage — single source for lang to keep screens independent")
     fun setLanguage(language: AppLanguage) {
         _appLanguage.value = language
         secureStorage.putString(StorageKeys.LANG_CODE, language.code)
     }
 
-    // Switch Theme — via StorageKeys
     @Deprecated("Use AuthViewModel.toggleDarkTheme — single source for theme")
     fun setDarkTheme(enabled: Boolean) {
         _isDarkTheme.value = enabled
         secureStorage.putBoolean(StorageKeys.IS_DARK_THEME, enabled)
     }
 
-    // Screen Nav
     fun navigateTo(screen: String) {
         _currentScreen.value = screen
     }
 
-    // Logout — SINGLE source is AuthViewModel.logout() (clears loginResult).
-    // This stays only for legacy callers (Settings). Must be SYNCHRONOUS:
-    // wrapping repository.logout() in viewModelScope.launch delayed
-    // _currentUser=null by one frame, so the nav-guard saw stale user
-    // and skipped the redirect to Login. repository.logout() itself is
-    // already sync for local wipe (network revoke is fire-and-forget inside).
     fun logout() {
         repository.logout()
     }
 
     fun isValidEmail(email: String): Boolean = repository.isValidEmail(email)
-
-    // TODO: Remove duplicated auth functions below after ShopViewModel split.
-    // These duplicate AuthViewModel's auth logic and should be consolidated.
 
     suspend fun checkEmailExists(email: String): Boolean {
         return repository.checkEmailExists(email)
@@ -619,7 +556,6 @@ class ShopViewModel @Inject constructor(
     suspend fun performEmailPasswordSignup(email: String, name: String, phone: String, password: String): com.example.data.repository.SignupResult {
         return repository.performEmailPasswordSignup(email, name, phone, password)
     }
-
 
     suspend fun requestPasswordReset(email: String): Boolean {
         return repository.requestPasswordResetByEmail(email)
@@ -643,7 +579,6 @@ class ShopViewModel @Inject constructor(
         return repository.performGoogleLogin(idToken, email, name, avatarUrl)
     }
 
-    // Visit Profile Screen — Senior fix: cancel previous collectors to avoid memory leak on repeated visits
     private var merchantProfileJob: Job? = null
     private var merchantProductsJob: Job? = null
     private var merchantReelsJob: Job? = null
@@ -682,7 +617,6 @@ class ShopViewModel @Inject constructor(
         merchantReelsJob?.cancel()
     }
 
-    // Perform purchase via backend API
     fun makePurchase(productId: String, count: Int, onComplete: (Boolean) -> Unit) {
         viewModelScope.launch {
             val success = repository.purchaseProduct(productId, count)
@@ -690,7 +624,6 @@ class ShopViewModel @Inject constructor(
         }
     }
 
-    // Moderation check before compiling product & reel
     fun inspectAndGenerateAd(
         title: String,
         category: String,
@@ -757,12 +690,11 @@ class ShopViewModel @Inject constructor(
     fun refreshLatestFeed() {
         _isRefreshing.value = true
         viewModelScope.launch {
-            // P1 FIX: await actual sync work — previous code cleared the spinner
-            // after a fixed 300ms while sync continued in background.
+
             try {
                 repository.syncProductsFromServer()
                 repository.syncReelsFromServer()
-            } catch (_: Exception) { /* sync failures surface via flows */ }
+            } catch (_: Exception) {  }
             finally { _isRefreshing.value = false }
         }
     }
@@ -807,17 +739,12 @@ class ShopViewModel @Inject constructor(
         }
     }
 
-    // Sales Coach AI Assistant Chat - use AIViewModel for this functionality
     fun clearCoachChat() {
         viewModelScope.launch {
             repository.clearChat()
         }
     }
 
-    /**
-     * P1 view-count: debounced server increment with 1/user/day guard via
-     * SharedPrefs timestamp. Call after reel visible >3s. Best-effort.
-     */
     fun reportReelViewOncePerDay(reelId: String) {
         if (reelId.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -833,11 +760,6 @@ class ShopViewModel @Inject constructor(
         }
     }
 
-    /**
-     * P1 FIX: deep-link fallback — fetch a single reel from the server when it is
-     * not in the local top-500 (new, unlisted, or not-yet-synced). Inserts into
-     * Room so the UI (collecting sortedReels) picks it up reactively.
-     */
     fun fetchReelById(reelId: String) {        viewModelScope.launch {
             try {
                 val resp = aiApiService.getReelById(reelId)
@@ -858,14 +780,13 @@ class ShopViewModel @Inject constructor(
                         merchantAvatar = dto.merchantAvatar
                     )
                 )
-            } catch (_: Exception) { /* offline — empty state stays with retry */ }
+            } catch (_: Exception) {  }
         }
     }
 
     fun toggleReelLike(reelId: String, productId: String?) {        viewModelScope.launch {
             val isLikedNow = engagementRepository.toggleLikedReel(reelId)
 
-            // Track liked categories for recommendation algorithm
             if (productId != null) {
                 val category = allProducts.value.find { it.id == productId }?.category
                 if (category != null) {
@@ -873,16 +794,12 @@ class ShopViewModel @Inject constructor(
                 }
             }
 
-            // Update likesCount in Room database (authoritative state passed
-            // through so counts/server never diverge from the UI toggle).
             repository.toggleReelLike(reelId, productId, isLikedNow)
 
-            // Also add/remove the associated product to/from favorites
             if (productId != null) {
                 engagementRepository.setFavorite(productId, isLikedNow)
             }
 
-            // Add a local notification when user likes a listing
             if (isLikedNow) {
                 val matchedReel = allReels.value.find { it.id == reelId }
                 val textMsg = if (matchedReel != null) {
@@ -902,7 +819,7 @@ class ShopViewModel @Inject constructor(
     fun setReelReaction(reelId: String, reaction: String?) {
         viewModelScope.launch {
             engagementRepository.setReaction(reelId, reaction)
-            // Add a local notification when a reaction is posted
+
             if (reaction != null) {
                 val matchedReel = allReels.value.find { it.id == reelId }
                 val rxTranslated = when (reaction) {
@@ -922,7 +839,6 @@ class ShopViewModel @Inject constructor(
         }
     }
 
-    // Clear Viewed Merchant Profile (for Back navigation) — cancel collectors to free RAM
     fun clearViewingMerchant() {
         clearViewingMerchantJobs()
         _viewingMerchant.value = null
@@ -935,22 +851,33 @@ class ShopViewModel @Inject constructor(
         clearViewingMerchantJobs()
     }
 
-    // Add In-App Notification
-    private fun addNotification(text: String) {
+    private fun addNotification(text: String, type: String? = null) {
+        val inferred = type ?: when {
+            text.contains("إعجاب") || text.contains("أعجب") -> "like"
+            text.contains("تعليق") -> "comment"
+            text.contains("شراء") || text.contains("طلب") -> "order"
+            text.contains("تابع") -> "follow"
+            text.contains("رسالة") || text.contains("مرفق") -> "message"
+            else -> "follow"
+        }
         val nextNotif = InAppNotification(
             id = java.util.UUID.randomUUID().toString(),
-            text = text
+            text = text,
+            type = inferred
         )
         _notifications.value = listOf(nextNotif) + _notifications.value
     }
 
-    // Mark All Notifications as Read on panel opening
+    fun deleteNotification(id: String) {
+        _notifications.value = _notifications.value.filterNot { it.id == id }
+
+    }
+
     fun markAllNotificationsAsRead() {
         val updated = _notifications.value.map { it.copy(isRead = true) }
         _notifications.value = updated
     }
 
-    // Draft persistence — delegated to DraftRepository (single source)
     fun updateDraftTitle(value: String) = draftRepository.updateTitle(value)
     fun updateDraftPrice(value: String) = draftRepository.updatePrice(value)
     fun updateDraftVideoUrl(value: String) = draftRepository.updateVideoUrl(value)
@@ -958,7 +885,6 @@ class ShopViewModel @Inject constructor(
     fun updateDraftCategoryIndex(value: Int) = draftRepository.updateCategoryIndex(value)
     fun clearDraft() = draftRepository.clear()
 
-    // Comment actions - Real PostgreSQL-logged updates
     fun getCommentsForReel(reelId: String): Flow<List<CommentEntity>> {
         return repository.getCommentsForReel(reelId)
     }
@@ -969,7 +895,7 @@ class ShopViewModel @Inject constructor(
 
     fun addCommentToReel(reelId: String, text: String, imageUri: android.net.Uri? = null, onComplete: () -> Unit = {}) {
         if (text.trim().isBlank() && imageUri == null) return
-        // Offline: rfed wad7 w ma tms7ch composer (caller kaymseh ghir f onComplete).
+
         if (!com.example.core.util.ConnectivityUtil.isOnline(getApplication())) {
             android.widget.Toast.makeText(getApplication(), "لا يوجد اتصال — تعذر إرسال التعليق", android.widget.Toast.LENGTH_SHORT).show()
             return
@@ -977,8 +903,7 @@ class ShopViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val newlyCreated = repository.addComment(reelId, text.trim(), imageUri)
-                // Ila tswira matrf3atch (server tafi aw format), golha l user
-                // bach maytsdamch mli ychof placeholder.
+
                 if (imageUri != null && newlyCreated.imageUrl.isBlank()) {
                     android.widget.Toast.makeText(getApplication(), "تم إرسال النص بدون الصورة (تعذر رفعها)", android.widget.Toast.LENGTH_LONG).show()
                 }
@@ -997,17 +922,13 @@ class ShopViewModel @Inject constructor(
         }
     }
 
-    // Search history — delegated to EngagementRepository (single source)
     fun addSearchQuery(query: String) { viewModelScope.launch { engagementRepository.addSearchQuery(query) } }
     fun removeSearchQuery(query: String) { viewModelScope.launch { engagementRepository.removeSearchQuery(query) } }
     fun clearSearchHistory() { viewModelScope.launch { engagementRepository.clearSearchHistory() } }
 
-    // ── Messages ──────────────────────────────────────────────────
     fun fetchMessages() {
         viewModelScope.launch {
-            // Root-cause fix: legacy GET /api/v1/messages returns CONVERSATIONS
-            // on the server (not messages) so parsing always failed and the
-            // list never updated. Use the canonical conversations endpoint.
+
             try {
                 val response = aiApiService.getConversations()
                 if (response.isSuccessful) {
@@ -1027,16 +948,16 @@ class ShopViewModel @Inject constructor(
                     }
                 }
             } catch (e: Exception) {
-                // Keep last-known list; ChatViewModel surfaces sync errors.
+
             }
         }
     }
 }
 
-// In-App Notification Data Transfer Object model matching NO-EMOJI constraint
 data class InAppNotification(
     val id: String,
     val text: String,
+    val type: String = "follow",
     val timestamp: Long = System.currentTimeMillis(),
     val isRead: Boolean = false
 )

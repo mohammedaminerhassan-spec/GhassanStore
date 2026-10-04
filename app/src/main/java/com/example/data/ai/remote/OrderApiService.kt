@@ -13,10 +13,6 @@ import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 
-/**
- * P0 FIX: server-side orders API — matches OrderController.h routes.
- * All calls require Bearer auth (added by NetworkModule interceptor).
- */
 interface OrderApiService {
     @POST("api/v1/orders")
     suspend fun createOrder(@Body request: CreateOrderRequest): Response<CreateOrderResponse>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup disableIfNoEncryptionCapabilities="true">
-        <!-- Allowlist — only UI prefs; secure files and DB are not included. -->
+
         <include domain="sharedpref" path="ghassanstore_ui_prefs.xml" />
     </cloud-backup>
     <device-transfer>

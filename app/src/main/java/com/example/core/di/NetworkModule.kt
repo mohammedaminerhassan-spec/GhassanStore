@@ -36,6 +36,10 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
 
+    @Volatile private var lastFailedRefreshToken: String? = null
+    @Volatile private var lastFailedAtMs: Long = 0L
+    private const val REFRESH_FAIL_FAST_MS = 30_000L
+
     @Provides
     @Singleton
     fun provideBaseUrl(): String {
@@ -50,12 +54,10 @@ object NetworkModule {
         .add(KotlinJsonAdapterFactory())
         .build()
 
-    // Single-flight mutex for token refresh — prevents concurrent 401s from firing N refresh calls
     @Provides
     @Singleton
     fun provideRefreshMutex(): Mutex = Mutex()
 
-    // Refresh-only client without authenticator/interceptor to avoid infinite loops
     @Provides
     @Singleton
     @Named("refresh_client")
@@ -72,23 +74,21 @@ object NetworkModule {
         @Named("refresh_client") refreshClient: OkHttpClient,
         refreshMutex: Mutex
     ): Authenticator = Authenticator { _: Route?, response: Response ->
-        // Prevent infinite retry loops — only retry once per call
+
         if (responseCount(response) >= 2) return@Authenticator null
         val original = response.request
         val path = original.url.encodedPath
         if (isPublicPath(path)) return@Authenticator null
 
-        // If Authorization header wasn't sent, don't try to refresh
         val sentToken = original.header("Authorization")?.removePrefix("Bearer ")?.trim()
         if (sentToken.isNullOrBlank()) return@Authenticator null
 
-        // Single-flight refresh — runBlocking because Authenticator is synchronous on OkHttp thread
         return@Authenticator runBlocking {
             refreshMutex.withLock {
-                // Check if another thread already refreshed the token while we waited
+
                 val currentToken = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                 if (currentToken != null && currentToken != sentToken && currentToken.isNotBlank()) {
-                    // Another thread refreshed successfully — retry with new token
+
                     return@runBlocking original.newBuilder()
                         .header("Authorization", "Bearer $currentToken")
                         .build()
@@ -96,6 +96,10 @@ object NetworkModule {
 
                 val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
                 if (refreshToken.isNullOrBlank()) return@runBlocking null
+
+                if (refreshToken == lastFailedRefreshToken &&
+                    System.currentTimeMillis() - lastFailedAtMs < REFRESH_FAIL_FAST_MS
+                ) return@runBlocking null
 
                 try {
                     val refreshJson = JSONObject().apply { put("refresh_token", refreshToken) }.toString()
@@ -109,23 +113,38 @@ object NetworkModule {
                         .build()
 
                     refreshClient.newCall(refreshReq).execute().use { refreshResp ->
-                        if (!refreshResp.isSuccessful) return@runBlocking null
-                        val body = refreshResp.body?.string() ?: return@runBlocking null
+                        if (!refreshResp.isSuccessful) {
+
+                            lastFailedRefreshToken = refreshToken
+                            lastFailedAtMs = System.currentTimeMillis()
+                            return@runBlocking null
+                        }
+                        val body = refreshResp.body?.string() ?: run {
+                            lastFailedRefreshToken = refreshToken
+                            lastFailedAtMs = System.currentTimeMillis()
+                            return@runBlocking null
+                        }
                         val newToken = try {
                             JSONObject(body).optString("token", "").ifBlank {
                                 JSONObject(body).optString("access_token", "")
                             }
                         } catch (_: Exception) { "" }
-                        if (newToken.isBlank()) return@runBlocking null
+                        if (newToken.isBlank()) {
+                            lastFailedRefreshToken = refreshToken
+                            lastFailedAtMs = System.currentTimeMillis()
+                            return@runBlocking null
+                        }
 
                         secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, newToken)
-                        // Also update refresh token if backend rotated it
+
                         try {
                             val newRefresh = JSONObject(body).optString("refresh_token", "")
                             if (newRefresh.isNotBlank()) {
                                 secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, newRefresh)
                             }
                         } catch (_: Exception) {}
+
+                        lastFailedRefreshToken = null
 
                         original.newBuilder()
                             .header("Authorization", "Bearer $newToken")
@@ -149,7 +168,7 @@ object NetworkModule {
     }
 
     private fun isPublicPath(path: String): Boolean {
-        // Exact segment matching — avoids false positives like /products?auth/login
+
         return path.endsWith("/auth/login") ||
             path.endsWith("/auth/register") ||
             path.endsWith("/auth/google-login") ||
@@ -171,8 +190,7 @@ object NetworkModule {
         secureStorage: SecureStorage,
         authenticator: Authenticator
     ): OkHttpClient {
-        // Senior fix: BODY logging ينسخ كل response (JSON 50KB + images) في RAM مرتين -> OOM سريع
-        // HEADERS يكفي لتصحيح بدون نسخ الجسم
+
         val loggingInterceptor = HttpLoggingInterceptor().apply {
             level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.HEADERS else HttpLoggingInterceptor.Level.NONE
             redactHeader("Authorization")
@@ -193,8 +211,7 @@ object NetworkModule {
                     .header("X-Platform", "android")
                     .header("Accept", "application/json")
                     .apply { if (BuildConfig.DEBUG) addHeader("ngrok-skip-browser-warning", "true") }
-                    // Correlation: backend echoes X-Request-ID on every response.
-                    // Quote it in bug reports to join client logs ↔ server logs.
+
                     .header("X-Correlation-ID", java.util.UUID.randomUUID().toString())
                 if (!token.isNullOrBlank()) {
                     builder.header("Authorization", "Bearer $token")
@@ -209,7 +226,7 @@ object NetworkModule {
     @Singleton
     @Named("ws_client")
     fun provideWsOkHttpClient(): OkHttpClient {
-        // Senior fix: WebSocket needs infinite read timeout + frequent ping; 30s timeout previously closed idle sockets
+
         return OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -250,7 +267,6 @@ object NetworkModule {
     @Singleton
     fun providePayPalApiService(retrofit: Retrofit): PayPalApiService = retrofit.create(PayPalApiService::class.java)
 
-    // P0 FIX: server-side orders — Retrofit impl for OrderApiService.
     @Provides
     @Singleton
     fun provideOrderApiService(retrofit: Retrofit): com.example.data.ai.remote.OrderApiService =

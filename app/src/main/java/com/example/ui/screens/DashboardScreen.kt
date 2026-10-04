@@ -88,7 +88,7 @@ fun DashboardScreen(
     val allProductsState by productViewModel.allProducts.collectAsStateWithLifecycle()
     val allReelsState by reelViewModel.reels.collectAsStateWithLifecycle()
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
-    
+
     val allProducts = remember(allProductsState, currentUser) {
         allProductsState.filter { it.merchantId == currentUser?.id }
     }
@@ -116,33 +116,30 @@ fun DashboardScreen(
     Column(
         modifier = modifier.fillMaxSize().background(LocalAppColors.current.background)
     ) {
-        // P1 shared offline banner (was only on Home/Explore).
+
         val bannerCtx = androidx.compose.ui.platform.LocalContext.current
         var offlineTick by remember { mutableStateOf(0) }
         val isOfflineNow = remember(offlineTick) {
             !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
         }
         com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { offlineTick++ })
-        // إدارة المحتوى t7aydat — wajiha tkon 3lya bla blasa khawya
 
         LazyColumn(
             state = scrollState,
             contentPadding = PaddingValues(bottom = 100.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // Header
+
             item { DashboardHeader(totalViews, combinedLikes, allProducts.size, allReels.size) }
 
-            // Live Stats (unblurred) — followers/metrics 7a9i9iya only
             item { LiveStatsSection(liveViews, liveLikes, isConnected, currentUser?.followersCount ?: 0, totalViews) }
-            
-            // Charts and Overview - nadi bla 9fel (user request: 7aydo lock)
+
             item {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // Period selector with 4 options: day/week/month/year
+
                     TimePeriodSelector(selectedPeriod = selectedPeriod, onPeriodChange = { selectedPeriod = it })
                     SingleChartWithRatio(data = chartData, period = selectedPeriod, totalViews = totalViews, totalLikes = combinedLikes)
                     OverviewSection(
@@ -176,16 +173,15 @@ private fun generateChartData(products: List<ProductEntity>, reels: List<ReelEnt
         else "شهر ${i / 30 + 1}"
     }
 
-    // This is simulated realistic data scaled to relative max for the chart (0f to 1f)
     val productsData = List(days) { (products.size.toFloat() / days) * (it + 1) / (products.size.coerceAtLeast(1)) }
     val reelsData = List(days) { (reels.size.toFloat() / days) * (it + 1) / (reels.size.coerceAtLeast(1)) }
-    val likesData = List(days) { 
+    val likesData = List(days) {
         val dayLikes = reels.sumOf { r -> r.likesCount } / days * (it + 1)
-        dayLikes.toFloat() / (reels.sumOf { r -> r.likesCount }.coerceAtLeast(1)) 
+        dayLikes.toFloat() / (reels.sumOf { r -> r.likesCount }.coerceAtLeast(1))
     }
-    val revenueData = List(days) { 
+    val revenueData = List(days) {
         val rev = products.sumOf { p -> p.price } / days * (it + 1)
-        rev.toFloat() / (products.sumOf { p -> p.price }.coerceAtLeast(1.0)).toFloat() 
+        rev.toFloat() / (products.sumOf { p -> p.price }.coerceAtLeast(1.0)).toFloat()
     }
 
     return DashboardChartData(productsData, reelsData, likesData, revenueData, labels)
@@ -200,7 +196,7 @@ private fun DashboardHeader(totalViews: Int, totalLikes: Int, productsCount: Int
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Column {
-                // P1 light-theme: header uses theme onBackground (was hardcoded White).
+
                 Text("إحصائيات", fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, color = LocalAppColors.current.onBackground)
                 Text("بيانات حقيقية لحظة بلحظة", color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp)
             }
@@ -211,7 +207,7 @@ private fun DashboardHeader(totalViews: Int, totalLikes: Int, productsCount: Int
             ) {
                 Icon(
                     painter = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_statistik),
-                    // P1 a11y: stats icon needs a description.
+
                     contentDescription = "إحصائيات",
                     tint = Color.Unspecified,
                     modifier = Modifier.size(26.dp)
@@ -270,7 +266,7 @@ private fun LiveStatsSection(liveViews: Int, liveLikes: Int, isConnected: Boolea
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            // Real metrics only — fake formula + empty balance box t7eydo
+
             LiveStatCard(title = "المتابعون", value = "$followersCount", icon = Icons.Rounded.Person, color = Purple1, modifier = Modifier.weight(1f))
             LiveStatCard(title = "مجموع المشاهدات", value = "$totalViews", icon = Icons.Rounded.BarChart, color = Orange1, modifier = Modifier.weight(1f))
         }
@@ -336,7 +332,6 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
 
         Spacer(Modifier.height(12.dp))
 
-        // Line Chart area
         Box(
             modifier = Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(16.dp))
                 .background(LocalAppColors.current.surfaceVariant).padding(start = 8.dp, end = 12.dp, top = 16.dp, bottom = 24.dp)
@@ -345,24 +340,20 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                 val w = size.width; val h = size.height
                 val stepX = w / (data.labels.size.coerceAtLeast(2) - 1).toFloat()
 
-                // Draw Grid & Axes
                 val gridPaint = android.graphics.Paint().apply { color = android.graphics.Color.DKGRAY; strokeWidth = 2f }
                 val textPaint = android.graphics.Paint().apply { color = android.graphics.Color.LTGRAY; textSize = 24f; textAlign = android.graphics.Paint.Align.CENTER }
-                
-                // Y-axis grid
+
                 for (i in 0..4) {
                     val y = h - (i * (h / 4))
                     drawLine(Color(0xFF38383A), Offset(0f, y), Offset(w, y), strokeWidth = 1f)
                 }
 
-                // X-axis labels
                 data.labels.forEachIndexed { i, label ->
                     if (i % (data.labels.size / 4).coerceAtLeast(1) == 0 || i == data.labels.size - 1) {
                         drawContext.canvas.nativeCanvas.drawText(label, i * stepX, h + 40f, textPaint)
                     }
                 }
 
-                // Draw line helper
                 fun drawChartLine(lineData: List<Float>, color: Color) {
                     if (lineData.isEmpty()) return
                     val points = lineData.mapIndexed { i, v -> Offset(i * stepX, h - (v.coerceIn(0f, 1f) * h * animProgress.value)) }
@@ -384,10 +375,9 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                 drawChartLine(data.revenue, Green1)
             }
         }
-        
+
         Spacer(Modifier.height(8.dp))
-        
-        // Line Chart Legend
+
         Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
             ChartLegendItem("المنتجات", Blue1)
             ChartLegendItem("الريلز", Purple1)
@@ -397,7 +387,6 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
 
         Spacer(Modifier.height(24.dp))
 
-        // Pie Chart area
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -414,7 +403,6 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                             val center = Offset(canvasW / 2, canvasH / 2)
                             val strokeWidth = radius * 0.35f
 
-                            // Views arc (Solid Color)
                             val viewsSweep = 360f * viewsPercent * donutProgress.value
                             drawArc(
                                 color = Blue1,
@@ -425,7 +413,6 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                                 style = Stroke(strokeWidth, cap = StrokeCap.Butt)
                             )
 
-                            // Likes arc (Solid Color)
                             val likesSweep = 360f * likesPercent * donutProgress.value
                             drawArc(
                                 color = Red1,
@@ -436,7 +423,6 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                                 style = Stroke(strokeWidth, cap = StrokeCap.Butt)
                             )
 
-                            // Center text
                             val centerText = "${(viewsPercent * 100).toInt()}%"
                             drawContext.canvas.apply {
                                 val textPaint = android.graphics.Paint().apply {
@@ -449,7 +435,7 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                             }
                         }
                     }
-                    
+
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         ChartLegendItem("مشاهدات ${(viewsPercent * 100).toInt()}%", Blue1)
                         ChartLegendItem("إعجابات ${(likesPercent * 100).toInt()}%", Red1)
@@ -503,7 +489,7 @@ private fun TopPerformingReelsSection(reels: List<ReelEntity>) {
             items(reels, key = { it.id }) { reel ->
                 Box(modifier = Modifier.width(130.dp).height(180.dp).shadow(3.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).background(Color.DarkGray)) {
                     if (reel.thumbnailUri.isNotBlank()) {
-                        // P1 Coil: placeholder + crossfade + size(800).
+
                         coil3.compose.AsyncImage(
                             model = coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(800, 800).build(),
                             placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_launcher_foreground),
@@ -515,7 +501,7 @@ private fun TopPerformingReelsSection(reels: List<ReelEntity>) {
                         Text(reel.description, color = Color.White, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(4.dp))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            // P1 light-theme: muted stats use theme color (was LightGray).
+
                             Icon(Icons.Rounded.Visibility, contentDescription = "مشاهدات", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(10.dp))
                             Text("${reel.viewsCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 10.sp)
                             Icon(Icons.Rounded.Favorite, contentDescription = "إعجابات", tint = Red1, modifier = Modifier.size(10.dp))

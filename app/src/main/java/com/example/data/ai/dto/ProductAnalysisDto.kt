@@ -2,12 +2,6 @@ package com.example.data.ai.dto
 
 import com.squareup.moshi.JsonClass
 
-// ══════════════════════════════════════════════════════════
-// AI DTOs — Data Transfer Objects
-// Used for serializing/deserializing AI API responses.
-// ══════════════════════════════════════════════════════════
-
-// ── Product Analysis DTO ──────────────────────────────────
 @JsonClass(generateAdapter = true)
 data class ProductAnalysisRequestDto(
     val product_id: String,
@@ -50,9 +44,6 @@ data class ImprovementDto(
     val action_label: String
 )
 
-// ── Analytics DTO ─────────────────────────────────────────
-// P0 FIX: every field tolerant with defaults — server may omit keys or send
-// numbers as strings; missing keys must NEVER crash the analytics screen.
 @JsonClass(generateAdapter = true)
 data class AnalyticsResponseDto(
     val report_type: String = "WEEKLY",
@@ -82,14 +73,13 @@ data class CategoryInsightDto(
     val total_views: Long = 0L,
     val conversion_rate: Float = 0f,
     val avg_product_score: Float = 0f,
-    // P0 FIX: server omits `trend` — required without default crashed Moshi
-    // with JsonDataException on EVERY analytics report. Default keeps parsing alive.
+
     val trend: String = "stable"
 )
 
 @JsonClass(generateAdapter = true)
 data class MarketInsightDto(
-    // P0 FIX: server omits `type`/`impact` — defaults prevent crash, UI falls back gracefully.
+
     val type: String = "INFO",
     val title: String = "",
     val description: String = "",
@@ -97,10 +87,9 @@ data class MarketInsightDto(
     val action_required: Boolean = false
 )
 
-// ── Event Tracking DTO ────────────────────────────────────
 @JsonClass(generateAdapter = true)
 data class TrackEventRequestDto(
-    val event_type: String,       // "view", "click", "favorite", "search", "purchase"
+    val event_type: String,
     val product_id: String?,
     val user_id: String?,
     val query: String?,

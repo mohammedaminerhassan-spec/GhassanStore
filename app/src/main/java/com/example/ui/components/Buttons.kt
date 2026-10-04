@@ -1,5 +1,6 @@
 ﻿package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,7 +23,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
 
-// ─── PRIMARY BUTTON — Premium gradient + glow ───────────────
 @Composable
 fun PrimaryButton(
     text: String,
@@ -32,35 +32,41 @@ fun PrimaryButton(
     icon: ImageVector? = null,
     isLoading: Boolean = false
 ) {
+    // P1 FIX: was Box+clickable(indication=null) — no ripple, no semantics,
+    // not accessible. Now M3 Button (ripple + semantics + min touch target)
+    // with gradient brush container.
     val gradient = if (enabled && !isLoading) GradientBrandSoft else listOf(LocalAppColors.current.surfaceVariant, LocalAppColors.current.surfaceVariant)
-    Box(
+    Button(
+        onClick = onClick,
+        enabled = enabled && !isLoading,
+        shape = RoundedCornerShape(AppRadius.lg),
+        border = if (enabled && !isLoading) BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)) else null,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Color.Transparent,
+            contentColor = Color.White,
+            disabledContainerColor = Color.Transparent,
+            disabledContentColor = LocalAppColors.current.onSurfaceMuted
+        ),
+        contentPadding = PaddingValues(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
         modifier = modifier
             .height(52.dp)
-            .clip(RoundedCornerShape(AppRadius.lg))
-            .background(Brush.linearGradient(gradient))
-            .then(
-                if (enabled && !isLoading) Modifier
-                    .border(1.dp, Color.White.copy(alpha=0.12f), RoundedCornerShape(AppRadius.lg))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onClick() }
-                else Modifier
-            ),
-        contentAlignment = Alignment.Center
+            .background(Brush.linearGradient(gradient), RoundedCornerShape(AppRadius.lg))
     ) {
         if (isLoading) {
             CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
         } else {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
-                if (icon != null) Icon(icon, null, modifier = Modifier.size(18.dp), tint = Color.White)
-                Text(text, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = if (enabled) Color.White else LocalAppColors.current.onSurfaceMuted)
+                if (icon != null) Icon(icon, null, modifier = Modifier.size(18.dp))
+                Text(text, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, fontFamily = AppFontFamily)
             }
         }
     }
 }
 
-// ─── SECONDARY BUTTON ───────────────────────────────────
+// P1: unified alias — migrate all screens to GsPrimaryButton, then delete
+// PrimaryButton / GradientActionButton / LiquidButton duplicates.
+typealias GsPrimaryButton = PrimaryButton
+
 @Composable
 fun SecondaryButton(
     text: String,
@@ -71,7 +77,7 @@ fun SecondaryButton(
     OutlinedButton(
         onClick = onClick,
         shape = RoundedCornerShape(AppRadius.lg),
-        border = ButtonDefaults.outlinedButtonBorder.copy(
+        border = ButtonDefaults.outlinedButtonBorder(enabled = true).copy(
             brush = Brush.linearGradient(GradientBrand)
         ),
         colors = ButtonDefaults.outlinedButtonColors(
@@ -87,7 +93,6 @@ fun SecondaryButton(
     }
 }
 
-// ─── SELECTABLE CHIP ────────────────────────────────────
 @Composable
 fun SelectableChip(
     text: String,
@@ -99,33 +104,35 @@ fun SelectableChip(
     selectedBorderColor: Color = BrandLight,
     unselectedBorderColor: Color = LocalAppColors.current.border
 ) {
-    Box(
+    // P1 FIX: was Box+clickable(indication=null) — restored M3 FilterChip ripple + semantics.
+    FilterChip(
+        selected = isSelected,
+        onClick = onClick,
+        label = {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = AppFontFamily,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+            )
+        },
+        shape = RoundedCornerShape(AppRadius.md),
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = selectedColor.copy(alpha = 0.2f),
+            containerColor = unselectedColor,
+            selectedLabelColor = selectedBorderColor,
+            labelColor = LocalAppColors.current.onSurfaceMuted
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = isSelected,
+            borderColor = unselectedBorderColor,
+            selectedBorderColor = selectedBorderColor
+        ),
         modifier = modifier
-            .background(
-                if (isSelected) selectedColor.copy(alpha = 0.2f) else unselectedColor,
-                RoundedCornerShape(AppRadius.md)
-            )
-            .border(
-                1.dp,
-                if (isSelected) selectedBorderColor else unselectedBorderColor,
-                RoundedCornerShape(AppRadius.md)
-            )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() }
-            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm)
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-            color = if (isSelected) selectedBorderColor else LocalAppColors.current.onSurfaceMuted
-        )
-    }
+    )
 }
 
-// ─── GRADIENT ACTION BUTTON ─────────────────────────────
 @Composable
 fun GradientActionButton(
     text: String,
@@ -160,7 +167,6 @@ fun GradientActionButton(
     }
 }
 
-// ─── PROFILE ACTION BUTTON ──────────────────────────────
 @Composable
 fun ProfileActionButton(
     text: String,
@@ -195,5 +201,3 @@ fun ProfileActionButton(
         }
     }
 }
-
-// GsIconButton moved to MaterialComponents.kt

@@ -19,6 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -57,7 +60,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import kotlinx.coroutines.launch
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-// ─── Helpers ────────────────────────────────────────────────────────────────
 
 private fun formatCount(count: Int): String = when {
     count >= 1_000_000 -> String.format("%.1fم", count / 1_000_000.0)
@@ -65,16 +67,12 @@ private fun formatCount(count: Int): String = when {
     else               -> count.toString()
 }
 
-// ─── Main Explore / Reels Screen ────────────────────────────────────────────
-
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreScreen(
     viewModel: ShopViewModel,
     modifier: Modifier = Modifier,
-    // SINGLE source: lang mn AuthViewModel (AppNavigation kaypassiha).
-    // 9bel kan viewModel.appLanguage (ShopViewModel) li katb9a stale mli
-    // user kaybdel logha via AuthViewModel — daba kol screens msta9lin w متوحدين.
+
     lang: com.example.core.localization.AppLanguage? = null,
     onNavigateToProfile: ((String) -> Unit)? = null,
     onProductClick: ((String) -> Unit)? = null
@@ -82,13 +80,12 @@ fun ExploreScreen(
     val context = LocalContext.current
     val isOnline = remember { mutableStateOf(com.example.core.util.ConnectivityUtil.isOnline(context)) }
 
-    // Re-check online status when returning to the screen
     LaunchedEffect(Unit) {
         isOnline.value = com.example.core.util.ConnectivityUtil.isOnline(context)
     }
 
     if (!isOnline.value) {
-        // P1 light-theme: offline state uses theme colors (was hardcoded Black/White/Gray).
+
         Box(
             modifier = modifier.fillMaxSize().background(LocalAppColors.current.background),
             contentAlignment = Alignment.Center
@@ -107,8 +104,6 @@ fun ExploreScreen(
         return
     }
 
-    // lang: passed from AppNavigation (AuthViewModel single source).
-    // Fallback to ShopViewModel only for legacy previews/callers without lang.
     val fallbackLang by viewModel.appLanguage.collectAsStateWithLifecycle()
     val effectiveLang = lang ?: fallbackLang
     val reels by viewModel.sortedReels.collectAsStateWithLifecycle()
@@ -132,9 +127,10 @@ fun ExploreScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
+
         when {
-            (reelsLoading || reels.isEmpty()) && !skeletonTimeout -> {
-                // Loading shimmer skeleton (shows while connecting or waiting for server data)
+            reels.isEmpty() && reelsLoading && !skeletonTimeout -> {
+
                 ReelSkeletonLoader()
             }
 
@@ -143,18 +139,20 @@ fun ExploreScreen(
             }
 
             else -> {
-                // ── Full-Screen Vertical Pager ─────────────────────────
+
                 val reelCount = reels.size
                 val pagerState = rememberPagerState(
                     initialPage = 0,
                     pageCount = { reelCount }
                 )
 
-                // Collect comments only for the currently visible reel (avoids 20+ concurrent Flow collections)
-                val activeReelId = if (reels.isNotEmpty() && pagerState.currentPage < reels.size) {
-                    reels[pagerState.currentPage].id
-                } else ""
-                val activeReelComments by viewModel.getCommentsForReel(activeReelId).collectAsState(initial = emptyList())
+                val activeReelId = remember(reels, pagerState.currentPage) {
+                    if (reels.isNotEmpty() && pagerState.currentPage < reels.size) {
+                        reels[pagerState.currentPage].id
+                    } else ""
+                }
+
+                val activeReelComments by viewModel.getCommentsForReel(activeReelId).collectAsStateWithLifecycle(initialValue = emptyList())
 
                 VerticalPager(
                     state = pagerState,
@@ -163,7 +161,8 @@ fun ExploreScreen(
                     pageSpacing = 0.dp
                 ) { pageIndex ->
                     val reel = reels[pageIndex]
-                    key("${reel.id}_$pageIndex") {
+
+                    key(reel.id) {
                         ReelFullScreenItem(
                             reel = reel,
                             allProducts = allProducts,
@@ -182,7 +181,16 @@ fun ExploreScreen(
             }
         }
 
-        // ── Top Header Overlay ("ريلز" + Search) ─────────────────────
+        if (reels.isNotEmpty() && reelsLoading) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding(),
+                color = Color(0xFF7C3AED),
+                trackColor = Color.Transparent
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -199,7 +207,7 @@ fun ExploreScreen(
                 .statusBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
-            // Search icon — left
+
             Icon(
                 imageVector = Icons.Default.Search,
                 contentDescription = "بحث",
@@ -209,7 +217,6 @@ fun ExploreScreen(
                     .align(Alignment.CenterStart)
             )
 
-            // Title — center
             Text(
                 text = "ريلز",
                 fontWeight = FontWeight.ExtraBold,
@@ -219,7 +226,6 @@ fun ExploreScreen(
             )
         }
 
-        // ── Reel Upload Progress Indicator (Facebook / Instagram Style) ──
         val uploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
         var showUploadAlert by remember { mutableStateOf(false) }
 
@@ -231,7 +237,7 @@ fun ExploreScreen(
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
             ) {
-                // Top linear progress line
+
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier
@@ -243,7 +249,6 @@ fun ExploreScreen(
                 )
             }
 
-            // Top-right Circular Upload Indicator (Stories/Reels Facebook style)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -307,7 +312,6 @@ fun ExploreScreen(
             }
         }
 
-        // ── Instagram-style Comments Bottom Sheet ─────────────────────
         val commentsReelId = showCommentsForReelId
         if (commentsReelId != null) {
             InstagramCommentsSheet(
@@ -318,8 +322,6 @@ fun ExploreScreen(
         }
     }
 }
-
-// ─── Empty State ─────────────────────────────────────────────────────────────
 
 @Composable
 private fun ReelsEmptyState() {
@@ -334,7 +336,7 @@ private fun ReelsEmptyState() {
             verticalArrangement = Arrangement.spacedBy(20.dp),
             modifier = Modifier.padding(40.dp)
         ) {
-            // Glowing reel icon
+
             Box(
                 modifier = Modifier
                     .size(120.dp)
@@ -384,8 +386,6 @@ private fun ReelsEmptyState() {
     }
 }
 
-// ─── Single Full-Screen Reel ─────────────────────────────────────────────────
-
 @Composable
 fun ReelFullScreenItem(
     reel: com.example.data.database.ReelEntity,
@@ -418,17 +418,13 @@ fun ReelFullScreenItem(
     val isPlaying = isActive && isLocalPlaying
     var isMuted by remember { mutableStateOf(false) }
     var videoError by remember { mutableStateOf(false) }
-    // P1 view-count: debounced reporter — visible >3s triggers one server
-    // increment; 1/user/day guard lives in ShopViewModel (SharedPrefs).
+
     LaunchedEffect(isActive, reel.id) {
         if (!isActive) return@LaunchedEffect
         kotlinx.coroutines.delay(3000)
         try { viewModel.reportReelViewOncePerDay(reel.id) } catch (_: Exception) {}
     }
-    // P1 player migration: Media3 ExoPlayer (cached) replaces android.media.MediaPlayer.
-    // Shared 200MB SimpleCache via ExoPlayerCache.shared; pager prefetches ±1
-    // through beyondViewportPageCount=1 above. Legacy MediaPlayer kept as
-    // commented fallback at the bottom of this file (see FALLBACK note).
+
     var exoPlayer by remember { mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null) }
     var isPrepared by remember { mutableStateOf(false) }
     var currentPosition by remember { mutableFloatStateOf(0f) }
@@ -439,8 +435,6 @@ fun ReelFullScreenItem(
         reel.videoUri.isNotBlank() && !reel.videoUri.equals("null", ignoreCase = true)
     }
 
-    // Build/release ExoPlayer per reel URI. DisposableEffect guarantees release
-    // on dispose (rotation / pager eviction) — no MediaPlayer leak.
     DisposableEffect(reel.videoUri) {
         var player: androidx.media3.exoplayer.ExoPlayer? = null
         if (hasValidVideo && !videoError) {
@@ -510,7 +504,7 @@ fun ReelFullScreenItem(
         }
     }
 
-    LaunchedEffect(isPlaying, isPrepared) {
+    LaunchedEffect(isPlaying, isPrepared, isMuted) {
         try { exoPlayer?.playWhenReady = isPlaying } catch (_: Exception) {}
         try { exoPlayer?.volume = if (isMuted) 0f else 1f } catch (_: Exception) {}
         if (isPlaying && isPrepared) {
@@ -533,16 +527,14 @@ fun ReelFullScreenItem(
                 indication = null
             ) { isLocalPlaying = !isLocalPlaying }
     ) {
-        // ── Video / Thumbnail ─────────────────────────────────────────
+
         if (hasValidVideo && !videoError && exoPlayer != null) {
             val player = exoPlayer
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                // Media3 UI PlayerView (no controller — tap toggles play).
-                // Pager prefetch ±1: beyondViewportPageCount=1 keeps neighbours
-                // prepared in cache so swipe is instant.
+
                 androidx.compose.ui.viewinterop.AndroidView(
                     factory = { ctx ->
                         androidx.media3.ui.PlayerView(ctx).apply {
@@ -556,11 +548,9 @@ fun ReelFullScreenItem(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            // FALLBACK note: legacy android.media.MediaPlayer + TextureView path
-            // removed in favor of ExoPlayer. If ExoPlayer init fails on a device,
-            // videoError=true falls through to the thumbnail below (no crash).
+
         } else {
-            // Thumbnail fallback (also shown while ExoPlayer prepares)
+
             if (reel.thumbnailUri.isNotBlank()) {
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
@@ -587,7 +577,6 @@ fun ReelFullScreenItem(
             }
         }
 
-        // ── Bottom gradient vignette ──────────────────────────────────
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -600,7 +589,6 @@ fun ReelFullScreenItem(
                 )
         )
 
-        // ── Pause overlay icon ────────────────────────────────────────
         if (!isPlaying && isActive) {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -622,7 +610,6 @@ fun ReelFullScreenItem(
             }
         }
 
-        // ── Mute button (top right) ───────────────────────────────────
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -637,14 +624,13 @@ fun ReelFullScreenItem(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                 contentDescription = "كتم",
                 tint = Color.White,
                 modifier = Modifier.size(18.dp)
             )
         }
 
-        // ── Bottom-Left: User info + Product card + Description ───────
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.75f)
@@ -652,7 +638,7 @@ fun ReelFullScreenItem(
                 .padding(start = 16.dp, bottom = 80.dp, end = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // User row
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -661,12 +647,12 @@ fun ReelFullScreenItem(
                     indication = null
                 ) { onNavigateToProfile?.invoke(reel.merchantId) }
             ) {
-                // Avatar (P1 Coil: placeholder + crossfade + size 800)
+
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(associatedProduct?.logoUri?.takeIf { it.isNotBlank() } ?: "")
                         .crossfade(true)
-                        .size(800, 800)
+                        .size(128, 128)
                         .build(),
                     placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
                     error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
@@ -674,13 +660,11 @@ fun ReelFullScreenItem(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        // P1 light-theme: avatar ring stays white for contrast over video
-                        // (video surface is always dark, even in light theme).
+
                         .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape),
                     contentScale = ContentScale.Crop
                 )
 
-                // Name + handle
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
                         text = "@${reel.merchantName.lowercase().replace(" ", "")}",
@@ -692,7 +676,6 @@ fun ReelFullScreenItem(
                     )
                 }
 
-                // Follow pill
                 Box(
                     modifier = Modifier
                         .background(Color.Transparent, RoundedCornerShape(6.dp))
@@ -708,7 +691,6 @@ fun ReelFullScreenItem(
                 }
             }
 
-            // Reel title / description — only show if description differs from product title
             val displayText = reel.description.ifBlank { associatedProduct?.title ?: "" }
             if (displayText.isNotBlank() && displayText != associatedProduct?.title) {
                 Text(
@@ -721,7 +703,6 @@ fun ReelFullScreenItem(
                 )
             }
 
-            // ── Linked Product Card (in-app navigation) ───────────────
             if (associatedProduct != null) {
                 Row(
                     modifier = Modifier
@@ -735,7 +716,7 @@ fun ReelFullScreenItem(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {
-                            // In-app deep link — navigate to product detail (not website)
+
                             onProductClick?.invoke(associatedProduct.id)
                         }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -746,7 +727,7 @@ fun ReelFullScreenItem(
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(associatedProduct.logoUri.takeIf { it.isNotBlank() } ?: "")
                             .crossfade(true)
-                            .size(800, 800)
+                            .size(200, 200)
                             .build(),
                         placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
                         error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
@@ -772,7 +753,7 @@ fun ReelFullScreenItem(
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
-                    // "تسوق الآن" badge
+
                     Box(
                         modifier = Modifier
                             .background(
@@ -791,7 +772,6 @@ fun ReelFullScreenItem(
                 }
             }
 
-            // Music row
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -811,7 +791,6 @@ fun ReelFullScreenItem(
             }
         }
 
-        // ── Right-side Action Buttons (Instagram/TikTok style) ────────
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -819,7 +798,7 @@ fun ReelFullScreenItem(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // ❤️ Like
+
             val likeScale by animateFloatAsState(
                 targetValue = if (isLiked) 1.25f else 1f,
                 animationSpec = spring(
@@ -837,7 +816,6 @@ fun ReelFullScreenItem(
                 testTag = "reel_like_button"
             )
 
-            // 💬 Comments
             ReelActionButton(
                 icon = Icons.Outlined.ChatBubbleOutline,
                 tint = Color.White,
@@ -846,9 +824,8 @@ fun ReelFullScreenItem(
                 testTag = "reel_comments_button_${reel.id}"
             )
 
-            // 📤 Share
             ReelActionButton(
-                icon = Icons.Default.Reply,
+                icon = Icons.AutoMirrored.Filled.Reply,
                 tint = Color.White,
                 label = "مشاركة",
                 onClick = {
@@ -870,10 +847,8 @@ fun ReelFullScreenItem(
                 }
             )
 
-
         }
 
-        // ── Progress bar at bottom ────────────────────────────────────
         if (isActive) {
             LinearProgressIndicator(
                 progress = { if (isPrepared) currentPosition / duration else 0f },
@@ -888,8 +863,6 @@ fun ReelFullScreenItem(
         }
     }
 }
-
-// ─── Reusable Action Button ──────────────────────────────────────────────────
 
 @Composable
 private fun ReelActionButton(
@@ -943,8 +916,6 @@ private fun ReelActionButton(
     }
 }
 
-// ─── Instagram-style Comments Bottom Sheet ───────────────────────────────────
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun InstagramCommentsSheet(
@@ -952,7 +923,8 @@ fun InstagramCommentsSheet(
     viewModel: ShopViewModel,
     onDismiss: () -> Unit
 ) {
-    val comments by viewModel.getCommentsForReel(reelId).collectAsState(initial = emptyList())
+
+    val comments by viewModel.getCommentsForReel(reelId).collectAsStateWithLifecycle(initialValue = emptyList())
     var commentText by remember { mutableStateOf("") }
     var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
     val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -962,15 +934,13 @@ fun InstagramCommentsSheet(
     val focusManager = LocalFocusManager.current
     val sheetContext = LocalContext.current
     val commentFocusRequester = remember { FocusRequester() }
-    // Kaytl3 field fo9 clavier (bringIntoView) mli ytrkez 3lih
+
     val commentBringIntoView = remember { BringIntoViewRequester() }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    // Sync comments from server on first open
     LaunchedEffect(reelId) { viewModel.syncCommentsFromServer(reelId) }
 
-    // Auto-scroll to last comment when list changes
     LaunchedEffect(comments.size) {
         if (comments.isNotEmpty()) {
             listState.animateScrollToItem(comments.size - 1)
@@ -997,7 +967,7 @@ fun InstagramCommentsSheet(
                 .fillMaxWidth()
                 .fillMaxHeight()
         ) {
-            // Header
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1026,7 +996,6 @@ fun InstagramCommentsSheet(
 
             HorizontalDivider(color = Color(0xFF38383A), thickness = 0.5.dp)
 
-            // Comment list
             if (comments.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -1072,7 +1041,7 @@ fun InstagramCommentsSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top
                         ) {
-                            // Avatar (P1 Coil: placeholder + crossfade + size 800)
+
                             AsyncImage(
                                 model = ImageRequest.Builder(LocalContext.current)
                                     .data(comment.merchantAvatar.ifEmpty { "" })
@@ -1099,7 +1068,7 @@ fun InstagramCommentsSheet(
                                         fontSize = 13.sp,
                                         color = Color.White
                                     )
-                                    // Delete button if own comment
+
                                     val isMine = comment.merchantId == viewModel.currentUser.value?.id
                                     if (isMine) {
                                         Icon(
@@ -1165,7 +1134,6 @@ fun InstagramCommentsSheet(
                                 }
                             }
 
-                            // Like count for comment
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1184,15 +1152,12 @@ fun InstagramCommentsSheet(
 
             HorizontalDivider(color = Color(0xFF38383A), thickness = 0.5.dp)
 
-            // Bottom block (preview + input) rides above the keyboard.
-            // imePadding hna lfo9 (outer) bach ModalBottomSheet + clavier:
-            // row bohdo makafich 7it sheet dialog kayakul insets.
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .imePadding()
             ) {
-            // ── Attached image preview ────────────────────────────────
+
             if (attachedImageUri != null) {
                 Box(
                     modifier = Modifier
@@ -1227,7 +1192,6 @@ fun InstagramCommentsSheet(
                 }
             }
 
-            // ── Comment input row ─────────────────────────────────────
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1237,12 +1201,12 @@ fun InstagramCommentsSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // My avatar
+
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(viewModel.currentUser.value?.avatarUri?.takeIf { it.isNotBlank() } ?: "")
                         .crossfade(true)
-                        .size(800, 800)
+                        .size(128, 128)
                         .build(),
                     placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
                     error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
@@ -1253,7 +1217,6 @@ fun InstagramCommentsSheet(
                     contentScale = ContentScale.Crop
                 )
 
-                // Attachment button
                 IconButton(
                     onClick = {
                         launcher.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -1267,7 +1230,6 @@ fun InstagramCommentsSheet(
                     )
                 }
 
-                // Input field
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1299,7 +1261,7 @@ fun InstagramCommentsSheet(
                         keyboardActions = KeyboardActions(
                             onSend = {
                                 if (commentText.trim().isNotEmpty()) {
-                                    // P1 offline guard before send.
+
                                     val online = com.example.core.util.ConnectivityUtil.requireOnline(sheetContext) { _ ->
                                         android.widget.Toast.makeText(sheetContext, "لا يوجد اتصال", android.widget.Toast.LENGTH_SHORT).show()
                                     }
@@ -1307,7 +1269,7 @@ fun InstagramCommentsSheet(
                                         val text = commentText.trim()
                                         val img = attachedImageUri
                                         focusManager.clearFocus()
-                                        // Tms7 composer ghir mli ysift bessa7 (failure → toast w tswira katb9a)
+
                                         viewModel.addCommentToReel(reelId, text, img) {
                                             commentText = ""
                                             attachedImageUri = null
@@ -1333,7 +1295,6 @@ fun InstagramCommentsSheet(
                     )
                 }
 
-                // Post / Send
                 if (commentText.trim().isNotEmpty() || attachedImageUri != null) {
                     Text(
                         text = "نشر",
@@ -1355,12 +1316,10 @@ fun InstagramCommentsSheet(
                     )
                 }
             }
-            } // ← keyboard wrapper (imePadding)
+            }
         }
     }
 }
-
-// ─── Audio Equalizer Simulator ───────────────────────────────────────────────
 
 @Composable
 fun AudioEqualizerSimulator(isPlaying: Boolean) {
@@ -1396,11 +1355,9 @@ fun AudioEqualizerSimulator(isPlaying: Boolean) {
     }
 }
 
-// ─── Comment Count Text (public — used elsewhere) ───────────────────────────
-
 @Composable
 fun CommentCountText(reelId: String, viewModel: ShopViewModel) {
-    val comments by viewModel.getCommentsForReel(reelId).collectAsState(initial = emptyList())
+    val comments by viewModel.getCommentsForReel(reelId).collectAsStateWithLifecycle(initialValue = emptyList())
     Text(
         text = comments.size.toString(),
         color = Color.White,
@@ -1409,8 +1366,6 @@ fun CommentCountText(reelId: String, viewModel: ShopViewModel) {
     )
 }
 
-// ─── ReelFullScreenPlayer alias (kept for backward-compat) ───────────────────
-// (Referenced from other files — delegates to the new implementation)
 @Composable
 fun ReelFullScreenPlayer(
     reel: com.example.data.database.ReelEntity,
@@ -1440,8 +1395,6 @@ fun ReelFullScreenPlayer(
     )
 }
 
-// ─── Skeleton Loader ─────────────────────────────────────────────────────────
-
 @Composable
 fun SkeletonVideoFeed() {
     ReelSkeletonLoader()
@@ -1465,7 +1418,7 @@ private fun ReelSkeletonLoader() {
             .fillMaxSize()
             .background(Color(0xFF0F0F13))
     ) {
-        // Right side action placeholders
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -1482,7 +1435,6 @@ private fun ReelSkeletonLoader() {
             }
         }
 
-        // Bottom-left placeholders
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.7f)

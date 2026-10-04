@@ -52,9 +52,7 @@ sealed class Screen(val route: String) {
         fun createRoute(productId: String) = "barcode_detail/$productId"
     }
     object Orders : Screen("orders")
-    // P1 FIX: previously dead files (317+319 lines, no route, no caller).
-    // Now first-class routes so the code ships instead of rotting.
+
     object CategoriesBrowser : Screen("categories_browser")
     object EditProfile : Screen("edit_profile")
 }
-

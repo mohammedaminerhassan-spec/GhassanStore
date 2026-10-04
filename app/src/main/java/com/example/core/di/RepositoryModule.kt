@@ -58,8 +58,13 @@ object RepositoryModule {
         aiApiService: AiApiService,
         authApiService: AuthApiService,
         moderationService: AiContentModerationService,
-        payPalService: PayPalApiService
-    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, appScope, aiApiService, authApiService, moderationService, payPalService)
+        payPalService: PayPalApiService,
+        // F-14 fix: was `null` — wire the real WS client so realtime chat actually works.
+        chatWsClient: com.example.data.websocket.ChatWebSocketClient,
+        draftRepository: com.example.data.repository.DraftRepository,
+        engagementRepository: com.example.data.repository.EngagementRepository,
+        ordersRepository: com.example.data.repository.OrdersRepository
+    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, appScope, aiApiService, authApiService, moderationService, payPalService, chatWsClient, draftRepository, engagementRepository, ordersRepository)
 
     @Provides
     @Singleton
@@ -100,12 +105,6 @@ object RepositoryModule {
     ): com.example.domain.repository.NotificationRepositoryInterface =
         NotificationRepositoryImpl(shopRepository, aiApiService)
 
-    // GeminiService is now @Inject @Singleton class — no manual provider needed
-    // Hilt will construct it via constructor injection (AiApiService)
-
-    // All AI traffic goes through the backend (keys never ship in the APK).
-    // This binding satisfies AiProductAnalysisRepositoryImpl's constructor while
-    // keeping the secret out of the client. Empty = backend-only mode.
     @Provides
     @Singleton
     @Named("gemini_api_key")

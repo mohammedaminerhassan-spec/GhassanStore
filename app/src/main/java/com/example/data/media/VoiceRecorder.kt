@@ -29,13 +29,23 @@ class VoiceRecorder(private val context: Context) {
     private val _duration = MutableStateFlow(0)
     val duration: StateFlow<Int> = _duration.asStateFlow()
 
+    private fun newRecorder(): MediaRecorder {
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            MediaRecorder(context)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+    }
+
     fun startRecording(): File? {
-        val destFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+
+        val destFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.m4a")
         outputFile = destFile
         val destPath = destFile.absolutePath
         return try {
-            recorder = MediaRecorder().apply {
-                // VOICE_RECOGNITION → khafd dagig + noise suppression s7i7, b7al WhatsApp
+            recorder = newRecorder().apply {
+
                 setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -50,9 +60,12 @@ class VoiceRecorder(private val context: Context) {
             outputFile
         } catch (e: Exception) {
             Log.e("VoiceRecorder", "Start recording failed: ${e.message}")
-            // fallback l MIC 3adi
+
+            try { recorder?.reset(); recorder?.release() } catch (_: Exception) {}
+            recorder = null
+
             try {
-                recorder = MediaRecorder().apply {
+                recorder = newRecorder().apply {
                     setAudioSource(MediaRecorder.AudioSource.MIC)
                     setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                     setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -64,7 +77,11 @@ class VoiceRecorder(private val context: Context) {
                 }
                 _isRecording.value = true
                 outputFile
-            } catch (_: Exception) { null }
+            } catch (_: Exception) {
+                try { recorder?.reset(); recorder?.release() } catch (_: Exception) {}
+                recorder = null
+                null
+            }
         }
     }
 
@@ -79,8 +96,7 @@ class VoiceRecorder(private val context: Context) {
             outputFile?.also { outputFile = null }
         } catch (e: Exception) {
             Log.e("VoiceRecorder", "Stop recording failed: ${e.message}")
-            // Root-cause fix: a failed stop() (e.g. too-short recording) left
-            // _isRecording=true forever and leaked the recorder. Always reset.
+
             try { recorder?.release() } catch (_: Exception) {}
             recorder = null
             outputFile = null
@@ -101,8 +117,7 @@ class VoiceRecorder(private val context: Context) {
                 }
                 setOnCompletionListener {
                     _isPlaying.value = false
-                    // Root-cause fix: MediaPlayer was never released on natural
-                    // completion — every played message leaked a player.
+
                     try { release() } catch (_: Exception) {}
                     player = null
                     onComplete()

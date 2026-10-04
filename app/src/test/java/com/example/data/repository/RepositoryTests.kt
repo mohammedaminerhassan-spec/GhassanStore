@@ -30,8 +30,7 @@ class ReelRepositoryImplTest {
     @Before
     fun setup() {
         MockitoAnnotations.openMocks(this)
-        // P0 FIX: constructor requires (shopRepository, engagementRepository) —
-        // single-arg construction never compiled.
+
         repository = ReelRepositoryImpl(shopRepository, engagementRepository)
     }
 
@@ -67,8 +66,6 @@ class ReelRepositoryImplTest {
 
         repository.toggleLike("reel_1", "product_1")
 
-        // P0 FIX: toggleReelLike is 3-arg (reelId, productId, isLikedNow) —
-        // 2-arg verify never matched and the test never compiled.
         verify(shopRepository).toggleReelLike("reel_1", "product_1", true)
     }
 }

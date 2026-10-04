@@ -12,16 +12,14 @@
 namespace utils {
 
 namespace {
-// Tracks ephemeral (non-pooled) Redis connections so the live counter is
-// always decremented when they are freed — previously fetch_add() had no
-// matching fetch_sub(), permanently disabling Redis after 4 transient failures.
+
 std::mutex g_ephemeralMtx;
 std::unordered_set<void*> g_ephemeralSet;
 std::atomic<int> g_ephemeralLive{0};
 void markEphemeral(void* c) {
+
     std::lock_guard<std::mutex> lk(g_ephemeralMtx);
     g_ephemeralSet.insert(c);
-    g_ephemeralLive.fetch_add(1);
 }
 void unmarkEphemeral(void* c) {
     std::lock_guard<std::mutex> lk(g_ephemeralMtx);
@@ -35,17 +33,13 @@ void freeRedisContext(void* ctx) {
 #endif
 }
 
-// P0 FIX: AUTH helper — runs immediately after redisConnect, before pooling.
-// Reads REDIS_PASSWORD (or password embedded in REDIS_URL userinfo). Empty =
-// no AUTH (backward compat with passwordless dev Redis). Returns true if the
-// connection is usable (connected + authed).
 #ifdef HAVE_HIREDIS
 static bool redisAuthIfNeeded(redisContext* c) {
     if (!c || c->err) return false;
     const char* pw = std::getenv("REDIS_PASSWORD");
     std::string password = pw ? pw : "";
     if (password.empty() || password == "dev_only_change_me") {
-        // Also accept redis://:pass@host form in REDIS_URL.
+
         const char* url = std::getenv("REDIS_URL");
         std::string u = url ? url : "";
         auto at = u.find('@');
@@ -57,16 +51,14 @@ static bool redisAuthIfNeeded(redisContext* c) {
             else if (!userinfo.empty() && userinfo.find('/') == std::string::npos) password = userinfo;
         }
     }
-    // Dev default password is accepted WITHOUT sending AUTH when server has none
-    // (fresh local redis without requirepass) — probe-friendly. If server DOES
-    // require auth, the first command will return NOAUTH and callers fall back to L1.
+
     if (password.empty()) return true;
     void* r = redisCommand(c, "AUTH %s", password.c_str());
     if (!r) return false;
     redisReply* reply = static_cast<redisReply*>(r);
     bool ok = (reply->type != REDIS_REPLY_ERROR);
     if (!ok) {
-        // "ERR Client sent AUTH, but no password is set" = passwordless dev server, still usable
+
         std::string errMsg(reply->str ? reply->str : "", reply->len ? reply->len : 0);
         ok = (errMsg.find("no password is set") != std::string::npos);
     }
@@ -74,9 +66,8 @@ static bool redisAuthIfNeeded(redisContext* c) {
     return ok;
 }
 #endif
-} // namespace
+}
 
-// LruCache sharded
 std::atomic<int> LruCache::productVersion_{1};
 std::atomic<int> LruCache::reelVersion_{1};
 
@@ -99,7 +90,7 @@ bool LruCache::Shard::isExpired(const Entry& e) const {
 }
 void LruCache::Shard::evictIfNeeded() {
     const size_t perShardMax = 1000 / kShards + 10;
-    // P1-9 FIX: حد بايتات دقيق لكل shard (20MB / 16 ≈ 1.25MB) + حد عدد
+
     constexpr size_t PER_SHARD_BYTES = (20*1024*1024) / 16;
     while ((map.size() > perShardMax || bytes > PER_SHARD_BYTES) && !lru.empty()) {
         const std::string& key = lru.back();
@@ -125,17 +116,16 @@ std::shared_ptr<const std::string> LruCache::getShared(const std::string& key) {
 std::optional<std::string> LruCache::get(const std::string& key) {
     auto shared = getShared(key);
     if (!shared) return std::nullopt;
-    return std::string(*shared); // single copy into the return value (was: copy out of Entry)
+    return std::string(*shared);
 }
 void LruCache::put(const std::string& key, const std::string& value, int ttlSec) {
     std::string v = value;
     put(key, std::move(v), ttlSec);
 }
 void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
-    // P1.21 FIX: byte-cap — reject oversize values (>256KB) to avoid RAM bomb via L1
+
     constexpr size_t MAX_ENTRY_BYTES = 256*1024;
-    // P2 FIX: الرفض الصامت كان يخفي حمل DB دائم (قوائم 50 منتج لا تُخزن أبداً
-    // بلا أي أثر). سجل مخنوق (مرة/60s) — الرؤية بلا log spam كل 10s TTL.
+
     if (value.size() > MAX_ENTRY_BYTES) {
         static std::atomic<long long> lastWarnSec{0};
         const long long now = std::chrono::duration_cast<std::chrono::seconds>(
@@ -144,17 +134,17 @@ void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
             lastWarnSec.exchange(now, std::memory_order_acq_rel) <= now - 60) {
             LOG_WARN << "LruCache oversize reject (" << value.size() << "B > 256KB) key=" << key.substr(0, 64);
         }
-        return; // drop oversize
+        return;
     }
     size_t idx = shardFor(key);
     auto &s = shards_[idx];
     std::lock_guard<std::mutex> lk(s.mtx);
-    // P1-9 FIX: لا تقدير size*1024 — نستخدم bytes الفعلي + evictIfNeeded الدقيق
+
     auto it = s.map.find(key);
     if (it!=s.map.end()) { s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
     s.lru.push_front(key);
     size_t entryBytes = value.size() + key.size();
-    // P1: move the caller's buffer into shared ownership — zero copy on the rvalue path.
+
     auto shared = std::make_shared<const std::string>(std::move(value));
     Entry e; e.value = std::move(shared); e.expiry = std::chrono::steady_clock::now()+std::chrono::seconds(ttlSec); e.lruIt = s.lru.begin();
     s.bytes += entryBytes;
@@ -171,7 +161,6 @@ void LruCache::clear() {
     for (auto &s: shards_) { std::lock_guard<std::mutex> lk(s.mtx); s.map.clear(); s.lru.clear(); s.bytes = 0; }
 }
 
-// Redis pool
 RedisCache& RedisCache::instance(){ static RedisCache c; return c; }
 RedisCache::RedisCache(){
     const char* url = std::getenv("REDIS_URL");
@@ -192,7 +181,9 @@ bool RedisCache::initPool(){
 #ifdef HAVE_HIREDIS
     std::lock_guard<std::mutex> lk(poolMtx_);
     for(size_t i=0;i<maxPool_;++i){
-        redisContext* c = redisConnect(host_.c_str(), port_);
+
+        struct timeval ctv{1,0};
+        redisContext* c = redisConnectWithTimeout(host_.c_str(), port_, ctv);
         if (!c || c->err) { if(c) redisFree(c); continue; }
         struct timeval tv{1,0}; redisSetTimeout(c, tv);
         if (!redisAuthIfNeeded(c)) { redisFree(c); continue; }
@@ -227,10 +218,11 @@ bool RedisCache::probe() {
     long long now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     long long last = lastProbeSec_.load();
-    // Throttle probes: at most one reconnect attempt per 10s while down.
-    if (now - last < 10) return false;
+
+    if (now - last < 30) return false;
     if (!lastProbeSec_.compare_exchange_strong(last, now)) return available_.load();
-    redisContext* c = redisConnect(host_.c_str(), port_);
+    struct timeval ctv{1,0};
+    redisContext* c = redisConnectWithTimeout(host_.c_str(), port_, ctv);
     if (!c || c->err) { if (c) redisFree(c); return false; }
     struct timeval tv{1,0}; redisSetTimeout(c, tv);
     if (!redisAuthIfNeeded(c)) { redisFree(c); return false; }
@@ -251,12 +243,19 @@ void* RedisCache::borrowFromPool(){
     std::unique_lock<std::mutex> lk(poolMtx_);
     if(!pool_.empty()){ void* c=pool_.back(); pool_.pop_back(); return c; }
     lk.unlock();
-    // P1.22 FIX: bounded ephemeral — max 4 extra beyond pool, else fail fast to L1 fallback (prevents 50k explosion)
-    if (g_ephemeralLive.load() >= 4) return nullptr;
-    redisContext* c = redisConnect(host_.c_str(), port_);
-    if (!c || c->err) { if(c) redisFree(c); return nullptr; }
+
+    if (!available_.load()) return nullptr;
+
+    int live = g_ephemeralLive.load();
+    while (live < 4) {
+        if (g_ephemeralLive.compare_exchange_weak(live, live + 1)) break;
+    }
+    if (live >= 4) return nullptr;
+    struct timeval ctv{0,500000};
+    redisContext* c = redisConnectWithTimeout(host_.c_str(), port_, ctv);
+    if (!c || c->err) { if(c) redisFree(c); recordFailure(); g_ephemeralLive.fetch_sub(1); return nullptr; }
     struct timeval tv{1,0}; redisSetTimeout(c, tv);
-    if (!redisAuthIfNeeded(c)) { redisFree(c); return nullptr; }
+    if (!redisAuthIfNeeded(c)) { redisFree(c); g_ephemeralLive.fetch_sub(1); return nullptr; }
     markEphemeral(c);
     return c;
 #else
@@ -266,8 +265,7 @@ void* RedisCache::borrowFromPool(){
 void RedisCache::returnToPool(void* ctx){
 #ifdef HAVE_HIREDIS
     if(!ctx) return;
-    // Ephemeral connections are single-use: always free, never park in the pool.
-    // This keeps the pool bounded at maxPool_ and the ephemeral counter exact.
+
     {
         std::lock_guard<std::mutex> lk(g_ephemeralMtx);
         if (g_ephemeralSet.erase(ctx) > 0) {
@@ -278,7 +276,7 @@ void RedisCache::returnToPool(void* ctx){
     }
     std::lock_guard<std::mutex> lk(poolMtx_);
     if(pool_.size() < maxPool_){
-        // check health
+
         redisContext* c=(redisContext*)ctx;
         if(c->err){ redisFree(c); return; }
         pool_.push_back(ctx);
@@ -298,10 +296,10 @@ bool RedisCache::get(const std::string& key, std::string& out){
     if(raw){
         std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject);
         if(r->type==REDIS_REPLY_STRING){ out.assign(r->str, r->len); ok=true; }
-        // Hit or miss both prove the connection works — only transport failure counts.
+
         recordSuccess();
     } else {
-        // broken connection — free via helper so an ephemeral slot is released
+
         freeRedisContext(ctx);
         recordFailure();
         return false;
@@ -348,4 +346,4 @@ bool RedisCache::del(const std::string& key){
 #endif
 }
 
-} // namespace utils
+}

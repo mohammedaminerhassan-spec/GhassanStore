@@ -23,9 +23,7 @@ class GeminiService @Inject constructor(
         targetLanguageName: String
     ): Result<ModerationResult> = withContext(Dispatchers.IO) {
         try {
-            // P1 moderation contract: backend accepts both query (legacy) + JSON
-            // (preferred, takes precedence server-side). Use the JSON body variant
-            // to avoid URL length limits on description.
+
             val response = aiApiService.moderateContentJson(
                 com.example.data.ai.dto.ModerationCheckRequest(
                     title = title,

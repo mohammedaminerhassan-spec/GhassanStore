@@ -3,7 +3,6 @@ package com.example.data.ai.dto
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
-// ── Ranking DTOs ──────────────────────────────────────────
 @JsonClass(generateAdapter = true)
 data class RankingSignalRequestDto(
     @Json(name = "product_id") val productId: String = "",
@@ -47,7 +46,6 @@ data class RankedProductDto(
     val feed_section: String
 )
 
-// ── Search DTOs ───────────────────────────────────────────
 @JsonClass(generateAdapter = true)
 data class SearchRequestDto(
     val query: String,
@@ -100,7 +98,6 @@ data class SuggestionDto(
     val product_count: Int?
 )
 
-// ── Recommendation DTOs ───────────────────────────────────
 @JsonClass(generateAdapter = true)
 data class RecommendationRequestDto(
     val user_id: String?,
@@ -141,7 +138,6 @@ data class RecommendedProductDto(
     val reason_label: String
 )
 
-// ── Vision DTOs ───────────────────────────────────────────
 @JsonClass(generateAdapter = true)
 data class VisionAnalysisRequestDto(
     val image_base64: String,
@@ -165,11 +161,12 @@ data class VisionAnalysisResponseDto(
     val resolution_width: Int,
     val resolution_height: Int,
     val resolution_quality: String,
-    val issues: List<String>
+    val issues: List<String>,
+
+    val authoritative: Boolean = true,
+    val availability: String = "enabled"
 )
 
-// ── Content Moderation DTOs ────────────────────────────────
-// Defaults keep parsing alive if the server omits optional fields.
 @JsonClass(generateAdapter = true)
 data class ContentModerationResponseDto(
     val is_safe: Boolean = true,
@@ -188,9 +185,6 @@ data class ImageAnalysisResponseDto(
     val confidence_score: Float = 0.5f
 )
 
-// ── Notification DTOs ─────────────────────────────────────
-// Tolerant to server shape {id,title,body,type,is_read,created_at}:
-// extra client-side metadata fields default so a missing key never crashes.
 @JsonClass(generateAdapter = true)
 data class NotificationResponseDto(
     val id: String = "",
@@ -198,7 +192,7 @@ data class NotificationResponseDto(
     val type: String = "INFO",
     val priority: String = "normal",
     val title: String = "",
-    // Server sends "body"; accept both "body" and "message".
+
     @Json(name = "body") val body: String = "",
     val message: String = "",
     val action_label: String? = null,
@@ -210,9 +204,9 @@ data class NotificationResponseDto(
     @Json(name = "is_read") val isRead: Boolean = false,
     val source: String = "server"
 ) {
-    /** Unified text regardless of which key the server used. */
+
     val displayMessage: String get() = message.ifBlank { body }
-    /** Unified timestamp regardless of which key the server used. */
+
     val eventAt: Long get() = if (generated_at != 0L) generated_at else createdAt
 }
 
@@ -224,9 +218,6 @@ data class NotificationsListResponseDto(
 
 typealias NotificationDto = NotificationResponseDto
 
-// ── Messages DTOs ─────────────────────────────────────
-// P0 FIX: all fields defaulted — legacy `GET /messages` delegates to conversations
-// list server-side, so shape may vary. Defaults prevent JsonDataException.
 @JsonClass(generateAdapter = true)
 data class MessageConversationDto(
     @Json(name = "id") val id: String = "",
@@ -241,10 +232,9 @@ data class MessageConversationDto(
     @Json(name = "otherUserAvatar") val otherUserAvatar: String = ""
 )
 
-// ── Sales Coach DTOs ──────────────────────────────────
 @JsonClass(generateAdapter = true)
 data class ChatMessageDto(
-    val sender: String, // "user" or "ai"
+    val sender: String,
     val message: String
 )
 
@@ -289,7 +279,6 @@ data class SalesCoachResponseDto(
     val is_business_plan: Boolean = false
 )
 
-// ── Price Range DTOs ──────────────────────────────────
 @JsonClass(generateAdapter = true)
 data class PriceRangeRequestDto(
     val title: String,
@@ -304,7 +293,6 @@ data class PriceRangeResponseDto(
     val advice: String
 )
 
-// ── PayPal DTOs ────────────────────────────────────────────
 @JsonClass(generateAdapter = true)
 data class PayPalCreateOrderRequest(
     val plan_id: String
@@ -351,7 +339,6 @@ data class SubscriptionPlan(
     val features: List<String>
 )
 
-// ── Product Sync DTOs ─────────────────────────────────
 @JsonClass(generateAdapter = true)
 data class CreateProductRequest(
     @Json(name = "id") val id: String = "",
@@ -365,7 +352,7 @@ data class CreateProductRequest(
     @Json(name = "images_uris") val imagesUris: String = "",
     @Json(name = "merchant_id") val merchantId: String = "",
     @Json(name = "merchant_name") val merchantName: String = "",
-    // Geo + social — optional for backward compat, 50k: يضمن sync كامل بدون فقدان بيانات
+
     @Json(name = "latitude") val latitude: Double = 0.0,
     @Json(name = "longitude") val longitude: Double = 0.0,
     @Json(name = "address") val address: String = "",
@@ -373,7 +360,7 @@ data class CreateProductRequest(
     @Json(name = "facebook_link") val facebookLink: String = "",
     @Json(name = "instagram_link") val instagramLink: String = "",
     @Json(name = "whatsapp_number") val whatsappNumber: String = "",
-    // Barcode/QR tswira dyal lmantog — khfif
+
     @Json(name = "barcode_value") val barcodeValue: String = "",
     @Json(name = "barcode_image_uri") val barcodeImageUri: String = "",
     @Json(name = "barcode_type") val barcodeType: String = ""
@@ -443,11 +430,6 @@ data class CreateProductResponse(
     @Json(name = "title") val title: String = ""
 )
 
-// ── Merchants discovery (GET /api/v1/users) ─────────────────────────────
-// Backend SocialController::listMerchants returns envelope
-// {users:[...], count, page, limit}; each row exposes id/name/avatar_uri/
-// cover_uri/followers_count/products_count/reels_count/is_verified/
-// has_subscription. Email/phone are only present on the caller's own row.
 @JsonClass(generateAdapter = true)
 data class MerchantSyncDto(
     @Json(name = "id") val id: String = "",

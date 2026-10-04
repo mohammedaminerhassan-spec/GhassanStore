@@ -1,16 +1,3 @@
-# ═══════════════════════════════════════════════════════════════════
-# Oracle Cloud Free Tier (Ampere A1: 2 OCPU / 12GB RAM / ARM64) overlay.
-# Differences vs backend/docker-compose.yml (local dev):
-#   - backend image comes from GHCR (multi-arch, arm64) — set BACKEND_IMAGE.
-#   - Postgres data lives on the attached Block Volume (/mnt/pgdata, 50GB free).
-#   - No published DB/Redis ports (localhost-only inside the VM, UFW closed).
-#   - Tighter memory caps for the 12GB box (shared with OS + Cloudflare daemon).
-#   - Watchtower DISABLED by default (CD is manual via cd-backend.yml).
-#
-# On the VM: BACKEND_IMAGE=ghcr.io/<owner>/ghassanstore-backend:<tag> \
-#            docker compose -f deploy/oracle/docker-compose.oracle.yml up -d
-# Secrets live in /home/ubuntu/ghassanstore/.env (created once, see oracle-setup.md).
-# ═══════════════════════════════════════════════════════════════════
 services:
   db:
     image: postgres:15.7-alpine

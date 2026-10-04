@@ -7,17 +7,6 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import org.junit.Assert.*
 import org.junit.Test
 
-/**
- * P0 regression net — pure JVM (no Robolectric): every DTO that ever crashed
- * Moshi in production (Map<String,Any> removals, missing required keys,
- * number-vs-string drift from the C++ backend) is parsed here from REAL
- * server-shaped JSON. If the backend changes shape, THIS fails first —
- * not the user's screen.
- *
- * Also the acceptance gate for the future Moshi → kotlinx.serialization
- * migration (see docs/SERIALIZATION_MIGRATION.md): port this file first,
- * then the DTOs — green here means behavioral parity.
- */
 class DtoParsingTest {
 
     private val moshi: Moshi = Moshi.Builder()

@@ -1,9 +1,5 @@
 package com.example.domain.model
 
-// ══════════════════════════════════════════════════════════
-// SUBSCRIPTION TIERS & BENEFITS — GhassanStore
-// ══════════════════════════════════════════════════════════
-
 enum class SubscriptionTier(
     val displayName: String,
     val displayNameAr: String,
@@ -46,7 +42,7 @@ enum class SubscriptionTier(
         displayName = "Premium",
         displayNameAr = "بريميوم",
         planIds = listOf("premium_monthly"),
-        maxProducts = -1, // unlimited
+        maxProducts = -1,
         maxReels = -1,
         hasAds = false,
         hasAdvancedAnalytics = true,
@@ -101,7 +97,6 @@ object SubscriptionManager {
         return fromPlanId(planId)
     }
 
-    // Check if a specific feature is unlocked
     fun isFeatureUnlocked(tier: SubscriptionTier, feature: SubscriptionFeature): Boolean {
         return when (feature) {
             SubscriptionFeature.NO_ADS -> !tier.hasAds
@@ -121,7 +116,6 @@ object SubscriptionManager {
         }
     }
 
-    // Get badge color for the tier
     fun getBadgeColor(tier: SubscriptionTier): Long {
         return when (tier) {
             SubscriptionTier.FREE -> 0xFF666666
@@ -130,7 +124,6 @@ object SubscriptionManager {
         }
     }
 
-    // Get badge icon name
     fun getBadgeIcon(tier: SubscriptionTier): String {
         return when (tier) {
             SubscriptionTier.FREE -> "person"

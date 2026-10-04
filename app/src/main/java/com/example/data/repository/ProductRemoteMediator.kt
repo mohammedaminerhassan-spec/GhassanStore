@@ -7,15 +7,6 @@ import androidx.paging.RemoteMediator
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ProductEntity
 
-/**
- * P4 production RemoteMediator: cursor-based network ↔ Room offline cache.
- *
- * - REFRESH يعيد من null (لا حذف أبداً: صفوف local_ المعلقة محمية).
- * - APPEND يتابع بالكورسر المحفوظ لكل استعلام (يبقى بعد موت العملية).
- * - PREPEND منتهٍ دوماً (cursor أمامي فقط).
- * - الإدخال REPLACE دفعي داخل معاملة عبر ShopRepository (بلا حذف).
- * - مفاتيح الكورسر per-query: "mediator:" + hash(query|category|merchant).
- */
 @OptIn(ExperimentalPagingApi::class)
 class ProductRemoteMediator(
     private val aiApiService: AiApiService,
@@ -36,8 +27,7 @@ class ProductRemoteMediator(
             if (loadType == LoadType.PREPEND) {
                 return MediatorResult.Success(endOfPaginationReached = true)
             }
-            // REFRESH يبدأ من الأولى وينسى الكورسر؛ APPEND يستأنف المحفوظ
-            // (موت العملية لا يعيد التحميل من الصفر).
+
             val cursor: String? = if (loadType == LoadType.REFRESH) {
                 try { shopRepository.storeCursor(feedKey, null) } catch (_: Exception) {}
                 null
@@ -56,7 +46,7 @@ class ProductRemoteMediator(
             val dtos = res.body() ?: emptyList()
             try {
                 shopRepository.upsertNetworkProducts(dtos)
-            } catch (_: Exception) { /* الكاش اختياري: الصفحة معروضة من الذاكرة */ }
+            } catch (_: Exception) {  }
             val headers = res.headers()
             val nextCursor = (headers["X-Next-Cursor"] ?: headers["x-next-cursor"])?.takeIf { it.isNotBlank() }
             val hasMoreHeader = headers["X-Has-More"] ?: headers["x-has-more"]

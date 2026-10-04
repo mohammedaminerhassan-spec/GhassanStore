@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Debug overrides (Charles etc.) — debug builds only. -->
+
     <debug-overrides>
         <trust-anchors>
             <certificates src="system" />
@@ -8,14 +8,12 @@
         </trust-anchors>
     </debug-overrides>
 
-    <!-- Production configuration: no cleartext anywhere. -->
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
 
-    <!-- API + OSM tiles + PayPal -->
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="true">api.ghassanstore.ma</domain>
         <domain includeSubdomains="true">ghassanstore.ma</domain>

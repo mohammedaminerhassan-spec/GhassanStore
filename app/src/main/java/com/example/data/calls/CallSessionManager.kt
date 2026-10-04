@@ -1,16 +1,18 @@
 package com.example.data.calls
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
-// ─────────────────────────────────────────────────────────────────────────
-// Central call state shared between the FCM service, the WS signaling client
-// and the call screens (voice/video/incoming overlay).
-// ─────────────────────────────────────────────────────────────────────────
 object CallSessionManager {
 
     enum class State { IDLE, RINGING, CONNECTED }
@@ -42,30 +44,52 @@ object CallSessionManager {
     private val _state = MutableStateFlow(State.IDLE)
     val state: StateFlow<State> = _state.asStateFlow()
 
-    private val _events = MutableSharedFlow<CallSignalEvent>(extraBufferCapacity = 16)
+    private val _events = MutableSharedFlow<CallSignalEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<CallSignalEvent> = _events.asSharedFlow()
 
     fun startOutgoing(session: Session) {
         _session.value = session.copy(isOutgoing = true)
         _state.value = State.RINGING
+        armRingingTimeout(session.callId)
     }
 
     fun startIncoming(session: Session) {
         _session.value = session.copy(isOutgoing = false)
         _state.value = State.RINGING
-        _events.tryEmit(CallSignalEvent.IncomingCall(session.copy(isOutgoing = false)))
+        armRingingTimeout(session.callId)
+        postEvent(CallSignalEvent.IncomingCall(session.copy(isOutgoing = false)))
     }
 
     fun markConnected() {
+        ringingTimeout?.cancel()
+        ringingTimeout = null
         _state.value = State.CONNECTED
     }
 
     fun postEvent(event: CallSignalEvent) {
-        _events.tryEmit(event)
+        if (!_events.tryEmit(event)) {
+            android.util.Log.w("CallSessionManager", "dropped call event (no collector): $event")
+        }
     }
 
     fun clear() {
+        ringingTimeout?.cancel()
+        ringingTimeout = null
         _session.value = null
         _state.value = State.IDLE
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var ringingTimeout: Job? = null
+
+    private fun armRingingTimeout(callId: Long) {
+        ringingTimeout?.cancel()
+        ringingTimeout = scope.launch {
+            delay(60_000L)
+            if (_state.value == State.RINGING && _session.value?.callId == callId) {
+                postEvent(CallSignalEvent.PeerEnded(callId))
+                clear()
+            }
+        }
     }
 }

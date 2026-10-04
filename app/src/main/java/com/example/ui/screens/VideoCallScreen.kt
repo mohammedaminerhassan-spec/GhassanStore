@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,9 +50,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-// ═══════════════════════════════════════════════════════════════
-//  VIDEO CALL SCREEN — Premium Glass UI + Agora RTC
-// ═══════════════════════════════════════════════════════════════
 
 @Composable
 fun VideoCallScreen(
@@ -102,7 +101,7 @@ fun VideoCallScreen(
                 endCallLocally(true, "تعذر الاتصال بخادم المكالمات")
                 return@launch
             }
-            val manager = AgoraCallManager(context, tokenInfo.app_id, s.channel, tokenInfo.token, tokenInfo.uid.toInt(), isVideo = true)
+            val manager = AgoraCallManager(context, tokenInfo.app_id, s.channel, tokenInfo.token, try { tokenInfo.uid.toString().toIntOrNull() ?: 0 } catch (_: Exception) { 0 }, isVideo = true)
             manager.listener = object : AgoraCallManager.Listener {
                 override fun onJoined() {
                     isCallConnected = true
@@ -154,9 +153,8 @@ fun VideoCallScreen(
         }
     }
 
-    // ── Lifecycle: create (outgoing) or join (incoming) ─────────────────
     LaunchedEffect(Unit) {
-        // P0 FIX: guard createCall("") — blank callee would 400/500 server-side.
+
         if (userId.isBlank() && CallSessionManager.session.value == null) {
             Toast.makeText(context, "تعذر بدء المكالمة: معرف المستخدم فارغ", Toast.LENGTH_SHORT).show()
             onEndCall()
@@ -166,7 +164,7 @@ fun VideoCallScreen(
         if (existing != null) {
             ensurePermissions()
         } else {
-            // Outgoing: userId is String (email / UUID), pass directly.
+
             val call = CallRepository.createCall(userId, "video")
             if (call == null || call.channel.isBlank()) {
                 Toast.makeText(context, "تعذر بدء المكالمة", Toast.LENGTH_SHORT).show()
@@ -188,9 +186,6 @@ fun VideoCallScreen(
         }
     }
 
-    // ── Agora RTC cleanup on screen leave (memory-leak guard) ────────────
-    // P0 FIX: was DisposableEffect(Unit) capturing null manager (leak). Key on the
-    // actual instance so dispose leaves the real engine.
     val latestVideoManager by rememberUpdatedState(agoraManager)
     DisposableEffect(agoraManager) {
         val managerToLeave = agoraManager
@@ -203,7 +198,6 @@ fun VideoCallScreen(
         }
     }
 
-    // ── Signaling events ─────────────────────────────────────────────────
     LaunchedEffect(Unit) {
         CallSessionManager.events.collect { event ->
             when (event) {
@@ -233,7 +227,6 @@ fun VideoCallScreen(
         }
     }
 
-    // ── Ringing timeout (outgoing) ───────────────────────────────────────
     LaunchedEffect(session) {
         val s = session
         if (s != null && s.isOutgoing && !isCallConnected) {
@@ -244,7 +237,6 @@ fun VideoCallScreen(
         }
     }
 
-    // ── Timer ────────────────────────────────────────────────────────────
     LaunchedEffect(isCallConnected) {
         while (isCallConnected) {
             delay(1000)
@@ -252,7 +244,6 @@ fun VideoCallScreen(
         }
     }
 
-    // ── Auto-hide controls after 4s ──────────────────────────────────────
     LaunchedEffect(showControls) {
         if (showControls) {
             delay(4000)
@@ -260,7 +251,6 @@ fun VideoCallScreen(
         }
     }
 
-    // ── Local preview once the engine exists ─────────────────────────────
     LaunchedEffect(agoraManager) {
         agoraManager?.let { mgr ->
             localSurface?.let { mgr.setupLocalVideo(it) }
@@ -271,7 +261,6 @@ fun VideoCallScreen(
     val seconds = callDuration % 60
     val durationText = "%02d:%02d".format(minutes, seconds)
 
-    // Connecting pulse animation
     val infiniteTransition = rememberInfiniteTransition(label = "connecting_pulse")
     val pulse by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -354,7 +343,6 @@ fun VideoCallScreen(
                 )
         )
 
-        // ── Remote video (full screen) ────────────────────────────────
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (isCallConnected && remoteUid != null) {
                 AndroidView(
@@ -366,7 +354,7 @@ fun VideoCallScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (!isCallConnected) {
-                // Connecting state: pulsing avatar & ripples
+
                 Box(contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
@@ -425,7 +413,6 @@ fun VideoCallScreen(
             }
         }
 
-        // ── Local camera preview (PiP, top-right) ────────────────────
         AnimatedVisibility(
             visible = isCameraOn,
             modifier = Modifier
@@ -472,7 +459,6 @@ fun VideoCallScreen(
             }
         }
 
-        // ── Top info bar ─────────────────────────────────────────────
         AnimatedVisibility(
             visible = showControls,
             modifier = Modifier.align(Alignment.TopStart),
@@ -531,7 +517,6 @@ fun VideoCallScreen(
             }
         }
 
-        // ── Bottom control bar (Glass) ───────────────────────────────
         AnimatedVisibility(
             visible = showControls,
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -575,14 +560,13 @@ fun VideoCallScreen(
                             onClick = {
                                 isCameraOn = !isCameraOn
                                 agoraManager?.setCameraEnabled(isCameraOn)
-                                // WhatsApp-like: if closing camera → switch to voice (no screen transition, just hide video)
+
                                 if (!isCameraOn && onSwitchToVoice != null) {
-                                    // keep in same screen but video off = voice mode; optionally navigate
-                                    // no animation, just camera off
+
                                 }
                             }
                         )
-                        // Switch to voice (mic-only) — like WhatsApp
+
                         VideoCallControlButton(
                             icon = Icons.Default.Call,
                             label = "صوت فقط",
@@ -595,7 +579,7 @@ fun VideoCallScreen(
                             }
                         )
                         VideoCallControlButton(
-                            icon = if (isSpeakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                            icon = if (isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                             label = if (isSpeakerOn) "سماعة" else "مكبر",
                             isActive = false,
                             activeColor = BrandLight,
@@ -653,7 +637,7 @@ private fun VideoCallControlButton(
     activeColor: Color,
     onClick: () -> Unit
 ) {
-    // wa3r xfaf but yban — glass 0.16 + border 0.14
+
     val bgColor = if (isActive) activeColor.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.16f)
     val iconTint = if (isActive) activeColor else Color.White.copy(alpha = 0.92f)
 

@@ -10,15 +10,20 @@
 #include "utils/AsyncWorker.h"
 #include "utils/WorkerPools.h"
 #include "utils/Cache.h"
+
+class ChatWsController {
+public:
+    static void periodicCleanup();
+};
+class AuthController {
+public:
+    static void periodicCleanup();
+};
 #include <memory>
 #include <cstdlib>
 #include <chrono>
 #include <filesystem>
 
-// P1 FIX: startup sweeper — chunked/resumable uploads stage *.part files under
-// uploads/tmp; a crash leaves orphans that would pile up forever. Delete
-// *.part files older than 24h at startup. Best-effort: never fatal, never
-// touches finished objects (only *.part in tmp dirs).
 static void sweepStaleUploadTmp() {
     const char* dirs[] = {"./uploads/tmp", "/app/uploads/tmp"};
     for (const char* dir : dirs) {
@@ -46,7 +51,6 @@ static void sweepStaleUploadTmp() {
     }
 }
 
-// Global smart pointers — no leaks
 std::shared_ptr<::utils::JwtUtil> g_jwt;
 std::shared_ptr<services::AuthService> g_authService;
 std::shared_ptr<services::FcmService> g_fcm;
@@ -55,8 +59,6 @@ std::shared_ptr<services::GroqService> g_groq;
 std::shared_ptr<services::AgoraService> g_agora;
 std::shared_ptr<drogon::orm::DbClient> g_db;
 
-// P0 FIX: libpq keyword/value connInfo breaks on space/quote in password.
-// Quote values with single quotes, escaping backslash and single-quote.
 static std::string escapeConnArg(const std::string& v) {
     std::string o;
     o.reserve(v.size() + 2);
@@ -69,8 +71,6 @@ static std::string escapeConnArg(const std::string& v) {
     return o;
 }
 
-// P1 FIX: فك ترميز %XX في user/pass من DATABASE_URL — باسورد فيه @/%/space
-// كان يكسر التحليل اليدوي (atPos/hostPort) فيفشل الإقلاع بصمت.
 static std::string urlDecodeUserinfo(const std::string& v) {
     std::string o;
     o.reserve(v.size());
@@ -91,10 +91,29 @@ static std::string urlDecodeUserinfo(const std::string& v) {
 }
 
 int main() {
-    // Env — fail-closed for JWT (64 hex = 32 bytes, OWASP strong)
+
     const char* jwtEnv = std::getenv("JWT_SECRET");
     std::string jwtSecret;
-    if (jwtEnv && std::string(jwtEnv).size() >= 64) jwtSecret = jwtEnv;
+
+    auto isHex64 = [](const std::string& s) {
+        if (s.size() != 64) return false;
+        for (char c : s) {
+            const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    };
+    const char* envVal0 = std::getenv("ENV");
+    const bool isProdEnv = (envVal0 && std::string(envVal0) == "prod") || std::getenv("RENDER") || std::getenv("ORACLE_CLOUD");
+    if (jwtEnv && isHex64(jwtEnv)) jwtSecret = jwtEnv;
+    else if (jwtEnv && std::string(jwtEnv).size() >= 64) {
+        LOG_WARN << "JWT_SECRET is 64+ chars but not hex — weak, rotate to 64 hex (openssl rand -hex 32)";
+        jwtSecret = jwtEnv;
+        if (isProdEnv) {
+            LOG_FATAL << "JWT_SECRET must be 64 hex in prod — aborting (openssl rand -hex 32)";
+            return 1;
+        }
+    }
     else if (jwtEnv && std::string(jwtEnv).size() >= 32) {
         LOG_WARN << "JWT_SECRET is 32-63 chars — weak, please rotate to 64 hex (openssl rand -hex 32)";
         jwtSecret = jwtEnv;
@@ -118,7 +137,7 @@ int main() {
     const char* eGroq = std::getenv("GROQ_API_KEY"); std::string groqKey = eGroq ? eGroq : "";
     const char* eAgora = std::getenv("AGORA_APP_ID"); std::string agoraId = eAgora ? eAgora : "";
     const char* eAgoraCert = std::getenv("AGORA_APP_CERTIFICATE"); std::string agoraCert = eAgoraCert ? eAgoraCert : "";
-    const char* eFcmProj = std::getenv("FCM_PROJECT_ID"); std::string fcmProject = eFcmProj ? eFcmProj : "ghassanstore-1c431";
+    const char* eFcmProj = std::getenv("FCM_PROJECT_ID"); std::string fcmProject = eFcmProj ? eFcmProj : "ghassanstore-real";
     const char* eFcmJson = std::getenv("FCM_SERVICE_ACCOUNT_JSON"); std::string fcmJson = eFcmJson ? eFcmJson : "";
     const char* ePayId = std::getenv("PAYPAL_CLIENT_ID"); std::string paypalId = ePayId ? ePayId : "";
     const char* ePaySecret = std::getenv("PAYPAL_SECRET"); std::string paypalSecret = ePaySecret ? ePaySecret : "";
@@ -130,14 +149,12 @@ int main() {
         LOG_INFO << "PayPal configured (" << paypalMode << ", webhook " << (paypalWebhookId.empty()?"none":"set") << ")";
     }
 
-    // Init global services with shared_ptr
     g_jwt = std::make_shared<::utils::JwtUtil>(jwtSecret);
     g_gemini = std::make_shared<services::GeminiService>(geminiKey);
     g_groq = std::make_shared<services::GroqService>(groqKey);
     g_agora = std::make_shared<services::AgoraService>(agoraId, agoraCert);
     g_fcm = std::make_shared<services::FcmService>(fcmProject, fcmJson);
 
-    // Drogon setup — try both relative and absolute paths
     try {
         if (std::filesystem::exists("./config.json")) {
             drogon::app().loadConfigFile("./config.json");
@@ -154,12 +171,11 @@ int main() {
         return 1;
     }
 
-    // Attach DB client from DATABASE_URL. Production must never use source-controlled credentials.
     {
         const char* dbUrlEnv = std::getenv("DATABASE_URL");
         std::string connInfo;
         if (dbUrlEnv && std::string(dbUrlEnv).size() > 10) {
-            // Parse postgresql://user:pass@host:port/dbname?sslmode=require&pgbouncer=true
+
             std::string url = dbUrlEnv;
             std::string query;
             auto qpos = url.find('?');
@@ -178,23 +194,19 @@ int main() {
             std::string user, pass, host, port="5432";
             auto colon = userPass.find(':');
             if (colon != std::string::npos) { user = userPass.substr(0,colon); pass = userPass.substr(colon+1); } else user = userPass;
-            // P1 FIX: فك %XX قبل البناء (user/pass قد يحملان @/% مرمزة).
+
             user = urlDecodeUserinfo(user);
             pass = urlDecodeUserinfo(pass);
             auto c2 = hostPort.find(':');
             if (c2 != std::string::npos) { host = hostPort.substr(0,c2); port = hostPort.substr(c2+1); } else host = hostPort;
             bool isNeon = host.find("neon.tech") != std::string::npos || query.find("neon") != std::string::npos;
             bool needSSL = query.find("sslmode=require") != std::string::npos || isNeon;
-            // URL decode user/pass minimally
+
             connInfo = "host=" + host + " port=" + port + " dbname=" + escapeConnArg(dbname) + " user=" + escapeConnArg(user) + " password=" + escapeConnArg(pass);
             if (needSSL) connInfo += " sslmode=require";
-            // Neon pooler + scale-to-zero يحتاج timeout أطول (cold start 5s)
+
             connInfo += isNeon ? " connect_timeout=30 keepalives=1 keepalives_idle=30" : " connect_timeout=10";
-            // Neon pooler (pgbouncer) REJECTS startup options like statement_timeout:
-            // "unsupported startup parameter in options ... remove this parameter".
-            // Drogon newPgClient auto-reconnects forever, so a rejected startup
-            // package hangs every execSqlSync (nginx 504). Set timeouts per-query
-            // with SET LOCAL inside transactions instead (see controllers).
+
             const bool isPooled = isNeon || host.find("-pooler.") != std::string::npos || query.find("pgbouncer") != std::string::npos;
             if (!isPooled) connInfo += " options='-c statement_timeout=30000 -c idle_in_transaction_session_timeout=30000'";
             LOG_INFO << "Creating DB client from DATABASE_URL host=" << host << " db=" << dbname << (isNeon ? " (Neon pooled, 30s timeout)" : "");
@@ -209,12 +221,12 @@ int main() {
             LOG_WARN << "DATABASE_URL missing: using development-only local database credentials";
         }
         try {
-            int dbConns = 10;
-            if (const char* envConns = std::getenv("DB_CONNS")) { try{ dbConns = std::stoi(envConns); if(dbConns<1) dbConns=1; if(dbConns>50) dbConns=50; } catch(...){ LOG_ERROR<<"Invalid DB_CONNS, using 10"; } }
+
+            int dbConns = 5;
+            if (const char* envConns = std::getenv("DB_CONNS")) { try{ dbConns = std::stoi(envConns); if(dbConns<1) dbConns=1; if(dbConns>50) dbConns=50; } catch(...){ LOG_ERROR<<"Invalid DB_CONNS, using 5"; } }
             g_db = drogon::orm::DbClient::newPgClient(connInfo, dbConns);
             LOG_INFO << "DB client created (" << dbConns << " conns, RAM-aware) -> " << connInfo.substr(0, connInfo.find("password")) << "***";
-            // P0 FIX: Neon pooler مشترك — أكثر من 10 كونيكسيون لكل نسخة يستنزف
-            // الحد تحت التوسع (2 replicas × 16 = 32). لا ترفع بلا benchmark §18.
+
             if (dbConns > 10) LOG_WARN << "DB_CONNS=" << dbConns << " exceeds Neon-safe default 10 — monitor pool wait before scaling";
         } catch (const std::exception& e) {
             LOG_FATAL << "Failed to create DB client: " << e.what();
@@ -223,26 +235,41 @@ int main() {
     }
     if (!g_db) { LOG_FATAL << "DB client null after newPgClient"; return 1; }
     g_authService = std::make_shared<services::AuthService>(g_db, g_jwt);
-    // P1 FIX (documented in config.json.template): config.json
-    // number_of_threads is only the fallback — DROGON_THREADS env wins here
-    // (CPU_THREADS tunes WorkerPools instead, not the reactors).
-    // Oracle Free 2 OCPU/12GB — حتى مع 2 cores نحتاج 4 threads للـ WS لأنها I/O bound
-    // لـ 50k concurrent WS: 4 threads * 16384 = 65536, 6 threads = 98304
+
     if (const char* envThreads = std::getenv("DROGON_THREADS")) {
         try { int t = std::stoi(envThreads); if(t>=1 && t<=32) drogon::app().setThreadNum(t); } catch(...){ LOG_ERROR<<"Invalid DROGON_THREADS, using default"; }
     } else {
         unsigned hc = std::thread::hardware_concurrency();
         if (hc >= 8) drogon::app().setThreadNum(6);
         else if (hc >= 4) drogon::app().setThreadNum(4);
-        else if (hc >= 2) drogon::app().setThreadNum(4); // Oracle Free A1 Flex 2 OCPU => 4 threads I/O
+        else if (hc >= 2) drogon::app().setThreadNum(4);
         else drogon::app().setThreadNum(2);
     }
-    // Start segregated worker pools — per spec B.2 (5 pools)
+
     ::utils::WorkerPools::startAll();
-    // P1 FIX: drop crashed-upload orphans before serving traffic.
+
+    drogon::app().registerBeginningAdvice([]() {
+        try {
+            drogon::app().getLoop()->runEvery(300, [] {
+                try { ChatWsController::periodicCleanup(); } catch (...) {}
+                try { AuthController::periodicCleanup(); } catch (...) {}
+
+                // P0 FIX (Oracle): never execSqlSync on IO loop thread — blocks
+                // all connections 5min window. Offload to analyticsPool.
+                try {
+                    ::utils::WorkerPools::analyticsPool().enqueue([] {
+                        try {
+                            if (g_db) g_db->execSqlSync(
+                                "DELETE FROM push_tokens WHERE last_seen_at < NOW() - INTERVAL '90 days'");
+                        } catch (...) {}
+                    });
+                } catch (...) {}
+            });
+        } catch (...) {}
+    });
+
     sweepStaleUploadTmp();
-    // P0 FIX: startup diagnostics — اطبع السعة الفعلية الفائزة (بعد clamp)
-    // حتى لا يكذب docker-compose على الأوپيراتور. مصدر الحقيقة هو هنا.
+
     LOG_INFO << "WorkerPools effective capacity cpu=" << ::utils::WorkerPools::cpuPool().capacity()
              << " critical=" << ::utils::WorkerPools::criticalPool().capacity()
              << " notif=" << ::utils::WorkerPools::notificationPool().capacity()
@@ -252,15 +279,12 @@ int main() {
              << " analytics=" << ::utils::WorkerPools::analyticsPool().capacity();
     LOG_INFO << "WorkerPools started (cpu/critical/notif/media/webhook/ai/analytics) + LRU ready "
                << (::utils::RedisCache::instance().isAvailable() ? " + Redis L2" : " (in-memory only)");
-    // Cache ENV value once at startup for per-request handlers (std::getenv is not thread-safe).
+
     static const bool g_isDev = []{
         const char* v = std::getenv("ENV");
         return v && std::string(v) == "dev";
     }();
-    // Graceful shutdown via Drogon signal handlers — stop WorkerPools first so
-    // in-flight tasks drain before Drogon tears down listeners and global
-    // shared_ptrs.  The old std::atexit handler raced with reactor threads
-    // that still held references to g_db etc.
+
     drogon::app().setTermSignalHandler([]{
         LOG_INFO << "SIGTERM received — stopping worker pools";
         ::utils::WorkerPools::stopAll();
@@ -272,15 +296,11 @@ int main() {
         drogon::app().quit();
     });
 
-    // CORS: browser origins are explicit; native Android requests usually omit Origin.
     drogon::app().registerPostHandlingAdvice([](const drogon::HttpRequestPtr& req, const drogon::HttpResponsePtr& resp){
-        // Correlation: nginx forwards X-Correlation-ID when the caller sets one.
-        // Guarantee EVERY response carries X-Request-ID (generate when absent) so
-        // clients can quote it in bug reports and future log pipelines can join
-        // nginx access logs ↔ backend logs on a single key.
+
         std::string corr = req->getHeader("X-Correlation-ID");
         if (corr.empty()) corr = req->getHeader("X-Request-ID");
-        // P0 FIX: reflected header — strip CRLF injection (replace with fresh UUID).
+
         if (corr.empty() || corr.size() > 128 || corr.find('\r') != std::string::npos || corr.find('\n') != std::string::npos) corr = drogon::utils::getUuid();
         resp->addHeader("X-Request-ID", corr);
         const std::string origin = req->getHeader("Origin");
@@ -289,11 +309,7 @@ int main() {
             origin == "https://ghassanstore.ma" ||
             origin == "https://www.ghassanstore.ma" ||
             origin == "https://api.ghassanstore.ma";
-        // Development tunnels/local origins are accepted only when ENV=dev.
-        // Never expose a wildcard tunnel-origin policy in production.
-        // P1 FIX: boundary check — a plain "http://localhost" prefix match also
-        // accepted "http://localhost.evil.com". Require end-of-string, ':' or
-        // '/' right after the host.
+
         auto isLocalhostOrigin = [](const std::string& o) {
             constexpr char kPrefix[] = "http://localhost";
             constexpr size_t kLen = sizeof(kPrefix) - 1;
@@ -302,7 +318,22 @@ int main() {
             char c = o[kLen];
             return c == ':' || c == '/';
         };
-        // Extract hostname from origin URL for precise suffix matching.
+
+        auto isPrivateLanOrigin = [](const std::string& o) {
+            constexpr char kPrefix[] = "http://192.168.";
+            constexpr size_t kLen = sizeof(kPrefix) - 1;
+            if (o.rfind(kPrefix, 0) != 0) return false;
+            size_t i = kLen;
+            bool hasDigit = false;
+            while (i < o.size() && ((o[i] >= '0' && o[i] <= '9') || o[i] == '.')) {
+                if (o[i] >= '0' && o[i] <= '9') hasDigit = true;
+                ++i;
+            }
+            if (!hasDigit) return false;
+            if (i == o.size()) return true;
+            return o[i] == ':' || o[i] == '/';
+        };
+
         auto extractHost = [](const std::string& o) -> std::string {
             auto protoEnd = o.find("://");
             if (protoEnd == std::string::npos) return "";
@@ -322,34 +353,23 @@ int main() {
             hostMatchesSuffix(originHost, "ngrok-free.dev") ||
             hostMatchesSuffix(originHost, "ngrok.io") ||
             isLocalhostOrigin(origin) ||
-            origin.rfind("http://192.168.", 0) == 0);
+            isPrivateLanOrigin(origin));
         const bool allowed = origin.empty() || productionOrigin || developmentOrigin;
         if (!origin.empty() && allowed) {
             resp->addHeader("Access-Control-Allow-Origin", origin);
             resp->addHeader("Vary", "Origin");
-            // P1 FIX: policy headers previously attached even for REJECTED origins
-            // (misleading preflight cache). Now scoped strictly to allowed origins.
+
             resp->addHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-            resp->addHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With, X-Correlation-ID");
+            resp->addHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With, X-Correlation-ID, X-Request-ID");
             resp->addHeader("Access-Control-Allow-Credentials", "true");
-            // Cache preflights for a day; expose cursor pagination headers so
-            // browser clients can read X-Next-Cursor/X-Has-More/X-Total-Count.
+
             resp->addHeader("Access-Control-Max-Age", "86400");
             resp->addHeader("Access-Control-Expose-Headers", "X-Next-Cursor, X-Has-More, X-Total-Count");
         }
-        // P1 FIX: hardening headers — defense in depth. nginx is the authority
-        // (it sets X-Frame-Options DENY + X-Content-Type-Options nosniff
-        // globally, see nginx.conf server block); the backend repeats the two
-        // that are safe without TLS so direct-to-backend traffic (dev, health
-        // probes) is covered too. HSTS is intentionally NOT set here — the
-        // backend listener is plain HTTP and HSTS without TLS would be wrong;
-        // enable it at the TLS edge (nginx/Cloudflare) only.
+
         resp->addHeader("X-Content-Type-Options", "nosniff");
         resp->addHeader("X-Frame-Options", "DENY");
-        // P1 FIX: unconditional OPTIONS→204 masked 404s (a preflight to a
-        // nonexistent path looked like success). Answer 204 only for allowed
-        // origins + allowed methods; otherwise passthrough so the routed
-        // status (typically 404) reaches the caller.
+
         if (req->method() == drogon::Options) {
             bool methodOk = true;
             const std::string acrm = req->getHeader("Access-Control-Request-Method");
@@ -361,7 +381,7 @@ int main() {
         }
     });
 
-    LOG_INFO << "GhassanStore Backend starting — JWT, FCM(libcurl), Gemini2.5, Groq, Agora only";
+    LOG_INFO << "GhassanStore Backend starting — JWT, FCM(libcurl), Gemini3.5, Groq, Agora only";
     drogon::app().run();
     return 0;
 }

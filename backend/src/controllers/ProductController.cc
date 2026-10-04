@@ -12,11 +12,6 @@
 #include "../utils/JwtUtil.h"
 using namespace drogon;
 
-// P1 FIX: g_db/g_jwt declared in utils/Globals.h — no per-file re-extern
-// (function-local externs below kept for minimal diff).
-
-// P1: escape LIKE wildcards so a user search for "%"/"_" cannot broaden ILIKE
-// into a full-table scan. Backslash is the ESCAPE char in the SQL below.
 static std::string escapeLike(const std::string& s) {
     std::string o; o.reserve(s.size());
     for (char c : s) { if (c == '%' || c == '_' || c == '\\') o.push_back('\\'); o.push_back(c); }
@@ -24,8 +19,7 @@ static std::string escapeLike(const std::string& s) {
 }
 
 void ProductController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
-    // temporarily isolated behind a bounded worker during migration.
+
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req](auto&& workerCb) {
             this->listBlocking(req, std::move(workerCb));
@@ -34,9 +28,7 @@ void ProductController::list(const HttpRequestPtr& req, std::function<void(const
 }
 
 void ProductController::listBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // Cursor pagination is the primary read path. `page` is accepted only as a
-    // legacy client parameter so old clients do not fail parsing the request;
-    // there is deliberately no OFFSET query anymore.
+
     int limit = 50;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
@@ -45,19 +37,15 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
 
     std::string merchantId = req->getParameter("merchant_id");
     if (merchantId.empty()) merchantId = req->getParameter("merchantId");
-    // P2 FIX: المعرف مطابق — الاقتطاع الصامت قد يطابق كياناً خاطئاً. ارفض.
-    // (البحث النصي search يبقى اقتطاعاً: fuzzy لا هوية.)
+
     if (merchantId.size() > 128) { Json::Value e; e["error"] = "invalid_merchant"; auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string category = req->getParameter("category");
     if (category.size() > 100) { Json::Value e; e["error"] = "invalid_category"; auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string search = req->getParameter("search");
-    if (search.size() > 200) search.resize(200); // bound cache key + ILIKE cost
+    if (search.size() > 200) search.resize(200);
 
-    // Cursor format: base64url("date_added_ms:id"). The pair is used as a
-    // deterministic keyset boundary and therefore remains stable while rows
-    // are inserted before the user's current position.
     const std::string cursor = req->getParameter("cursor");
-    // P2 FIX: حد أحجام الكورسر — بارامتر بلا حد يضخم مفاتيح LRU/Redis.
+
     if (cursor.size() > 512) {
         Json::Value e; e["error"] = "invalid_cursor";
         auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -86,18 +74,15 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         }
     }
 
-    // Include one sentinel row so we can produce a next cursor without a COUNT.
     const int fetchLimit = std::min(limit + 1, 101);
-    // Senior RAM fix: normalize the cache key (trim + lowercase search) so
-    // "Chaise", "chaise " and "chaise" share one L1/L2 entry instead of three.
-    // The SQL itself stays ILIKE (already case-insensitive), key-only change.
+
     std::string normSearch = search;
     normSearch.erase(0, normSearch.find_first_not_of(" \t\n\r"));
     normSearch.erase(normSearch.find_last_not_of(" \t\n\r") + 1);
     for (auto &c : normSearch) c = std::tolower((unsigned char)c);
     const std::string rawKey = merchantId + ":" + category + ":" + normSearch + ":" + cursor + ":" + std::to_string(limit);
     const std::string cacheKey = ::utils::LruCache::versionedKey("products", rawKey);
-    // P0 FIX: cached envelope is "cursor\nhasMore(0/1)\ntotal\nbody" so HIT keeps pagination headers.
+
     auto serveCached = [&](const std::string& cached, const char* hitVal) -> bool {
         std::string cursorOut, bodyOut, hasMoreOut = "false", totalOut;
         if (!cached.empty() && cached[0] != '[') {
@@ -173,12 +158,10 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
 
         const std::string boundary = " AND ($1::boolean = false OR date_added < $2 OR (date_added = $2 AND id < $3))";
         drogon::orm::Result res{nullptr};
-        // Root-cause fix: filters used to be mutually exclusive (merchantId won,
-        // silently dropping category+search). Combine with AND so
-        // search-in-category / merchant-catalog-search actually filter.
+
         std::string cond = "FROM products WHERE is_deleted=false";
         std::vector<std::string> args;
-        // $1..$3 are reserved for the cursor boundary above.
+
         if (!merchantId.empty()) { cond += " AND merchant_id=$" + std::to_string(args.size() + 4); args.push_back(merchantId); }
         if (!category.empty()) { cond += " AND category=$" + std::to_string(args.size() + 4); args.push_back(category); }
         std::string pat;
@@ -190,7 +173,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         } else if (args.size() == 1) {
             res = db->execSqlSync(cols + cond + tail, hasCursor, cursorDate, cursorId, args[0]);
         } else if (args.size() == 2) {
-            // search contributes one placeholder used twice ($n ... OR ... $n).
+
             res = db->execSqlSync(cols + cond + tail, hasCursor, cursorDate, cursorId, args[0], args[1]);
         } else {
             res = db->execSqlSync(cols + cond + tail, hasCursor, cursorDate, cursorId, args[0], args[1], args[2]);
@@ -222,14 +205,13 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         cb(resp);
     } catch (const std::exception& e) {
         LOG_ERROR << "Product list error: " << e.what();
-        Json::Value err; err["error"] = "internal"; /* internal exception detail intentionally not returned to clients */
+        Json::Value err; err["error"] = "internal";
         auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
 void ProductController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
-    // temporarily isolated behind a bounded worker during migration.
+
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req](auto&& workerCb) {
             this->createBlocking(req, std::move(workerCb));
@@ -238,7 +220,7 @@ void ProductController::create(const HttpRequestPtr& req, std::function<void(con
 }
 
 void ProductController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // P0 Fix: require JWT + enforce ownership
+
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ",0)==0) { extern std::shared_ptr<::utils::JwtUtil> g_jwt; uid = g_jwt->verifyAccessToken(auth.substr(7)); }
@@ -247,8 +229,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string id = (*j).get("id","").asString();
     if (id.empty()) id = drogon::utils::getUuid();
-    // Root-cause fix: unbounded client ids reached PostgreSQL; oversized ids
-    // also poison cache keys. Bound before any DB/cache use.
+
     if (id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string title = (*j).get("title","").asString();
     if (title.empty() || title.size() > 200) { Json::Value e; e["error"]="invalid title"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
@@ -257,7 +238,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (!std::isfinite(price) || price < 0 || price > 1000000) { Json::Value e; e["error"]="invalid price"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string merchant_id = (*j).get("merchant_id","").asString();
     if (merchant_id.empty()) merchant_id = (*j).get("merchantId","").asString();
-    // enforce ownership: merchant_id must match token uid (or allow if empty then set to uid)
+
     if (merchant_id.empty()) merchant_id = uid;
     if (merchant_id != uid) { Json::Value e; e["error"]="forbidden: merchant mismatch"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
     std::string merchant_name = (*j).get("merchant_name","").asString();
@@ -271,7 +252,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (images_uris.empty()) images_uris = (*j).get("imagesUris","").asString();
     int quantity = (*j).get("quantity",0).asInt();
     if (quantity < 0 || quantity > 100000000) { Json::Value e; e["error"]="invalid quantity"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-    // Geo + social — optional but synced for 50k fidelity
+
     double latitude = (*j).get("latitude", 0).asDouble();
     double longitude = (*j).get("longitude", 0).asDouble();
     std::string address = (*j).get("address","").asString();
@@ -295,13 +276,12 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         auto db = g_db ? g_db : drogon::app().getDbClient();
         auto chk = db->execSqlSync("SELECT 1 FROM merchants WHERE id=$1", merchant_id);
         if (chk.empty()) { Json::Value e; e["error"]="merchant not found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-        // Root-cause fix: ON CONFLICT DO NOTHING reported "created" even when
-        // the id already existed (false success, possible cross-owner shadow).
+
         auto dup = db->execSqlSync("SELECT 1 FROM products WHERE id=$1", id);
         if (!dup.empty()) { Json::Value e; e["error"]="product_exists"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
         db->execSqlSync("INSERT INTO products (id,title,description,category,price,merchant_id,merchant_name,quantity,currency,logo_uri,images_uris,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'MAD',$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)",
                         id, title, description, category, price, merchant_id, merchant_name, quantity, logo_uri, images_uris, latitude, longitude, address, commercial_zone, facebook_link, instagram_link, whatsapp_number, barcode_value, barcode_image_uri, barcode_type);
-        // Versioned invalidation — B.4, no clear() stampede
+
         ::utils::LruCache::incrementProductVersion();
         Json::Value out; out["id"]=id; out["message"]="created";
         cb(HttpResponse::newHttpJsonResponse(out));
@@ -313,8 +293,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
 }
 
 void ProductController::getOne(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
-    // temporarily isolated behind a bounded worker during migration.
+
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, id](auto&& workerCb) {
             this->getOneBlocking(req, std::move(workerCb), id);
@@ -324,7 +303,7 @@ void ProductController::getOne(const HttpRequestPtr& req, std::function<void(con
 
 void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     try {
-        // L2 cache — 30s TTL for product detail
+
         std::string cacheKey = "product:" + id;
         if (auto c = ::utils::LruCache::instance().get(cacheKey)) {
             auto r = HttpResponse::newHttpResponse();
@@ -335,8 +314,7 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
             return;
         }
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        // P0 FIX: previously returned only 8 columns → Android overwrote full Room rows
-        // with blanks (geo/social/barcode lost). Now return the full projection.
+
         auto res = db->execSqlSync("SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,reels_uri,merchant_id,merchant_name,merchant_phone,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,likes,rating,date_added,created_at FROM products WHERE id=$1 AND is_deleted=false", id);
         if (res.empty()) { Json::Value e; e["error"]="not found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         auto row = res[0];
@@ -370,7 +348,7 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
         try { if (!row["created_at"].isNull()) p["created_at"]=row["created_at"].as<std::string>(); } catch (...) {}
         auto resp = HttpResponse::newHttpJsonResponse(p);
         resp->addHeader("X-Cache", "MISS");
-        // Store in cache (30s)
+
         std::string body = Json::writeString(Json::StreamWriterBuilder(), p);
         ::utils::LruCache::instance().put(cacheKey, body, 30);
         cb(resp);
@@ -381,8 +359,7 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
 }
 
 void ProductController::remove(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    // Keep the Drogon reactor free of synchronous I/O. The legacy body is
-    // temporarily isolated behind a bounded worker during migration.
+
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, id](auto&& workerCb) {
             this->removeBlocking(req, std::move(workerCb), id);
@@ -401,8 +378,7 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
         if (chk.empty()) { Json::Value e; e["error"]="not found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         if (chk[0]["merchant_id"].as<std::string>() != uid) { Json::Value e; e["error"]="forbidden"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
         db->execSqlSync("UPDATE products SET is_deleted=true WHERE id=$1", id);
-        // P1: explicit detail-key invalidation + version bump (either alone
-        // leaves a stale "product:<id>" readable for up to 30s).
+
         ::utils::LruCache::instance().del("product:" + id);
         ::utils::LruCache::incrementProductVersion();
         Json::Value out; out["message"]="deleted";

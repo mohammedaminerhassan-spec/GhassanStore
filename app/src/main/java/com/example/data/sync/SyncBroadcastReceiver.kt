@@ -12,11 +12,6 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkManager
 
-/**
- * Senior fix: CONNECTIVITY_ACTION is deprecated and never delivered to manifest receivers on API 24+.
- * This receiver now only handles BOOT_COMPLETED to reschedule periodic sync.
- * Runtime connectivity changes are observed via NetworkCallback registered by SyncManager / Application.
- */
 class SyncBroadcastReceiver : BroadcastReceiver() {
 
     private val TAG = "SyncBroadcastReceiver"
@@ -26,11 +21,11 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED -> {
                 Log.d(TAG, "Boot completed — rescheduling periodic sync")
                 SyncManager(context).schedulePeriodicSync()
-                // Also trigger immediate sync if online
+
                 if (isNetworkAvailable(context)) triggerSync(context)
             }
-            // Keep legacy action for < N devices, but will rarely fire on modern OS
-            ConnectivityManager.CONNECTIVITY_ACTION -> {
+
+            "android.net.conn.CONNECTIVITY_CHANGE" -> {
                 if (isNetworkAvailable(context)) {
                     Log.d(TAG, "Network connected (legacy broadcast) - triggering sync")
                     triggerSync(context)
@@ -48,9 +43,7 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
     }
 
     private fun triggerSync(context: Context) {
-        // Root-cause fix: must NOT reuse "periodic_sync" (that name belongs to
-        // the periodic schedule — REPLACE here destroyed it). Use a dedicated
-        // one-time name like the static path below.
+
         try {
             val workRequest = OneTimeWorkRequest.Builder(SyncWorker::class.java)
                 .setInputData(androidx.work.Data.Builder().putString("sync_type", "full").build())
@@ -70,11 +63,6 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
     companion object {
         private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
-        /**
-         * Register a NetworkCallback for runtime connectivity monitoring.
-         * Call from Application.onCreate and unregister in onTerminate.
-         * This replaces the deprecated manifest CONNECTIVITY_ACTION.
-         */
         fun registerNetworkCallback(context: Context) {
             if (networkCallback != null) return
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -94,7 +82,7 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                        // Don't spam sync on every capability change; WorkManager periodic handles it
+
                     }
                 }
             }
@@ -116,9 +104,7 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
 
         private fun triggerSyncStatic(context: Context) {
             try {
-                // P3 FIX: قيد CONNECTED — المسار كان يستيقظ بلا إنترنت فيفشل ثم
-                // backoff مهدور. (يُستدعى أصلاً عند توفر الشبكة؛ القيد يمنع
-                // التنفيذ قبل تحقق WorkManager من الاتصال فعلياً.)
+
                 val workRequest = OneTimeWorkRequest.Builder(SyncWorker::class.java)
                     .setInputData(androidx.work.Data.Builder().putString("sync_type", "full").build())
                     .setConstraints(

@@ -3,15 +3,6 @@ package com.example.data.ai.dto
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
-/**
- * P0 FIX — Typed responses replacing Map<String, Any/String>.
- * Moshi codegen has NO adapter for `Any`, so any `Response<Map<String,Any>>`
- * throws `IllegalArgumentException: Platform class Any requires explicit JsonAdapter`
- * on the FIRST successful call. Every generic map return type is replaced here
- * with a tolerant typed DTO (all fields have defaults → never crashes on
- * missing/extra keys, forward/backward compatible).
- */
-
 @JsonClass(generateAdapter = true)
 data class OkResponseDto(
     val ok: Boolean = true,
@@ -57,8 +48,7 @@ data class ReelCommentResponseDto(
     @Json(name = "merchant_avatar") val merchantAvatar: String = "",
     val text: String = "",
     @Json(name = "image_url") val imageUrl: String = "",
-    // Server sends epoch millis as NUMBER — accept both via raw Long default.
-    // Parsed leniently: Moshi coerces numbers; strings fall back to 0 via adapter if annotated.
+
     val timestamp: Long = 0L
 )
 
@@ -97,9 +87,6 @@ data class ConversationReadDto(
     val count: Int get() = unreadCount + unreadCountSnake
 }
 
-// P1 moderation contract: backend ModerationController.cc accepts both query
-// params (legacy) and JSON body (preferred — JSON takes precedence server-side).
-// New callers must use this @Body DTO to avoid URL length limits on description.
 @JsonClass(generateAdapter = true)
 data class ModerationCheckRequest(
     @Json(name = "title") val title: String = "",

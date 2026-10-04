@@ -3,9 +3,6 @@ package com.example.data.ai.dto
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
-// P0 FIX: server-side orders — previously local-only SharedPrefs.
-// These DTOs match OrderController.cc exactly.
-
 @JsonClass(generateAdapter = true)
 data class CreateOrderRequest(
     @Json(name = "product_id") val productId: String,

@@ -12,14 +12,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * P1 player migration prep: thin ExoPlayer wrapper with disk-cache data source.
- *
- * Usage in ExploreScreen pager: keep at most 3 live instances (current ±1
- * prefetch). Call [getOrCreate] for the active page, [prefetch] for neighbours,
- * [release] in DisposableEffect. If ExoPlayer init throws (low-RAM device),
- * callers must fall back to the legacy android.media.MediaPlayer path.
- */
 @Singleton
 class ExoPlayerManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -43,7 +35,6 @@ class ExoPlayerManager @Inject constructor(
             }
     }
 
-    /** Active-page player: prepares + plays. Safe to call from composition. */
     fun getOrCreate(key: String, uri: String, playWhenReady: Boolean = true): ExoPlayer {
         synchronized(lock) {
             val existing = players[key]
@@ -51,7 +42,7 @@ class ExoPlayerManager @Inject constructor(
                 existing.playWhenReady = playWhenReady
                 return existing
             }
-            // Pager prefetch ±1: evict players outside the window to cap RAM.
+
             if (players.size >= 3) {
                 val evict = players.keys.firstOrNull { it != key }
                 if (evict != null) releaseLocked(evict)
@@ -62,14 +53,13 @@ class ExoPlayerManager @Inject constructor(
                 player.prepare()
                 player.playWhenReady = playWhenReady
             } catch (_: Exception) {
-                // Caller keeps MediaPlayer fallback; don't crash composition.
+
             }
             players[key] = player
             return player
         }
     }
 
-    /** Warm the disk cache for neighbour pages without attaching a surface. */
     fun prefetch(key: String, uri: String) {
         synchronized(lock) {
             if (players.containsKey(key) || players.size >= 3) return
@@ -80,7 +70,7 @@ class ExoPlayerManager @Inject constructor(
                 player.playWhenReady = false
                 player.volume = 0f
                 players[key] = player
-            } catch (_: Exception) { /* best-effort only */ }
+            } catch (_: Exception) {  }
         }
     }
 

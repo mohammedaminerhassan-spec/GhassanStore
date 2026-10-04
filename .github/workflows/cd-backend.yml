@@ -1,25 +1,5 @@
 name: CD Backend → Oracle Cloud (DORMANT — manual only)
 
-# ═══════════════════════════════════════════════════════════════════
-# DORMANT BY DESIGN. This workflow NEVER runs on push/PR — only when a
-# human clicks "Run workflow". The project is still tested locally via
-# Cloudflare tunnel + docker-compose. Activate (set CD_ENABLED=true when
-# dispatching) only after: Oracle account + VM + GH Secrets below exist.
-#
-# Required GitHub Secrets (repo → Settings → Secrets → Actions):
-#   ORACLE_SSH_HOST   — VM public IP (e.g. 129.153.x.x)
-#   ORACLE_SSH_USER   — e.g. ubuntu
-#   ORACLE_SSH_KEY    — private key matching the VM's authorized_keys
-#   ORACLE_DEPLOY_DIR — e.g. /home/ubuntu/ghassanstore
-#   GHCR_TOKEN        — classic PAT with write:packages (or use GITHUB_TOKEN)
-#   DATABASE_URL      — NOT stored here; lives in the VM's .env (never in git)
-#
-# What it does:
-#   1. Builds multi-arch image (amd64 + arm64 → Ampere A1 needs arm64).
-#   2. Pushes to GHCR (ghcr.io/<owner>/ghassanstore-backend:<sha>).
-#   3. SSH: pull image, run migrate-prod.sh (backup first), compose up.
-# ═══════════════════════════════════════════════════════════════════
-
 on:
   workflow_dispatch:
     inputs:
@@ -76,7 +56,7 @@ jobs:
           host: ${{ secrets.ORACLE_SSH_HOST }}
           username: ${{ secrets.ORACLE_SSH_USER }}
           key: ${{ secrets.ORACLE_SSH_KEY }}
-          source: "backend/database/*.sql,backend/database/migrate-prod.sh,deploy/oracle/docker-compose.oracle.yml"
+          source: "backend/database/*.sql,backend/database/migrate-prod.sh,.github/deploy/oracle/docker-compose.oracle.yml"
           target: ${{ secrets.ORACLE_DEPLOY_DIR }}
           strip_components: 0
       - name: Migrate + roll out
@@ -88,16 +68,13 @@ jobs:
           script: |
             set -e
             cd "${{ secrets.ORACLE_DEPLOY_DIR }}"
-            # .env on the VM holds DATABASE_URL + secrets (created once via oracle-setup.md)
             set -a; . ./.env; set +a
             chmod +x backend/database/migrate-prod.sh
-            # Backup-first migration (aborts the deploy on any failure)
             ./backend/database/migrate-prod.sh
-            # Roll out new image
             export BACKEND_IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER@L}/ghassanstore-backend:${{ needs.build-push.outputs.tag }}"
             echo "$BACKEND_IMAGE" > .backend_image
-            docker compose -f deploy/oracle/docker-compose.oracle.yml pull backend
-            docker compose -f deploy/oracle/docker-compose.oracle.yml up -d
+            docker compose -f .github/deploy/oracle/docker-compose.oracle.yml pull backend
+            docker compose -f .github/deploy/oracle/docker-compose.oracle.yml up -d
             sleep 10
             curl -fsS http://localhost:8088/api/v1/health/ready | head -c 300
             echo

@@ -51,7 +51,7 @@ fun OrdersScreen(
         }
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            // P1 shared offline banner (was only on Home/Explore).
+
             val bannerCtx = androidx.compose.ui.platform.LocalContext.current
             var offlineTick by remember { mutableStateOf(0) }
             val isOfflineNow = remember(offlineTick) {
@@ -79,7 +79,7 @@ fun OrdersScreen(
                 }
             }
         }
-        } // Column (offline banner + content)
+        }
     }
 }
 

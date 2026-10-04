@@ -49,25 +49,27 @@ class ShopRepository @Inject constructor(
     private val context: Context,
     private val shopDao: ShopDao,
     private val secureStorage: SecureStorage,
-    // P4 FIX: removed unused PasswordHasher (client-side hashing legacy —
-    // auth is server-side PBKDF2; the param was injected but never read).
+
     @ApplicationScope private val appScope: CoroutineScope,
     private val aiApiService: com.example.data.ai.remote.AiApiService,
     private val authApiService: com.example.data.ai.remote.AuthApiService,
     private val moderationService: com.example.data.ai.remote.AiContentModerationService,
     private val payPalService: com.example.data.ai.remote.PayPalApiService,
-    private val chatWsClient: com.example.data.websocket.ChatWebSocketClient? = null
+    private val chatWsClient: com.example.data.websocket.ChatWebSocketClient? = null,
+
+    private val draftRepository: DraftRepository,
+    private val engagementRepository: EngagementRepository,
+    private val ordersRepository: OrdersRepository
 ) {
-    // Senior fix: لا نُنشئ Scope جديد مُسرّب — نستخدم ApplicationScope المُدار من Hilt (يُليه cancel عند قتل العملية)
+
     private val scope: CoroutineScope get() = appScope
     private val _currentUser = MutableStateFlow<MerchantEntity?>(null)
     val currentUser: StateFlow<MerchantEntity?> = _currentUser.asStateFlow()
 
     init {
-        // Bind the legacy TokenStore delegate to the canonical SecureStorage so
-        // both read the same session (single source of truth).
+
         com.example.data.ai.remote.TokenStore.bind(secureStorage)
-        // Senior fix: Canonical UUID identity (P1.3)
+
         val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null)
         val loggedInUserId = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
         val loggedInEmail = secureStorage.getString(StorageKeys.LOGGED_IN_EMAIL, null)
@@ -94,8 +96,7 @@ class ShopRepository @Inject constructor(
             }
         } else {
             _currentUser.value = null
-            // A JWT without the canonical server UUID is not a recoverable session.
-            // Never fall back to email as an application identity.
+
             if (!token.isNullOrBlank() && canonicalId.isNullOrBlank()) {
                 secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
                 secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)
@@ -109,7 +110,7 @@ class ShopRepository @Inject constructor(
                 secureStorage.remove(SecureStorage.KEY_USER_ID)
             }
         }
-        // No demo data — only real DB (PostgreSQL) users via JWT. Room is kept only for favorites cache.
+
     }
 
     fun isValidEmail(email: String): Boolean {
@@ -117,7 +118,6 @@ class ShopRepository @Inject constructor(
         return android.util.Patterns.EMAIL_ADDRESS.matcher(trimmed).matches()
     }
 
-    // --- Authentication ---
     suspend fun checkEmailExists(email: String): Boolean {
         val clean = email.trim().lowercase()
         return try {
@@ -128,15 +128,11 @@ class ShopRepository @Inject constructor(
             shopDao.getMerchantById(clean) != null
         }
     }
-    // Password changes are backend-authoritative; local credentials are legacy data only.
-
-    // ── Auth via the GhassanStore backend (JWT) ───────────────────────────
-    // login can be an email address OR a phone number.
 
     suspend fun performEmailPasswordLogin(login: String, password: String): LoginResult = withContext(Dispatchers.IO) {
         val clean = login.trim().lowercase()
         if (clean.isEmpty() || password.isEmpty()) return@withContext LoginResult.INVALID_GMAIL
-        // Authoritative: server-only, no local phantom accounts — per spec A.1
+
         try {
             val response = authApiService.login(
                 com.example.data.ai.remote.LoginRequestDto(clean, password)
@@ -167,7 +163,7 @@ class ShopRepository @Inject constructor(
         if (!isValidEmail(cleanEmail)) {
             return@withContext SignupResult.INVALID_GMAIL
         }
-        // Authoritative: server-only
+
         try {
             val response = authApiService.register(
                 com.example.data.ai.remote.RegisterRequestDto(name, cleanEmail, phone.trim(), password)
@@ -182,13 +178,10 @@ class ShopRepository @Inject constructor(
                 return@withContext SignupResult.NETWORK_ERROR
             } else {
                 val code = response.code()
-                // Server policy (AuthService::signupNormal) rejects short
-                // passwords and malformed emails with 400 + explicit codes —
-                // surface them distinctly instead of a generic network error.
+
                 val serverCode = if (code == 400) parseErrorCode(response) else ""
                 return@withContext when {
-                    // Backend يرجع 400 لأي فشل (DB down / validation / duplicate).
-                    // لا نعرض "مسجل مسبقاً" إلا إذا أكد السيرفر ذلك صراحة في {"error":"email_already_exists"}
+
                     code == 409 -> SignupResult.ALREADY_EXISTS
                     code == 400 && serverCode == "email_already_exists" -> SignupResult.ALREADY_EXISTS
                     code == 400 && serverCode == "Password too short" -> SignupResult.WEAK_PASSWORD
@@ -205,11 +198,10 @@ class ShopRepository @Inject constructor(
     suspend fun performGoogleLogin(idToken: String, email: String, name: String, avatarUrl: String): Boolean {
         if (idToken.isBlank()) return false
         return try {
-            // Root-cause fix: profile fields were accepted as parameters but
-            // never sent — every Google-created account had blank name/avatar.
+
             val response = authApiService.googleLogin(GoogleLoginRequestDto(idToken, email, name, avatarUrl))
             val googleBody = response.body()
-            if (response.isSuccessful && !googleBody?.token.isNullOrEmpty() && googleBody != null) {
+            if (response.isSuccessful && googleBody != null && !googleBody.token.isNullOrEmpty()) {
                 applyBackendSession(googleBody)
                 true
             } else {
@@ -220,10 +212,6 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    // Facebook login now flows through Firebase Auth (OAuthProvider "facebook.com",
-    // no native FB SDK). The parameter is a Firebase ID token, NOT a Facebook
-    // access token. Tries the new firebase-login endpoint first, then falls back
-    // to legacy facebook-login until the backend implements firebase-login.
     suspend fun performFacebookLogin(firebaseIdToken: String): Boolean {
         if (firebaseIdToken.isBlank()) return false
         return try {
@@ -233,7 +221,7 @@ class ShopRepository @Inject constructor(
                 )
             } catch (_: Exception) { null }
             val fbBody = firebaseResponse?.body()
-            if (firebaseResponse?.isSuccessful == true && !fbBody?.token.isNullOrEmpty() && fbBody != null) {
+            if (firebaseResponse?.isSuccessful == true && fbBody != null && !fbBody.token.isNullOrEmpty()) {
                 applyBackendSession(fbBody)
                 return true
             }
@@ -241,7 +229,7 @@ class ShopRepository @Inject constructor(
                 com.example.data.ai.remote.FacebookLoginRequestDto(firebaseIdToken)
             )
             val legacyBody = response.body()
-            if (response.isSuccessful && !legacyBody?.token.isNullOrEmpty() && legacyBody != null) {
+            if (response.isSuccessful && legacyBody != null && !legacyBody.token.isNullOrEmpty()) {
                 applyBackendSession(legacyBody)
                 true
             } else {
@@ -256,7 +244,7 @@ class ShopRepository @Inject constructor(
         return try {
             response.errorBody()?.use { body ->
                 val json = org.json.JSONObject(body.string())
-                // Backend يرسل {"error":"email_already_exists"} — ندعم "code" أيضاً للتوافق
+
                 json.optString("error").ifEmpty { json.optString("code") }
             } ?: ""
         } catch (e: Exception) {
@@ -264,7 +252,6 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    // Persists the backend session locally: JWT + refresh token + local merchant row.
     private suspend fun applyBackendSession(response: LoginResponseDto) {
         applySession(response.token, response.refreshToken, response.user)
     }
@@ -272,7 +259,7 @@ class ShopRepository @Inject constructor(
     private suspend fun applySession(token: String, refreshToken: String?, user: UserDto?) {
         val email = user?.email?.trim()?.lowercase() ?: ""
         val phone = user?.phone ?: ""
-        // P1.3 FIX: Canonical UUID identity everywhere
+
         val canonicalId = user?.id?.takeIf { it.isNotBlank() } ?: email.ifBlank { phone }
         if (canonicalId.isEmpty()) return
 
@@ -328,9 +315,6 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    // Account deletion is server-authoritative. Local state is wiped only after
-    // a successful server response, otherwise the user can retry without losing
-    // their local session while the backend is unreachable.
     suspend fun deleteAccount(): Boolean {
         return try {
             val response = authApiService.deleteAccount()
@@ -343,10 +327,20 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    private suspend fun wipeLocalData() {
-        withContext(Dispatchers.IO) {
-            try { shopDao.clearAllData() } catch (_: Exception) {}
-        }
+    private fun clearSessionLocal() {
+        scope.launch(Dispatchers.IO) { try { shopDao.clearAllData() } catch (_: Exception) {} }
+        try { draftRepository.clear() } catch (_: Exception) {}
+        try { engagementRepository.clearForLogout() } catch (_: Exception) {}
+        try { ordersRepository.clearAll() } catch (_: Exception) {}
+        try {
+            val wm = androidx.work.WorkManager.getInstance(context)
+            wm.cancelAllWorkByTag("periodic_sync")
+            wm.cancelAllWorkByTag("manual_sync")
+            wm.cancelAllWorkByTag("sync_on_boot")
+            wm.cancelAllWorkByTag("sync_on_connectivity")
+        } catch (_: Exception) {}
+
+        try { com.google.firebase.messaging.FirebaseMessaging.getInstance().deleteToken() } catch (_: Exception) {}
         secureStorage.remove(StorageKeys.LOGGED_IN_EMAIL)
         secureStorage.remove(StorageKeys.LOGGED_IN_NAME)
         secureStorage.remove(StorageKeys.LOGGED_IN_PHONE)
@@ -357,21 +351,21 @@ class ShopRepository @Inject constructor(
         secureStorage.remove(SecureStorage.KEY_USER_ID)
         com.example.data.ai.remote.TokenStore.clearToken()
         com.example.data.calls.CallSignaling.stop()
-        // P0 FIX: cut the app-singleton chat WS on logout — otherwise the old
-        // account's connection/subscriptions leak into the next account.
+
         try { chatWsClient?.disconnect() } catch (_: Exception) {}
-        // P2 FIX: cursor pagination per-account — امسحها مع الجلسة حتى لا تتسرب
-        // صفحات الحساب القديم إلى الجديد.
+
         try { context.getSharedPreferences("ghassanstore_cursor", android.content.Context.MODE_PRIVATE).edit().clear().apply() } catch (_: Exception) {}
-        // Firebase sign-out clears the Facebook OAuth session (no native FB SDK).
+
         try { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() } catch (_: Exception) {}
         _currentUser.value = null
     }
 
+    private suspend fun wipeLocalData() {
+        clearSessionLocal()
+    }
+
     fun logout() {
-        // Revoke the server session (best effort, then clear locally).
-        // Root-cause fix: the backend revokes by refresh_token in the BODY —
-        // calling logout without it left the 7-day refresh alive server-side.
+
         val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
         val refresh = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
         if (!token.isNullOrBlank()) {
@@ -386,23 +380,8 @@ class ShopRepository @Inject constructor(
                 } catch (_: Exception) {}
             }
         }
-        secureStorage.remove(StorageKeys.LOGGED_IN_EMAIL)
-        secureStorage.remove(StorageKeys.LOGGED_IN_NAME)
-        secureStorage.remove(StorageKeys.LOGGED_IN_PHONE)
-        secureStorage.remove(StorageKeys.LOGGED_IN_AVATAR)
-        secureStorage.remove(StorageKeys.LOGGED_IN_COVER)
-        secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
-        secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)
-        secureStorage.remove(SecureStorage.KEY_USER_ID)
-        com.example.data.ai.remote.TokenStore.clearToken()
-        com.example.data.calls.CallSignaling.stop()
-        // P0 FIX: same as wipeLocalData — never keep the previous account's WS.
-        try { chatWsClient?.disconnect() } catch (_: Exception) {}
-        // P2 FIX: same cursor wipe as wipeLocalData (per-account pagination).
-        try { context.getSharedPreferences("ghassanstore_cursor", android.content.Context.MODE_PRIVATE).edit().clear().apply() } catch (_: Exception) {}
-        // Firebase sign-out clears the Facebook OAuth session (no native FB SDK).
-        try { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() } catch (_: Exception) {}
-        _currentUser.value = null
+
+        clearSessionLocal()
     }
 
     private fun persistUserSession(merchant: MerchantEntity) {
@@ -433,10 +412,8 @@ class ShopRepository @Inject constructor(
         _currentUser.value = updated
     }
 
-    // --- Products ---
     fun getAllProducts(): Flow<List<ProductEntity>> = shopDao.getAllProducts()
 
-    // --- Merchants (At-Tujjar) ---
     fun getAllMerchants(): Flow<List<MerchantEntity>> = shopDao.getAllMerchants()
 
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>> =
@@ -463,8 +440,8 @@ class ShopRepository @Inject constructor(
         barcodeValue: String = "",
         barcodeImageUri: String = "",
         barcodeType: String = ""
-    ) {
-        val user = _currentUser.value ?: return
+    ) = withContext(Dispatchers.IO) {
+        val user = _currentUser.value ?: return@withContext
         val productId = java.util.UUID.randomUUID().toString()
 
         val persistentLogoUri = if (logoUri.startsWith("content://")) {
@@ -512,16 +489,12 @@ class ShopRepository @Inject constructor(
             barcodeImageUri = persistentBarcodeUri,
             barcodeType = barcodeType
         )
-        // Senior: maydirch Room 9bel server — ghir ila server confirmé (testing: data men server direct)
-        // shopDao.insertProduct(product) — t7ayyed bach maykonch local storage
 
-        // Push to backend server — upload media first (CDN URL), keep the SAME id
-        // so the server row matches the local row (no duplicate on sync).
         scope.launch(Dispatchers.IO) {
             var confirmed = false
             try {
                 val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
-                if (token.isNullOrEmpty()) return@launch // JWT required by backend
+                if (token.isNullOrEmpty()) return@launch
                 val remoteLogo = uploadToCdn(persistentLogoUri)
                 val remoteImages = if (persistentImages.isNotBlank()) {
                     persistentImages.split(",").filter { it.isNotBlank() }
@@ -529,11 +502,9 @@ class ShopRepository @Inject constructor(
                         .joinToString(",")
                 } else ""
                 val remoteBarcode = if (persistentBarcodeUri.isNotBlank()) uploadToCdn(persistentBarcodeUri) else ""
-                // FIX tswira 7a9i9iya: uploadToCdn kayrja3 local path ila upload fchel
-                // (content:// / file local). Ila seftna dak local path l server,
-                // nas may9droch y7elloh. Khass server URLs bessa7.
+
                 fun isServerUrl(u: String): Boolean {
-                    if (u.isBlank()) return true // empty = no image, valid
+                    if (u.isBlank()) return true
                     return u.startsWith("http://") || u.startsWith("https://") ||
                         u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
                 }
@@ -541,8 +512,7 @@ class ShopRepository @Inject constructor(
                 val imagesOk = remoteImages.split(",").filter { it.isNotBlank() }.all { isServerUrl(it) }
                 val barcodeOk = isServerUrl(remoteBarcode)
                 if (!logoOk || !imagesOk || !barcodeOk) {
-                    // Upload fchel — khalli pending local bach flushOfflineQueue y3awd,
-                    // ma tseftch local paths l server.
+
                     throw IllegalStateException("media upload failed")
                 }
                 val resp = aiApiService.createProductOnServer(
@@ -571,16 +541,13 @@ class ShopRepository @Inject constructor(
                     )
                 )
                 if (resp.isSuccessful) {
-                    // FIX consistency: .resolved() bach poster w nas ykhezno nafs
-                    // absolute URLs (9bel poster kan ykhezen relative w nas absolute).
+
                     val confirmedRow = product.copy(logoUri = remoteLogo, imagesUris = remoteImages, barcodeImageUri = remoteBarcode).resolved()
                     shopDao.insertProduct(confirmedRow)
                     confirmed = true
                 }
             } catch (_: Exception) { }
-            // P0 FIX: الفشل/الأوفلاين كان يضيع المنتج نهائياً (لا صف محلي ولا
-            // retry — فلتر local_ في flush لم يطابق شيئاً أبداً). احفظ صف pending
-            // بنفس URIs الدائمة فيلتقطه flushOfflineQueue بمعرف خادم جديد.
+
             if (!confirmed) {
                 try {
                     val pendingId = "local_" + productId.replace("-", "").take(12)
@@ -588,7 +555,7 @@ class ShopRepository @Inject constructor(
                 } catch (_: Exception) { }
             }
         }
-        
+
         val updatedUser = user.copy(productsCount = user.productsCount + 1)
         shopDao.insertMerchant(updatedUser)
         _currentUser.value = updatedUser
@@ -607,14 +574,14 @@ class ShopRepository @Inject constructor(
                 merchantAvatar = user.avatarUri
             )
             shopDao.insertReel(reel)
-            
+
             val finalUser = updatedUser.copy(reelsCount = updatedUser.reelsCount + 1)
             shopDao.insertMerchant(finalUser)
             _currentUser.value = finalUser
         }
     }
 
-    suspend fun updateProduct(product: ProductEntity) {
+    suspend fun updateProduct(product: ProductEntity) = withContext(Dispatchers.IO) {
         val persistentLogo = if (product.logoUri.startsWith("content://")) {
             MediaStorage.copyUriToPersistent(context, Uri.parse(product.logoUri), "product_logo")
         } else product.logoUri
@@ -646,8 +613,7 @@ class ShopRepository @Inject constructor(
                 if (product.quantity >= count) {
                     val updated = product.copy(quantity = product.quantity - count)
                     shopDao.insertProduct(updated)
-                    // TODO: This should ultimately be server-authoritative to prevent
-                    // overselling across devices. Reconcile with the server on next sync.
+
                     return@withTransaction true
                 }
                 return@withTransaction false
@@ -655,9 +621,6 @@ class ShopRepository @Inject constructor(
         } catch (_: Exception) { false }
     }
 
-    // Single-product fetch for deep links / QR scans pointing at products that
-    // are not in the local Room projection yet. Local-first, then server with
-    // Room persistence so the details screen (and later visits) stay offline.
     suspend fun fetchProductById(productId: String): com.example.data.database.ProductEntity? {
         if (productId.isBlank()) return null
         shopDao.getProductById(productId)?.let { return it }
@@ -701,15 +664,12 @@ class ShopRepository @Inject constructor(
 
     suspend fun deleteProduct(id: String) {
         val user = _currentUser.value
-        // Delete from backend FIRST; only delete locally once the server
-        // confirms, so a failed network call doesn't orphan the local copy
-        // (which would otherwise reappear on the next sync).
+
         val deletedOnServer = try {
             aiApiService.deleteProductOnServer(id).isSuccessful
         } catch (_: Exception) { false }
         if (!deletedOnServer) {
-            // Keep the local copy; it will be retried on the next sync attempt.
-            // TODO: consider a pending-delete flag so this row isn't re-synced as active.
+
             return
         }
         shopDao.deleteProductById(id)
@@ -720,7 +680,6 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    // --- Reels ---
     fun getAllReels(): Flow<List<ReelEntity>> = shopDao.getAllReels()
 
     suspend fun insertReel(reel: ReelEntity) {
@@ -752,7 +711,6 @@ class ShopRepository @Inject constructor(
         )
         shopDao.insertReel(reel)
 
-        // Push to backend — upload video first, keep SAME id (no duplicate on sync).
         scope.launch(Dispatchers.IO) {
             try {
                 val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
@@ -770,18 +728,16 @@ class ShopRepository @Inject constructor(
                 )
             } catch (_: Exception) { }
         }
-        
+
         val updatedUser = user.copy(reelsCount = user.reelsCount + 1)
         shopDao.insertMerchant(updatedUser)
         _currentUser.value = updatedUser
     }
 
-    // --- Merchant info for visiting Profile ---
     suspend fun getMerchantProfile(id: String): MerchantEntity? {
         return shopDao.getMerchantById(id)
     }
 
-    // --- Chat History (AI sales analyst support) ---
     fun getChatHistory(): Flow<List<ChatHistoryEntity>> = shopDao.getChatHistory()
 
     suspend fun sendChatMessage(sender: String, message: String) {
@@ -792,7 +748,6 @@ class ShopRepository @Inject constructor(
         shopDao.clearChatHistory()
     }
 
-    // --- Comments & Real PostgreSQL Synchronization ---
     fun getCommentsForReel(reelId: String): Flow<List<com.example.data.database.CommentEntity>> {
         return shopDao.getCommentsForReel(reelId)
     }
@@ -829,9 +784,7 @@ class ShopRepository @Inject constructor(
         if (imageUri != null) {
             try {
                 val raw = uploadToCdn(imageUri.toString())
-                // FIX: ila upload fchel, uploadToCdn kayrja3 local path.
-                // Ma tseftch local path l server — sifet text b7do w khalli
-                // image khawya bach tswira ma tbanch mhersa 3nd nas.
+
                 uploadedImageUrl = if (raw.startsWith("http://") || raw.startsWith("https://") ||
                     raw.startsWith("/uploads/") || raw.startsWith("/api/v1/media/")) raw else ""
                 if (uploadedImageUrl.isBlank()) {
@@ -852,10 +805,7 @@ class ShopRepository @Inject constructor(
             imageUrl = uploadedImageUrl
         )
         shopDao.insertComment(comment)
-        // Backend sync — FIX duplicate: server kaygeneri UUID jdid (cid) machi
-        // local commentId. 9bel kan kayb9aw joj rows (local + server) 3nd poster
-        // mora sync. Daba: mli server ynja7, msa7 temp w 7et server row b nafs
-        // resolved URLs bach poster w nas ychoufo nafs chi (text wla image+text).
+
         scope.launch(Dispatchers.IO) {
             try {
                 val resp = aiApiService.addReelComment(
@@ -880,7 +830,7 @@ class ShopRepository @Inject constructor(
                                 )
                             )
                         } catch (_: Exception) {
-                            // fallback: rajja3 temp ila insert server fchel
+
                             try { shopDao.insertComment(comment) } catch (_: Exception) {}
                         }
                     } else {
@@ -897,17 +847,17 @@ class ShopRepository @Inject constructor(
     }
 
     suspend fun deleteComment(commentId: String) {
+
+        val reelId = try { shopDao.getCommentById(commentId)?.reelId.orEmpty() } catch (_: Exception) { "" }
+        if (reelId.isNotBlank()) {
+            try { aiApiService.deleteReelComment(reelId, commentId) } catch (_: Exception) { }
+        }
         shopDao.deleteCommentById(commentId)
-        // Backend delete not yet exposed — local only, future: DELETE /reels/comments/{id}
     }
 
     private val likedReels = MutableStateFlow<Set<String>>(emptySet())
     private val reelReactions = MutableStateFlow<Map<String, String>>(emptyMap())
 
-    // liked-state authority lives in EngagementRepository (persistent). Callers
-    // that already resolved the new state pass it explicitly so the Room
-    // counter and the server flag can never diverge from the UI (e.g. after a
-    // restart, when this volatile set is empty but the persisted one is not).
     suspend fun toggleReelLike(reelId: String, productId: String?, isLikedNow: Boolean? = null) {
         val liked: Boolean = if (isLikedNow != null) {
             val current = likedReels.value.toMutableSet()
@@ -933,8 +883,7 @@ class ShopRepository @Inject constructor(
             val newCount = if (liked) reel.likesCount + 1 else (reel.likesCount - 1).coerceAtLeast(0)
             shopDao.updateReelLikes(reelId, newCount)
         }
-        // Backend sync — يضمن like يوصل لـ reel_likes table و يحسب count صحيح ف DB
-        // Authoritative count: reconcile local counter with server response.
+
         scope.launch(Dispatchers.IO) {
             try {
                 val resp = aiApiService.likeReel(
@@ -949,12 +898,6 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    /**
-     * P1 view-count: debounced server increment for views_count (write-only).
-     * Called after a reel is visible >3s with a 1/user/day SharedPrefs guard in
-     * the UI. Best-effort: failures are swallowed (offline-first).
-     * TODO(backend): confirm POST /reels/{id}/view route exists in Drogon.
-     */
     suspend fun reportReelView(reelId: String): Boolean = withContext(Dispatchers.IO) {
         if (reelId.isBlank()) return@withContext false
         return@withContext try {
@@ -967,7 +910,6 @@ class ShopRepository @Inject constructor(
         } catch (_: Exception) { false }
     }
 
-    /** P1 cursor helper: server sends X-Next-Cursor + X-Has-More (case-insensitive). */
     private fun parseCursorHeaders(headers: okhttp3.Headers): Pair<String?, Boolean> {
         val next = (headers["X-Next-Cursor"] ?: headers["x-next-cursor"])?.takeIf { it.isNotBlank() }
         val hasMoreRaw = headers["X-Has-More"] ?: headers["x-has-more"]
@@ -992,19 +934,11 @@ class ShopRepository @Inject constructor(
         } catch (_: Exception) {}
     }
 
-    /**
-     * P4: مصدر Room لشاشة البحث (يغذيه RemoteMediator بالصفحات الشبكية).
-     * يهرب % _ \ لأن SQL يستعمل LIKE مع ESCAPE.
-     */
     fun productPagingSource(query: String): androidx.paging.PagingSource<Int, com.example.data.database.ProductEntity> {
         val q = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return shopDao.pagingSearch(q)
     }
 
-    /**
-     * P4: إدخال REPLACE دفعي داخل معاملة واحدة لصفحة شبكية.
-     * بلا حذف عمداً: صفوف local_ المعلقة (أوفلاين) لا تُمس هنا أبداً.
-     */
     suspend fun upsertNetworkProducts(dtos: List<com.example.data.ai.dto.ProductSyncDto>) = withContext(Dispatchers.IO) {
         if (dtos.isEmpty()) return@withContext
         try {
@@ -1029,7 +963,7 @@ class ShopRepository @Inject constructor(
                     )
                 }
             }
-        } catch (_: Exception) { /* best-effort: تبقى الصفحة في الذاكرة، تُعاد عند التمرير */ }
+        } catch (_: Exception) {  }
     }
 
     fun isReelLiked(reelId: String): Boolean = likedReels.value.contains(reelId)
@@ -1048,13 +982,15 @@ class ShopRepository @Inject constructor(
     fun getReelReaction(reelId: String): String? = reelReactions.value[reelId]
 
     suspend fun softDeleteReel(reelId: String) {
+
+        val deletedOnServer = try {
+            aiApiService.deleteReelOnServer(reelId).isSuccessful
+        } catch (_: Exception) { false }
+        if (!deletedOnServer) return
         shopDao.softDeleteReel(reelId)
-        scope.launch(Dispatchers.IO) {
-            try { aiApiService.deleteReelOnServer(reelId) } catch (_: Exception) {}
-        }
     }
 
-    // ── Follows (local-first, persisted in Room) ──────────────
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun getFollowingIds(): kotlinx.coroutines.flow.Flow<Set<String>> {
         return _currentUser.flatMapLatest { user ->
             if (user == null) kotlinx.coroutines.flow.flowOf(emptySet())
@@ -1065,7 +1001,7 @@ class ShopRepository @Inject constructor(
     suspend fun persistFollow(targetId: String, follow: Boolean) {
         val myId = _currentUser.value?.id ?: return
         if (follow) {
-            // id = myId_targetId مطابق لـ backend (ON CONFLICT id) — يمنع duplicate
+
             shopDao.insertFollower(
                 com.example.data.database.FollowerEntity(
                     id = "${myId}_${targetId}",
@@ -1076,7 +1012,7 @@ class ShopRepository @Inject constructor(
         } else {
             shopDao.removeFollower(myId, targetId)
         }
-        // Backend sync — يضمن follow يوصل لـ followers table و FCM notification
+
         scope.launch(Dispatchers.IO) {
             try {
                 if (follow) {
@@ -1125,9 +1061,7 @@ class ShopRepository @Inject constructor(
                     )
                     mapped.add(c.toMessageConversationDto())
                 }
-                // Server-wins-on-empty guard: if the server returns an empty list
-                // but we still have cached conversations in Room, return those
-                // instead of silently hiding them (e.g. transient backend gap).
+
                 if (server.isEmpty()) {
                     val cached = shopDao.getConversations(myId).first()
                     if (cached.isNotEmpty()) {
@@ -1145,7 +1079,7 @@ class ShopRepository @Inject constructor(
                 return com.example.core.domain.Result.Success(mapped)
             }
         } catch (_: Exception) {
-            // Offline: fall through to the durable Room projection.
+
         }
         val convs = shopDao.getConversations(myId).first()
         return com.example.core.domain.Result.Success(convs.map { c ->
@@ -1168,8 +1102,6 @@ class ShopRepository @Inject constructor(
             otherUserAvatar = otherUserAvatar
         )
 
-    // idempotencyKey is caller-controlled so UI retries reuse the same key and
-    // the server dedups instead of storing duplicates (see sendMessage 409 path).
     suspend fun sendMessage(conversationId: String, message: String, idempotencyKey: String? = null): Boolean {
         if (currentUser.value?.id.isNullOrBlank() || conversationId.isBlank() || message.isBlank()) return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
@@ -1259,8 +1191,7 @@ class ShopRepository @Inject constructor(
 
     suspend fun markConversationAsRead(conversationId: String) {
         val myId = currentUser.value?.id ?: return
-        // Local projection is updated immediately for a responsive UI. The server
-        // remains authoritative and receives the read cursor when connectivity is available.
+
         shopDao.markMessagesAsRead(conversationId, myId)
         shopDao.resetConversationUnread(conversationId)
         try { aiApiService.markConversationRead(conversationId) } catch (_: Exception) {}
@@ -1268,8 +1199,7 @@ class ShopRepository @Inject constructor(
     }
 
     fun getConversation(conversationId: String): kotlinx.coroutines.flow.Flow<com.example.data.ai.dto.MessageConversationDto?> {
-        // Real local projection: the conversation list must never depend on a mock
-        // placeholder. Room remains the durable local source for already-known chat state.
+
         return shopDao.getConversationById(conversationId).map { entity ->
             entity?.let {
                 val otherId = if (it.user1Id == _currentUser.value?.id) it.user2Id else it.user1Id
@@ -1297,9 +1227,6 @@ class ShopRepository @Inject constructor(
     ): String? = withContext(Dispatchers.IO) {
         val myId = _currentUser.value?.id ?: return@withContext null
 
-        // The server is authoritative. Only use a local conversation when the server is unavailable.
-
-        // 1) Try the server first
         try {
             val response = aiApiService.getOrCreateConversation(userId)
             if (response.isSuccessful) {
@@ -1320,7 +1247,6 @@ class ShopRepository @Inject constructor(
             }
         } catch (_: Exception) {}
 
-        // 2) Offline fallback — never invent another server identity while online.
         val existing = shopDao.findConversationBetween(myId, userId)
         if (existing != null) return@withContext existing.id
         val localId = "local_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 8)
@@ -1339,8 +1265,7 @@ class ShopRepository @Inject constructor(
 
     suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto) {
         val myId = _currentUser.value?.id
-        // Prefer the server timestamp (epoch millis, numeric or numeric-string)
-        // so ordering never drifts from the authoritative sequence.
+
         val serverTs = message.createdAt.toLongOrNull()
             ?: message.createdAt.toDoubleOrNull()?.toLong()
             ?: System.currentTimeMillis()
@@ -1380,8 +1305,6 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    // P0 FIX: real upload progress via CountingRequestBody. Reels pass
-    // type=product (privateMedia=false); chat voice/files pass private.
     suspend fun uploadMedia(
         fileUri: String,
         mimeType: String,
@@ -1405,7 +1328,7 @@ class ShopRepository @Inject constructor(
             val requestFile: okhttp3.RequestBody =
                 if (onProgress != null) CountingRequestBody(baseBody, onProgress) else baseBody
             val body = okhttp3.MultipartBody.Part.createFormData("file", file.name, requestFile)
-            // Reel 403 fix: reels must use type=product (never null).
+
             val response = aiApiService.uploadMedia(if (privateMedia) "private" else "product", body)
             if (response.isSuccessful) response.body()?.cdn_url else null
         } catch (_: Exception) {
@@ -1415,12 +1338,9 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    // True when the URI is already a remote http(s) URL — no upload needed.
     private fun isRemoteUri(uri: String): Boolean =
         uri.startsWith("http://") || uri.startsWith("https://")
 
-    // Uploads a local file to the media endpoint and returns the CDN URL.
-    // Remote URLs and blank input are returned unchanged (best-effort).
     suspend fun uploadToCdn(localUri: String, onProgress: ((Float) -> Unit)? = null): String {
         if (localUri.isBlank() || isRemoteUri(localUri)) return localUri
         val mime = when {
@@ -1433,12 +1353,6 @@ class ShopRepository @Inject constructor(
         return uploadMedia(localUri, mime, privateMedia = false, onProgress = onProgress) ?: localUri
     }
 
-    /**
-     * P0 FIX: reel publish wiring — creates the reel on the server with the SAME
-     * local Room id (no duplicate on sync). Caller keeps the local Room row as
-     * queue, uploads video/thumb via [uploadToCdn] first, then calls this.
-     * Returns true on success (caller marks SYNCED / finishReelUpload).
-     */
     suspend fun createReelOnServer(
         reelId: String,
         productId: String,
@@ -1504,17 +1418,14 @@ class ShopRepository @Inject constructor(
 
     fun getMessages(conversationId: String) = shopDao.getMessages(conversationId)
 
-
     suspend fun checkPremiumStatus(userId: String): Boolean {
         if (userId.isBlank()) return false
         return try {
             val response = authApiService.getSubscriptionStatus()
-            // Canonical field is `active` (SubscriptionStatusResponse); premium
-            // is the legacy AuthApiService DTO and must not be used.
+
             response.isSuccessful && response.body()?.active == true
         } catch (_: Exception) {
-            // Premium access must fail closed. A cached flag may be stale and
-            // must never grant access when the authoritative server is unavailable.
+
             false
         }
     }
@@ -1539,36 +1450,25 @@ class ShopRepository @Inject constructor(
         }
     }
 
-    // ── Server Sync — pagination لـ 50k+ products بدون OOM ──
-    // Returns true when the server was reachable (even with zero rows), false
-    // on transport failure so WorkManager retry is meaningful. Return value
-    // may be ignored by UI callers (fire-and-forget refresh).
-    // P1 cursor feed: server ignores ?page=, uses opaque cursor from
-    // X-Next-Cursor/X-Has-More headers. Null cursor == first page (backward
-    // compat). Loops until hasMore=false, capped at [maxPages] (default 5 for
-    // UI refresh; SyncWorker passes 50 for full background sync). Last cursor
-    // is persisted per feed so the next run resumes.
-    suspend fun syncProductsFromServer(maxPages: Int = 5): Boolean = withContext(Dispatchers.IO) {
+    suspend fun syncProductsFromServer(maxPages: Int = 20 ): Boolean = withContext(Dispatchers.IO) {
         try {
-            // Bounded local id set — cap to 1000 to avoid OOM on large catalogs
+
             val localIds = shopDao.getProductsSync(limit = 1000, offset = 0).map { it.id }.toSet().toMutableSet()
-            // FIX visibility-to-all: refresh MUST start from null (newest first).
-            // 9bel kan kaybda mn getStoredCursor("products") li kaychof ghir l9dam
-            // w kayfout jdad li tzado f top (date_added DESC) — dakchi 3lach
-            // lmantog kan yban ghir 3nd lposter (local insert) w maybanch 3nd nas.
-            // Stored cursor kayb9a ghir for APPEND pagination, machi for refresh.
+
             var cursor: String? = null
             var pageCount = 0
             var hasMore = true
-            while (hasMore && pageCount++ < maxPages) { // Bounded incremental sync; no OFFSET scan.
+            while (hasMore && pageCount++ < maxPages) {
                 val response = try {
                     aiApiService.getProducts(page = null, limit = 50, cursor = cursor)
                 } catch (e: java.io.IOException) {
                     return@withContext false
                 }
                 if (!response.isSuccessful) {
-                    // 5xx/transient -> retry later; 4xx -> reachable, don't retry.
-                    return@withContext response.code() in 400..499
+                    // 4xx means a real client/auth error — do NOT report success.
+                    // 404 alone is treated as empty (no products) rather than a hard failure.
+                    if (response.code() == 404) break
+                    return@withContext false
                 }
                 val serverProducts = response.body() ?: break
                 if (serverProducts.isEmpty()) break
@@ -1606,7 +1506,7 @@ class ShopRepository @Inject constructor(
                         )
                         localIds.add(dto.id)
                     } else {
-                        // update existing with latest server data (paye le drift is_visible/likes)
+
                         val existing = shopDao.getProductById(dto.id)
                         if (existing != null) {
                             shopDao.insertProduct(existing.copy(
@@ -1622,8 +1522,7 @@ class ShopRepository @Inject constructor(
                         }
                     }
                 }
-                // P1: case-insensitive header lookup (OkHttp normalizes to lowercase).
-                // Stop when X-Has-More=false even if a cursor is present.
+
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
                 cursor = nextCursor
                 hasMore = more && cursor != null && serverProducts.isNotEmpty()
@@ -1633,14 +1532,15 @@ class ShopRepository @Inject constructor(
             }
             true
         } catch (e: java.io.IOException) { false }
-        catch (_: Exception) { true }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { false }
     }
 
-    suspend fun syncReelsFromServer(maxPages: Int = 5): Boolean = withContext(Dispatchers.IO) {
+    suspend fun syncReelsFromServer(maxPages: Int = 20 ): Boolean = withContext(Dispatchers.IO) {
         try {
-            // Cap local ids to 1000 to avoid loading all reels into RAM (was OOM)
+
             val localIds = shopDao.getAllReelsSync(limit = 1000).map { it.id }.toSet().toMutableSet()
-            // FIX same as products: refresh from null bach jdad ybano lkolchi.
+
             var cursor: String? = null
             var pageCount = 0
             var hasMore = true
@@ -1684,7 +1584,7 @@ class ShopRepository @Inject constructor(
                         ).resolved())
                     }
                 }
-                // P1: honor X-Has-More=false; persist cursor per feed.
+
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
                 cursor = nextCursor
                 hasMore = more && cursor != null && serverReels.isNotEmpty()
@@ -1697,14 +1597,7 @@ class ShopRepository @Inject constructor(
         catch (_: Exception) { true }
     }
 
-    // ── Merchants sync (GET /api/v1/users) ──────────────────────────────
-    // Fresh devices have zero merchant rows in Room until this runs; without
-    // it the merchants list shows "no stores ever" until a background sync.
-    // Never throws — returns true when the server was reachable, false on
-    // transport failure. Server omits email/phone on other users' rows, so
-    // those fields are only overwritten when non-blank; local-only flags
-    // (isGoogleAccount/isBanned) are always preserved.
-    suspend fun syncMerchantsFromServer(maxPages: Int = 5): Boolean = withContext(Dispatchers.IO) {
+    suspend fun syncMerchantsFromServer(maxPages: Int = 20 ): Boolean = withContext(Dispatchers.IO) {
         try {
             var page = 1
             while (page <= maxPages.coerceIn(1, 100)) {
@@ -1764,20 +1657,10 @@ class ShopRepository @Inject constructor(
         catch (_: Exception) { true }
     }
 
-    /**
-     * P1 SyncWorker: flush offline queues. Products: local_* rows created while
-     * offline. Reels: Room has no dedicated ReelUploadEntity/pending table, so
-     * we flush local `reel_*` rows whose videoUri is still a local file
-     * (content:// or /data/) as the PENDING queue.
-     * TODO(room): add ReelUploadEntity(status=PENDING) table + migration, then
-     * query it here instead of scanning reels.
-     */
     suspend fun flushOfflineQueue(): Boolean = withContext(Dispatchers.IO) {
         var ok = true
         try {
-            // P0 FIX: ارفع الميديا أولاً ثم أرسل الطلب الكامل (نفس حقول addProduct)
-            // بمعرف خادم UUID جديد، ثم استبدل الصف المحلي. الفرع القديم كان يرسل
-            // 6 حقول فقط بلا رفع وبلا id فيُرفض/يُفقد.
+
             val pendingProducts = shopDao.getProductsSync(limit = 1000, offset = 0)
                 .filter { it.id.startsWith("local_") }
             for (p in pendingProducts) {
@@ -1810,8 +1693,7 @@ class ShopRepository @Inject constructor(
                     shopDao.insertProduct(
                         p.copy(id = serverId, logoUri = remoteLogo, imagesUris = remoteImages, barcodeImageUri = remoteBarcode)
                     )
-                    // Reassign dependent reels that still point at the old local
-                    // product id so they don't dangle after the product is renamed.
+
                     val orphanedReels = shopDao.getAllReelsSync()
                         .filter { it.productId == localId }
                     for (reel in orphanedReels) {
@@ -1821,10 +1703,7 @@ class ShopRepository @Inject constructor(
             }
         } catch (_: Exception) { ok = false }
         try {
-            // P0 FIX: أي صف videoUri محلي هو pending — المعرفات UUID منذ
-            // addReelDirectly، ففلتر reel_ القديم لم يطابق شيئاً أبداً (ريلز
-            // أوفلاين عالقة للأبد). بعد النجاح نحفظ الروابط البعيدة في الصف
-            // حتى لا يُعاد إرساله (نفس المعرف = idempotent على الخادم).
+
             val pendingReels = shopDao.getAllReelsSync(limit = 50)
                 .filter { !isRemoteUri(it.videoUri) }
                 .take(20)

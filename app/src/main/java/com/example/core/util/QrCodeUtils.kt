@@ -11,24 +11,12 @@ import com.google.zxing.qrcode.QRCodeWriter
 import java.io.File
 import java.io.FileOutputStream
 
-/**
- * QR helpers:
- *  - generateQrBitmap: turns any text into a QR code Bitmap (zxing).
- *  - buildUserQrValue: the text encoded inside a user's profile QR.
- *  - parseUserQrValue: extracts a user id from a scanned QR text.
- */
 object QrCodeUtils {
 
     const val USER_SCHEME = "ghassanstore://user/"
 
-    /** Value stored inside every user QR: ghassanstore://user/{userId} */
     fun buildUserQrValue(userId: String): String = "$USER_SCHEME${userId.trim()}"
 
-    /**
-     * Extracts a user id from a scanned value, or null if it is not a user QR.
-     * Accepts: ghassanstore://user/{id}, https://ghassanstore.ma/user/{id},
-     * https://api.ghassanstore.ma/user/{id} (with or without trailing slash).
-     */
     fun parseUserQrValue(raw: String): String? {
         val trimmed = raw.trim()
         val patterns = listOf(
@@ -46,10 +34,6 @@ object QrCodeUtils {
         return null
     }
 
-    /**
-     * Renders a QR code Bitmap (white background, black modules).
-     * @param size size in pixels of the square bitmap
-     */
     fun generateQrBitmap(content: String, size: Int = 512): Bitmap? {
         return try {
             val hints = mapOf(
@@ -71,10 +55,6 @@ object QrCodeUtils {
         }
     }
 
-    /**
-     * Lightweight barcode generator — QR moraba3 + EAN/CODE128 mostatil b nafs l-khfa (khfif  bzaf)
-     * Ykhtar format automatically: numeric 8/12/13 → EAN, else QR
-     */
     fun generateBarcodeBitmap(content: String, width: Int = 600, height: Int = 300, format: BarcodeFormat? = null): Bitmap? {
         return try {
             val fmt = format ?: detectFormat(content)
@@ -93,7 +73,7 @@ object QrCodeUtils {
                 setPixels(pixels, 0, width, 0, 0, width, height)
             }
         } catch (_: Exception) {
-            // fallback l QR ila format ma msa7ch
+
             generateQrBitmap(content, minOf(width, height))
         }
     }
@@ -128,7 +108,6 @@ object QrCodeUtils {
         else -> BarcodeFormat.QR_CODE
     }
 
-    /** Y7fd bitmap f cache b khfa — 80KB ghir, bach mayt9elch RAM */
     fun saveBitmapToCache(context: Context, bitmap: Bitmap, prefix: String = "barcode"): String {
         return try {
             val dir = File(context.cacheDir, "barcodes")

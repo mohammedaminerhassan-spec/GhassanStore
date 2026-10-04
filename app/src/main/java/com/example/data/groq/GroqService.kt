@@ -9,11 +9,6 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * GroqService — P0.2 FIX: Android no longer calls https://api.groq.com directly with BuildConfig.GROQ_API_KEY
- * All AI calls go via backend: Android -> authenticated backend -> Groq (with auth + quota + rate limit)
- * See audit P0.2: BuildConfig.GEMINI/GROQ removed from APK, domains removed from network_security_config
- */
 @Singleton
 class GroqService @Inject constructor(
     private val aiApiService: AiApiService
@@ -26,11 +21,7 @@ class GroqService @Inject constructor(
         storeContext: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            // Backend-proxied: use salesCoach endpoint which internally uses Groq via g_groq->chat
-            // This ensures auth + per-user quota + timeout on server side.
-            // Root-cause fix: storeContext was accepted but dropped. The DTO
-            // has no free-form context field, so fold it into the message —
-            // no contract change, context reaches the model.
+
             val effectiveMessage = if (storeContext.isBlank()) userMessage
             else "[Store context: ${storeContext.take(1000)}]\n$userMessage".take(4000)
             val historyDtos = chatHistory.map { (sender, msg) ->

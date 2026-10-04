@@ -77,7 +77,7 @@ fun BarcodeDetailScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Tswira kbira — khfifa w zwina m3a app (white card + shadow)
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -102,7 +102,6 @@ fun BarcodeDetailScreen(
                 }
             }
 
-            // Zir Scan ta7t tswira — khfif
             PrimaryButton(
                 text = if (showInfo) "إخفاء البيانات" else "مسح / عرض بيانات المنتج",
                 icon = Icons.Default.QrCodeScanner,
@@ -110,7 +109,6 @@ fun BarcodeDetailScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Ta7t zir scan — kayban dakxi li tay3ti almantog
             AnimatedVisibility(
                 visible = showInfo,
                 enter = fadeIn() + expandVertically()
@@ -128,7 +126,7 @@ fun BarcodeDetailScreen(
                         Icon(Icons.Default.Verified, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(18.dp))
                         Text("بيانات المنتج الحقيقي", color = BrandLight, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
-                    Divider(color = LocalAppColors.current.border.copy(alpha = 0.3f))
+                    HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.3f))
                     InfoRow("الاسم", product.title)
                     InfoRow("السعر", "${product.price} ${product.currency}")
                     InfoRow("الفئة", product.category)

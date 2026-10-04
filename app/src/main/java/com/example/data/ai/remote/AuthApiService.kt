@@ -9,10 +9,6 @@ import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 
-// ── DTOs (matching the C++ backend) ──────────────────────────────────────────
-// Backend returns user.id as a STRING (email or google-id), never a Long.
-// Backend returns "avatar_uri" (not "avatar_url").
-
 data class LoginRequestDto(
     @com.squareup.moshi.Json(name = "identifier") val identifier: String,
     @com.squareup.moshi.Json(name = "password") val password: String
@@ -52,8 +48,7 @@ data class RegisterResponseDto(
 
 data class GoogleLoginRequestDto(
     val id_token: String = "",
-    // Optional client-known profile (server verifies identity from id_token;
-    // these only backfill name/avatar for brand-new accounts).
+
     val email: String = "",
     val name: String = "",
     val avatar: String = ""
@@ -61,11 +56,6 @@ data class GoogleLoginRequestDto(
 
 data class FacebookLoginRequestDto(val access_token: String = "")
 
-// Firebase Facebook login: client signs in via Firebase Auth OAuthProvider
-// (facebook.com) and sends the Firebase ID token. Backend must verify it
-// against the Firebase project (Admin SDK) and issue the app JWT.
-// NOTE: backend route does not exist yet — ShopRepository tries it first
-// and falls back to legacy facebookLogin until the backend adds it.
 data class FirebaseLoginRequestDto(val id_token: String = "")
 
 data class EmailExistsResponseDto(val exists: Boolean = false)
@@ -107,7 +97,6 @@ data class CallStatusResponseDto(val status: String = "")
 
 data class CallsHistoryResponseDto(val calls: List<CallDto> = emptyList())
 
-// ── Legacy DTOs (old endpoints kept for compatibility) ──────────────────────
 data class RefreshTokenRequestDto(val refresh_token: String = "")
 data class LogoutRequestDto(val refresh_token: String = "")
 data class RefreshTokenResponseDto(val token: String = "", val refresh_token: String = "")
@@ -167,7 +156,6 @@ interface AuthApiService {
     @GET("api/v1/calls/history")
     suspend fun callHistory(): Response<CallsHistoryResponseDto>
 
-    // ── Old endpoints kept for compatibility (may return 404 on the new backend) ──
     @POST("api/v1/auth/refresh")
     suspend fun refreshToken(@Body request: RefreshTokenRequestDto): Response<RefreshTokenResponseDto>
 

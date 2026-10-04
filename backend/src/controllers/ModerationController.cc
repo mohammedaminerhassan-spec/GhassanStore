@@ -7,17 +7,52 @@
 #include "../utils/Globals.h"
 #include "../utils/JwtUtil.h"
 #include <json/json.h>
+#include <unordered_map>
+#include <mutex>
+#include <chrono>
 using namespace drogon;
 
-// P1 FIX: g_gemini/g_groq/g_jwt declared in utils/Globals.h — no per-file re-extern.
-
 namespace {
-// AI endpoints talk to paid external providers. Requiring a valid session
-// prevents anonymous abuse that would otherwise burn API budget + CPU/RAM.
+
 bool requireAuth(const HttpRequestPtr& req) {
     std::string auth = req->getHeader("Authorization");
     if (auth.rfind("Bearer ", 0) != 0 || !g_jwt) return false;
     return !g_jwt->verifyAccessToken(auth.substr(7)).empty();
+}
+std::string userIdOf(const HttpRequestPtr& req) {
+    std::string auth = req->getHeader("Authorization");
+    if (auth.rfind("Bearer ", 0) != 0 || !g_jwt) return {};
+    return g_jwt->verifyAccessToken(auth.substr(7));
+}
+
+class AiQuota {
+public:
+    bool allow(const std::string& userId) {
+        if (userId.empty()) return false;
+        const long day = std::chrono::duration_cast<std::chrono::hours>(
+            std::chrono::system_clock::now().time_since_epoch()).count() / 24;
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (counts_.size() > 50000) counts_.clear();
+        auto& e = counts_[userId];
+        if (e.day != day) { e.day = day; e.n = 0; }
+        if (e.n >= kDailyCap) return false;
+        ++e.n;
+        return true;
+    }
+private:
+    static constexpr int kDailyCap = 200;
+    struct Entry { long day{-1}; int n{0}; };
+    std::mutex mtx_;
+    std::unordered_map<std::string, Entry> counts_;
+};
+bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>& cb) {
+    static AiQuota quota;
+    if (quota.allow(userIdOf(req))) return true;
+    Json::Value e; e["error"] = "ai_quota_exceeded";
+    auto r = HttpResponse::newHttpJsonResponse(e);
+    r->setStatusCode(k429TooManyRequests);
+    cb(r);
+    return false;
 }
 }
 
@@ -31,8 +66,7 @@ void ModerationController::check(const HttpRequestPtr& req, std::function<void(c
         std::move(cb));
 }
 void ModerationController::checkBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // Accept both query params (legacy) and JSON body (compat endpoint forwards here).
-    // JSON body takes precedence so POSTed content is actually moderated.
+
     std::string title = req->getParameter("title");
     std::string cat = req->getParameter("category");
     std::string desc = req->getParameter("description");
@@ -46,18 +80,18 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
         if (!jc.empty()) cat = jc;
         if (!jd.empty()) desc = jd;
         if (!jl.empty()) lang = jl;
-        // Compat endpoint posts {title,category,description,video_url}: also accept video_url as context.
+
         if (desc.empty()) desc = (*j).get("video_url", "").asString();
     }
     if (lang.empty()) lang="ar";
-    // Bound inputs before paid-provider call (DoS/cost guard).
+
     if (title.size() > 500) title.resize(500);
     if (cat.size() > 200) cat.resize(200);
     if (desc.size() > 4000) desc.resize(4000);
     auto r = g_gemini->moderate(title, cat, desc, lang);
     Json::Value out;
     out["is_safe"]=r.isSafe; out["reason"]=r.reason; out["generated_description"]=r.generatedDescription;
-    // Full contract: Android ContentModerationResponseDto requires these fields.
+
     out["violations"]=Json::Value(Json::arrayValue);
     out["confidence_score"]=r.isSafe ? 0.85 : 0.9;
     cb(HttpResponse::newHttpJsonResponse(out));
@@ -73,6 +107,7 @@ void ModerationController::salesCoach(const HttpRequestPtr& req, std::function<v
         std::move(cb));
 }
 void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    if (!aiQuotaAllow(req, cb)) return;
     auto j = req->getJsonObject();
     std::string merchant = j?(*j)["merchant_name"].asString():"";
     int products = j?(*j)["products_count"].asInt():0;
@@ -85,8 +120,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     if (merchant.size() > 200) merchant.resize(200);
     if (msg.size() > 4000) msg.resize(4000);
     if (language.size() > 60) language.resize(60);
-    // History → Groq format [{role,content}]: Android sends {sender,message}
-    // with sender "user"/"assistant". Bounded (DoS guard): max 12 turns.
+
     Json::Value groqHist(Json::arrayValue);
     if (j && (*j).isMember("history") && (*j)["history"].isArray()) {
         const auto& h = (*j)["history"];
@@ -105,8 +139,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     }
     Json::StreamWriterBuilder hwb; hwb["indentation"]="";
     std::string histStr = Json::writeString(hwb, groqHist);
-    // Store env from the REAL product/reel lists (not just counts): top items
-    // with names/prices/descriptions + totals, so the model sees THIS merchant.
+
     std::string storeCtx = "Merchant: " + merchant +
         " | products:" + std::to_string(products) +
         " reels:" + std::to_string(reels) +
@@ -144,8 +177,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     };
     appendItems("products", "Products", 10);
     appendItems("reels", "Reels", 10);
-    // Assistant runs on Groq (verified model openai/gpt-oss-20b). Gemini stays
-    // for content moderation only.
+
     std::string reply = g_groq->chat(msg, histStr, storeCtx);
     Json::Value out; out["reply"]=reply;
     cb(HttpResponse::newHttpJsonResponse(out));
@@ -161,11 +193,11 @@ void ModerationController::groqChat(const HttpRequestPtr& req, std::function<voi
         std::move(cb));
 }
 void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    if (!aiQuotaAllow(req, cb)) return;
     auto j = req->getJsonObject();
     std::string msg = j?(*j)["message"].asString():"";
     std::string storeCtx = j?(*j)["store_context"].asString():"";
-    // P1 FIX: history كان يُقرأ asString() دائماً — العميل يرسل array فيرجع ""
-    // فتضيع المحادثة. اقبل الاثنين: array تُسلسل كما هي، string تُمرر مباشرة.
+
     std::string history = "[]";
     if (j && (*j).isMember("history")) {
         const auto& h = (*j)["history"];
@@ -191,7 +223,7 @@ void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std:
 void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [req](auto&& done) {
-        // P0 FIX: fail-closed — without deep vision we cannot prove safety.
+
         auto j=req->getJsonObject(); Json::Value out; out["is_safe"]=false; out["reason"]="image vision unavailable; manual review required"; out["violations"]=Json::Value(Json::arrayValue); out["generated_description"]=j?(*j).get("description","").asString():""; out["confidence_score"]=0.5; done(HttpResponse::newHttpJsonResponse(out));
     }, std::move(cb));
 }

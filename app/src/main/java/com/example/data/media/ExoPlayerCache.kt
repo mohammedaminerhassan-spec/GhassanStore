@@ -9,19 +9,11 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * P1 player migration prep: 200MB disk cache shared by all reel ExoPlayers.
- * Reduces re-buffering when swiping back/forth in the vertical pager (±1 prefetch
- * warms the cache; see ExoPlayerManager).
- */
 @Singleton
 class ExoPlayerCache @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
-    // P2 FIX: نسخة واحدة process-wide — الكسولة القديمة كانت تبني SimpleCache
-    // ثانية على نفس المجلد بجانب companion shared() (فهرسان في الذاكرة على نفس
-    // الملفات = خطر تلف/طرد متبادل). الكل يتقاسم المذكورة companion.
-    // Delegates to the companion so releaseShared() invalidates all holders.
+
     val simpleCache: SimpleCache get() = shared(context)
 
     fun release() {
@@ -30,7 +22,7 @@ class ExoPlayerCache @Inject constructor(
 
     companion object {
         @Volatile private var shared: SimpleCache? = null
-        /** Composition-friendly shared 200MB cache without Hilt lookup. */
+
         fun shared(context: Context): SimpleCache {
             return shared ?: synchronized(this) {
                 shared ?: run {
@@ -47,7 +39,6 @@ class ExoPlayerCache @Inject constructor(
             }
         }
 
-        /** Releases the process-wide instance so a later shared() rebuilds it. */
         fun releaseShared() {
             synchronized(this) {
                 try { shared?.release() } catch (_: Exception) {}

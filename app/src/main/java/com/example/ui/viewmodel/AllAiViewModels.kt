@@ -18,9 +18,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 
-// ══════════════════════════════════════════════════════════
-// AI PRODUCT ANALYSIS VIEWMODEL
-// ══════════════════════════════════════════════════════════
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
@@ -35,7 +32,6 @@ class AiProductAnalysisViewModel @Inject constructor(
     private var localProductsProvider: () -> List<ProductEntity> = { emptyList() }
     fun setProductsProvider(provider: () -> List<ProductEntity>) { localProductsProvider = provider }
 
-    // P0.2 FIX: No BuildConfig.GEMINI_API_KEY in APK — all AI via backend with auth
     private val repository by lazy { AiProductAnalysisRepositoryImpl(
         cacheDao = database.aiCacheDao(),
         aiApiService = aiApiService,
@@ -47,7 +43,6 @@ class AiProductAnalysisViewModel @Inject constructor(
     private val _state = MutableStateFlow<ProductAnalysisState>(ProductAnalysisState.Idle)
     val state: StateFlow<ProductAnalysisState> = _state.asStateFlow()
 
-    // Map of productId -> score for displaying badges
     private val _productScores = MutableStateFlow<Map<String, Float>>(emptyMap())
     val productScores: StateFlow<Map<String, Float>> = _productScores.asStateFlow()
 
@@ -57,7 +52,7 @@ class AiProductAnalysisViewModel @Inject constructor(
             useCase(product).fold(
                 onSuccess = { result ->
                     _state.value = ProductAnalysisState.Success(result)
-                    // Update scores map — atomic to avoid lost updates under concurrency.
+
                     _productScores.update { it + (product.id to result.overallScore) }
                 },
                 onFailure = { e ->
@@ -69,9 +64,7 @@ class AiProductAnalysisViewModel @Inject constructor(
 
     fun analyzeBatch(products: List<ProductEntity>) {
         viewModelScope.launch {
-            // Root-cause fix: unbounded sequential loop (100 products = 100
-            // serial requests, one failure invisible). Bounded parallelism (3)
-            // with per-item isolation; failures surface per product id.
+
             val semaphore = kotlinx.coroutines.sync.Semaphore(3)
             val failures = java.util.Collections.synchronizedList(mutableListOf<String>())
             kotlinx.coroutines.supervisorScope {
@@ -80,7 +73,7 @@ class AiProductAnalysisViewModel @Inject constructor(
                         semaphore.withPermit {
                             val result = useCase(product)
                             result.onSuccess { analysis ->
-                                // P0 FIX: atomic update — `value +` from N coroutines raced and dropped scores.
+
                                 _productScores.update { it + (product.id to analysis.overallScore) }
                             }.onFailure {
                                 failures.add(product.id)
@@ -90,7 +83,7 @@ class AiProductAnalysisViewModel @Inject constructor(
                     }
                 }
                 jobs.forEach { job ->
-                    try { job.await() } catch (_: Exception) { /* isolated above */ }
+                    try { job.await() } catch (_: Exception) {  }
                 }
             }
             if (failures.isNotEmpty()) {
@@ -112,9 +105,6 @@ class AiProductAnalysisViewModel @Inject constructor(
     fun reset() { _state.value = ProductAnalysisState.Idle }
 }
 
-// ══════════════════════════════════════════════════════════
-// SEARCH RANKING VIEWMODEL
-// ══════════════════════════════════════════════════════════
 @HiltViewModel
 class SearchRankingViewModel @Inject constructor(
     application: Application,
@@ -163,9 +153,6 @@ class SearchRankingViewModel @Inject constructor(
     }
 }
 
-// ══════════════════════════════════════════════════════════
-// MARKETPLACE ANALYTICS VIEWMODEL
-// ══════════════════════════════════════════════════════════
 @HiltViewModel
 class MarketplaceAnalyticsViewModel @Inject constructor(
     application: Application,
@@ -203,9 +190,6 @@ class MarketplaceAnalyticsViewModel @Inject constructor(
     }
 }
 
-// ══════════════════════════════════════════════════════════
-// RECOMMENDATION VIEWMODEL
-// ══════════════════════════════════════════════════════════
 @HiltViewModel
 class RecommendationViewModel @Inject constructor(
     application: Application,
@@ -214,7 +198,6 @@ class RecommendationViewModel @Inject constructor(
 
     private val database by lazy { ShopDatabase.getDatabase(application) }
 
-    // Products provider reference (set from ShopViewModel's allProducts)
     private var localProductsProvider: () -> List<ProductEntity> = { emptyList() }
     fun setProductsProvider(provider: () -> List<ProductEntity>) { localProductsProvider = provider }
 
@@ -257,9 +240,6 @@ class RecommendationViewModel @Inject constructor(
     }
 }
 
-// ══════════════════════════════════════════════════════════
-// SEMANTIC SEARCH VIEWMODEL
-// ══════════════════════════════════════════════════════════
 @HiltViewModel
 class SemanticSearchViewModel @Inject constructor(
     application: Application,
@@ -314,9 +294,6 @@ class SemanticSearchViewModel @Inject constructor(
     fun clearSearch() { _state.value = SemanticSearchState.Idle; _suggestions.value = emptyList() }
 }
 
-// ══════════════════════════════════════════════════════════
-// NOTIFICATION INTELLIGENCE VIEWMODEL
-// ══════════════════════════════════════════════════════════
 @HiltViewModel
 class NotificationIntelligenceViewModel @Inject constructor(
     application: Application,
@@ -375,5 +352,3 @@ class NotificationIntelligenceViewModel @Inject constructor(
         _state.value = NotificationState.Success(updated, updated.count { !it.isRead })
     }
 }
-
-

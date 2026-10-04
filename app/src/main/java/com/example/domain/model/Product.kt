@@ -1,9 +1,5 @@
 package com.example.domain.model
 
-/**
- * Pure domain model — no Room, no Moshi annotations.
- * Clean Architecture: UI and domain depend on this, data layer maps Entity <-> domain.
- */
 data class Product(
     val id: String,
     val title: String,
@@ -28,7 +24,7 @@ data class Product(
     val facebookLink: String = "",
     val instagramLink: String = "",
     val whatsappNumber: String = "",
-    // Barcode/QR — mirrored from ProductEntity (Room) and ProductSyncDto.
+
     val barcodeValue: String = "",
     val barcodeImageUri: String = "",
     val barcodeType: String = ""
@@ -84,7 +80,7 @@ data class AppConversation(
     val lastMessageAt: Long = System.currentTimeMillis(),
     val unreadCount: Int = 0,
     val isOnline: Boolean = false,
-    // WS read-state cursor mirrored from ConversationEntity.lastSeq.
+
     val lastSeq: Long = 0L
 )
 
@@ -97,7 +93,7 @@ data class AppMessage(
     val mediaUrl: String = "",
     val isRead: Boolean = false,
     val timestamp: Long = System.currentTimeMillis(),
-    // Voice/file/product fields mirrored from MessageEntity.
+
     val durationSeconds: Int = 0,
     val fileName: String = "",
     val fileSize: Long = 0L,

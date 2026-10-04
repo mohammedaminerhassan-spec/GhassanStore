@@ -67,9 +67,7 @@ data class ProductShareDto(
 class ChatWebSocketClient @Inject constructor(
     private val secureStorage: SecureStorage,
     @javax.inject.Named("ws_client") private val client: OkHttpClient,
-    // P0 FIX: reconnect anchored to the app lifecycle. The old code stored the
-    // CALLER's scope (viewModelScope) — when ChatViewModel died, reconnect died
-    // for the whole app (call signaling included). connect(url) needs no scope.
+
     @com.example.core.common.ApplicationScope private val appScope: CoroutineScope
 ) {
     private var webSocket: WebSocket? = null
@@ -78,25 +76,24 @@ class ChatWebSocketClient @Inject constructor(
     private var targetUrl: String = ""
     private var reconnectAttempt = 0
     private val maxReconnectDelay = 30_000L
-    // Thread-safe: touched from the OkHttp reader thread (onOpen resubscribe)
-    // and the UI thread (subscribe/unsubscribe/disconnect).
+
+    private val generation = java.util.concurrent.atomic.AtomicLong(0)
+
     private val subscribedConversations: MutableSet<String> =
         java.util.Collections.synchronizedSet(java.util.LinkedHashSet())
 
-    // replay=0: a replayed NewMessage would render as a duplicate message for
-    // every new collector. State flows carry connection state instead.
     private val _events = MutableSharedFlow<ChatWsEvent>(replay = 0, extraBufferCapacity = 64)
     val events: SharedFlow<ChatWsEvent> = _events.asSharedFlow()
 
     private val _connectionState = MutableStateFlow(false)
     val connectionState: StateFlow<Boolean> = _connectionState.asStateFlow()
 
-    // P0 FIX: app-lifecycle reconnect (see constructor). No caller scope needed.
     fun connect(url: String) {
         if (secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) return
         targetUrl = url
         scope = appScope
         reconnectAttempt = 0
+        generation.incrementAndGet()
         doConnect()
     }
 
@@ -104,6 +101,7 @@ class ChatWebSocketClient @Inject constructor(
         webSocket?.close(1000, "Reconnecting")
         webSocket = null
         _connectionState.value = false
+        val gen = generation.get()
 
         val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
         val request = Request.Builder()
@@ -113,10 +111,11 @@ class ChatWebSocketClient @Inject constructor(
 
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
+                if (gen != generation.get()) return
                 _connectionState.value = true
                 _events.tryEmit(ChatWsEvent.Connected)
                 reconnectAttempt = 0
-                // Resubscribe to conversations (snapshot: the set is mutated from UI thread).
+
                 val snapshot: List<String> = synchronized(subscribedConversations) {
                     subscribedConversations.toList()
                 }
@@ -170,18 +169,17 @@ class ChatWebSocketClient @Inject constructor(
                         "error" -> {
                             _events.tryEmit(ChatWsEvent.Error(json.optString("error", "Unknown error")))
                         }
-                        // Server acknowledgements for subscribe/unsubscribe/
-                        // mark_read (see ChatWsController: "*_ack" with ok flag).
-                        // Surface denials so the UI can explain them instead of
-                        // hanging silently; successes need no action.
+
                         "subscribe_ack", "unsubscribe_ack", "mark_read_ack" -> {
                             if (!json.optBoolean("ok", true)) {
                                 _events.tryEmit(ChatWsEvent.Error(json.optString("error", "forbidden")))
                             }
                         }
-                        // "connected" frame duplicates onOpen (already emitted);
-                        // "msg_ack" answers WS-sent messages (REST is the send
-                        // path, so none are outstanding) — ignore both.
+                        // F-14 / Integration fix: answer the server's 30-second ping so the WS
+                        // is never idle-dropped (ChatWsController.h:53 drops after 300 s).
+                        "ping" -> {
+                            ws.send("{\"type\":\"pong\"}")
+                        }
                     }
                 } catch (e: Exception) {
                     Log.e("ChatWS", "Parse error: ${e.message}")
@@ -189,6 +187,7 @@ class ChatWebSocketClient @Inject constructor(
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (gen != generation.get()) return
                 webSocket = null
                 _connectionState.value = false
                 if (response?.code == 401) {
@@ -200,6 +199,7 @@ class ChatWebSocketClient @Inject constructor(
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                if (gen != generation.get()) return
                 webSocket = null
                 _connectionState.value = false
                 if (code == 4401) {
@@ -213,12 +213,15 @@ class ChatWebSocketClient @Inject constructor(
     }
 
     fun subscribeToConversation(conversationId: String) {
-        // 50k fix: حد 500 محادثة لتجنب RAM bloat في subscribedConversations
-        if (subscribedConversations.size > 500) {
-            val oldest = subscribedConversations.firstOrNull()
-            if (oldest != null) subscribedConversations.remove(oldest)
+        // F-13 fix: all mutation of the synchronizedSet must be inside synchronized() to avoid
+        // ConcurrentModificationException on size/firstOrNull/remove/add.
+        synchronized(subscribedConversations) {
+            if (subscribedConversations.size > 500) {
+                val oldest = subscribedConversations.firstOrNull()
+                if (oldest != null) subscribedConversations.remove(oldest)
+            }
+            subscribedConversations.add(conversationId)
         }
-        subscribedConversations.add(conversationId)
         sendJson(JSONObject().apply {
             put("type", "subscribe")
             put("conversationId", conversationId)
@@ -309,8 +312,7 @@ class ChatWebSocketClient @Inject constructor(
         roomName: String = "",
         callId: Long = 0L
     ): Boolean {
-        // Root-cause fix: the backend drops any signal frame with callId <= 0,
-        // so every signal MUST carry the REST-issued call id (BIGSERIAL).
+
         if (targetUserId.isBlank() || callId <= 0L) return false
         return sendJson(JSONObject().apply {
             put("type", "signal")
@@ -336,8 +338,10 @@ class ChatWebSocketClient @Inject constructor(
         reconnectJob?.cancel()
         val delay = calculateBackoff()
         reconnectAttempt++
+        val gen = generation.get()
         reconnectJob = scope?.launch {
             kotlinx.coroutines.delay(delay)
+            if (gen != generation.get()) return@launch
             doConnect()
         }
     }
@@ -345,10 +349,14 @@ class ChatWebSocketClient @Inject constructor(
     private fun calculateBackoff(): Long {
         val base = 1_000L
         val exponential = base * (1L shl reconnectAttempt.coerceAtMost(5))
-        return exponential.coerceAtMost(maxReconnectDelay)
+
+        return (exponential.coerceAtMost(maxReconnectDelay)
+            + kotlin.random.Random.nextLong(0L, 1_000L))
+            .coerceAtMost(maxReconnectDelay + 1_000L)
     }
 
     fun disconnect() {
+        generation.incrementAndGet()
         reconnectJob?.cancel()
         reconnectJob = null
         try { webSocket?.close(1000, "User disconnected") } catch (_: Throwable) {}

@@ -12,7 +12,6 @@ echo   URL: https://uniformed-porous-idly.ngrok-free.dev
 echo  ===============================================
 echo.
 
-REM -- 0. Docker daemon check --
 docker info >nul 2>&1
 if %errorlevel% neq 0 (
     echo [ERROR] Docker Desktop mashi khdam! Hel Docker Desktop 9bel w 3awd.
@@ -21,7 +20,6 @@ if %errorlevel% neq 0 (
 )
 echo [OK] Docker khdam
 
-REM -- 1. Stack (Neon DB, bla volumes) --
 echo [1/3] docker compose up -d ...
 docker compose up -d
 if %errorlevel% neq 0 (
@@ -45,7 +43,6 @@ goto waitloop
 :healthy
 echo [OK] backend healthy
 
-REM -- 2. ngrok reserved domain (same domain every restart) --
 echo [3/3] Starting ngrok tunnel ...
 tasklist /FI "IMAGENAME eq ngrok.exe" 2>NUL | find /I "ngrok.exe" >NUL
 if %errorlevel%==0 (
@@ -57,7 +54,6 @@ if %errorlevel%==0 (
     timeout /t 12 /nobreak >nul
 )
 
-REM -- 3. Public check --
 curl.exe -s -o NUL -w "public:%{http_code}" --max-time 60 https://uniformed-porous-idly.ngrok-free.dev/api/v1/health/live
 echo.
 echo.

@@ -8,6 +8,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -64,7 +67,7 @@ fun DrawerContent(
         )
         DrawerNavItem(
             label = Localization.getString("nav_messages", lang),
-            icon = Icons.Default.Message,
+            icon = Icons.AutoMirrored.Filled.Message,
             isSelected = currentRoute == Screen.Messages.route,
             onClick = {
                 navController.navigate(Screen.Messages.route) { launchSingleTop = true }
@@ -80,18 +83,7 @@ fun DrawerContent(
                 onCloseDrawer()
             }
         )
-        // Delivery companies directory is hidden until the backend catalog
-        // exists (delivery_companies has no read endpoint yet; the screen is
-        // an intentional stub). Re-enable with the route below when wired.
-        // DrawerNavItem(
-        //     label = if (lang == AppLanguage.ARABIC) "شركات التوصيل" else "Delivery Companies",
-        //     icon = Icons.Default.LocalShipping,
-        //     isSelected = currentRoute == Screen.DeliveryCompanies.route,
-        //     onClick = {
-        //         navController.navigate(Screen.DeliveryCompanies.route) { launchSingleTop = true }
-        //         onCloseDrawer()
-        //     }
-        // )
+
         DrawerNavItem(
             label = Localization.getString("nav_ai", lang),
             icon = Icons.Default.SmartToy,
@@ -138,7 +130,7 @@ fun DrawerContent(
         if (user == null) {
             DrawerNavItem(
                 label = "تسجيل الدخول",
-                icon = Icons.Default.Login,
+                icon = Icons.AutoMirrored.Filled.Login,
                 isSelected = currentRoute == Screen.Login.route,
                 onClick = { onLoginClick(); onCloseDrawer() }
             )
@@ -153,7 +145,7 @@ fun DrawerContent(
                     .padding(horizontal = 20.dp, vertical = 14.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Icon(Icons.Default.ExitToApp, null, tint = Error, modifier = Modifier.size(22.dp))
+                    Icon(Icons.AutoMirrored.Filled.ExitToApp, null, tint = Error, modifier = Modifier.size(22.dp))
                     Text(Localization.getString("logout", lang), fontWeight = FontWeight.Bold, color = Error, fontSize = 15.sp)
                 }
             }

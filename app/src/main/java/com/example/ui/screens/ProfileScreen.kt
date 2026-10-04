@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -63,8 +63,7 @@ fun ProfileScreen(
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val isPremium by profileViewModel.isPremium.collectAsStateWithLifecycle()
     val subscriptionTier by profileViewModel.subscriptionTier.collectAsStateWithLifecycle()
-    // FIX: .value ma kay-recomposich — khass collectAsState bach loading
-    // yban w y7eyd mli profile ywjed (isti9lal screen).
+
     val profileLoading by profileViewModel.isProfileLoading.collectAsStateWithLifecycle()
     val likedReelIds by reelViewModel.likedReelIds.collectAsStateWithLifecycle()
 
@@ -102,7 +101,7 @@ fun ProfileScreen(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-        // ── COVER + HEADER ───────────────────────────────────
+
         AnimatedVisibility(
             visible = headerVisible,
             enter = fadeIn(tween(500)) + slideInVertically(tween(500)) { -it / 3 }
@@ -125,7 +124,7 @@ fun ProfileScreen(
             ) {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        // Avatar with premium ring + camera badge
+
                         val avatarUrl = user?.avatarUri ?: ""
                         val avatarLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
                             uri?.let { profileViewModel.updateProfile(user?.name ?: "", user?.phone ?: "", it.toString(), user?.coverUri ?: "") }
@@ -180,7 +179,6 @@ fun ProfileScreen(
 
                         Spacer(Modifier.width(20.dp))
 
-                        // Stats
                         Row(
                             modifier = Modifier.weight(1f),
                             horizontalArrangement = Arrangement.SpaceEvenly
@@ -193,9 +191,8 @@ fun ProfileScreen(
 
                     Spacer(Modifier.height(14.dp))
 
-                    // Name + badge + bio
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(verifiedMerchantName, fontWeight = FontWeight.Black, fontSize = 19.sp, color = Color.White)
+                        Text(verifiedMerchantName, fontWeight = FontWeight.Black, fontSize = 19.sp, color = LocalAppColors.current.onSurface)
                         Box(
                             modifier = Modifier
                                 .size(18.dp)
@@ -220,14 +217,13 @@ fun ProfileScreen(
                     Text(
                         text = savedBio ?: "تاجر مغربي موثوق على منصة غسان ستور",
                         fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.75f),
+                        color = LocalAppColors.current.onSurfaceMuted,
                         lineHeight = 19.sp,
                         modifier = Modifier.padding(top = 4.dp)
                     )
 
                     Spacer(Modifier.height(14.dp))
 
-                    // Actions: edit (gradient) + settings (ghost)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(
                             modifier = Modifier
@@ -260,7 +256,6 @@ fun ProfileScreen(
             }
         }
 
-        // ── TABS ─────────────────────────────────────────────
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -274,7 +269,6 @@ fun ProfileScreen(
             ProfileSegmentTab(icon = Icons.Default.Storefront, label = if (lang == AppLanguage.ENGLISH) "Store" else "المتجر", isSelected = selectedSubTab == 2, modifier = Modifier.weight(1f)) { selectedSubTab = 2 }
         }
 
-        // ── CONTENT ──────────────────────────────────────────
         Box(modifier = Modifier.weight(1f)) {
             AnimatedContent(
                 targetState = selectedSubTab,
@@ -387,13 +381,11 @@ fun ProfileScreen(
     }
 }
 
-// ── Helpers (same logic, premium look) ─────────────────────
-
 @Composable
 private fun ProfileStatBig(value: String, label: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(value, fontWeight = FontWeight.Black, fontSize = 19.sp, color = Color.White)
-        Text(label, fontSize = 11.sp, color = Color.White.copy(alpha = 0.65f))
+        Text(value, fontWeight = FontWeight.Black, fontSize = 19.sp, color = LocalAppColors.current.onSurface)
+        Text(label, fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted)
     }
 }
 
@@ -590,8 +582,6 @@ private fun EditProfileSheet(
         }
     }
 }
-
-// ── Thumbnail Composables ─────────────────────────────────────
 
 @Composable
 private fun ProductProfileThumbnail(

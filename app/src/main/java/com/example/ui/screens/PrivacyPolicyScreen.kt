@@ -60,7 +60,7 @@ fun PrivacyPolicyScreen(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            // أزرار جميلة و جذابة للثلاث وثائق مع ترجمة حسب لغة التطبيق
+
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -97,8 +97,7 @@ fun PrivacyPolicyScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 4.dp)
             )
             Box(modifier = Modifier.fillMaxSize().weight(1f)) {
-                // WebView صغير وخفيف - لا يزيد حجم التطبيق (مدمج في النظام) - يشتغل أوفلاين عبر الكاش
-                // بدون شريط عنوان - يظهر الصفحة فقط
+
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -114,7 +113,7 @@ fun PrivacyPolicyScreen(
                             settings.domStorageEnabled = true
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
                             settings.allowFileAccess = false
-                            // تكبير الخط حسب اللغة
+
                             settings.textZoom = 100
                             loadUrl(currentUrl)
                         }

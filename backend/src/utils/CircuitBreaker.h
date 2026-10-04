@@ -5,10 +5,6 @@
 
 namespace utils {
 
-// ARCH-4 FIX: Circuit breaker خفيف لمنع cascade failures عند تعطل APIs الخارجية
-// (Google certs / Facebook Graph / FCM / PayPal).
-// الحالات: CLOSED (عادي) -> OPEN (fail-fast) -> HALF_OPEN (تجربة واحدة) -> CLOSED
-// الاستخدام: if (!breaker.allow()) return fail-fast; onSuccess()/onFailure() بعد النداء
 class CircuitBreaker {
 public:
     CircuitBreaker(int failThreshold = 5,
@@ -25,15 +21,14 @@ public:
                 state_.store(State::HalfOpen, std::memory_order_release);
                 probeInFlight_ = true;
                 probeStart_ = now;
-                return true; // probe واحد
+                return true;
             }
-            return false; // fail-fast — لا نبلوك thread
+            return false;
         }
-        // HalfOpen: نسمح بطلب واحد فقط (الباقي fail-fast)
+
         {
             std::lock_guard<std::mutex> lk(mtx_);
-            // P2 FIX: probe مات thread صاحبها بلا onSuccess/onFailure كان يعلق
-            // القاطع في HALF_OPEN للأبد. مهلة = openTimeout ثم probe جديد.
+
             if (probeInFlight_ && std::chrono::steady_clock::now() - probeStart_ < timeout_) return false;
             probeInFlight_ = true;
             probeStart_ = std::chrono::steady_clock::now();
@@ -57,7 +52,7 @@ public:
             openedAt_ = std::chrono::steady_clock::now();
         }
         if (state_.load() == State::HalfOpen) {
-            // probe فشل — ارجع لـ OPEN
+
             state_.store(State::Open, std::memory_order_release);
             openedAt_ = std::chrono::steady_clock::now();
         }
@@ -75,4 +70,4 @@ private:
     std::chrono::steady_clock::time_point probeStart_{};
 };
 
-} // namespace utils
+}

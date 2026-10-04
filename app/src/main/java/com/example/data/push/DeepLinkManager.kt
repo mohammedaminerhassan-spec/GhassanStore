@@ -4,10 +4,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-// ─────────────────────────────────────────────────────────────────────────
-// Deep-link bus: FCM notification tap (MainActivity intent) -> AppNavigation.
-// Single-shot: AppNavigation consumes via consume() after navigating.
-// ─────────────────────────────────────────────────────────────────────────
 object DeepLinkManager {
     sealed class Target {
         data class Follow(val userId: String) : Target()

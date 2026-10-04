@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- Allowlist: only non-sensitive UI prefs are backed up.
-         Room DB + all tokens are NOT included so they are never uploaded. -->
+
     <include domain="sharedpref" path="ghassanstore_ui_prefs.xml" />
 </full-backup-content>

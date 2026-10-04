@@ -11,11 +11,6 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Single source for AddProduct/Reel draft persistence.
- * Previously ShopViewModel and ProductViewModel each kept separate draft fields
- * with same SecureStorage keys but different in-memory StateFlows → confusion.
- */
 @Singleton
 class DraftRepository @Inject constructor(
     private val secureStorage: SecureStorage
@@ -23,9 +18,6 @@ class DraftRepository @Inject constructor(
     private val _draftState = MutableStateFlow(loadDraft())
     val draftState: StateFlow<DraftState> = _draftState.asStateFlow()
 
-    // Debounced persistence: EncryptedSharedPreferences costs ~ms per write —
-    // writing on every keystroke janks typing. Update memory immediately,
-    // flush to disk 400ms after the last edit.
     private val persistScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
@@ -44,9 +36,6 @@ class DraftRepository @Inject constructor(
             } catch (_: Exception) {}
         }
     }
-
-    // Additional ProductViewModel draft fields not in DraftState — persisted via same keys where applicable
-    // We expose them as flows as well if needed, but keep DraftState as primary
 
     private fun loadDraft(): DraftState = DraftState(
         title = secureStorage.getString(StorageKeys.DRAFT_TITLE, "") ?: "",
@@ -91,10 +80,8 @@ class DraftRepository @Inject constructor(
         secureStorage.remove(StorageKeys.DRAFT_CATEGORY_INDEX)
     }
 
-    /** Flush pending debounced writes (call on publish/navigation). */
     fun flush() {
-        // P4 FIX: لا تحجب خيط المنادي (~5 كتابات مشفرة ≈ إطار ضائع) — اكتب على
-        // persistScope. آمن مع clear(): الإلغاء أولاً ثم المسح مرتب، فلا إحياء.
+
         persistJob?.cancel()
         val snapshot = _draftState.value
         persistJob = persistScope.launch {

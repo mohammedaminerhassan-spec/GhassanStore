@@ -32,10 +32,6 @@ enum class ButtonState {
     IDLE, LOADING, SUCCESS
 }
 
-/**
- * A highly interactive, morphing "Liquid" button for premium add-to-cart/action experiences.
- * Uses haptic feedback and AnimatedContent to morph between text, spinner, and checkmark.
- */
 @OptIn(ExperimentalAnimationApi::class)
 @Composable
 fun LiquidButton(
@@ -74,15 +70,15 @@ fun LiquidButton(
                     state = ButtonState.IDLE
                 }
             }
-            .animateContentSize(animationSpec = tween(400)), // Smoothly animate width/height changes
+            .animateContentSize(animationSpec = tween(400)),
         contentAlignment = Alignment.Center
     ) {
         AnimatedContent(
             targetState = state,
             transitionSpec = {
                 (fadeIn(animationSpec = tween(220, delayMillis = 90)) +
-                        scaleIn(initialScale = 0.8f, animationSpec = tween(220, delayMillis = 90)))
-                    .with(fadeOut(animationSpec = tween(90)))
+                        scaleIn(initialScale = 0.8f, animationSpec = tween(220, delayMillis = 90))) togetherWith
+                        fadeOut(animationSpec = tween(90))
             },
             label = "button_morph"
         ) { targetState ->

@@ -145,7 +145,6 @@ fun AddProductScreen(
         )
     }
 
-    // Step progress: 1 photos → 2 info → 3 publish-ready
     val filledSteps = (if (productImages.isNotEmpty()) 1 else 0) +
         (if (title.isNotBlank() && price.toDoubleOrNull()?.let { it > 0 } == true) 1 else 0)
 
@@ -193,7 +192,6 @@ fun AddProductScreen(
         ) {
             Spacer(Modifier.height(4.dp))
 
-            // ── 1. Photos ──────────────────────────────────────
             EditorSectionCard(number = "1", title = "صور المنتج", subtitle = "أول صورة هي الغلاف — حتى 6 صور") {
                 if (productImages.isEmpty()) {
                     Box(
@@ -304,7 +302,6 @@ fun AddProductScreen(
                 }
             }
 
-            // ── 2. Info ────────────────────────────────────────
             EditorSectionCard(number = "2", title = "معلومات المنتج", subtitle = "الاسم والسعر والفئة") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     GsTextField(
@@ -333,7 +330,7 @@ fun AddProductScreen(
                                 onValueChange = {},
                                 readOnly = true,
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = currencyExpanded) },
-                                modifier = Modifier.fillMaxWidth().menuAnchor(),
+                                modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
                                 shape = RoundedCornerShape(AppRadius.md),
                                 colors = gsTextFieldColors()
                             )
@@ -362,7 +359,7 @@ fun AddProductScreen(
                             label = { Text("الفئة") },
                             leadingIcon = { Icon(Icons.Default.Category, null, tint = BrandLight) },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(),
+                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
                             shape = RoundedCornerShape(AppRadius.md),
                             colors = gsTextFieldColors()
                         )
@@ -406,7 +403,6 @@ fun AddProductScreen(
                 }
             }
 
-            // ── 3. Location ────────────────────────────────────
             EditorSectionCard(number = "3", title = "الموقع (اختياري)", subtitle = "اظهر منتجك على الخريطة") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -448,7 +444,7 @@ fun AddProductScreen(
                             label = { Text("المنطقة التجارية") },
                             leadingIcon = { Icon(Icons.Default.Store, null, tint = BrandLight) },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = zoneExpanded) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(),
+                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
                             shape = RoundedCornerShape(AppRadius.md),
                             colors = gsTextFieldColors()
                         )
@@ -507,7 +503,6 @@ fun AddProductScreen(
                 }
             }
 
-            // ── 4. Delivery + social ───────────────────────────
             EditorSectionCard(number = "4", title = "التوصيل والتواصل", subtitle = "اختياري — زيد ثقة المشتري") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -619,10 +614,10 @@ private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
                 Text("منتج جديد", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White)
                 Text("4 خطوات سريعة للنشر", fontSize = 12.sp, color = Color(0xFF9CA3AF))
             }
-            // Progress ring
+
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp)) {
                 CircularProgressIndicator(
-                    progress = (filledSteps + 1) / 3f,
+                    progress = { (filledSteps + 1) / 3f },
                     modifier = Modifier.fillMaxSize(),
                     color = BrandLight,
                     trackColor = Color.White.copy(alpha = 0.12f),

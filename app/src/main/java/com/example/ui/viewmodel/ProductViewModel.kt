@@ -36,35 +36,27 @@ class ProductViewModel @Inject constructor(
     private val aiApiService: com.example.data.ai.remote.AiApiService
 ) : AndroidViewModel(application) {
 
-    // All products
     private val _allProducts = MutableStateFlow<List<ProductEntity>>(emptyList())
     val allProducts: StateFlow<List<ProductEntity>> = _allProducts.asStateFlow()
 
-    // Merchant products
     private val _merchantProducts = MutableStateFlow<List<ProductEntity>>(emptyList())
     val merchantProducts: StateFlow<List<ProductEntity>> = _merchantProducts.asStateFlow()
 
-    // Favorites — SINGLE source via EngagementRepository (fix duplicate state bug)
     val favoriteProductIds: StateFlow<Set<String>> = engagementRepository.favoriteProductIds
 
     private val _showOnlyFavorites = MutableStateFlow(false)
     val showOnlyFavorites: StateFlow<Boolean> = _showOnlyFavorites.asStateFlow()
 
-
-
     fun setShowOnlyFavorites(show: Boolean) {
         _showOnlyFavorites.value = show
     }
 
-    // Alias for backward compatibility
     val products: StateFlow<List<ProductEntity>> = _allProducts.asStateFlow()
 
-    // Filtered products
     val filteredProducts: StateFlow<List<ProductEntity>> = combine(allProducts, favoriteProductIds, showOnlyFavorites) { products, favorites, showFav ->
         if (showFav) products.filter { it.id in favorites } else products
     }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Loading states
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
@@ -74,7 +66,6 @@ class ProductViewModel @Inject constructor(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
-    // Draft state for creating products
     private val _draftTitle = MutableStateFlow("")
     val draftTitle: StateFlow<String> = _draftTitle.asStateFlow()
 
@@ -105,12 +96,11 @@ class ProductViewModel @Inject constructor(
     private val _draftWhatsAppNumber = MutableStateFlow("")
     val draftWhatsAppNumber: StateFlow<String> = _draftWhatsAppNumber.asStateFlow()
 
-    // Search 7a9i9i — Paging 20 + debounce 300ms (50k product yti7 ila local filter)
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
     fun setSearchQuery(q: String) { _searchQuery.value = q }
 
-    @OptIn(FlowPreview::class)
+    @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val pagedProducts: Flow<PagingData<ProductEntity>> = _searchQuery
         .debounce(300)
         .flatMapLatest { q ->
@@ -119,7 +109,6 @@ class ProductViewModel @Inject constructor(
             }.flow.cachedIn(viewModelScope)
         }
 
-    // Search history — single source via EngagementRepository
     val searchHistory: StateFlow<List<String>> = engagementRepository.searchHistory
 
     fun addSearchQuery(query: String) {
@@ -146,8 +135,7 @@ class ProductViewModel @Inject constructor(
         loadJob?.cancel()
         _isLoading.value = true
         loadJob = viewModelScope.launch {
-            // Root-cause fix: a Room error left _isLoading=true forever with
-            // no signal. catch() surfaces it and releases the spinner.
+
             repository.getAllProducts()
                 .catch {
                     _isLoading.value = false
@@ -163,8 +151,7 @@ class ProductViewModel @Inject constructor(
     fun loadMerchantProducts(merchantId: String) {
         merchantJob?.cancel()
         merchantJob = viewModelScope.launch {
-            // P2 FIX: نفس catch الموجود في loadAllProducts — خطأ Room كان يلغي
-            // الكوروتين بصمت ويترك شاشة التاجر فارغة بلا تفسير.
+
             repository.getProductsByMerchant(merchantId)
                 .catch { _error.value = "تعذر تحميل منتجات التاجر" }
                 .collect { products ->
@@ -179,19 +166,15 @@ class ProductViewModel @Inject constructor(
         loadJob?.cancel()
     }
 
-    // Deep-link / QR fallback: fetch one product from the server (persisted to
-    // Room) when the local projection does not contain it. Null = not found.
     suspend fun fetchProductById(productId: String): ProductEntity? =
         repository.fetchProductById(productId)
 
     fun refreshProducts() {
         _isRefreshing.value = true
         viewModelScope.launch {
-            // P1 FIX: await load — previous code cleared spinner before load finished.
+
             try {
-                // Post-login sync fix: hit the network first (result ignored —
-                // Room re-collect below picks up whatever arrived). Sync never
-                // throws, but guard anyway so refresh can never crash.
+
                 try { repository.syncProductsFromServer() } catch (_: Exception) { }
                 loadAllProducts()
             } catch (_: Exception) { }

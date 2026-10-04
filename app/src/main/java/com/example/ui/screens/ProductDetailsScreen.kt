@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import android.Manifest
 import android.content.Intent
@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
@@ -65,8 +66,7 @@ fun ProductDetailsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val products by productViewModel.products.collectAsStateWithLifecycle()
-    // Deep-link / QR fallback: the local projection may not contain this id
-    // yet — fetch it once from the server (persisted to Room on success).
+
     var remoteProduct by remember(productId) { mutableStateOf<com.example.data.database.ProductEntity?>(null) }
     var remoteLoading by remember(productId) { mutableStateOf(false) }
     var remoteAttempted by remember(productId) { mutableStateOf(false) }
@@ -112,7 +112,6 @@ fun ProductDetailsScreen(
 
     var showMapDialog by remember { mutableStateOf(false) }
 
-    // ── Location dialog content (map + GPS + address) ───────
     if (showMapDialog) {
         ProductLocationDialog(
             productTitle = product.title,
@@ -128,17 +127,17 @@ fun ProductDetailsScreen(
         containerColor = LocalAppColors.current.background,
         topBar = {
             TopAppBar(
-                title = { Text("تفاصيل المنتج", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White) },
+                title = { Text("تفاصيل المنتج", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = LocalAppColors.current.onSurface) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = LocalAppColors.current.onSurface)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = LocalAppColors.current.background)
             )
         },
         bottomBar = {
-            // Senior fix: 7yedna Whatsapp — daba 2 zir: Talab+ w Tawasol → chat s7i7 bla glitch
+
             val ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = hiltViewModel()
             val ordersRepo = ordersViewModel.repository
             val shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel()
@@ -152,7 +151,7 @@ fun ProductDetailsScreen(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Zir Talab + — y7t f l'ordre (local + server)
+
                 Button(
                     onClick = {
                         if (isOrdering) return@Button
@@ -176,21 +175,21 @@ fun ProductDetailsScreen(
                         Text("طلب +", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
-                // Zir Tawasol — ydi l mohadatha, hariss ila server ma3qol
+
                 OutlinedButton(
                     onClick = {
                         if (isChatting) return@OutlinedButton
                         isChatting = true
                         scope.launch {
                             try {
-                                // Hariss: ycrea mohadatha f server, ila server tay7 ydir local fallback bla glitch
+
                                 val convId = shopRepo.getOrCreateConversation(
                                     product.merchantId, product.merchantName, product.logoUri
                                 )
                                 if (convId != null && onNavigateToChat != null) {
                                     onNavigateToChat(convId, product.merchantId, product.merchantName, product.logoUri)
                                 } else if (onNavigateToChat == null) {
-                                    // fallback: open chat via productViewModel? just toast
+
                                     android.widget.Toast.makeText(context, "جاري فتح المحادثة...", android.widget.Toast.LENGTH_SHORT).show()
                                 } else {
                                     android.widget.Toast.makeText(context, "تعذر إنشاء المحادثة — حاول مرة أخرى", android.widget.Toast.LENGTH_SHORT).show()
@@ -211,7 +210,7 @@ fun ProductDetailsScreen(
                     if (isChatting) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), color = BrandLight, strokeWidth = 2.dp)
                     } else {
-                        Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("تواصل", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
@@ -225,7 +224,7 @@ fun ProductDetailsScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
         ) {
-            // ── Image Carousel ─────────────────────────────────
+
             val pagerState = rememberPagerState(pageCount = { images.size })
             Box(modifier = Modifier.fillMaxWidth().height(300.dp)) {
                 HorizontalPager(
@@ -275,7 +274,6 @@ fun ProductDetailsScreen(
                 }
             }
 
-            // ── Title + price ──────────────────────────────────
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -326,7 +324,6 @@ fun ProductDetailsScreen(
 
                 Spacer(modifier = Modifier.height(24.dp))
 
-                // ── Description ────────────────────────────────
                 Text("الوصف", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -336,7 +333,6 @@ fun ProductDetailsScreen(
                     lineHeight = 22.sp
                 )
 
-                // ── Location section ────────────────────────────
                 if (hasLocation) {
                     Spacer(modifier = Modifier.height(24.dp))
                     Text("الموقع الجغرافي ورمز QR", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -345,7 +341,7 @@ fun ProductDetailsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Map Section
+
                         Box(
                             modifier = Modifier
                                 .weight(1.5f)
@@ -379,7 +375,6 @@ fun ProductDetailsScreen(
                             }
                         }
 
-                        // QR Section - senior fix: generate off main thread (was blocking composition)
                         var showQrSheet by remember { mutableStateOf(false) }
                         val qrValue = "https://ghassanstore.ma/product/${product.id}"
                         var qrThumb by remember(qrValue) { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -413,7 +408,7 @@ fun ProductDetailsScreen(
                                 }
                             }
                         }
-                        
+
                         if (showQrSheet) {
                             ModalBottomSheet(
                                 onDismissRequest = { showQrSheet = false },
@@ -456,7 +451,7 @@ fun ProductDetailsScreen(
                                             Icon(Icons.Default.QrCode2, contentDescription = "QR", tint = Color.Black, modifier = Modifier.fillMaxSize())
                                         }
                                     }
-                                    // Info card - ihtirafi
+
                                     Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LocalAppColors.current.surfaceVariant).padding(14.dp)) {
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -477,7 +472,6 @@ fun ProductDetailsScreen(
                     }
                 }
 
-                // ── Barcode tswira — hya li katban f Home, clickable → wajihat tswira + zir scan ta7t ──
                 if (product.barcodeImageUri.isNotBlank()) {
                     Spacer(modifier = Modifier.height(24.dp))
                     Text("باركود المنتج الحقيقي", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -512,7 +506,6 @@ fun ProductDetailsScreen(
                     }
                 }
 
-                // ── Contact & social links ─────────────────────
                 if (hasSocial) {
                     Spacer(modifier = Modifier.height(24.dp))
                     Text("تواصل مع البائع", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -523,7 +516,7 @@ fun ProductDetailsScreen(
                                 modifier = Modifier.weight(1f),
                                 label = "واتساب",
                                 sub = whatsappNumber,
-                                icon = Icons.Default.Chat,
+                                icon = Icons.AutoMirrored.Filled.Chat,
                                 color = Color(0xFF25D366),
                                 onClick = {
                                     try {
@@ -563,7 +556,6 @@ fun ProductDetailsScreen(
                     }
                 }
 
-                // ── Seller ─────────────────────────────────────
                 Spacer(modifier = Modifier.height(24.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -646,7 +638,6 @@ private fun ContactChip(
     }
 }
 
-/** Full-screen map dialog: product location marker + GPS "موقعي" + detailed address. */
 @Composable
 private fun ProductLocationDialog(
     productTitle: String,
@@ -670,7 +661,6 @@ private fun ProductLocationDialog(
         )
     }
 
-    // Reverse geocode the product's coordinates for a precise address
     LaunchedEffect(latitude, longitude) {
         GeoUtils.reverseGeocode(latitude, longitude)?.let { addr ->
             if (detailedAddress.isBlank() || detailedAddress == savedAddress) {
@@ -735,7 +725,6 @@ private fun ProductLocationDialog(
 
                 Spacer(Modifier.height(12.dp))
 
-                // ── Map ─────────────────────────────────────────
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -752,7 +741,6 @@ private fun ProductLocationDialog(
                         enabled = false
                     )
 
-                    // Legend
                     Column(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -763,7 +751,6 @@ private fun ProductLocationDialog(
                         if (myLocation != null) LegendDot(Color(0xFF10B981), "موقعك الحالي")
                     }
 
-                    // GPS button
                     FloatingActionButton(
                         onClick = {
                             if (!hasLocationPermission) {
@@ -794,7 +781,6 @@ private fun ProductLocationDialog(
 
                 Spacer(Modifier.height(12.dp))
 
-                // ── Address card ────────────────────────────────
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

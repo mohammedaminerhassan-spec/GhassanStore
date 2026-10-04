@@ -19,13 +19,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 
-// ══════════════════════════════════════════════════════════
-// AI PRODUCT ANALYSIS REPOSITORY — Implementation
-// Primary: C++ Drogon Backend
-// Fallback: Gemini API (local analysis)
-// Cache: Room Database (offline support)
-// ══════════════════════════════════════════════════════════
-
 class AiProductAnalysisRepositoryImpl(
     private val cacheDao: AiCacheDao,
     private val aiApiService: AiApiService,
@@ -38,14 +31,13 @@ class AiProductAnalysisRepositoryImpl(
 
     override suspend fun analyzeProduct(product: ProductEntity): Result<ProductAnalysisResult> {
         return try {
-            // 1. Try backend first
+
             val backendResult = tryBackendAnalysis(product)
             if (backendResult != null) {
                 cacheResult(product.id, backendResult)
                 return Result.success(backendResult)
             }
 
-            // 2. Fallback: local heuristic + Gemini text analysis
             val localResult = performLocalAnalysis(product)
             cacheResult(product.id, localResult)
             Result.success(localResult)
@@ -90,8 +82,6 @@ class AiProductAnalysisRepositoryImpl(
         }
     }
 
-    // ── Private Helpers ───────────────────────────────────
-
     private suspend fun tryBackendAnalysis(product: ProductEntity): ProductAnalysisResult? {
         return try {
             val imageUris = listOfNotNull(
@@ -120,19 +110,15 @@ class AiProductAnalysisRepositoryImpl(
         }
     }
 
-    /**
-     * Local heuristic analysis when backend is unavailable.
-     * Scores based on: title length, description quality, image presence, price range.
-     */
     private fun performLocalAnalysis(product: ProductEntity): ProductAnalysisResult {
-        // ── Title Analysis ────────────────────────────────
+
         val titleLen = product.title.length
         val titleScore = when {
             titleLen < 5 -> 0.1f
             titleLen < 15 -> 0.4f
             titleLen < 30 -> 0.7f
             titleLen < 80 -> 1.0f
-            else -> 0.8f   // too long
+            else -> 0.8f
         }
         val titleIssues = buildList {
             if (titleLen < 10) add("العنوان قصير جداً - أضف تفاصيل أكثر")
@@ -140,7 +126,6 @@ class AiProductAnalysisRepositoryImpl(
             if (!product.title.any { it.isLetter() }) add("العنوان لا يحتوي على نص مقروء")
         }
 
-        // ── Description Analysis ──────────────────────────
         val descLen = product.description.length
         val descScore = when {
             descLen < 10 -> 0.1f
@@ -154,24 +139,21 @@ class AiProductAnalysisRepositoryImpl(
             if (descLen < 100) add("أضف تفاصيل أكثر عن المزايا والخصائص")
         }
 
-        // ── Image Analysis (heuristic) ────────────────────
         val hasImages = product.logoUri.isNotBlank() || product.imagesUris.isNotBlank()
-        val imageScore = if (hasImages) 0.6f else 0.0f   // can't verify quality locally
+        val imageScore = if (hasImages) 0.6f else 0.0f
 
-        // ── Price Realism ─────────────────────────────────
         val priceRealism = PriceRealism(
             isRealistic = product.price > 0,
-            estimatedMarketValue = product.price,   // unknown locally
+            estimatedMarketValue = product.price,
             priceGapPercent = 0f,
             currency = product.currency,
             assessment = if (product.price <= 0) PriceAssessment.SUSPICIOUS else PriceAssessment.FAIR
         )
 
-        // ── Overall Score ─────────────────────────────────
         val overall = if (hasImages) {
             (imageScore * 0.3f + titleScore * 0.3f + descScore * 0.4f) * 100f
         } else {
-            (titleScore * 0.4f + descScore * 0.6f) * 100f * 0.7f  // penalty for no image
+            (titleScore * 0.4f + descScore * 0.6f) * 100f * 0.7f
         }
 
         val suggestions = buildList {
@@ -221,7 +203,7 @@ class AiProductAnalysisRepositoryImpl(
             categoryAccuracy = if (product.category.isNotBlank()) 0.8f else 0.2f,
             priceRealism = priceRealism,
             overallScore = overall.coerceIn(0f, 100f),
-            confidenceScore = 0.6f,   // local analysis = lower confidence
+            confidenceScore = 0.6f,
             completenessScore = ((if (hasImages) 1 else 0) + (if (titleLen > 15) 1 else 0) +
                     (if (descLen > 100) 1 else 0) + (if (product.category.isNotBlank()) 1 else 0) +
                     (if (product.price > 0) 1 else 0)).toFloat() / 5f,
@@ -286,8 +268,7 @@ class AiProductAnalysisRepositoryImpl(
             priceRealism = PriceRealism(
                 isRealistic = dto.price_is_realistic,
                 estimatedMarketValue = dto.estimated_market_value,
-                // Root-cause fix: guard divide-by-zero (backend sends 0 market
-                // value when no category average exists) — NaN/Infinity broke UI.
+
                 priceGapPercent = if (dto.estimated_market_value > 0)
                     ((product.price - dto.estimated_market_value) / dto.estimated_market_value * 100).toFloat()
                 else 0f,
@@ -328,7 +309,6 @@ class AiProductAnalysisRepositoryImpl(
         }
     }
 
-    // Simple JSON serialization using org.json (avoids adapter complexities)
     private fun serializeResult(result: ProductAnalysisResult): String {
         return JSONObject().apply {
             put("productId", result.productId)
@@ -345,7 +325,7 @@ class AiProductAnalysisRepositoryImpl(
     private fun deserializeResult(json: String): ProductAnalysisResult? {
         return try {
             val obj = JSONObject(json)
-            // Return a lightweight cached version
+
             ProductAnalysisResult(
                 productId = obj.getString("productId"),
                 imageAnalysis = ImageAnalysis(

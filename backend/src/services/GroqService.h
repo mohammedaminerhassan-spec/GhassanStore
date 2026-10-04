@@ -14,4 +14,4 @@ private:
     std::unique_ptr<::utils::HttpClient> http_;
 };
 
-} // namespace services
+}

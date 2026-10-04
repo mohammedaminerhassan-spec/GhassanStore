@@ -51,7 +51,7 @@ bool PasswordService::hashPbkdf2(const std::string& password, std::string& outHa
     std::memcpy(payload.data(), salt, sizeof(salt));
     std::memcpy(payload.data() + sizeof(salt), derived, sizeof(derived));
     OPENSSL_cleanse(derived, sizeof(derived));
-    // Format: PBKDF2$iterations$base64(salt+derived) — allows iteration count migration
+
     outHash = "PBKDF2$" + std::to_string(kIterations) + "$" + base64Encode(reinterpret_cast<const unsigned char*>(payload.data()), static_cast<int>(payload.size()));
     OPENSSL_cleanse(payload.data(), payload.size());
     return outHash.size() > 12;
@@ -61,21 +61,21 @@ bool PasswordService::verifyPbkdf2(const std::string& password, const std::strin
     if (password.empty() || storedHash.empty()) return false;
     int iterations = kIterations;
     std::string b64;
-    // Parse "PBKDF2$iterations$base64" (new) or "PBKDF2$base64" (legacy 600k)
+
     if (storedHash.rfind("PBKDF2$", 0) == 0) {
         std::string rest = storedHash.substr(7);
         auto dollarPos = rest.find('$');
         if (dollarPos != std::string::npos) {
-            // New format: PBKDF2$iterations$base64
+
             try {
                 iterations = std::stoi(rest.substr(0, dollarPos));
-                // P0 FIX: clamp attacker-controlled iteration count (DoS: 1B iterations hangs cpuPool).
+
                 if (iterations < 10000) iterations = 10000;
                 if (iterations > 2000000) iterations = 2000000;
             } catch (...) { iterations = kIterations; }
             b64 = rest.substr(dollarPos + 1);
         } else {
-            // Legacy format: PBKDF2$base64 (assume 600000 from old code)
+
             iterations = 600000;
             b64 = rest;
         }
@@ -98,4 +98,4 @@ bool PasswordService::verifyPbkdf2(const std::string& password, const std::strin
     return ok;
 }
 
-} // namespace services
+}

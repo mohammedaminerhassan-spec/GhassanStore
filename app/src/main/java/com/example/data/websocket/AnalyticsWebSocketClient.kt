@@ -26,10 +26,9 @@ sealed class AnalyticsWsEvent {
 @Singleton
 class AnalyticsWebSocketClient @Inject constructor(
     private val secureStorage: SecureStorage,
-    // P0 FIX: share the tuned ws_client (infinite read + 25s ping) instead of a
-    // private default OkHttp — one pool, one policy, no extra FD/threads.
+
     @javax.inject.Named("ws_client") private val client: OkHttpClient,
-    // P0 FIX: reconnect anchored to the app lifecycle (same bug as ChatWS).
+
     @com.example.core.common.ApplicationScope private val appScope: CoroutineScope
 ) {
     private var webSocket: WebSocket? = null
@@ -39,19 +38,14 @@ class AnalyticsWebSocketClient @Inject constructor(
     private var reconnectAttempt = 0
     private val maxReconnectDelay = 30_000L
 
-    // P0 FIX: StateFlow conflates equal LiveEvents (VIEW+LIKE bursts dropped one).
-    // SharedFlow with buffer delivers EVERY live tick; connection state stays a StateFlow.
     private val _liveEvents = MutableSharedFlow<AnalyticsWsEvent.LiveEvent>(extraBufferCapacity = 64)
     val liveEvents: SharedFlow<AnalyticsWsEvent.LiveEvent> = _liveEvents.asSharedFlow()
 
     private val _events = MutableStateFlow<AnalyticsWsEvent>(AnalyticsWsEvent.Disconnected)
     val events: StateFlow<AnalyticsWsEvent> = _events.asStateFlow()
 
-    // P0 FIX: app-lifecycle reconnect (see constructor). No caller scope needed.
     fun connect(url: String) {
-        // P0 FIX: previously connected even with null token → server shutdown with
-        // no close code → instant onFailure → infinite reconnect storm.
-        // Now: refuse early with a clear error; caller retries via ensureConnected().
+
         if (secureStorage.getStringSafe(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) {
             _events.value = AnalyticsWsEvent.Error("Missing auth token — connect after login")
             return
@@ -83,15 +77,21 @@ class AnalyticsWebSocketClient @Inject constructor(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 try {
                     val json = JSONObject(text)
-                    if (json.optString("type") == "LIVE_EVENT") {
+                    val type = json.optString("type")
+                    // Integration fix: answer server heartbeat so we're never force-dropped.
+                    if (type == "ping") {
+                        webSocket.send("{\"type\":\"pong\"}")
+                        return
+                    }
+                    if (type == "LIVE_EVENT") {
                         val eventType = json.optString("event")
                         val productId = json.optString("product_id")
                         val count = json.optInt("count_increment", 1).coerceAtLeast(1)
                         val ev = AnalyticsWsEvent.LiveEvent(eventType, productId, count)
-                        // Deliver via SharedFlow (no conflation) + update StateFlow for compat.
+
                         _liveEvents.tryEmit(ev)
                         _events.value = ev
-                    } else if (json.optString("type") == "connected") {
+                    } else if (type == "connected") {
                         _events.value = AnalyticsWsEvent.Connected
                     }
                 } catch (e: Exception) {

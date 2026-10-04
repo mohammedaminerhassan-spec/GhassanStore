@@ -1,3 +1,15 @@
+import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
+import org.gradle.api.tasks.compile.JavaCompile
+import java.util.Properties
+import java.io.FileInputStream
+
+val localProps = Properties().apply {
+    val localPropsFile = rootProject.file("local.properties")
+    if (localPropsFile.exists()) {
+        FileInputStream(localPropsFile).use { load(it) }
+    }
+}
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.android)
@@ -14,38 +26,49 @@ android {
     namespace = "com.example"
     compileSdk = 36
 
-    // Deterministic version code — Play Console requires monotonic increase.
-    // BUILD_NUMBER env (CI) + local base 1, no timestamp (timestamp broke ordering).
-    val baseVersion = 1
-    val computedVersionCode: Int = try {
-        val buildNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull()
-            ?: project.findProperty("BUILD_NUMBER")?.toString()?.toIntOrNull() ?: 0
-        baseVersion + buildNumber
-    } catch (e: Exception) { baseVersion }
+    val versionProps = Properties().apply {
+        val versionPropsFile = rootProject.file("version.properties")
+        if (versionPropsFile.exists()) {
+            FileInputStream(versionPropsFile).use { load(it) }
+        }
+    }
+    val fileVersionCode = versionProps.getProperty("VERSION_CODE", "1").toIntOrNull() ?: 1
+    val fileVersionName = versionProps.getProperty("VERSION_NAME", "1.0.0")
+    val ciBuildNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull()
+        ?: project.findProperty("BUILD_NUMBER")?.toString()?.toIntOrNull()
+    val computedVersionCode = ciBuildNumber?.let { fileVersionCode + it } ?: fileVersionCode
+    val computedVersionName = if (ciBuildNumber != null) "$fileVersionName.$ciBuildNumber" else fileVersionName
 
     defaultConfig {
-        applicationId = "com.exemple.ghassanstore"
+
+        applicationId = "com.example.ghassanstore"
         minSdk = 24
         targetSdk = 36
         versionCode = computedVersionCode
-        versionName = "1.0.${computedVersionCode}"
+        versionName = computedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // P0 FIX ABI: ffmpeg-kit + agora ship large native .so per ABI.
-        // Universal ARM (aghlabya telephonat: arm64 jdad + armv7 9dam) —
-        // minSdk 24 = Android 7+. x86 excluded (emulators only).
+
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 
     signingConfigs {
         create("release") {
-            val customPath = project.findProperty("KEYSTORE_PATH")?.toString() ?: System.getenv("KEYSTORE_PATH")
+            val customPath = project.findProperty("KEYSTORE_PATH")?.toString()
+                ?: System.getenv("KEYSTORE_PATH")
+                ?: localProps.getProperty("KEYSTORE_PATH")
             val resolvedFile = if (!customPath.isNullOrBlank() && file(customPath).exists()) file(customPath) else file("${rootDir}/my-upload-key.jks")
             storeFile = resolvedFile
-            storePassword = project.findProperty("STORE_PASSWORD")?.toString() ?: (System.getenv("STORE_PASSWORD") ?: "")
-            keyAlias = project.findProperty("KEY_ALIAS")?.toString() ?: (System.getenv("KEY_ALIAS") ?: "ghassanstore")
-            keyPassword = project.findProperty("KEY_PASSWORD")?.toString() ?: (System.getenv("KEY_PASSWORD") ?: "")
+            storePassword = project.findProperty("STORE_PASSWORD")?.toString()
+                ?: System.getenv("STORE_PASSWORD")
+                ?: localProps.getProperty("STORE_PASSWORD", "")
+            keyAlias = project.findProperty("KEY_ALIAS")?.toString()
+                ?: System.getenv("KEY_ALIAS")
+                ?: localProps.getProperty("KEY_ALIAS", "ghassanstore")
+            keyPassword = project.findProperty("KEY_PASSWORD")?.toString()
+                ?: System.getenv("KEY_PASSWORD")
+                ?: localProps.getProperty("KEY_PASSWORD", "")
         }
     }
 
@@ -59,14 +82,21 @@ android {
                 "proguard-rules.pro"
             )
             signingConfig = signingConfigs.getByName("release")
+            // FIX 2026-09-10: never fail a local release build on Firebase reachability
+            // (flaky networks killed assembleRelease at the very last step). Upload the
+            // mapping manually when online:
+            //   ./gradlew :app:uploadCrashlyticsMappingFileRelease
+            // mapping file: app/build/outputs/mapping/release/mapping.txt
+            configure<CrashlyticsExtension> {
+                mappingFileUploadEnabled = false
+            }
             val releaseUrl = System.getenv("RELEASE_BASE_URL")
                 ?: project.findProperty("RELEASE_BASE_URL")?.toString()
                 ?: "https://api.ghassanstore.ma/"
             buildConfigField("String", "BASE_URL", "\"$releaseUrl\"")
         }
         debug {
-            // Use the Android Gradle Plugin's standard debug signing.
-            // The debug keystore is generated/managed automatically.
+
             val debugUrl = System.getenv("DEBUG_BASE_URL")
                 ?: project.findProperty("DEBUG_BASE_URL")?.toString()
                 ?: "https://uniformed-porous-idly.ngrok-free.dev/"
@@ -74,9 +104,6 @@ android {
         }
     }
 
-    // Single universal APK (filtered to arm64-v8a + armeabi-v7a via ndk abiFilters
-    // above — keeps ffmpeg size sane without per-ABI splits). Enable per-ABI splits
-    // later if universal APK exceeds Play limits.
     splits {
         abi {
             isEnable = false
@@ -86,10 +113,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 
     buildFeatures {
@@ -112,36 +135,56 @@ android {
 }
 
 secrets {
-  // Senior: only read secrets.properties for APK BuildConfig — never .env with DB/JWT private keys.
-  // NOTE (repair): secrets-gradle-plugin 2.0.1 resolves BOTH file names relative
-  // to the ROOT project dir (Ghassanstore/). Keep Ghassanstore/secrets.properties
-  // (gitignored, dummy values) in sync with android/secrets.properties, or the
-  // fallback .env.example emits empty values that break javac (`= ;`).
+
   propertiesFileName = "secrets.properties"
   defaultPropertiesFileName = ".env.example"
 }
 
+// (mapping upload disabled via configure<CrashlyticsExtension> in release buildType above)
 
-// Never allow a release artifact to be signed with debug credentials.
 tasks.configureEach {
     if (name == "assembleRelease" || name == "bundleRelease") {
         doFirst {
-            val customPath = project.findProperty("KEYSTORE_PATH")?.toString() ?: System.getenv("KEYSTORE_PATH")
+            val customPath = project.findProperty("KEYSTORE_PATH")?.toString()
+                ?: System.getenv("KEYSTORE_PATH")
+                ?: localProps.getProperty("KEYSTORE_PATH")
             val keystoreFile = if (!customPath.isNullOrBlank() && file(customPath).exists()) file(customPath) else file("${rootDir}/my-upload-key.jks")
             check(keystoreFile.exists()) {
                 "Release signing keystore is missing: $keystoreFile"
             }
-            val storePass = project.findProperty("STORE_PASSWORD")?.toString() ?: System.getenv("STORE_PASSWORD")
+            val storePass = project.findProperty("STORE_PASSWORD")?.toString()
+                ?: System.getenv("STORE_PASSWORD")
+                ?: localProps.getProperty("STORE_PASSWORD")
             check(!storePass.isNullOrBlank()) {
-                "STORE_PASSWORD must be set for release builds (env or gradle.properties)"
+                "STORE_PASSWORD must be set for release builds (env, gradle.properties or local.properties)"
             }
-            val keyPass = project.findProperty("KEY_PASSWORD")?.toString() ?: System.getenv("KEY_PASSWORD")
+            val keyPass = project.findProperty("KEY_PASSWORD")?.toString()
+                ?: System.getenv("KEY_PASSWORD")
+                ?: localProps.getProperty("KEY_PASSWORD")
             check(!keyPass.isNullOrBlank()) {
                 "KEY_PASSWORD must be set for release builds"
             }
             val baseUrl = System.getenv("RELEASE_BASE_URL") ?: System.getenv("BASE_URL") ?: project.findProperty("RELEASE_BASE_URL")?.toString()
+                ?: "https://api.ghassanstore.ma/"
             check(!baseUrl.isNullOrBlank()) {
                 "RELEASE_BASE_URL must be set for release builds"
+            }
+            check(!baseUrl.contains("ngrok", ignoreCase = true)
+                && !baseUrl.contains("localhost", ignoreCase = true)
+                && !baseUrl.contains("10.0.2.2")
+                && !baseUrl.contains("192.168.")) {
+                "Refusing release build with non-production BASE_URL: $baseUrl (expected https://api.ghassanstore.ma/)"
+            }
+        }
+    }
+}
+
+configurations.all {
+    resolutionStrategy.eachDependency {
+        if (requested.group.startsWith("androidx.compose")) {
+            val ver = requested.version
+            if (ver != null && (ver.startsWith("1.12") || ver.startsWith("1.8"))) {
+                useVersion("1.7.5")
             }
         }
     }
@@ -176,13 +219,16 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.retrofit)
   implementation(libs.firebase.messaging)
-  // Firebase Auth: phone OTP (verifyPhoneNumber/signInWithCredential) + Facebook OAuthProvider.
+
   implementation(libs.firebase.auth)
-  // Crashlytics: no-op until enabled in Firebase console + runtime opt-in
-  // (see GhassanStoreApplication). NDK lib unwraps ffmpeg/agora native crashes.
+
   implementation(libs.firebase.crashlytics)
   implementation(libs.firebase.crashlytics.ndk)
   implementation(libs.play.services.auth)
+
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services.auth)
+  implementation(libs.googleid)
   implementation(libs.kotlinx.coroutines.play.services)
   implementation(libs.ffmpeg.kit)
   implementation(libs.agora.rtc)
@@ -197,8 +243,7 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.androidx.paging.runtime)
   implementation(libs.androidx.paging.compose)
-  // P1 reels player: Media3 ExoPlayer + cache + UI (1.4.x). Pager prefetches ±1
-  // via ExoPlayerManager; ReelFullScreenItem falls back to MediaPlayer if init fails.
+
   implementation(libs.media3.exoplayer)
   implementation(libs.media3.cache)
   implementation(libs.media3.database)
@@ -210,7 +255,7 @@ dependencies {
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
-  // Provides InstantTaskExecutorRule (Arch Core) used by ViewModel tests.
+
   testImplementation("androidx.arch.core:core-testing:2.2.0")
   testImplementation(libs.robolectric)
   testImplementation(libs.roborazzi)
@@ -231,16 +276,26 @@ dependencies {
   "ksp"(libs.hilt.android.compiler)
   implementation(libs.hilt.android)
   implementation(libs.androidx.hilt.navigation.compose)
-  implementation("androidx.hilt:hilt-work:1.2.0")
-  "ksp"("androidx.hilt:hilt-compiler:1.2.0")
+  // P0 FIX: was hardcoded 1.2.0 diverging from Hilt catalog — use 1.3.0 to pair with Hilt 2.60
+  implementation("androidx.hilt:hilt-work:1.3.0")
+  "ksp"("androidx.hilt:hilt-compiler:1.3.0")
   implementation(libs.androidx.security.crypto)
   implementation(libs.androidx.browser)
   implementation("com.github.jeziellago:compose-markdown:0.5.2")
-  // NOTE: native Facebook SDK removed — Facebook login goes through
-  // Firebase Auth OAuthProvider (no com.facebook.android dep).
-  // Senior recommendations: LeakCanary debug-only + ProfileInstaller for baseline profiles
+
   debugImplementation(libs.leakcanary)
   implementation(libs.profileinstaller)
-  // Baseline profile generation (run ./gradlew generateBaselineProfile)
-  // androidTestImplementation(libs.baseline.profile) // added only in baseline profile module if needed
+
+}
+
+tasks.withType<JavaCompile>().configureEach {
+  if (!name.startsWith("hiltJavaCompile")) {
+    options.compilerArgs.add("-proc:none")
+  }
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+  compilerOptions {
+    jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+  }
 }

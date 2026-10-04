@@ -49,8 +49,7 @@ class ProductViewModelTest {
     fun setup() {
         Dispatchers.setMain(dispatcher)
         whenever(repository.getAllProducts()).thenReturn(flowOf(emptyList()))
-        // ProductViewModel reads these flows in property initializers —
-        // stub before construction or the mock returns null and init crashes.
+
         whenever(engagementRepository.favoriteProductIds).thenReturn(favoriteIds)
         whenever(engagementRepository.searchHistory).thenReturn(MutableStateFlow(emptyList()))
         viewModel = ProductViewModel(
@@ -97,7 +96,6 @@ class ProductViewModelTest {
     fun `addProduct - delegates to repository with mapped args`() = runTest {
         viewModel.addProduct("title", "desc", "cat", 1, 100.0, "MAD", "logo", "", "", "212600000000")
 
-        // suspend verify must run inside a coroutine (runTest).
         verify(repository).addProduct(
             "title", "desc", "cat", 1, 100.0, "MAD", "logo", "", "",
             null, 0.0, 0.0, "", "", "", "", "212600000000", "", "", ""
@@ -108,7 +106,6 @@ class ProductViewModelTest {
     fun `toggleFavorite - delegates to engagement repository`() = runTest {
         viewModel.toggleFavorite("product_1")
 
-        // Favorites are owned by EngagementRepository (single source of truth).
         verify(engagementRepository).toggleFavorite("product_1")
     }
 }

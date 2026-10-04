@@ -61,7 +61,7 @@ fun MerchantsScreen(
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=All, 1=Popular, 2=New
+    var selectedTab by remember { mutableIntStateOf(0) }
 
     val filteredMerchants = remember(allMerchants, searchQuery, selectedTab) {
         val list = allMerchants
@@ -81,7 +81,7 @@ fun MerchantsScreen(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-        // Header
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -112,7 +112,6 @@ fun MerchantsScreen(
             }
         }
 
-        // Search Bar
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -143,7 +142,6 @@ fun MerchantsScreen(
             }
         }
 
-        // Filter Tabs
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -177,7 +175,6 @@ fun MerchantsScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Merchants List
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -219,7 +216,6 @@ fun MerchantsScreen(
                 }
             }
 
-            // Bottom spacer for nav bar
             item { Spacer(modifier = Modifier.height(80.dp)) }
         }
     }
@@ -257,13 +253,13 @@ private fun MerchantCard(
             .clickable { onClick() }
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            // Top row: Avatar + Name + Follow
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Avatar
+
                 Box(
                     modifier = Modifier
                         .size(64.dp)
@@ -292,7 +288,6 @@ private fun MerchantCard(
                     }
                 }
 
-                // Name + info
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         merchant.name,
@@ -307,7 +302,6 @@ private fun MerchantCard(
                     )
                 }
 
-                // Follow button
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(AppRadius.sm))
@@ -329,7 +323,6 @@ private fun MerchantCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Stats row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly

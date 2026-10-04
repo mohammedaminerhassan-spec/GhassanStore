@@ -49,10 +49,6 @@ private val OtpPurple = Color(0xFF8B5CF6)
 private val OtpPurpleDeep = Color(0xFF7C3AED)
 private val OtpBoxBg = Color(0x35000000)
 
-// ─────────────────────────────────────────────────────────────
-// Phone helpers (Morocco): 06/07 → +2126/+2127, keep +212 as-is.
-// Same package as LoginScreen/ForgotPasswordFlow → no import needed.
-// ─────────────────────────────────────────────────────────────
 fun isEmailIdentifier(input: String): Boolean = input.trim().contains('@')
 
 fun isPhoneIdentifier(input: String): Boolean {
@@ -76,17 +72,12 @@ fun normalizeMoroccanPhone(raw: String): String {
 }
 
 fun isValidNormalizedPhone(normalized: String): Boolean {
-    // +212 + 9 digits = 13 chars (+2126XXXXXXXX)
+
     if (!normalized.startsWith("+212")) return false
     val rest = normalized.removePrefix("+212")
     return rest.length == 9 && rest.all(Char::isDigit) && (rest.startsWith("6") || rest.startsWith("7"))
 }
 
-// ─────────────────────────────────────────────────────────────
-// OtpBoxes: beautiful 6-box input (wa3ra, salissa).
-// 6 TextFields 48dp, auto-advance focus, numeric keyboard, error shake.
-// errorTrigger: increment to trigger shake animation.
-// ─────────────────────────────────────────────────────────────
 @Composable
 fun OtpBoxes(
     otp: String,
@@ -105,7 +96,7 @@ fun OtpBoxes(
     LaunchedEffect(errorTrigger) {
         if (errorTrigger > 0) {
             launch {
-                // shake: 0 → -10 → 10 → -6 → 6 → 0
+
                 val seq = listOf(-10f, 10f, -6f, 6f, 0f)
                 for (x in seq) {
                     shakeX.animateTo(x, animationSpec = tween(60))
@@ -130,7 +121,7 @@ fun OtpBoxes(
                     if (!enabled) return@BasicTextField
                     val clean = v.filter(Char::isDigit)
                     if (clean.isEmpty()) {
-                        // backspace on empty box → move to previous
+
                         if (digit.isEmpty() && index > 0) {
                             focusRequesters[index - 1].requestFocus()
                             if (otp.length == index) {
@@ -150,7 +141,7 @@ fun OtpBoxes(
                         onOtpChange(chars.joinToString("").trim().filter(Char::isDigit).take(6))
                         if (index < 5) focusRequesters[index + 1].requestFocus()
                     } else {
-                        // paste of several digits → distribute
+
                         val pasted = (otp.take(index) + clean).filter(Char::isDigit).take(6)
                         onOtpChange(pasted)
                         val next = (pasted.length).coerceAtMost(5)
@@ -187,7 +178,7 @@ fun OtpBoxes(
                         contentAlignment = Alignment.Center
                     ) {
                         if (digit.isEmpty()) {
-                            // faint placeholder dot
+
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
@@ -210,11 +201,6 @@ fun OtpBoxes(
     }
 }
 
-// ─────────────────────────────────────────────────────────────
-// Resend row with 60s timer.
-// secondsLeft > 0 → "إعادة الإرسال بعد Xs" (disabled)
-// else → "إعادة إرسال الرمز" (clickable)
-// ─────────────────────────────────────────────────────────────
 @Composable
 fun OtpResendRow(
     secondsLeft: Int,

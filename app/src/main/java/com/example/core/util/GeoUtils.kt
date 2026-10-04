@@ -11,12 +11,8 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
-/**
- * GPS, reverse geocoding and commercial zones helpers.
- */
 object GeoUtils {
 
-    /** Common Moroccan commercial zones with approximate coordinates. */
     data class CommercialZone(val name: String, val region: String, val lat: Double, val lng: Double)
 
     val commercialZones: List<CommercialZone> = listOf(
@@ -45,7 +41,7 @@ object GeoUtils {
     )
 
     fun findZoneNear(lat: Double, lng: Double): CommercialZone? {
-        val maxDistance = 0.30 // ~33 km
+        val maxDistance = 0.30
         return commercialZones
             .map { zone ->
                 val dist = Math.sqrt(
@@ -65,10 +61,6 @@ object GeoUtils {
             .build()
     }
 
-    /**
-     * Reverse geocoding using the free Nominatim (OpenStreetMap) API.
-     * Returns a human-readable Arabic/English address, or null on failure.
-     */
     suspend fun reverseGeocode(lat: Double, lng: Double): String? = suspendCancellableCoroutine { cont ->
         try {
             val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lng&accept-language=ar,fr&zoom=18"
@@ -112,10 +104,6 @@ object GeoUtils {
         }
     }
 
-    /**
-     * Retrieves the current device location (returns null if unknown/denied).
-     * Caller must ensure ACCESS_FINE_LOCATION permission is granted.
-     */
     suspend fun getCurrentLocation(context: Context): Location? = suspendCancellableCoroutine { cont ->
         try {
             val client: FusedLocationProviderClient = LocationServices.getFusedLocationProviderClient(context)

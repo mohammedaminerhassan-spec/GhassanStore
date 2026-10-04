@@ -17,7 +17,7 @@ class EmailVerificationViewModel @Inject constructor(
     }
 
     suspend fun resendCode(email: String): Boolean {
-        // Re-use password reset request as resend mechanism if backend supports it
+
         return try {
             val resp = aiApiService.verifyEmail(email, "")
             resp.isSuccessful

@@ -10,9 +10,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-/**
- * An odometer-style animated counter that animates number changes digit by digit.
- */
 @OptIn(ExperimentalAnimationApi::class)
 @Composable
 fun AnimatedTicker(
@@ -27,13 +24,13 @@ fun AnimatedTicker(
             AnimatedContent(
                 targetState = char,
                 transitionSpec = {
-                    // Slide up when increasing, slide down when decreasing (mocked logic assumes increment)
+
                     if (targetState > initialState) {
-                        slideInVertically { height -> height } + fadeIn() with
-                                slideOutVertically { height -> -height } + fadeOut()
+                        (slideInVertically { height -> height } + fadeIn()) togetherWith
+                                (slideOutVertically { height -> -height } + fadeOut())
                     } else {
-                        slideInVertically { height -> -height } + fadeIn() with
-                                slideOutVertically { height -> height } + fadeOut()
+                        (slideInVertically { height -> -height } + fadeIn()) togetherWith
+                                (slideOutVertically { height -> height } + fadeOut())
                     }.using(
                         SizeTransform(clip = false)
                     )

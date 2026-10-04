@@ -44,7 +44,6 @@ fun AccountSettingsScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
 
-    // Load the account details (name, email, login method) from the backend.
     LaunchedEffect(Unit) {
         accountInfo = shopViewModel.fetchCurrentAccount()
     }
@@ -78,7 +77,7 @@ fun AccountSettingsScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // ── Account info card ──────────────────────────────
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -141,7 +140,6 @@ fun AccountSettingsScreen(
 
             Spacer(Modifier.height(8.dp))
 
-            // ── Danger zone ────────────────────────────────────
             Text(
                 text = Localization.getString("danger_zone", lang),
                 fontSize = 13.sp,
@@ -194,7 +192,6 @@ fun AccountSettingsScreen(
         }
     }
 
-    // ── Simple confirmation dialog (yes / no) ────────────────
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { if (!isDeleting) showDeleteDialog = false },
@@ -239,7 +236,6 @@ fun AccountSettingsScreen(
         )
     }
 
-    // ── Perform deletion when confirmed ──────────────────────
     val accountDeleted by authViewModel.accountDeleted.collectAsStateWithLifecycle()
 
     LaunchedEffect(isDeleting) {

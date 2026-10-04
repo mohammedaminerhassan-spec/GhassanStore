@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -46,9 +48,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-// ═══════════════════════════════════════════════════════════════
-//  VOICE CALL SCREEN — Premium UI + Agora RTC
-// ═══════════════════════════════════════════════════════════════
 
 @Composable
 fun VoiceCallScreen(
@@ -96,7 +95,7 @@ fun VoiceCallScreen(
                 endCallLocally(true, "تعذر الاتصال بخادم المكالمات")
                 return@launch
             }
-            val manager = AgoraCallManager(context, tokenInfo.app_id, s.channel, tokenInfo.token, tokenInfo.uid.toInt(), isVideo = false)
+            val manager = AgoraCallManager(context, tokenInfo.app_id, s.channel, tokenInfo.token, try { tokenInfo.uid.toString().toIntOrNull() ?: 0 } catch (_: Exception) { 0 }, isVideo = false)
             manager.listener = object : AgoraCallManager.Listener {
                 override fun onJoined() {
                     isCallActive = true
@@ -143,9 +142,8 @@ fun VoiceCallScreen(
         }
     }
 
-    // ── Call lifecycle: create (outgoing) or join (incoming) ─────────────
     LaunchedEffect(Unit) {
-        // P0 FIX: guard createCall("") — blank callee would 400/500 server-side.
+
         if (userId.isBlank() && CallSessionManager.session.value == null) {
             Toast.makeText(context, "تعذر بدء المكالمة: معرف المستخدم فارغ", Toast.LENGTH_SHORT).show()
             onEndCall()
@@ -153,10 +151,10 @@ fun VoiceCallScreen(
         }
         val existing = CallSessionManager.session.value
         if (existing != null) {
-            // Incoming call already accepted by the overlay → join directly.
+
             ensureAudioPermission()
         } else {
-            // Outgoing call: create it on the backend using userId (String email/UUID).
+
             val call = CallRepository.createCall(userId, "voice")
             if (call == null || call.channel.isBlank()) {
                 Toast.makeText(context, "تعذر بدء المكالمة", Toast.LENGTH_SHORT).show()
@@ -178,10 +176,6 @@ fun VoiceCallScreen(
         }
     }
 
-    // ── Agora RTC cleanup on screen leave (memory-leak guard) ────────────
-    // P0 FIX: was DisposableEffect(Unit) capturing null manager (leak). Key on the
-    // actual instance so dispose leaves the real engine. latestManager keeps
-    // async closures fresh via rememberUpdatedState.
     val latestManager by rememberUpdatedState(agoraManager)
     DisposableEffect(agoraManager) {
         val managerToLeave = agoraManager
@@ -190,12 +184,11 @@ fun VoiceCallScreen(
             if (managerToLeave != null) {
                 try { CallSessionManager.clear() } catch (_: Exception) {}
             }
-            // Reference latest to keep rememberUpdatedState active for closures.
+
             @Suppress("UNUSED_EXPRESSION") latestManager
         }
     }
 
-    // ── Signaling events (accepted / declined / ended) ───────────────────
     LaunchedEffect(Unit) {
         CallSessionManager.events.collect { event ->
             when (event) {
@@ -225,7 +218,6 @@ fun VoiceCallScreen(
         }
     }
 
-    // ── Ringing timeout (outgoing, 60s) ──────────────────────────────────
     LaunchedEffect(session) {
         val s = session
         if (s != null && s.isOutgoing && !isCallActive) {
@@ -236,7 +228,6 @@ fun VoiceCallScreen(
         }
     }
 
-    // ── Timer ────────────────────────────────────────────────────────────
     LaunchedEffect(isCallActive) {
         while (isCallActive) {
             delay(1000)
@@ -248,7 +239,6 @@ fun VoiceCallScreen(
     val seconds = callDuration % 60
     val durationText = "%02d:%02d".format(minutes, seconds)
 
-    // ── Animations ───────────────────────────────────────────────────────
     val infiniteTransition = rememberInfiniteTransition(label = "voice_call")
     val pulse by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -435,22 +425,22 @@ fun VoiceCallScreen(
                         agoraManager?.setMuted(isMuted)
                     }
                 )
-                // WhatsApp-like: voice → video without screen transition, just enable camera
+
                 CallControlButton(
                     icon = Icons.Default.Videocam,
                     label = "فيديو",
                     isActive = false,
                     activeColor = BrandLight,
                     onClick = {
-                        // Senior: no screen transition, just switch to video — like WhatsApp
+
                         if (onSwitchToVideo != null) onSwitchToVideo() else {
-                            // fallback: enable camera in current manager if supports
+
                             Toast.makeText(context, "جاري تشغيل الكاميرا...", Toast.LENGTH_SHORT).show()
                         }
                     }
                 )
                 CallControlButton(
-                    icon = if (isSpeakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeDown,
+                    icon = if (isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeDown,
                     label = if (isSpeakerOn) "سماعة" else "مكبر",
                     isActive = isSpeakerOn,
                     activeColor = BrandLight,
@@ -503,7 +493,7 @@ private fun CallControlButton(
     activeColor: Color,
     onClick: () -> Unit
 ) {
-    // Senior wa3r: xfaf but visible — glass with subtle border, not too transparent
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.clickable(
@@ -518,7 +508,7 @@ private fun CallControlButton(
                 .clip(CircleShape)
                 .background(
                     if (isActive) activeColor.copy(alpha = 0.28f)
-                    else Color.White.copy(alpha = 0.16f) // xfaf but yban
+                    else Color.White.copy(alpha = 0.16f)
                 )
                 .then(
                     if (isActive) Modifier

@@ -1,5 +1,6 @@
 #include "AsyncWorker.h"
 #include <drogon/drogon.h>
+#include <chrono>
 
 namespace utils {
 
@@ -48,21 +49,27 @@ void AsyncWorker::stop() {
     }
     workers_.clear();
 
-    // Graceful drain: execute any remaining tasks synchronously instead of silently dropping
     std::queue<std::function<void()>> remaining;
     {
         std::lock_guard<std::mutex> lk(mtx_);
         remaining.swap(q_);
     }
-    // P2 FIX: رؤية الإغلاق — عدد المهام المصرفة synchronously كان مخفياً
-    // (إغلاق بطيء بلا تفسير عند امتلاء critical). لا تغيير سلوكي.
+
     if (!remaining.empty()) {
         LOG_WARN << "AsyncWorker draining " << remaining.size() << " queued tasks synchronously on shutdown";
     }
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    size_t executed = 0;
     while (!remaining.empty()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            LOG_ERROR << "AsyncWorker shutdown deadline exceeded, dropping "
+                      << remaining.size() << " tasks (" << executed << " drained)";
+            break;
+        }
         auto task = std::move(remaining.front());
         remaining.pop();
-        try { task(); } catch (const std::exception& e) { LOG_ERROR << "AsyncWorker drain task failed: " << e.what(); } catch (...) { LOG_ERROR << "AsyncWorker drain task failed: unknown"; }
+        try { task(); ++executed; } catch (const std::exception& e) { LOG_ERROR << "AsyncWorker drain task failed: " << e.what(); } catch (...) { LOG_ERROR << "AsyncWorker drain task failed: unknown"; }
     }
 }
 
@@ -90,4 +97,4 @@ std::size_t AsyncWorker::queueSize() const {
 
 std::size_t AsyncWorker::capacity() const { return capacity_.load(std::memory_order_acquire); }
 
-} // namespace utils
+}

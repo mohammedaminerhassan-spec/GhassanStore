@@ -44,29 +44,25 @@ fun NotificationsScreen(
     viewModel: ShopViewModel,
     onBack: () -> Unit
 ) {
-    val notifications by viewModel.notifications.collectAsState(initial = emptyList())
+
+    val notifications by viewModel.notifications.collectAsStateWithLifecycle(initialValue = emptyList())
     val aiViewModel: NotificationIntelligenceViewModel = hiltViewModel()
     val aiState by aiViewModel.state.collectAsStateWithLifecycle()
-
-    // Mark all as read when screen opens
-    LaunchedEffect(Unit) {
-        viewModel.markAllNotificationsAsRead()
-    }
 
     val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
 
     var selectedFilter by remember { mutableStateOf("الكل") }
-    val filters = listOf("الكل", "إعجابات", "تعليقات", "طلبات")
+    val filters = listOf("الكل", "متابعات", "إعجابات", "تعليقات", "رسائل", "طلبات")
 
-    var deletedNotifications by remember { mutableStateOf(setOf<String>()) }
-
-    val filteredNotifications = remember(notifications, selectedFilter, deletedNotifications) {
+    val filteredNotifications = remember(notifications, selectedFilter) {
         notifications.filter { notif ->
-            !deletedNotifications.contains(notif.id) &&
             when (selectedFilter) {
-                "إعجابات" -> notif.text.contains("إعجاب") || notif.text.contains("أعجب")
-                "تعليقات" -> notif.text.contains("تعليق")
-                "طلبات" -> notif.text.contains("شراء") || notif.text.contains("طلب")
+
+                "متابعات" -> notif.type == "follow"
+                "إعجابات" -> notif.type == "like"
+                "تعليقات" -> notif.type == "comment"
+                "رسائل" -> notif.type == "message" || notif.type == "chat"
+                "طلبات" -> notif.type == "order"
                 else -> true
             }
         }
@@ -77,7 +73,7 @@ fun NotificationsScreen(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-        // ── Top Bar ──────────────────────────────────────────────
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -88,7 +84,7 @@ fun NotificationsScreen(
                 )
                 .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md)
         ) {
-            // Back button
+
             GsIconButton(
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                 onClick = onBack,
@@ -97,7 +93,6 @@ fun NotificationsScreen(
                 modifier = Modifier.align(Alignment.CenterStart)
             )
 
-            // Title
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -117,7 +112,6 @@ fun NotificationsScreen(
                 }
             }
 
-            // Mark all read button (only if there are notifications)
             if (notifications.isNotEmpty()) {
                 Text(
                     text = "تحديد الكل",
@@ -136,7 +130,6 @@ fun NotificationsScreen(
 
         GsDivider()
 
-        // ── Filters ───────────────────────────────────────────────
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -167,9 +160,8 @@ fun NotificationsScreen(
             }
         }
 
-        // ── Content ───────────────────────────────────────────────
         if (filteredNotifications.isEmpty()) {
-            // Beautiful empty state
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -180,7 +172,7 @@ fun NotificationsScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
                 ) {
-                    // Animated notification bell
+
                     val infiniteTransition = rememberInfiniteTransition(label = "bell")
                     val bellRotation by infiniteTransition.animateFloat(
                         initialValue = -8f,
@@ -234,7 +226,6 @@ fun NotificationsScreen(
                         modifier = Modifier.padding(horizontal = AppSpacing.xl)
                     )
 
-                    // Preview notification types
                     Column(
                         verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
                         modifier = Modifier.fillMaxWidth()
@@ -258,7 +249,7 @@ fun NotificationsScreen(
                 }
             }
         } else {
-            // Grouped notifications
+
             val today = filteredNotifications.filter {
                 val cal = Calendar.getInstance()
                 val notifCal = Calendar.getInstance().also { c -> c.timeInMillis = it.timestamp }
@@ -291,7 +282,8 @@ fun NotificationsScreen(
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = {
                         if (it == SwipeToDismissBoxValue.EndToStart || it == SwipeToDismissBoxValue.StartToEnd) {
-                            deletedNotifications = deletedNotifications + notif.id
+
+                            viewModel.deleteNotification(notif.id)
                             true
                         } else false
                     }
@@ -324,7 +316,7 @@ fun NotificationsScreen(
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = {
                         if (it == SwipeToDismissBoxValue.EndToStart || it == SwipeToDismissBoxValue.StartToEnd) {
-                            deletedNotifications = deletedNotifications + notif.id
+                            viewModel.deleteNotification(notif.id)
                             true
                         } else false
                     }
@@ -338,7 +330,6 @@ fun NotificationsScreen(
                     }
                 }
 
-                // Bottom spacer
                 item { Spacer(modifier = Modifier.height(AppSpacing.xl)) }
             }
         }
@@ -349,18 +340,25 @@ fun NotificationsScreen(
 private fun NotificationCard(notification: InAppNotification) {
     val isUnread = !notification.isRead
 
-    val (icon, iconColor) = remember(notification.text) {
-        when {
-            notification.text.contains("إعجاب") || notification.text.contains("أعجب") ->
-                Icons.Default.Favorite to Error
-            notification.text.contains("تعليق") ->
-                Icons.Default.ChatBubble to BrandLight
-            notification.text.contains("تفاعل") ->
-                Icons.Default.Star to Gold
-            notification.text.contains("شراء") || notification.text.contains("طلب") ->
-                Icons.Default.ShoppingBag to Success
-            else ->
-                Icons.Default.Notifications to BrandLight
+    val (icon, iconColor) = remember(notification.type, notification.text) {
+        when (notification.type) {
+            "like" -> Icons.Default.Favorite to Error
+            "comment" -> Icons.Default.ChatBubble to BrandLight
+            "order" -> Icons.Default.ShoppingBag to Success
+            "message", "chat" -> Icons.Default.ChatBubble to BrandLight
+            "follow" -> Icons.Default.PersonAdd to BrandLight
+            else -> when {
+                notification.text.contains("إعجاب") || notification.text.contains("أعجب") ->
+                    Icons.Default.Favorite to Error
+                notification.text.contains("تعليق") ->
+                    Icons.Default.ChatBubble to BrandLight
+                notification.text.contains("تفاعل") ->
+                    Icons.Default.Star to Gold
+                notification.text.contains("شراء") || notification.text.contains("طلب") ->
+                    Icons.Default.ShoppingBag to Success
+                else ->
+                    Icons.Default.Notifications to BrandLight
+            }
         }
     }
 
@@ -383,7 +381,7 @@ private fun NotificationCard(notification: InAppNotification) {
                 horizontalArrangement = Arrangement.spacedBy(AppSpacing.md),
                 verticalAlignment = Alignment.Top
             ) {
-                // Icon container
+
                 Box(
                     modifier = Modifier
                         .size(44.dp)
@@ -416,7 +414,6 @@ private fun NotificationCard(notification: InAppNotification) {
                     )
                 }
 
-                // Unread indicator dot
                 if (isUnread) {
                     Box(
                         modifier = Modifier

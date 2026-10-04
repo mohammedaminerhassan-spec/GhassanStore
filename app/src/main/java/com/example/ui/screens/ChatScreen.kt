@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -100,11 +102,9 @@ fun ChatScreen(
         uri?.let { uploadAndSendFile(conversationId, it, context, chatViewModel) }
     }
 
-    // P0 FIX permissions: READ_MEDIA_IMAGES/VIDEO/AUDIO for chat attach (consistent
-    // with existing RECORD_AUDIO launcher).
     val chatMediaPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ -> /* system picker proceeds optimistically */ }
+    ) { _ ->  }
     fun ensureChatMediaPermission(mime: String, onGranted: () -> Unit) {
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             val needed = when {
@@ -134,6 +134,8 @@ fun ChatScreen(
     }
 
     LaunchedEffect(conversationId) {
+        chatViewModel.ensureConnected()
+        chatViewModel.subscribe(conversationId)
         chatViewModel.fetchMessages(conversationId)
     }
 
@@ -148,21 +150,18 @@ fun ChatScreen(
         }
     }
 
-    // Typing indicator is cleared by the websocket typing events (ChatViewModel)
-
-    // ── Product picker (share a product in chat) ───────────────
     if (showProductPicker) {
         ModalBottomSheet(
             onDismissRequest = { showProductPicker = false },
-            containerColor = Color(0xFF111118),
-            contentColor = Color.White
+            containerColor = LocalAppColors.current.surface,
+            contentColor = LocalAppColors.current.onSurface
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
                 Text(
                     "شارك منتجاً",
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
-                    color = Color.White,
+                    color = LocalAppColors.current.onSurface,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
                 if (allProducts.isEmpty()) {
@@ -185,7 +184,7 @@ fun ChatScreen(
                             Column(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF1A1A2E))
+                                    .background(LocalAppColors.current.surfaceVariant)
                                     .clickable {
                                         showProductPicker = false
                                         chatViewModel.sendProductMessage(
@@ -239,7 +238,8 @@ fun ChatScreen(
     }
 
     Scaffold(
-        containerColor = Color(0xFF070B19),
+
+        containerColor = LocalAppColors.current.background,
         topBar = {
             TopAppBar(
                 title = {
@@ -270,12 +270,11 @@ fun ChatScreen(
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
-                            Text(otherUserName, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 16.sp)
-                            Text(
-                                if (connectionState) "متصل" else "غير متصل",
-                                color = if (connectionState) Color(0xFF10B981) else Color(0xFF6B7280),
-                                fontSize = 11.sp
-                            )
+                            Text(otherUserName, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onSurface, fontSize = 16.sp)
+
+                            if (!connectionState) {
+                                Text("جارٍ إعادة الاتصال…", color = Warning, fontSize = 11.sp)
+                            }
                         }
                     }
                 },
@@ -296,21 +295,32 @@ fun ChatScreen(
                         Icon(Icons.Default.Videocam, contentDescription = "مكالمة فيديو", tint = BrandLight)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0F0F1F))
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = LocalAppColors.current.surface)
             )
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            // P1 shared offline banner (was only on Home/Explore).
-            var chatOfflineTick by remember { mutableStateOf(0) }
-            val isChatOffline = remember(chatOfflineTick) {
-                !com.example.core.util.ConnectivityUtil.isOnline(context)
+
+            val isChatOffline by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(context)) {
+                val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(n: android.net.Network) { value = false }
+                    override fun onLost(n: android.net.Network) { value = !com.example.core.util.ConnectivityUtil.isOnline(context) }
+                }
+                try { cm.registerDefaultNetworkCallback(cb) } catch (_: Exception) {}
+                awaitDispose { try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {} }
             }
             com.example.ui.components.OfflineBanner(
                 isOffline = isChatOffline,
-                onRetry = { chatOfflineTick++ }
+                onRetry = {  }
             )
-            // Messages
+
+            LaunchedEffect(messages.firstOrNull()?.id) {
+                if (messages.isNotEmpty()) {
+                    try { scrollState.animateScrollToItem(0) } catch (_: Exception) {}
+                }
+            }
+
             if (messages.isEmpty() && !isLoading) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -334,21 +344,19 @@ fun ChatScreen(
                 }
             }
 
-            // Typing indicator
             AnimatedVisibility(visible = typingUserId != null) {
                 Text("يكتب...", color = Color(0xFF6B7280), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
 
-            // Plus Menu
             AnimatedVisibility(visible = showPlusMenu) {
                 Box(
-                    modifier = Modifier.fillMaxWidth().background(Color(0xFF111118)).padding(horizontal = 16.dp, vertical = 8.dp)
+                    modifier = Modifier.fillMaxWidth().background(LocalAppColors.current.surface).padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        // Attach files
+
                         PlusMenuItem(
                             icon = Icons.Default.AttachFile,
                             label = "إرفاق ملف",
@@ -358,7 +366,7 @@ fun ChatScreen(
                                 ensureChatMediaPermission("*/*") { filePickerLauncher.launch("*/*") }
                             }
                         )
-                        // Attach images
+
                         PlusMenuItem(
                             icon = Icons.Default.Image,
                             label = "صورة",
@@ -368,7 +376,7 @@ fun ChatScreen(
                                 ensureChatMediaPermission("image/*") { filePickerLauncher.launch("image/*") }
                             }
                         )
-                        // Attach product
+
                         PlusMenuItem(
                             icon = Icons.Default.Storefront,
                             label = "منتج",
@@ -382,13 +390,9 @@ fun ChatScreen(
                 }
             }
 
-            // Input bar — FIX clavier kaygheti: enableEdgeToEdge + adjustResize
-            // bohdo ma kafich. imePadding() katl3e3 input bar fo9 clavier bach
-            // yban chno katkteb + azrar (send/audio/plus) kima f tswira 1.
-            // + navigationBarsPadding bach gesture bar ma yghetich.
             Surface(
                 modifier = Modifier.fillMaxWidth().imePadding(),
-                color = Color(0xFF0F0F1F),
+                color = LocalAppColors.current.surface,
                 tonalElevation = 4.dp
             ) {
                 Row(
@@ -398,14 +402,13 @@ fun ChatScreen(
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Plus button
+
                     IconButton(onClick = { showPlusMenu = !showPlusMenu }) {
                         Icon(Icons.Default.Add, contentDescription = "إضافة", tint = BrandLight)
                     }
 
-                    // Voice or text input
                     if (isRecording) {
-                        // Recording indicator
+
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -422,7 +425,6 @@ fun ChatScreen(
                             }
                         }
 
-                        // Stop recording
                         IconButton(onClick = {
                             val file = voiceRecorder.stopRecording()
                             isRecording = false
@@ -431,7 +433,6 @@ fun ChatScreen(
                             Icon(Icons.Default.Stop, contentDescription = "إيقاف", tint = Color(0xFFEF4444))
                         }
 
-                        // Cancel recording
                         IconButton(onClick = {
                             voiceRecorder.stopRecording()
                             isRecording = false
@@ -439,7 +440,7 @@ fun ChatScreen(
                             Icon(Icons.Default.Close, contentDescription = "إلغاء", tint = LocalAppColors.current.onSurfaceMuted)
                         }
                     } else {
-                        // Text field
+
                         OutlinedTextField(
                             value = textMessage,
                             onValueChange = {
@@ -463,7 +464,7 @@ fun ChatScreen(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(onSend = {
                                 if (textMessage.isNotBlank()) {
-                                    // P1 offline guard before send.
+
                                     val online = com.example.core.util.ConnectivityUtil.requireOnline(context) { _ ->
                                         android.widget.Toast.makeText(context, "لا يوجد اتصال", android.widget.Toast.LENGTH_SHORT).show()
                                     }
@@ -475,7 +476,6 @@ fun ChatScreen(
                             })
                         )
 
-                        // Voice record button
                         IconButton(onClick = {
                             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                                 recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -487,11 +487,10 @@ fun ChatScreen(
                             Icon(Icons.Default.Mic, contentDescription = "تسجيل صوتي", tint = BrandLight)
                         }
 
-                        // Send button
                         IconButton(
                             onClick = {
                                 if (textMessage.isNotBlank()) {
-                                    // P1 offline guard before send.
+
                                     if (!com.example.core.util.ConnectivityUtil.requireOnline(context) { _ ->
                                             android.widget.Toast.makeText(context, "لا يوجد اتصال", android.widget.Toast.LENGTH_SHORT).show()
                                         }) return@IconButton
@@ -501,7 +500,7 @@ fun ChatScreen(
                             },
                             enabled = textMessage.isNotBlank()
                         ) {
-                            Icon(Icons.Default.Send, contentDescription = "إرسال", tint = if (textMessage.isNotBlank()) BrandLight else LocalAppColors.current.onSurfaceMuted)
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال", tint = if (textMessage.isNotBlank()) BrandLight else LocalAppColors.current.onSurfaceMuted)
                         }
                     }
                 }
@@ -512,11 +511,12 @@ fun ChatScreen(
 
 @Composable
 private fun MessageBubble(message: ChatMessageDto, otherUserId: String, otherUserName: String, onProductClick: ((String) -> Unit)? = null) {
-    val isMine = message.senderId != otherUserId
-    val textColor = Color.White
+
+    val isMine = message.senderId != otherUserId && message.senderId.isNotBlank()
+    val textColor = if (isMine) Color.White else LocalAppColors.current.onSurface
     val shape = if (isMine) RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp)
     else RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp)
-    val bubbleColor = if (isMine) Color(0xFF005C4B) else Color(0xFF202C33)
+    val bubbleColor = if (isMine) Brand else LocalAppColors.current.surfaceVariant
 
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = if (isMine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(horizontalAlignment = if (isMine) Alignment.End else Alignment.Start) {
@@ -526,7 +526,7 @@ private fun MessageBubble(message: ChatMessageDto, otherUserId: String, otherUse
                 "file" -> FileBubble(message, bubbleColor, shape, textColor)
                 else -> TextBubble(message, shape, textColor, isMine, bubbleColor)
             }
-            // Read status
+
             if (isMine) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp, end = 4.dp)) {
                     Icon(
@@ -594,32 +594,53 @@ private fun ProductBubble(msg: ChatMessageDto, color: Color, shape: RoundedCorne
     }
 }
 
+private object VoicePlayerManager {
+    var player: android.media.MediaPlayer? = null
+    var currentId: String? = null
+    fun obtain(): android.media.MediaPlayer {
+        val p = player ?: android.media.MediaPlayer().also { player = it }
+        return p
+    }
+    fun stopAll() {
+        try { player?.let { if (it.isPlaying) it.stop() } } catch (_: Exception) {}
+        try { player?.reset() } catch (_: Exception) {}
+        currentId = null
+    }
+}
+
 @Composable
 private fun VoiceBubble(msg: ChatMessageDto, color: Color, shape: RoundedCornerShape, textColor: Color) {
     val context = LocalContext.current
     var isPlaying by remember(msg.id) { mutableStateOf(false) }
     var progress by remember(msg.id) { mutableFloatStateOf(0f) }
 
-    // Senior fix: lifecycle-aware MediaPlayer — keyed by msg.id, released on dispose, prepared off main thread
-    val mediaPlayer = remember(msg.id) { android.media.MediaPlayer() }
+    LaunchedEffect(VoicePlayerManager.currentId) {
+        if (VoicePlayerManager.currentId != null && VoicePlayerManager.currentId != msg.id && isPlaying) {
+            isPlaying = false
+            progress = 0f
+        }
+    }
 
-    DisposableEffect(mediaPlayer) {
+    DisposableEffect(msg.id) {
         onDispose {
-            try {
-                if (mediaPlayer.isPlaying) mediaPlayer.stop()
-            } catch (_: Exception) {}
-            try { mediaPlayer.release() } catch (_: Exception) {}
+
+            if (VoicePlayerManager.currentId == msg.id) {
+                try { VoicePlayerManager.player?.let { if (it.isPlaying) it.pause() } } catch (_: Exception) {}
+            }
         }
     }
 
     LaunchedEffect(isPlaying, msg.mediaUrl) {
         if (isPlaying) {
             try {
-                // Prepare off main thread to avoid blocking UI
+                val mediaPlayer = VoicePlayerManager.obtain()
+
+                VoicePlayerManager.currentId = msg.id
+
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     mediaPlayer.reset()
                     try {
-                        // Support content://, file:// and https://
+
                         val uri = android.net.Uri.parse(msg.mediaUrl)
                         if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
                             mediaPlayer.setDataSource(context, uri)
@@ -628,7 +649,7 @@ private fun VoiceBubble(msg: ChatMessageDto, color: Color, shape: RoundedCornerS
                         }
                         mediaPlayer.prepare()
                     } catch (e: Exception) {
-                        // Fallback: try direct path for local files
+
                         mediaPlayer.reset()
                         mediaPlayer.setDataSource(msg.mediaUrl)
                         mediaPlayer.prepare()
@@ -637,9 +658,10 @@ private fun VoiceBubble(msg: ChatMessageDto, color: Color, shape: RoundedCornerS
                 mediaPlayer.setOnCompletionListener {
                     isPlaying = false
                     progress = 0f
+                    if (VoicePlayerManager.currentId == msg.id) VoicePlayerManager.currentId = null
                 }
                 mediaPlayer.start()
-                while (mediaPlayer.isPlaying && isPlaying) {
+                while (mediaPlayer.isPlaying && isPlaying && VoicePlayerManager.currentId == msg.id) {
                     val duration = mediaPlayer.duration.takeIf { it > 0 } ?: 1
                     progress = (mediaPlayer.currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
                     delay(100)
@@ -654,7 +676,9 @@ private fun VoiceBubble(msg: ChatMessageDto, color: Color, shape: RoundedCornerS
             }
         } else {
             try {
-                if (mediaPlayer.isPlaying) mediaPlayer.pause()
+
+                if (VoicePlayerManager.currentId == msg.id)
+                    VoicePlayerManager.player?.let { if (it.isPlaying) it.pause() }
             } catch (_: Exception) {}
         }
     }
@@ -687,7 +711,7 @@ private fun FileBubble(msg: ChatMessageDto, color: Color, shape: RoundedCornerSh
     val isImage = msg.mimeType.startsWith("image") || msg.fileName.lowercase().endsWith(".jpg") || msg.fileName.lowercase().endsWith(".png") || msg.fileName.lowercase().endsWith(".jpeg") || msg.mediaUrl.contains(".jpg") || msg.mediaUrl.contains(".png")
     var showFull by remember { mutableStateOf(false) }
     if (isImage && msg.mediaUrl.isNotBlank()) {
-        // WhatsApp-style image preview — clickable to enlarge
+
         Box(
             modifier = Modifier.widthIn(max = 240.dp)
                 .shadow(1.dp, shape, spotColor = Color.Black.copy(alpha = 0.2f))
@@ -701,7 +725,7 @@ private fun FileBubble(msg: ChatMessageDto, color: Color, shape: RoundedCornerSh
                 modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 220.dp),
                 contentScale = ContentScale.Crop
             )
-            // Gradient overlay + file name
+
             Box(
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
@@ -738,7 +762,7 @@ private fun FileBubble(msg: ChatMessageDto, color: Color, shape: RoundedCornerSh
                 .clip(shape).background(color).padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.InsertDriveFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+            Icon(Icons.AutoMirrored.Filled.InsertDriveFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(msg.fileName.ifBlank { "ملف" }, fontSize = 14.sp, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -773,17 +797,25 @@ private fun uploadAndSendFile(conversationId: String, uri: Uri, context: android
     val fileName = uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "file_${System.currentTimeMillis()}"
     val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
     chatViewModel.uploadMedia(uri.toString(), mimeType, privateMedia = true) { cdnUrl ->
-        val finalUrl = cdnUrl ?: uri.toString() // fallback to local URI so message still appears (offline-first)
-        // try to get file size
+
+        if (cdnUrl.isNullOrBlank()) {
+            android.widget.Toast.makeText(context, "فشل رفع الملف", android.widget.Toast.LENGTH_SHORT).show()
+            return@uploadMedia
+        }
+
         var size = 0L
         try { context.contentResolver.openFileDescriptor(uri, "r")?.use { size = it.statSize } } catch (_: Exception) {}
-        chatViewModel.sendFileMessage(conversationId, finalUrl, fileName, size, mimeType)
+        chatViewModel.sendFileMessage(conversationId, cdnUrl, fileName, size, mimeType)
     }
 }
 
 private fun uploadVoice(file: File, conversationId: String, duration: Int, context: android.content.Context, chatViewModel: ChatViewModel) {
     chatViewModel.uploadMedia(Uri.fromFile(file).toString(), "audio/mp4", privateMedia = true) { cdnUrl ->
-        val finalUrl = cdnUrl ?: Uri.fromFile(file).toString()
-        chatViewModel.sendVoiceMessage(conversationId, finalUrl, duration)
+
+        if (cdnUrl.isNullOrBlank()) {
+            android.widget.Toast.makeText(context, "فشل رفع الرسالة الصوتية", android.widget.Toast.LENGTH_SHORT).show()
+            return@uploadMedia
+        }
+        chatViewModel.sendVoiceMessage(conversationId, cdnUrl, duration)
     }
 }

@@ -24,10 +24,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-// ─── Splash flow ──────────────────────────────────────────────
-// Play video from R.raw.splash_market, then navigate
-// ──────────────────────────────────────────────────────────────
-
 @Composable
 fun SplashScreen(
     onVideoEnd: () -> Unit,
@@ -39,8 +35,7 @@ fun SplashScreen(
             .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
-        // Root-cause fix: VideoView was never released (no DisposableEffect) —
-        // each splash visit leaked the player. Hold a ref and release on dispose.
+
         var videoViewRef by remember { mutableStateOf<android.widget.VideoView?>(null) }
         androidx.compose.ui.viewinterop.AndroidView(
             factory = { ctx ->
@@ -51,7 +46,7 @@ fun SplashScreen(
                         onVideoEnd()
                     }
                     setOnErrorListener { _, _, _ ->
-                        // Fallback in case of error
+
                         onVideoEnd()
                         true
                     }

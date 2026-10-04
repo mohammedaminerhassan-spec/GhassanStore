@@ -2,9 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- NOTE: native Facebook SDK removed — no katana/orca queries needed.
-         Facebook login goes through Firebase Auth OAuthProvider. -->
-
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
@@ -13,24 +10,24 @@
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <!-- P0 FIX: reels carry audio_uri but READ_MEDIA_AUDIO was missing → audio picker denied on API 33+. -->
+
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- P0 FIX: Agora voice routing needs these — without them audio sticks to speaker / BT fails. -->
+
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <!-- P0 FIX: API 34+ requires explicit FGS types — without them background upload/call services throw. -->
+
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- P1.81 FIX: BIOMETRIC_AUTH is not a valid permission — use USE_BIOMETRIC -->
+
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
@@ -50,7 +47,6 @@
         android:usesCleartextTraffic="false"
         tools:targetApi="31">
 
-        <!-- Fix WorkManager on-demand init: remove default InitializationProvider -->
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"
@@ -65,10 +61,6 @@
             android:name="com.google.android.gms.ads.APPLICATION_ID"
             android:value="@string/admob_app_id" />
 
-        <!-- NOTE: native Facebook SDK meta-data removed (ApplicationId /
-             ClientToken / AutoInit / AutoLogAppEvents / AdvertiserID).
-             Facebook login goes through Firebase Auth OAuthProvider. -->
-
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -79,7 +71,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Deep links for app — restricted to payment/product/reel paths to avoid over-broad verifier -->
+
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -101,7 +93,7 @@
                     android:pathPrefix="/payment"
                     android:scheme="https" />
             </intent-filter>
-            <!-- Payment success deep link (restricted with host + path) -->
+
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -111,7 +103,7 @@
                     android:pathPrefix="/success"
                     android:scheme="ghassanstore" />
             </intent-filter>
-            <!-- Payment cancel deep link -->
+
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -142,9 +134,6 @@
         <receiver
             android:name=".data.push.CallActionReceiver"
             android:exported="false" />
-
-        <!-- NOTE: com.facebook.FacebookActivity / CustomTabActivity removed
-             with the native Facebook SDK (Firebase OAuthProvider needs none). -->
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -10,38 +10,24 @@ import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Senior fix for duplicate favorite/liked state.
- * Previously ProductViewModel and ShopViewModel each held their own
- * MutableStateFlow<Set<String>> backed by the same SecureStorage key
- * "favorite_products" → race + inconsistent UI.
- *
- * This singleton is the SINGLE source of truth for all engagement state.
- * ViewModels inject it and expose its flows directly — no local copies.
- */
 @Singleton
 class EngagementRepository @Inject constructor(
     private val secureStorage: SecureStorage
 ) {
     private val mutex = Mutex()
 
-    // Favorites
     private val _favoriteProductIds = MutableStateFlow(loadFavorites())
     val favoriteProductIds: StateFlow<Set<String>> = _favoriteProductIds.asStateFlow()
 
-    // Liked reels
     private val _likedReelIds = MutableStateFlow(loadLikedReels())
     val likedReelIds: StateFlow<Set<String>> = _likedReelIds.asStateFlow()
 
-    // Search history (ordered, most recent first, max 10)
     private val _searchHistory = MutableStateFlow(loadSearchHistory())
     val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
 
-    // Reel reactions map reelId -> reactionTag
     private val _reelReactions = MutableStateFlow(loadReactions())
     val reelReactions: StateFlow<Map<String, String>> = _reelReactions.asStateFlow()
 
-    // Liked categories counter for recommendation algorithm
     private val _likedCategories = MutableStateFlow(loadLikedCategories())
     val likedCategories: StateFlow<Map<String, Int>> = _likedCategories.asStateFlow()
 
@@ -65,9 +51,7 @@ class EngagementRepository @Inject constructor(
         secureStorage.getStringSet(StorageKeys.LIKED_REELS, emptySet())?.toSet() ?: emptySet()
 
     private fun loadSearchHistory(): List<String> {
-        // Root-cause fix: search history was persisted as a Set, which has no
-        // order — after every restart the "recent" list came back shuffled.
-        // New format is an ordered JSON array; legacy Set rows are migrated once.
+
         try {
             secureStorage.getString(StorageKeys.SEARCH_HISTORY_ORDERED, null)?.let { json ->
                 if (json.isNotBlank()) {
@@ -86,7 +70,7 @@ class EngagementRepository @Inject constructor(
             secureStorage.getStringSet(StorageKeys.SEARCH_HISTORY, emptySet()) ?: emptySet()
         } catch (_: Exception) { emptySet() }
         if (legacy.isNotEmpty()) {
-            // One-time migration to the ordered format.
+
             try {
                 val arr = org.json.JSONArray()
                 legacy.take(10).forEach { arr.put(it) }
@@ -131,8 +115,7 @@ class EngagementRepository @Inject constructor(
     }
 
     suspend fun updateLikedCategory(category: String, delta: Int) = mutex.withLock {
-        // Root-cause fix: was non-suspend, lock-free and non-persisted — lost
-        // on restart and racy with concurrent toggles.
+
         if (category.isBlank()) return@withLock
         val current = _likedCategories.value.toMutableMap()
         val newCount = (current[category] ?: 0) + delta
@@ -176,18 +159,32 @@ class EngagementRepository @Inject constructor(
 
     suspend fun clearSearchHistory() = mutex.withLock {
         _searchHistory.value = emptyList()
-        // P2 FIX: امسح المفتاح المرتب الجديد أيضاً — القديم وحده كان يترك
-        // السجل يعود بعد إعادة التشغيل (التحميل يقرأ ORDERED).
+
         secureStorage.remove(StorageKeys.SEARCH_HISTORY)
         secureStorage.remove(StorageKeys.SEARCH_HISTORY_ORDERED)
     }
 
-    // Force reload (e.g., after external clear)
     fun refresh() {
         _favoriteProductIds.value = loadFavorites()
         _likedReelIds.value = loadLikedReels()
         _searchHistory.value = loadSearchHistory()
         _reelReactions.value = loadReactions()
         _likedCategories.value = loadLikedCategories()
+    }
+
+    fun clearForLogout() {
+        _favoriteProductIds.value = emptySet()
+        _likedReelIds.value = emptySet()
+        _searchHistory.value = emptyList()
+        _reelReactions.value = emptyMap()
+        _likedCategories.value = emptyMap()
+        try {
+            secureStorage.remove(StorageKeys.FAVORITE_PRODUCTS)
+            secureStorage.remove(StorageKeys.LIKED_REELS)
+            secureStorage.remove(StorageKeys.REEL_REACTIONS)
+            secureStorage.remove(StorageKeys.SEARCH_HISTORY)
+            secureStorage.remove(StorageKeys.SEARCH_HISTORY_ORDERED)
+            secureStorage.remove(StorageKeys.LIKED_CATEGORIES)
+        } catch (_: Exception) {}
     }
 }

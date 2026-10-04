@@ -17,7 +17,6 @@ google-services.json
 firebase-service-account.json
 backend/.env
 app/firebase-service-account.json
-# ── GhassanStore — ignore leaked service-account copies + binaries ──
 app/ghassanstor-*.json
 backend/cloudflared.exe
 backend/tunnel.log
@@ -26,18 +25,14 @@ backend/*.log
 uploads/
 backend/build/
 backend/.cmake/
-# Local AI prompt file — contains real secrets, never commit
 PROMPT_BACKEND_AR.md
 
-# Backend runtime config (regenerated from DATABASE_URL at container start) + binaries
 backend/config.json
 backend/ngrok.exe
 
-# Local backup archives (user-made)
 *.zip
 New folder/
 
-# ── Local dev artefacts — never push build/logs/screenshots ──
 .vscode/
 .idea/
 **/.idea/
@@ -51,7 +46,6 @@ gradle_out.txt
 run_gradle.py
 app_phone_state.png
 
-# Secrets / credentials — P0.1 FIX: never commit real secrets
 .env
 .env.*
 !.env.example
@@ -60,9 +54,9 @@ app_phone_state.png
 *.pem
 *.key
 *.crt
-# P0 service-account keys (any name/spelling — the "firbase" typo variant was
-# committed with a REAL private key; untracked + rotation required, see §4)
 *-firbase-service-*.json
+*-firebase-adminsdk-*.json
+app/ghassanstore-real-*.json
 *service-account*.json
 *service_account*.json
 my-upload-key.jks.BACKUP_DO_NOT_COMMIT
@@ -73,7 +67,6 @@ tools/
 secrets.properties
 app/secrets.properties
 
-# Build/runtime artifacts
 /build/
 */build/
 backend/uploads/

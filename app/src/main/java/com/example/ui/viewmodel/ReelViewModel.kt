@@ -24,7 +24,6 @@ class ReelViewModel @Inject constructor(
     private val reelRepository: ReelRepositoryInterface
 ) : AndroidViewModel(application) {
 
-    // P1 rotation survival: selected video URI as string in SavedStateHandle.
     val selectedVideoUri: StateFlow<String?> =
         savedStateHandle.getStateFlow("selected_video_uri", null)
     fun setSelectedVideoUri(uriString: String?) {
@@ -34,9 +33,6 @@ class ReelViewModel @Inject constructor(
     private val _reels = MutableStateFlow<List<ReelEntity>>(emptyList())
     val reels: StateFlow<List<ReelEntity>> = _reels.asStateFlow()
 
-    // Root-cause fix: merchant-filtered loads used to overwrite the same
-    // backing list as the global feed (opening a merchant profile swapped
-    // Explore's list). Separate states; each loader owns exactly one.
     private val _merchantReels = MutableStateFlow<List<ReelEntity>>(emptyList())
     val merchantReels: StateFlow<List<ReelEntity>> = _merchantReels.asStateFlow()
 
@@ -46,8 +42,6 @@ class ReelViewModel @Inject constructor(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
-    // P3 FIX: مشاركة تدفق الـRepository مباشرة (stateIn) بدل جمع يدوي في
-    // StateFlow محلية — نفس النوع العام، إلغاء تلقائي، بلا قفزة مزدوجة.
     val likedReelIds: StateFlow<Set<String>> = reelRepository.getLikedReelIds()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
@@ -116,8 +110,7 @@ class ReelViewModel @Inject constructor(
         _isLoading.value = true
         viewModelScope.launch {
             try {
-                // Root-cause fix: failures were swallowed (always reloaded as if
-                // publishing succeeded). Surface them like addReel does.
+
                 when (val result = reelRepository.addReelDirectly(productId, videoUri, description)) {
                     is Result.Success -> loadReels()
                     is Result.Error -> _error.value = result.error.message

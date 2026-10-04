@@ -7,11 +7,6 @@ import okio.BufferedSink
 import okio.ForwardingSink
 import okio.buffer
 
-/**
- * P0 FIX: real upload progress — wraps a delegate RequestBody and reports
- * bytes written via [onProgress] (0f..1f). Used by ShopRepository.uploadMedia
- * so ReelEditor/Chat can drive UI from OkHttp instead of fake 0.2/0.5/0.8 stages.
- */
 class CountingRequestBody(
     private val delegate: RequestBody,
     private val onProgress: (Float) -> Unit

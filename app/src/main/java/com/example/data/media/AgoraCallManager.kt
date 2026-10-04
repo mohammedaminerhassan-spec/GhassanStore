@@ -8,13 +8,10 @@ import io.agora.rtc2.IRtcEngineEventHandler
 import io.agora.rtc2.RtcEngine
 import io.agora.rtc2.RtcEngineConfig
 import io.agora.rtc2.video.VideoCanvas
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
-// ─────────────────────────────────────────────────────────────────────────
-// Agora RTC engine wrapper (SDK 4.x, io.agora.rtc2).
-// App ID comes from the backend token response; the token is fetched
-// per call from /api/v1/agora/token so the App Certificate never ships
-// in the app.
-// ─────────────────────────────────────────────────────────────────────────
 class AgoraCallManager(
     context: Context,
     private val appId: String,
@@ -122,13 +119,20 @@ class AgoraCallManager(
     }
 
     fun leave() {
-        try {
-            engine?.stopPreview()
-            engine?.leaveChannel()
-        } catch (_: Exception) {}
-        try {
-            RtcEngine.destroy()
-        } catch (_: Exception) {}
+        // P0 FIX: RtcEngine.destroy() is static synchronous — never block UI.
+        // Capture engine ref, destroy on IO thread.
+        val eng = engine
         engine = null
+        try {
+            eng?.stopPreview()
+            eng?.leaveChannel()
+        } catch (_: Exception) {}
+        try {
+            CoroutineScope(Dispatchers.IO).launch {
+                try { RtcEngine.destroy() } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {
+            try { RtcEngine.destroy() } catch (_: Exception) {}
+        }
     }
 }

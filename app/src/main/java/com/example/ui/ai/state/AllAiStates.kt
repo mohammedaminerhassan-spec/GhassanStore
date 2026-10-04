@@ -2,11 +2,6 @@ package com.example.ui.ai.state
 
 import com.example.domain.model.ai.*
 
-// ══════════════════════════════════════════════════════════
-// ALL AI UI STATES — Sealed classes for each AI module
-// ══════════════════════════════════════════════════════════
-
-// ── Product Analysis State ────────────────────────────────
 sealed class ProductAnalysisState {
     object Idle : ProductAnalysisState()
     object Loading : ProductAnalysisState()
@@ -14,7 +9,6 @@ sealed class ProductAnalysisState {
     data class Error(val message: String) : ProductAnalysisState()
 }
 
-// ── Analytics State ───────────────────────────────────────
 sealed class AnalyticsState {
     object Idle : AnalyticsState()
     object Loading : AnalyticsState()
@@ -22,7 +16,6 @@ sealed class AnalyticsState {
     data class Error(val message: String) : AnalyticsState()
 }
 
-// ── Search Ranking State ──────────────────────────────────
 sealed class SearchRankingState {
     object Idle : SearchRankingState()
     object Loading : SearchRankingState()
@@ -33,7 +26,6 @@ sealed class SearchRankingState {
     data class Error(val message: String) : SearchRankingState()
 }
 
-// ── Recommendation State ──────────────────────────────────
 sealed class RecommendationState {
     object Idle : RecommendationState()
     object Loading : RecommendationState()
@@ -41,7 +33,6 @@ sealed class RecommendationState {
     data class Error(val message: String) : RecommendationState()
 }
 
-// ── Semantic Search State ─────────────────────────────────
 sealed class SemanticSearchState {
     object Idle : SemanticSearchState()
     object Loading : SemanticSearchState()
@@ -50,7 +41,6 @@ sealed class SemanticSearchState {
     data class Suggestions(val suggestions: List<SearchSuggestion>) : SemanticSearchState()
 }
 
-// ── Notification State ────────────────────────────────────
 sealed class NotificationState {
     object Idle : NotificationState()
     object Loading : NotificationState()

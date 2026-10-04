@@ -30,7 +30,8 @@ object MediaStorage {
 
     fun copyUriToPersistent(context: Context, sourceUri: Uri, prefix: String = "media"): String {
         val ext = getExtensionFromUri(context, sourceUri)
-        val fileName = "${prefix}_${System.currentTimeMillis()}_${sourceUri.hashCode()}.$ext"
+
+        val fileName = "${prefix}_${System.currentTimeMillis()}_${sourceUri.hashCode()}_${java.util.UUID.randomUUID().toString().take(8)}.$ext"
         val dir = when {
             prefix.startsWith("product") -> getProductMediaDir(context)
             prefix == "upload_tmp" -> getTempDir(context)
@@ -91,11 +92,6 @@ object MediaStorage {
         getThumbnailsDir(context)
     }
 
-    /**
-     * P4 FIX: تقليم الملفات العابرة (temp/thumbnails) الأقدم من [maxAgeDays]
-     * للحد من التضخم التدريجي. ملفات المستخدم (product/reel/exports/ai) لا
-     * تُمس أبداً هنا — حذفها فقدان بيانات. يُستدعى من SyncWorker الدوري.
-     */
     fun trimAgedCache(context: Context, maxAgeDays: Int = 3) {
         try {
             val cutoff = System.currentTimeMillis() - maxAgeDays * 24L * 60L * 60L * 1000L

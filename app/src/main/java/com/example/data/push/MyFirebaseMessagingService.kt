@@ -31,21 +31,8 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
-// ─────────────────────────────────────────────────────────────────────────
-// Handles FCM messages:
-//  - "call_incoming" data → pushes the call into CallSessionManager and shows
-//    a WhatsApp-style call notification: caller name + avatar, ringtone,
-//    full-screen intent and Accept (رد) / Decline (رفض) action buttons.
-//  - "follow" data → WhatsApp-style notification when someone follows you
-//    (also shown when the app is closed, like real WhatsApp).
-//  - onNewToken → re-registers the device token with the backend.
-// ─────────────────────────────────────────────────────────────────────────
 class MyFirebaseMessagingService : FirebaseMessagingService() {
 
-    // P1.76 FIX: bounded lifecycle scope (not global) — cancelled in onDestroy.
-    // NOTE: the current FCM SDK no longer exposes goAsync(); the service keeps its
-    // ~20s wakelock only while onMessageReceived (handler thread) is still running,
-    // so critical work must block that thread rather than launch onto this scope.
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     companion object {
@@ -62,11 +49,8 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         const val EXTRA_AUTO_ACCEPT = "auto_accept"
         const val ACTION_DECLINE = "com.example.action.DECLINE_CALL"
 
-        /** Tag shared with [CallActionReceiver] and CallIncomingOverlay dismiss. */
         fun callTag(callId: Long): String = "call_$callId"
 
-        /** Creates the call/follow/message/social channels once, so the system-displayed FCM
-         *  notification (app killed/background) rings & vibrates properly. */
         fun ensureChannels(context: Context) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -124,17 +108,12 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        // P0 FIX FCM retry: persist token string so SyncWorker can flush when VALIDATED.
+
         try {
             applicationContext.getSharedPreferences("ghassanstore_fcm", android.content.Context.MODE_PRIVATE)
                 .edit().putString(StorageKeys.PENDING_FCM_TOKEN, token).apply()
         } catch (_: Exception) {}
-        // P3 FIX: mirror into encrypted storage — device tokens grant
-        // push-targeting power, plain prefs are world-readable on rooted
-        // devices/backups. SyncWorker reads secure first, prefs as fallback.
-        // NOTE: creates a new SecureStorage instance because the Hilt-injected
-        // singleton is unavailable in this service context. The SharedPreferences
-        // backing store is the same file, so data stays consistent.
+
         try {
             SecureStorage(applicationContext).putString(StorageKeys.PENDING_FCM_TOKEN, token)
         } catch (_: Exception) {}
@@ -150,27 +129,20 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
-        // Runs on the EnhancedIntentService handler thread: the wakelock stays held
-        // until this returns (20s window), so avatar enrichment below must complete
-        // synchronously (see fetchAvatarSync) instead of launching cancellable work.
-        // P0 FIX: previously the avatar-fetch coroutines were cancelled in onDestroy
-        // when the service was killed mid-fetch — notifications showed no avatar.
+
         val data = message.data
-        // Backend sends UPPERCASE (FOLLOW/COMMENT/LIKE), old clients lowercase.
-        // Normalize bach kol notification tban (follow/message/voice/video/product/reel).
+
         when ((data["type"] ?: "").lowercase()) {
             "call_incoming" -> handleCall(data)
             "follow" -> handleFollow(data)
             "comment", "like" -> handleSocial(data)
             "message", "new_message", "chat" -> handleChatMessage(data)
             "product", "new_product", "reel", "new_reel" -> handleContent(data)
-            // P2 FIX: الإسقاط الصامت كان يخفي أنواعاً جديدة من الخادم بلا أثر.
-            // سجل فقط (لا إشعار عام افتراضي حتى يُعرّف عقد type رسمياً).
+
             else -> android.util.Log.w("FCM", "Dropped unknown push type=${data["type"]}")
         }
     }
 
-    // ── Follow notification (someone started following you) ──────────────
     private fun handleFollow(data: Map<String, String>) {
         val actorName = data["actor_name"] ?: data["title"] ?: return
         val actorId = data["actor_id"] ?: ""
@@ -228,13 +200,10 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             builder.setLargeIcon(letterBitmap(actorName.firstOrNull()?.toString()?.uppercase() ?: "?"))
         }
 
-        // Post immediately with the letter tile, then silently enrich below.
         manager.notify(actorId.hashCode() and 0x7FFFFFFF, builder.build())
 
         if (actorAvatar.isNotBlank()) {
-            // P0 FIX: serviceScope.launch was cancelled in onDestroy when the avatar
-            // fetch exceeded the FCM budget. Block the handler thread so the service
-            // stays alive and the SAME notification id gets silently upgraded.
+
             val avatar = fetchAvatarSync(actorAvatar)
             if (avatar != null) {
                 builder.setLargeIcon(avatar)
@@ -244,7 +213,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         }
     }
 
-    // ── Social (comment/like): tap -> reel screen ─────────────────────
     private fun handleSocial(data: Map<String, String>) {
         val type = (data["type"] ?: "social").lowercase()
         val title = data["title"] ?: data["actor_name"] ?: "Ghassanstore"
@@ -276,10 +244,11 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setCategory(NotificationCompat.CATEGORY_SOCIAL)
             .setAutoCancel(true)
             .setContentIntent(pending)
-        manager.notify((reelId + type + System.currentTimeMillis()).hashCode() and 0x7FFFFFFF, builder.build())
+            .setGroup("social")
+
+        manager.notify((reelId + type).hashCode() and 0x7FFFFFFF, builder.build())
     }
 
-    // ── Chat message (text/voice/video/file): tap -> chat screen ──────
     private fun handleChatMessage(data: Map<String, String>) {
         val senderName = data["actor_name"] ?: data["sender_name"] ?: data["title"] ?: "رسالة جديدة"
         val text = data["body"] ?: data["text"] ?: "📎 مرفق"
@@ -309,10 +278,12 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(pending)
-        manager.notify((convId + System.currentTimeMillis()).hashCode() and 0x7FFFFFFF, builder.build())
+            .setGroup("messages")
+            .setOnlyAlertOnce(false)
+
+        manager.notify((convId.ifBlank { senderId }).hashCode() and 0x7FFFFFFF, builder.build())
     }
 
-    // ── New product/reel from followed merchant: tap -> product/reel ──
     private fun handleContent(data: Map<String, String>) {
         val type = (data["type"] ?: "").lowercase()
         val merchantName = data["actor_name"] ?: data["merchant_name"] ?: data["title"] ?: "متجر"
@@ -352,7 +323,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         manager.notify((targetId + System.currentTimeMillis()).hashCode() and 0x7FFFFFFF, builder.build())
     }
 
-    // ── Incoming call ────────────────────────────────────────────────────
     private fun handleCall(data: Map<String, String>) {
         val callId = data["call_id"]?.toLongOrNull() ?: 0L
         val channel = data["channel"] ?: ""
@@ -375,12 +345,10 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         showCallNotification(callId, channel, callType, peerId, peerName, peerAvatar)
 
         if (peerAvatar.isNotBlank()) {
-            // P0 FIX: same as handleFollow — block so avatar enrichment isn't
-            // cancelled by onDestroy before the fetch completes.
+
             val avatar = fetchAvatarSync(peerAvatar)
             if (avatar != null) {
-                // Silent avatar enrichment of the SAME notification id:
-                // no second ring/vibration/full-screen.
+
                 showCallNotification(
                     callId, channel, callType, peerId, peerName, peerAvatar,
                     avatar = avatar, onlyAlertOnce = true
@@ -395,9 +363,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         avatar: Bitmap? = null,
         onlyAlertOnce: Boolean = false
     ) {
-        // Foreground apps already render the in-app incoming-call overlay from
-        // CallSessionManager: skip the disruptive full-screen launch and post a
-        // heads-up notification instead.
+
         val launchFullScreen = !com.example.data.calls.AppForeground.isForeground
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -427,12 +393,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             putExtra(EXTRA_AUTO_ACCEPT, true)
             action = "OPEN_CALL"
         }
-        // Notification IDs / PendingIntent request codes are 32-bit. Server call
-        // ids are 64-bit (BIGSERIAL): mask to a stable non-negative Int so the
-        // accept/decline PendingIntents stay addressable (single-live-call app).
-        // P4 FIX: post/cancel use a STRING TAG ("call_<id>") instead of the masked
-        // int — CallIncomingOverlay cancelled with raw toInt() while post used the
-        // mask, so dismiss missed for ids > 2^31 and stale ringing stuck around.
+
         val notifId = (callId and 0x7FFFFFFFL).toInt()
         val notifTag = "call_$callId"
         val acceptPending = PendingIntent.getActivity(
@@ -462,10 +423,9 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setFullScreenIntent(acceptPending, launchFullScreen)
             .addAction(NotificationCompat.Action(R.drawable.ic_call_end_white, "رفض / Decline", declinePending))
             .addAction(NotificationCompat.Action(R.drawable.ic_call_white, "رد / Accept", acceptPending))
-        // Silent update path (avatar enrichment): same id, no second alert.
+
         if (onlyAlertOnce) builder.setOnlyAlertOnce(true)
-        // Ring at most 60s: an unanswered call must not ring forever.
-        // setTimeoutAfter exists on API 26+; minSdk is 24 so guard it.
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             builder.setTimeoutAfter(60_000L)
         }
@@ -479,9 +439,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         manager.notify(notifTag, 0, builder.build())
     }
 
-    /** Blocks the EnhancedIntentService handler thread so the wakelock stays held
-     *  until the avatar is fetched (or the fetch fails). Kept inside the ~20s FCM
-     *  budget — never completes after the service would otherwise be destroyed. */
     private fun fetchAvatarSync(url: String): Bitmap? = try {
         runBlocking { fetchAvatar(url) }
     } catch (_: Exception) {
@@ -489,7 +446,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     }
 
     private suspend fun fetchAvatar(url: String): Bitmap? = withContext(Dispatchers.IO) {
-        // P0 fix: OOM guard + disconnect + downsample 50MB avatar -> 128x128
+
         if (url.isBlank() || url.length > 2048) return@withContext null
         var conn: HttpURLConnection? = null
         try {
@@ -498,14 +455,14 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             conn.readTimeout = 5000
             conn.doInput = true
             conn.instanceFollowRedirects = true
-            // cap content-length to 1MB to avoid OOM
+
             val len = conn.contentLength
             if (len > 1_048_576) return@withContext null
             if (conn.responseCode == HttpURLConnection.HTTP_OK) {
                 conn.inputStream.use { input ->
-                    // downsample: decode bounds first, then sample to ~256px
+
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    // need to buffer because InputStream can't be reused
+
                     val bytes = input.readBytes()
                     if (bytes.size > 1_048_576) return@withContext null
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)

@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,7 +30,6 @@ import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ShopViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-// Professional Enterprise Design Tokens
 private val BgPrimary = Color(0xFF0A0E1A)
 private val BgCard = Color(0xFF141A2A)
 private val BgCardElevated = Color(0xFF1A2340)
@@ -88,7 +88,7 @@ fun SubscriptionScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Header — Professional, not playful
+
             Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     modifier = Modifier
@@ -122,10 +122,8 @@ fun SubscriptionScreen(
                 ProfessionalFreeCard()
             }
 
-            // Business Comparison Header
             Text("اختر خطة النمو", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, modifier = Modifier.padding(top = 8.dp))
 
-            // Monthly — Professional
             ProfessionalPlanCard(
                 title = "الاحترافية الشهرية",
                 subtitle = "للتجار النشطين",
@@ -149,7 +147,6 @@ fun SubscriptionScreen(
                 }
             )
 
-            // Yearly — Enterprise
             ProfessionalPlanCard(
                 title = "المؤسسة السنوية",
                 subtitle = "للمؤسسات والعلامات الطموحة",
@@ -175,7 +172,6 @@ fun SubscriptionScreen(
                 }
             )
 
-            // Trust Bar — Serious, PayPal real
             ProfessionalTrustBar()
 
             Spacer(Modifier.height(16.dp))
@@ -329,7 +325,7 @@ private fun ProfessionalPaymentDialog(planName: String, planPrice: String, planP
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(AccentNavy), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.ReceiptLong, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.AutoMirrored.Filled.ReceiptLong, null, tint = Color.White, modifier = Modifier.size(20.dp))
                 }
                 Spacer(Modifier.width(12.dp))
                 Column {
@@ -338,7 +334,7 @@ private fun ProfessionalPaymentDialog(planName: String, planPrice: String, planP
                 }
             }
             HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 16.dp))
-            // Order summary — serious
+
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(BgPrimary).border(1.dp, BorderSubtle, RoundedCornerShape(10.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("الخطة", color = TextMuted, fontSize = 13.sp); Text(planName, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
@@ -354,7 +350,7 @@ private fun ProfessionalPaymentDialog(planName: String, planPrice: String, planP
                 }
             }
             Spacer(Modifier.height(14.dp))
-            // Terms checkbox — strong confirmation
+
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (agreed) SuccessBg.copy(alpha = 0.5f) else BgPrimary).border(1.dp, if (agreed) SuccessGreen.copy(0.4f) else BorderSubtle, RoundedCornerShape(8.dp)).clickable { agreed = !agreed }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = agreed, onCheckedChange = { agreed = it }, colors = CheckboxDefaults.colors(checkedColor = SuccessGreen))
                 Spacer(Modifier.width(8.dp))

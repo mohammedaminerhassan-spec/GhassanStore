@@ -28,8 +28,7 @@ class ReelRepositoryImpl(
     override fun getReelsByMerchant(merchantId: String) = shopRepository.getReelsByMerchant(merchantId)
 
     override suspend fun addReel(productId: String, videoUri: String, description: String): Result<Unit> {
-        // Offline-first: local insert is synchronous and authoritative for the
-        // UI; server sync is fire-and-forget. Surface synchronous failures.
+
         return try {
             shopRepository.addReelDirectly(productId, videoUri, description)
             Result.Success(Unit)
@@ -48,15 +47,11 @@ class ReelRepositoryImpl(
     }
 
     override suspend fun toggleLike(reelId: String, productId: String?) {
-        // Counts + server sync stay in ShopRepository; liked-state is owned by
-        // EngagementRepository (persistent single source — survives restarts).
-        // Resolve the authoritative new state first and pass it down so Room
-        // and server can never disagree with the UI.
+
         val nowLiked = engagementRepository.toggleLikedReel(reelId)
         shopRepository.toggleReelLike(reelId, productId, nowLiked)
     }
 
-    // Persistent liked-state (was a volatile in-memory set in ShopRepository).
     override fun isLiked(reelId: String): Boolean = reelId in engagementRepository.likedReelIds.value
 
     override fun getLikedReelIds() = engagementRepository.likedReelIds
@@ -116,8 +111,7 @@ class MessageRepositoryImpl(
     override suspend fun uploadMedia(fileUri: String, mimeType: String, privateMedia: Boolean): Result<String?> {
         return try {
             val url = shopRepository.uploadMedia(fileUri, mimeType, privateMedia)
-            // Root-cause fix: a null URL means the upload failed — it must be
-            // an Error, never Success(null), so callers can show a retry.
+
             if (url.isNullOrBlank()) Result.Error(com.example.core.domain.AppError.Media.ProcessingFailed("upload_failed"))
             else Result.Success(url)
         } catch (e: Exception) {
@@ -186,9 +180,7 @@ class NotificationRepositoryImpl(
     private val aiApiService: AiApiService
 ) : NotificationRepositoryInterface {
     override suspend fun getNotifications(): Result<List<NotificationDto>> {
-        // Root-cause fix: NEVER translate failure into Success(emptyList) —
-        // that made auth/network errors indistinguishable from "no
-        // notifications" and left the notifications screen permanently empty.
+
         return try {
             val user = shopRepository.currentUser.value
                 ?: return Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)

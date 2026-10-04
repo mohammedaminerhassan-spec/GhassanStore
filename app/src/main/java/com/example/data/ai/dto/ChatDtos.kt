@@ -58,7 +58,7 @@ data class ApiMessageDto(
     val thumbnailUrl: String = "",
     val conversationSeq: Long = 0L,
     val isRead: Boolean = false,
-    // Server sends epoch millis as NUMBER; accept both forms.
+
     @FlexibleString val createdAt: String = "",
     val product: ApiProductShareDto? = null
 )
@@ -132,7 +132,6 @@ data class InitiateCallResponseDto(
     val startedAt: String = ""
 )
 
-// ── Typed social/call DTOs (replacing Map bodies; Moshi-safe) ──
 @JsonClass(generateAdapter = true)
 data class FollowRequestDto(
     @Json(name = "following_id") val followingId: String = "",
@@ -164,8 +163,7 @@ data class ServerCallDto(
     val status: String = "",
     @Json(name = "caller_id") val callerId: String = "",
     @Json(name = "callee_id") val calleeId: String = "",
-    // P0 FIX: server sends timestamptz STRING ("2026-09-05T..."), old Long crashed Moshi.
-    // Accept both NUMBER and STRING via FlexibleString, parse lazily by callers.
+
     @FlexibleString @Json(name = "created_at") val createdAt: String = ""
 )
 

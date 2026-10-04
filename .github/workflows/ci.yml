@@ -26,8 +26,6 @@ jobs:
         with: { java-version: '17', distribution: 'temurin' }
       - uses: android-actions/setup-android@v3
       - run: chmod +x ./gradlew
-      # Pure unit tests (Mockito/JVM). Robolectric suites are excluded here —
-      # they need native libs unavailable on some runners; run them locally.
       - run: ./gradlew :app:testDebugUnitTest --stacktrace --tests "com.example.data.repository.*" --tests "com.example.ui.viewmodel.ProductViewModelTest"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -64,7 +62,7 @@ jobs:
             cat > app/google-services.json <<'JSON'
           {
             "project_info": {"project_number": "000000000000", "project_id": "ci-ghassanstore", "storage_bucket": "ci-ghassanstore.appspot.com"},
-            "client": [{"client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000000", "android_client_info": {"package_name": "com.exemple.ghassanstore"}}, "api_key": [{"current_key": "CI_ONLY_NOT_A_REAL_KEY"}], "services": {}}]
+            "client": [{"client_info": {"mobilesdk_app_id": "1:000000000000:android:0000000000000000", "android_client_info": {"package_name": "com.example.ghassanstore"}}, "api_key": [{"current_key": "CI_ONLY_NOT_A_REAL_KEY"}], "services": {}}]
           }
           JSON
           fi
@@ -77,11 +75,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: P0-02 path integrity — every deployment file referenced by CD must exist
+        run: |
+          test -f .github/deploy/oracle/docker-compose.oracle.yml
+          test -f .github/deploy/oracle/cloud-init.yaml
+          test -f backend/database/migrate-prod.sh
+          grep -q '\.github/deploy/oracle/docker-compose\.oracle\.yml' .github/workflows/cd-backend.yml
+          ! grep -E '"deploy/oracle/| -f deploy/oracle/' .github/workflows/cd-backend.yml
       - name: Install Drogon + deps
         run: |
           sudo apt-get update
           sudo apt-get install -y libjsoncpp-dev libcurl4-openssl-dev libssl-dev libpq-dev uuid-dev
-          # Drogon from source (pinned — keep in sync with backend/Dockerfile ARG DROGON_VERSION)
           git clone --depth 1 --branch v1.9.13 https://github.com/drogonframework/drogon.git /tmp/drogon
           cd /tmp/drogon && git submodule update --init && mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j$(nproc) && sudo make install
       - name: Build ASAN

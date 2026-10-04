@@ -17,7 +17,7 @@ class SyncManager(private val context: Context) {
 
     init {
         schedulePeriodicSync()
-        // Senior fix: register runtime NetworkCallback (replaces deprecated manifest CONNECTIVITY_ACTION)
+
         try { SyncBroadcastReceiver.registerNetworkCallback(context.applicationContext) } catch (_: Exception) {}
     }
 
@@ -29,7 +29,7 @@ class SyncManager(private val context: Context) {
                     .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
                     .build()
             )
-            // P1: exponential backoff so transport failures retry with back-off.
+
             .setBackoffCriteria(
                 androidx.work.BackoffPolicy.EXPONENTIAL,
                 30, TimeUnit.SECONDS
@@ -45,8 +45,7 @@ class SyncManager(private val context: Context) {
     }
 
     fun triggerImmediateSync(syncType: String = "full") {
-        // Root-cause fix: unique name per tap accumulated unbounded rows in the
-        // WorkManager DB. Use one stable name with REPLACE + network constraint.
+
         val syncRequest = androidx.work.OneTimeWorkRequest.Builder(SyncWorker::class.java)
             .setInputData(androidx.work.Data.Builder().putString("sync_type", syncType).build())
             .setConstraints(

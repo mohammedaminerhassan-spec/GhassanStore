@@ -103,10 +103,10 @@ class AuthViewModelTest {
     fun `requestPasswordReset - success sets otpSent`() = runTest {
         whenever(authRepository.requestPasswordReset("test@gmail.com")).thenReturn(true)
 
-        val sent = viewModel.requestPasswordReset("test@gmail.com")
+        viewModel.requestPasswordReset("test@gmail.com")
 
-        assert(sent)
         assert(viewModel.otpSent.value == "test@gmail.com")
+        assert(viewModel.passwordResetResult.value == true)
         verify(authRepository).requestPasswordReset("test@gmail.com")
     }
 
@@ -114,10 +114,10 @@ class AuthViewModelTest {
     fun `requestPasswordReset - failure keeps otpSent null`() = runTest {
         whenever(authRepository.requestPasswordReset("unknown@gmail.com")).thenReturn(false)
 
-        val sent = viewModel.requestPasswordReset("unknown@gmail.com")
+        viewModel.requestPasswordReset("unknown@gmail.com")
 
-        assert(!sent)
         assert(viewModel.otpSent.value == null)
+        assert(viewModel.passwordResetResult.value == false)
     }
 
     @Test

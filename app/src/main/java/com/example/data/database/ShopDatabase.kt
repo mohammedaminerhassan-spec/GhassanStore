@@ -10,8 +10,6 @@ import com.example.data.ai.local.AiCacheEntity
 import com.example.data.ai.local.AiCacheType
 import kotlinx.coroutines.flow.Flow
 
-// --- Entities ---
-
 @Entity(
     tableName = "products",
     indices = [Index("merchantId"), Index("category")]
@@ -40,10 +38,10 @@ data class ProductEntity(
     val facebookLink: String = "",
     val instagramLink: String = "",
     val whatsappNumber: String = "",
-    // Barcode/QR tswira dyal lmantog l7a9i9i — khfif w zwin
+
     val barcodeValue: String = "",
     val barcodeImageUri: String = "",
-    val barcodeType: String = "" // QR_CODE / EAN_13 / CODE_128 ...
+    val barcodeType: String = ""
 ) {
     fun resolved() = copy(
         logoUri = MediaUtils.resolveMediaUrl(logoUri),
@@ -83,7 +81,7 @@ data class ReelEntity(
 
 @Entity(tableName = "merchants")
 data class MerchantEntity(
-    @PrimaryKey val id: String, // email or google-id
+    @PrimaryKey val id: String,
     val name: String,
     val phone: String,
     val email: String,
@@ -113,7 +111,7 @@ data class LocalCredentialEntity(
 @Entity(tableName = "chat_history")
 data class ChatHistoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
-    val sender: String, // "user" or "model"
+    val sender: String,
     val message: String,
     val timestamp: Long = System.currentTimeMillis()
 )
@@ -196,8 +194,6 @@ data class NotificationEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
-// --- DAOs ---
-
 @Dao
 interface ShopDao {
 
@@ -245,7 +241,7 @@ interface ShopDao {
 
     @Query("DELETE FROM ai_cache")
     suspend fun clearAiCache()
-    // Products
+
     @Query("SELECT * FROM products ORDER BY dateAdded DESC")
     fun getAllProducts(): Flow<List<ProductEntity>>
 
@@ -255,8 +251,6 @@ interface ShopDao {
     @Query("SELECT * FROM products WHERE id = :id")
     suspend fun getProductById(id: String): ProductEntity?
 
-    // P4: Room PagingSource للـRemoteMediator (لا تغيير سكيما — استعلام فقط).
-    // ESCAPE '\\' لأن المستودع يهرب % _ \ في q قبل التمرير.
     @Query("SELECT * FROM products WHERE (:q = '' OR title LIKE '%' || :q || '%' ESCAPE '\\' OR description LIKE '%' || :q || '%' ESCAPE '\\') ORDER BY dateAdded DESC, id DESC")
     fun pagingSearch(q: String): androidx.paging.PagingSource<Int, ProductEntity>
 
@@ -278,7 +272,6 @@ interface ShopDao {
     @Query("DELETE FROM products WHERE id = :id")
     suspend fun deleteProductById(id: String)
 
-    // Reels
     @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 ORDER BY dateAdded DESC")
     fun getAllReels(): Flow<List<ReelEntity>>
 
@@ -306,7 +299,6 @@ interface ShopDao {
     @Delete
     suspend fun deleteReel(reel: ReelEntity)
 
-    // Merchants
     @Query("SELECT * FROM merchants WHERE id = :id")
     suspend fun getMerchantById(id: String): MerchantEntity?
 
@@ -331,7 +323,6 @@ interface ShopDao {
     @Update
     suspend fun updateMerchant(merchant: MerchantEntity)
 
-    // Chat
     @Query("SELECT * FROM chat_history ORDER BY timestamp ASC")
     fun getChatHistory(): Flow<List<ChatHistoryEntity>>
 
@@ -341,7 +332,6 @@ interface ShopDao {
     @Query("DELETE FROM chat_history")
     suspend fun clearChatHistory()
 
-    // Comments
     @Query("SELECT * FROM comments WHERE reelId = :reelId ORDER BY timestamp ASC")
     fun getCommentsForReel(reelId: String): Flow<List<CommentEntity>>
 
@@ -354,7 +344,6 @@ interface ShopDao {
     @Query("DELETE FROM comments WHERE id = :id")
     suspend fun deleteCommentById(id: String)
 
-    // Messages
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY conversationSeq ASC, timestamp ASC")
     fun getMessages(conversationId: String): Flow<List<MessageEntity>>
 
@@ -364,7 +353,6 @@ interface ShopDao {
     @Query("UPDATE messages SET isRead = 1 WHERE conversationId = :conversationId AND senderId != :myId")
     suspend fun markMessagesAsRead(conversationId: String, myId: String)
 
-    // Conversations
     @Query("SELECT * FROM conversations WHERE user1Id = :userId OR user2Id = :userId ORDER BY lastMessageAt DESC")
     fun getConversations(userId: String): Flow<List<ConversationEntity>>
 
@@ -386,7 +374,6 @@ interface ShopDao {
     @Query("UPDATE conversations SET unreadCount = unreadCount + 1 WHERE id = :convId")
     suspend fun incrementConversationUnread(convId: String)
 
-    // Followers
     @Query("SELECT * FROM followers WHERE followerId = :myId AND followingId = :targetId")
     suspend fun getFollowRelation(myId: String, targetId: String): FollowerEntity?
 
@@ -408,7 +395,6 @@ interface ShopDao {
     @Query("SELECT COUNT(*) FROM followers WHERE followerId = :userId")
     suspend fun getFollowingCount(userId: String): Int
 
-    // Notifications
     @Query("SELECT * FROM local_notifications ORDER BY createdAt DESC")
     fun getNotifications(): Flow<List<NotificationEntity>>
 
@@ -424,12 +410,9 @@ interface ShopDao {
     @Query("DELETE FROM local_notifications WHERE id = :id")
     suspend fun deleteNotification(id: String)
 
-    // Soft-delete reel
     @Query("UPDATE reels SET isDeleted = 1 WHERE id = :reelId")
     suspend fun softDeleteReel(reelId: String)
 }
-
-// --- AppDatabase ---
 
 @Database(
     entities = [
@@ -464,16 +447,15 @@ abstract class ShopDatabase : RoomDatabase() {
                     ShopDatabase::class.java,
                     "ghassanstore_db"
                 )
+
+                .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
-                // Destructive downgrade only in debug — release throws so we
-                // notice before shipping data-loss to production users.
+
                 if (BuildConfig.DEBUG) {
-                    builder.fallbackToDestructiveMigrationOnDowngrade()
+                    builder.fallbackToDestructiveMigrationOnDowngrade(true)
                 }
-                // P0 FIX: users on DB v1-4 previously crashed with
-                // IllegalStateException (missing migration to 13). Destructive fallback
-                // only for those legacy paths — modern 5→13 migrations still run safely.
-                builder.fallbackToDestructiveMigrationFrom(1, 2, 3, 4)
+
+                builder.fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4)
                 val instance = builder.build()
                 INSTANCE = instance
                 instance
@@ -482,8 +464,6 @@ abstract class ShopDatabase : RoomDatabase() {
     }
 }
 
-// ── Safe Migration 5 → 6 ─────────────────────────────────
-// Adds the ai_cache table without destroying existing data.
 val MIGRATION_5_6 = object : Migration(5, 6) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("""
@@ -501,11 +481,10 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
 
 val MIGRATION_6_7 = object : Migration(6, 7) {
     override fun migrate(db: SupportSQLiteDatabase) {
-        // Add isDeleted, isVisible to reels
+
         db.execSQL("ALTER TABLE `reels` ADD COLUMN `isDeleted` INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE `reels` ADD COLUMN `isVisible` INTEGER NOT NULL DEFAULT 1")
 
-        // Create messages table
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS `messages` (
                 `id` TEXT NOT NULL PRIMARY KEY,
@@ -519,7 +498,6 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
             )
         """.trimIndent())
 
-        // Create conversations table
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS `conversations` (
                 `id` TEXT NOT NULL PRIMARY KEY,
@@ -534,7 +512,6 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
             )
         """.trimIndent())
 
-        // Create followers table
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS `followers` (
                 `id` TEXT NOT NULL PRIMARY KEY,
@@ -544,7 +521,6 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
             )
         """.trimIndent())
 
-        // Create local_notifications table
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS `local_notifications` (
                 `id` TEXT NOT NULL PRIMARY KEY,
@@ -561,7 +537,7 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
 
 val MIGRATION_7_8 = object : Migration(7, 8) {
     override fun migrate(db: SupportSQLiteDatabase) {
-        // Location + social links on products
+
         db.execSQL("ALTER TABLE `products` ADD COLUMN `latitude` REAL NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE `products` ADD COLUMN `longitude` REAL NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE `products` ADD COLUMN `address` TEXT NOT NULL DEFAULT ''")
@@ -572,9 +548,6 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
     }
 }
 
-
-// Safe Migration 8 → 9
-// Removes authentication/session material from the merchant business entity.
 val MIGRATION_8_9 = object : Migration(8, 9) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("""
@@ -641,7 +614,6 @@ val MIGRATION_10_11 = object : Migration(10, 11) {
     }
 }
 
-
 val MIGRATION_11_12 = object : Migration(11, 12) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `messages` ADD COLUMN `durationSeconds` INTEGER NOT NULL DEFAULT 0")
@@ -653,10 +625,6 @@ val MIGRATION_11_12 = object : Migration(11, 12) {
     }
 }
 
-// ── Migration 12 → 13: query indices (no data change) ─────────────────────
-// Matches the @Entity(indices=...) declarations above. Room validates index
-// names at open time, so names must equal Room's default
-// `index_<table>_<columns>` convention exactly.
 val MIGRATION_12_13 = object : Migration(12, 13) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_merchantId` ON `products` (`merchantId`)")

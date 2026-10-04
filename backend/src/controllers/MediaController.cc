@@ -13,8 +13,6 @@
 #include "../utils/RequestOffload.h"
 using namespace drogon;
 
-// P1 FIX: g_jwt/g_db declared in utils/Globals.h — no per-file re-extern.
-
 static bool validateMagicBytes(const std::string& path, const std::string& ext) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
@@ -26,9 +24,7 @@ static bool validateMagicBytes(const std::string& path, const std::string& ext) 
     if (ext == ".png") return header[0]==0x89 && header[1]=='P' && header[2]=='N' && header[3]=='G';
     if (ext == ".webp") return n>=12 && header[0]=='R' && header[1]=='I' && header[2]=='F' && header[3]=='F' && header[8]=='W' && header[9]=='E' && header[10]=='B' && header[11]=='P';
     if (ext == ".mp4") {
-        // Root-cause fix: valid MP4s may start with a `free`/`mdat` box before
-        // `ftyp` (common with fragmented encoders). Scan the first 64 bytes
-        // for the brand instead of requiring offset 4 exactly.
+
         if (n >= 8 && header[4]=='f' && header[5]=='t' && header[6]=='y' && header[7]=='p') return true;
         unsigned char probe[64] = {0};
         std::ifstream pin(path, std::ios::binary);
@@ -41,7 +37,7 @@ static bool validateMagicBytes(const std::string& path, const std::string& ext) 
         return false;
     }
     if (ext == ".pdf") return header[0]=='%' && header[1]=='P' && header[2]=='D' && header[3]=='F';
-    // P2.30 FIX: Strict audio magic bytes verification
+
     if (ext == ".mp3") {
         bool isId3 = (header[0] == 'I' && header[1] == 'D' && header[2] == '3');
         bool isSync = (header[0] == 0xFF && (header[1] & 0xE0) == 0xE0);
@@ -53,13 +49,12 @@ static bool validateMagicBytes(const std::string& path, const std::string& ext) 
     if (ext == ".m4a") {
         return n >= 8 && header[4] == 'f' && header[5] == 't' && header[6] == 'y' && header[7] == 'p';
     }
-    // P1 FIX: مسجل أندرويد الافتراضي ينتج ogg/3gp/wav — رفضها كان يكسر رفع
-    // الرسائل الصوتية. تحقق سحري صارم لكل صيغة (لا ثقة بالامتداد وحده).
+
     if (ext == ".ogg" || ext == ".oga" || ext == ".opus") {
         return header[0]=='O' && header[1]=='g' && header[2]=='g' && header[3]=='S';
     }
     if (ext == ".3gp" || ext == ".3g2") {
-        // حاوية ISO-BMFF مثل mp4 — امسح أول 64 بايت عن ftyp.
+
         if (n >= 8 && header[4]=='f' && header[5]=='t' && header[6]=='y' && header[7]=='p') return true;
         unsigned char probe[64] = {0};
         std::ifstream pin(path, std::ios::binary);
@@ -78,8 +73,6 @@ static bool validateMagicBytes(const std::string& path, const std::string& ext) 
     return false;
 }
 
-// P1 FIX: مسار مطلق حسب البيئة — الحفظ النسبي "./uploads" هش حسب cwd
-// (systemd/docker/dev). /app/uploads أولاً (صورة الإنتاج)، ثم ./uploads.
 static std::string uploadBase() {
     try {
         std::error_code ec;
@@ -89,7 +82,7 @@ static std::string uploadBase() {
 }
 
 void MediaController::upload(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // P1.26 FIX: Use mediaPool instead of criticalPool to prevent RAM starvation
+
     ::utils::offloadCallback(::utils::WorkerPools::mediaPool(),
         [req](auto&& workerCb) {
             uploadBlocking(req, std::move(workerCb));
@@ -98,7 +91,7 @@ void MediaController::upload(const HttpRequestPtr& req, std::function<void(const
 }
 
 void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // P0 Fix: require JWT + file validation (whitelist, size, uuid name)
+
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ",0)==0) {
@@ -116,12 +109,12 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         Json::Value err; err["error"]="no file";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    // Exactly one file per upload keeps storage authorization and response semantics deterministic.
+
     if (files.size() != 1) { Json::Value e; e["error"]="exactly one file is required"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-    // 16M to match nginx upload limits
+
     const size_t MAX_FILE = 16 * 1024 * 1024;
     for (auto &f : files) if (f.fileLength() > MAX_FILE) { Json::Value e; e["error"]="file too large (16M max)"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k413RequestEntityTooLarge); cb(r); return; }
-    // Extra path-traversal guard + ext strict whitelist
+
     for (auto &f : files) {
         auto orig = f.getFileName();
         if (orig.find("..") != std::string::npos || orig.find('/') != std::string::npos || orig.find('\\') != std::string::npos ||
@@ -130,12 +123,9 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         }
     }
 
-    // P0.2 FIX: Separate public product assets from private media
     std::string typeParam = req->getParameter("type");
     std::string privacyHdr = req->getHeader("X-Media-Privacy");
-    // Public media is an explicit capability: only type=product may enter the public tree.
-    // Everything else is private by default to prevent an authenticated client
-    // from accidentally publishing chat/voice/file uploads.
+
     if (!typeParam.empty() && typeParam != "product" && typeParam != "private") {
         Json::Value e; e["error"]="invalid media type"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
@@ -155,12 +145,11 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         auto orig = f.getFileName();
         auto pos = orig.rfind('.');
         if (pos != std::string::npos) ext = orig.substr(pos);
-        // whitelist + normalize to lower
+
         for (auto &c: ext) c = std::tolower(c);
         if (ext!=".jpg" && ext!=".jpeg" && ext!=".png" && ext!=".webp" && ext!=".mp4" && ext!=".mp3" && ext!=".aac" && ext!=".m4a" && ext!=".ogg" && ext!=".oga" && ext!=".opus" && ext!=".3gp" && ext!=".3g2" && ext!=".wav" && ext!=".pdf") ext=".bin";
         if (ext==".bin") { Json::Value e; e["error"]="unsupported file type"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-        // P1 FIX: حارس مساحة القرص — مستخدم موثق واحد 16MB×∞ كان يملأ القرص.
-        // حد 512MB احترازي قبل الكتابة (best-effort، لا يغني عن quota لكل مستخدم).
+
         try {
             auto sp = std::filesystem::space(subDir);
             if (sp.available < static_cast<std::uintmax_t>(512) * 1024 * 1024) {
@@ -168,9 +157,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
                 Json::Value e; e["error"]="storage_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
         } catch (...) {}
-        // P3 FIX: quota يومية لكل مستخدم (انظر 07_media_quota.sql) — حجز ذري
-        // قبل الكتابة، وتحرير best-effort عند أي فشل لاحق. بلا جدول (قاعدة
-        // قبل الترحيل) نكمل مفتوحين: حد الملف + حارس القرص ما زالا يحميان.
+
         const long long fileLen = static_cast<long long>(f.fileLength());
         long long quotaMb = 512;
         if (const char* qe = std::getenv("UPLOAD_DAILY_QUOTA_MB")) { try { quotaMb = std::stoll(qe); } catch (...) {} }
@@ -204,7 +191,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             releaseQuota();
             Json::Value e; e["error"]="upload failed"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
-        // Confirm file written and valid
+
         try {
             auto sz = std::filesystem::file_size(savePath);
             if (sz == 0) { std::filesystem::remove(savePath); releaseQuota(); Json::Value e; e["error"]="upload failed"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return; }
@@ -248,10 +235,7 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
             Json::Value e; e["error"] = "file_not_found";
             auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); return r;
         }
-        // A private attachment is accessible only if the authenticated user sent/received
-        // a message containing this exact media URL. P1 FIX: thumbnails were checked
-        // against media_url only, so private voice/file thumbnails returned 403.
-        // Check both columns (same row-level authorization, no wider access).
+
         try {
             auto access = db->execSqlSync(
                 "SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id "

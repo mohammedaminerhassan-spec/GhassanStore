@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -81,7 +82,7 @@ fun MerchantProfileScreen(
         }
         return
     }
-    // ── Real data — نفضل بيانات السيرفر الخاصة بالبروفايل (تظهر فورا حتى لو الكاش المحلي فاضي)
+
     val allProducts by productViewModel.allProducts.collectAsStateWithLifecycle()
     val allReels by reelViewModel.reels.collectAsStateWithLifecycle()
     val visitingProductsState by profileViewModel.visitingProducts.collectAsStateWithLifecycle()
@@ -101,12 +102,11 @@ fun MerchantProfileScreen(
 
     val context = LocalContext.current
 
-    // ── SharedPreferences for extra bio fields ────────────────
     val prefs = remember { context.getSharedPreferences("ghassanstore_settings", android.content.Context.MODE_PRIVATE) }
 
     val verifiedMerchantName = merchant?.name ?: "التاجر المغربي"
     val merchantBadgeText = "بائع معتمد"
-    
+
     val merchantPhone = merchant?.phone ?: ""
     val phoneInfo = "واتساب: $merchantPhone"
 
@@ -126,14 +126,14 @@ fun MerchantProfileScreen(
             .background(LocalAppColors.current.background)
             .verticalScroll(rememberScrollState())
     ) {
-        // ── 1. HEADER (Instagram Style) ──────────────────────
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Avatar (Right side)
+
             val avatarUrl = merchant?.avatarUri ?: ""
             Box(
                 modifier = Modifier
@@ -151,7 +151,7 @@ fun MerchantProfileScreen(
                 contentAlignment = Alignment.Center
             ) {
                 if (avatarUrl.isNotBlank()) {
-                    // P1 Coil: placeholder + crossfade + size(800).
+
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current).data(avatarUrl).crossfade(true).size(800, 800).build(),
                         placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
@@ -169,7 +169,6 @@ fun MerchantProfileScreen(
 
             Spacer(modifier = Modifier.width(24.dp))
 
-            // Stats (Left side)
             val liveFollowers by profileViewModel.visitorFollowers.collectAsStateWithLifecycle()
             Row(
                 modifier = Modifier.weight(1f),
@@ -181,7 +180,6 @@ fun MerchantProfileScreen(
             }
         }
 
-        // ── 2. NAME & BIO ────────────────────────────────────
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -210,8 +208,7 @@ fun MerchantProfileScreen(
                 }
             }
             Text(merchantBadgeText, fontSize = 12.sp, color = Color(0xFF10B981))
-            
-            
+
             val displayBio = "تاجر مغربي موثوق على منصة غسان ستور"
             Text(
                 text = displayBio,
@@ -221,7 +218,6 @@ fun MerchantProfileScreen(
             )
         }
 
-        // ── 3. ACTION BUTTONS ─────────────────────────────────
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -267,16 +263,13 @@ fun MerchantProfileScreen(
                 if (isCreatingChat) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LocalAppColors.current.onBackground, strokeWidth = 2.dp)
                 } else {
-                    Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(if (lang == AppLanguage.ENGLISH) "Message" else "رسالة", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
             }
         }
 
-
-
-        // ── 5. TAB ROW (3 tabs: Grid Products / Reels / Store Info) ─
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -288,7 +281,6 @@ fun MerchantProfileScreen(
             ProfileTab(icon = Icons.Default.Storefront, isSelected = selectedSubTab == 2) { selectedSubTab = 2 }
         }
 
-        // ── 6. CONTENT ────────────────────────────────────────
         Box(modifier = Modifier.weight(1f)) {
             when (selectedSubTab) {
                 0 -> {
@@ -330,7 +322,7 @@ fun MerchantProfileScreen(
                     }
                 }
                 2 -> {
-                    // Store Info card - all real data
+
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -346,7 +338,7 @@ fun MerchantProfileScreen(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp
                                 )
-                                Divider(color = LocalAppColors.current.border.copy(alpha = 0.3f))
+                                HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.3f))
 
                                 val displayPhone = merchant?.phone ?: user?.phone ?: "غير محدد"
                                 StoreInfoRow(Icons.Default.Phone, "رقم الهاتف (واتساب)", displayPhone, Color(0xFF25D366))
@@ -366,7 +358,6 @@ fun MerchantProfileScreen(
         }
     }
 
-    // ── Edit Profile Bottom Sheet ─────────────────────────────
     if (showEditSheet) {
         EditProfileSheet(
             currentName = user?.name ?: "",
@@ -376,9 +367,9 @@ fun MerchantProfileScreen(
             currentPaymentMethod = prefs.getString("merchant_payment_${user?.id}", null) ?: "الدفع عند الاستلام / تحويل بنكي آمن",
             onDismiss = { showEditSheet = false },
             onSave = { name, phone, bio, response, payment ->
-                // Save to Room DB via ViewModel
+
                 profileViewModel.updateProfile(name, phone, user?.avatarUri ?: "", user?.coverUri ?: "")
-                // Save extra fields to SharedPreferences
+
                 prefs.edit()
                     .putString("merchant_bio_${user?.id}", bio)
                     .putString("merchant_response_${user?.id}", response)
@@ -390,8 +381,6 @@ fun MerchantProfileScreen(
         )
     }
 }
-
-// ── Helpers ──────────────────────────────────────────────────
 
 @Composable
 private fun ProfileStat(value: String, label: String) {
@@ -441,8 +430,6 @@ private fun StoreInfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, 
     }
 }
 
-// ── Edit Profile Bottom Sheet ─────────────────────────────────
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EditProfileSheet(
@@ -483,7 +470,6 @@ private fun EditProfileSheet(
             GsTextField(value = name, onValueChange = { name = it }, label = "الاسم الكامل / اسم المتجر", modifier = Modifier.fillMaxWidth())
             GsTextField(value = phone, onValueChange = { phone = it }, label = "رقم الهاتف (واتساب)", modifier = Modifier.fillMaxWidth())
 
-            // Multi-line bio field
             OutlinedTextField(
                 value = bio,
                 onValueChange = { bio = it },
@@ -500,7 +486,6 @@ private fun EditProfileSheet(
                 )
             )
 
-            // Payment method selector
             Text("طريقة الدفع", fontSize = 13.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Medium)
             val paymentOptions = listOf(
                 "الدفع عند الاستلام / تحويل بنكي آمن",
@@ -528,7 +513,6 @@ private fun EditProfileSheet(
                 }
             }
 
-            // Response time selector
             Text("وقت الاستجابة", fontSize = 13.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Medium)
             val responseOptions = listOf("يرد فوراً 🟢", "يرد خلال ساعات", "يرد خلال يوم", "يرد خلال أيام")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -562,8 +546,6 @@ private fun EditProfileSheet(
     }
 }
 
-// ── Thumbnail Composables ─────────────────────────────────────
-
 @Composable
 private fun ProductProfileThumbnail(
     product: com.example.data.database.ProductEntity,
@@ -591,7 +573,7 @@ private fun ProductProfileThumbnail(
                 error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
                 contentDescription = product.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        // Price overlay
+
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -619,7 +601,7 @@ private fun ReelProfileThumbnail(
             .background(LocalAppColors.current.surfaceVariant)
             .clickable { onClick() }
     ) {
-        // Real thumbnail from DB — use thumbnailUri first, then videoUri as fallback key
+
         val thumbUrl = reel.thumbnailUri.takeIf { it.isNotBlank() } ?: reel.videoUri
         if (thumbUrl.isNotBlank()) {
             AsyncImage(
@@ -633,10 +615,8 @@ private fun ReelProfileThumbnail(
             }
         }
 
-        // Gradient bottom overlay
         Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f)))))
 
-        // Like + views overlay
         Column(modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Icon(Icons.Default.Visibility, null, tint = Color.White, modifier = Modifier.size(11.dp))
@@ -644,7 +624,6 @@ private fun ReelProfileThumbnail(
             }
         }
 
-        // Like button
         IconButton(onClick = { reelViewModel.toggleLike(reel.id, null) }, modifier = Modifier.align(Alignment.TopEnd).size(30.dp)) {
             Icon(
                 if (isLiked) Icons.Filled.Favorite else Icons.Default.FavoriteBorder,
@@ -652,7 +631,6 @@ private fun ReelProfileThumbnail(
             )
         }
 
-        // Play icon
         Box(
             modifier = Modifier.size(30.dp).align(Alignment.Center).background(Color.Black.copy(alpha = 0.4f), CircleShape),
             contentAlignment = Alignment.Center

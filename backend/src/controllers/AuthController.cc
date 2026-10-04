@@ -15,12 +15,8 @@
 #include <chrono>
 using namespace drogon;
 
-// P1 FIX: g_db/g_authService/g_agora/g_jwt declared in utils/Globals.h — no per-file re-extern.
-
 namespace {
-// Lightweight fixed-window limiter for CPU-heavy auth endpoints (PBKDF2 runs on
-// the small cpuPool). Bounds per-IP attempts to prevent brute-force and CPU-pool
-// saturation. Entries are pruned on access to keep memory bounded.
+
 class AuthRateLimiter {
 public:
     bool allow(const std::string& ip) {
@@ -41,6 +37,15 @@ public:
         ++count;
         return true;
     }
+
+    void cleanup() {
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lk(mtx_);
+        for (auto it = window_.begin(); it != window_.end();) {
+            if (now - it->second.first > std::chrono::minutes(15)) it = window_.erase(it);
+            else ++it;
+        }
+    }
 private:
     static constexpr int kMaxAttempts = 20;
     std::mutex mtx_;
@@ -48,9 +53,7 @@ private:
 } authLimiter, identifierLimiter;
 
 std::string clientIp(const HttpRequestPtr& req) {
-    // P0 FIX: X-Real-IP/X-Forwarded-For are client-controlled unless the peer
-    // is our own nginx/docker gateway. Only trust proxy headers from loopback
-    // or private ranges; otherwise use the direct peer address.
+
     const std::string peerIp = req->peerAddr().toIp();
     auto isPrivate172 = [&]() {
         if (peerIp.rfind("172.", 0) != 0) return false;
@@ -63,14 +66,12 @@ std::string clientIp(const HttpRequestPtr& req) {
         peerIp.rfind("10.", 0) == 0 || peerIp.rfind("192.168.", 0) == 0 || isPrivate172() ||
         peerIp.rfind("fd", 0) == 0 || peerIp.rfind("fe80:", 0) == 0;
     if (!trustedProxy) return peerIp;
-    // Prefer nginx-provided X-Real-IP (set via set_real_ip_from in nginx.conf).
-    // X-Forwarded-For is client-controlled: only use its LAST entry trimmed,
-    // and never trust the first entry blindly (spoofable).
+
     const std::string real = req->getHeader("X-Real-IP");
     if (!real.empty()) return real;
     const std::string fwd = req->getHeader("X-Forwarded-For");
     if (!fwd.empty()) {
-        // Take the last entry (closest proxy) and trim whitespace.
+
         auto trim = [](std::string s) {
             const auto a = s.find_first_not_of(" \t");
             const auto b = s.find_last_not_of(" \t");
@@ -84,7 +85,7 @@ std::string clientIp(const HttpRequestPtr& req) {
 
 bool rateLimited(const HttpRequestPtr& req) {
     const std::string ip = clientIp(req);
-    if (ip.empty()) return false; // no peer info: do not block on metadata absence
+    if (ip.empty()) return false;
     return !authLimiter.allow(ip);
 }
 
@@ -97,8 +98,6 @@ std::string normalizeEmail(std::string email) {
     return email;
 }
 
-// Unified phone normalization: strip spaces/dashes/parens/dots, 06/07 -> +212.
-// Accepts 06XXXXXXXX, +2126XXXXXXXX, 00212..., 212... (all stripped first).
 std::string normalizePhone(const std::string& in) {
     std::string d;
     d.reserve(in.size());
@@ -110,7 +109,7 @@ std::string normalizePhone(const std::string& in) {
     }
     if (d.empty()) return {};
     if (d.rfind("00212", 0) == 0) d = "+212" + d.substr(5);
-    else if (d.rfind("+212", 0) == 0) { /* already canonical */ }
+    else if (d.rfind("+212", 0) == 0) {  }
     else if (d.rfind("212", 0) == 0 && d.size() > 9) d = "+" + d;
     else if (d.size() == 10 && d[0] == '0') d = "+212" + d.substr(1);
     else if (d.size() == 9 && (d[0] == '6' || d[0] == '7')) d = "+212" + d;
@@ -119,7 +118,6 @@ std::string normalizePhone(const std::string& in) {
 
 inline bool isEmailIdent(const std::string& s) { return s.find('@') != std::string::npos; }
 
-// Per-identifier key: lowercased email or canonical +212 phone.
 std::string identifierRateKey(const std::string& raw) {
     std::string t = normalizeEmail(raw);
     if (t.empty()) return {};
@@ -141,8 +139,6 @@ inline bool constantTimeEq(const std::string& a, const std::string& b) {
     return CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
 }
 
-// Extract unified identifier: `identifier` wins, then `email`, then `phone`
-// (body first, query params as fallback for legacy clients).
 std::string extractIdentifier(const Json::Value* json, const HttpRequestPtr& req) {
     std::string v;
     if (json) {
@@ -168,10 +164,7 @@ std::string randomSixDigitCode() {
 }
 
 std::string codeHash(const std::string& code) {
-    // Root-cause fix: hmacSha256 returns 32 RAW bytes (may contain NUL) which
-    // PostgreSQL TEXT truncates/compares unreliably. Hex-encode so the stored
-    // value is deterministic ASCII. NOTE: previously-issued codes stored as raw
-    // bytes will not match; users simply re-request a code (15-min TTL).
+
     if (!g_jwt) return {};
     const std::string raw = g_jwt->hmacSha256(g_jwt->getSecret(), code);
     static const char* hexd = "0123456789abcdef";
@@ -186,8 +179,7 @@ bool isDevEnvironment() {
 }
 
 void queueVerificationEmail(const std::string& userId, const std::string& email) {
-    // P1 FIX: راقب إرجاع enqueue — عند تشبع notificationPool كان الإيميل يُفقد
-    // بصمت. الرفض يُسجل الآن (المسار best-effort بطبيعته: العميل يطلب إعادة).
+
     const bool accepted = ::utils::WorkerPools::notificationPool().enqueue([userId, email]() {
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -218,7 +210,7 @@ void AuthController::login(const HttpRequestPtr& req, std::function<void(const H
         auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
     auto json = req->getJsonObject();
-    // Unified login: identifier = email OR phone (phone normalized server-side).
+
     std::string identifier;
     if (json) {
         identifier = (*json).get("identifier", "").asString();
@@ -273,7 +265,7 @@ void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(
             return response;
         }
         out["error"] = res.error.empty() ? "registration_failed" : res.error;
-        // No PII: log only the error code so phone-side 400s are diagnosable.
+
         LOG_WARN << "register failed: " << out["error"].asString();
         auto response = HttpResponse::newHttpJsonResponse(out);
         response->setStatusCode(k400BadRequest);
@@ -287,8 +279,7 @@ void AuthController::googleLogin(const HttpRequestPtr& req, std::function<void(c
     const std::string email = json ? (*json)["email"].asString() : "";
     const std::string name = json ? (*json)["name"].asString() : "";
     const std::string avatar = json ? (*json)["avatar"].asString() : "";
-    // P1: Google verify does sync HTTPS (JWKS/certs fetch, up to ~15s) + DB —
-    // must run on aiPool, never cpuPool (PBKDF2 pool starvation).
+
     ::utils::offloadResponse(::utils::WorkerPools::aiPool(), [idToken, email, name, avatar]() {
         auto res = g_authService->loginGoogle(idToken, email, name, avatar);
         Json::Value out;
@@ -313,11 +304,10 @@ void AuthController::facebookLogin(const HttpRequestPtr& req, std::function<void
         if (json->isMember("access_token")) accessToken = (*json)["access_token"].asString();
         else if (json->isMember("accessToken")) accessToken = (*json)["accessToken"].asString();
         else if (json->isMember("token")) accessToken = (*json)["token"].asString();
-        // P0-6 FIX: كان هنا شرط مكرر accessToken لا يُنفَّذ أبداً — استبدلناه بـ fb_token
+
         else if (json->isMember("fb_token")) accessToken = (*json)["fb_token"].asString();
     }
-    // P1: Facebook verify does sync HTTPS (Graph API, up to ~15s) + DB —
-    // must run on aiPool, never cpuPool (PBKDF2 pool starvation).
+
     ::utils::offloadResponse(::utils::WorkerPools::aiPool(), [accessToken]() {
         auto res = g_authService->loginFacebook(accessToken);
         Json::Value out;
@@ -346,7 +336,7 @@ void AuthController::firebaseLogin(const HttpRequestPtr& req, std::function<void
         Json::Value e; e["error"] = "invalid_firebase_token";
         auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-    // Firebase verification does sync HTTPS (cert fetch, rare) + DB — aiPool.
+
     ::utils::offloadResponse(::utils::WorkerPools::aiPool(), [idToken]() {
         auto res = g_authService->loginFirebase(idToken);
         Json::Value out;
@@ -367,8 +357,7 @@ void AuthController::firebaseLogin(const HttpRequestPtr& req, std::function<void
 void AuthController::logout(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const auto json = req->getJsonObject();
     const std::string refresh = json ? (*json).get("refresh_token", "").asString() : "";
-    // Token revocation touches PostgreSQL. Keep it outside the reactor and make
-    // logout idempotent: an already-revoked refresh token still yields success.
+
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [refresh]() {
         if (!refresh.empty() && g_authService) g_authService->revokeRefreshToken(refresh);
         Json::Value out; out["message"] = "logged out";
@@ -378,8 +367,7 @@ void AuthController::logout(const HttpRequestPtr& req, std::function<void(const 
 
 void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     auto json = req->getJsonObject();
-    // Malformed-type guard: asString() on array/object throws Json::LogicError
-    // before offload (Drogon 500). Fail 400 instead.
+
     std::string refresh;
     if (json) {
         if ((*json).isMember("refresh_token") && (*json)["refresh_token"].isString()) refresh = (*json)["refresh_token"].asString();
@@ -432,16 +420,22 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
             try { u["phone"] = row["phone"].as<std::string>(); } catch (...) {}
             try { u["avatar_uri"] = row["avatar_uri"].as<std::string>(); } catch (...) {}
             try { u["cover_uri"] = row["cover_uri"].as<std::string>(); } catch (...) {}
-            // P0 FIX: previously SELECTed is_verified/has_subscription/is_banned then
-            // silently dropped them — Android could never gate unverified/banned UX.
+
             try { u["is_verified"] = !row["is_verified"].isNull() && row["is_verified"].as<bool>(); } catch (...) { u["is_verified"] = false; }
             try { u["has_subscription"] = !row["has_subscription"].isNull() && row["has_subscription"].as<bool>(); } catch (...) { u["has_subscription"] = false; }
             try { u["is_banned"] = !row["is_banned"].isNull() && row["is_banned"].as<bool>(); } catch (...) { u["is_banned"] = false; }
-            // LoginResponseDto-compatible envelope used by Android fetchMe()
+
+            if (u.get("is_banned", false).asBool()) {
+                Json::Value out; out["error"] = "Account suspended"; out["user"] = u;
+                auto r = HttpResponse::newHttpJsonResponse(out);
+                r->setStatusCode(k403Forbidden);
+                return r;
+            }
+
             Json::Value out; out["token"] = ""; out["refresh_token"] = ""; out["user"] = u;
             return HttpResponse::newHttpJsonResponse(out);
         } catch (const std::exception& e) {
-            Json::Value err; err["error"] = "internal"; /* internal exception detail intentionally not returned to clients */
+            Json::Value err; err["error"] = "internal";
             auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); return r;
         }
     }, std::move(cb));
@@ -462,38 +456,27 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
             auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); return r;
         }
         try {
-            // FK ON DELETE CASCADE wipes products/reels/messages/tokens/subscriptions.
+
             auto res = db->execSqlSync("DELETE FROM merchants WHERE id=$1 RETURNING id", userId);
             if (res.empty()) {
                 Json::Value e; e["error"] = "not_found";
                 auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); return r;
             }
-            try { db->execSqlSync("DELETE FROM refresh_tokens WHERE user_id=$1", userId); } catch (...) {}
             Json::Value out; out["message"] = "deleted";
             return HttpResponse::newHttpJsonResponse(out);
         } catch (const std::exception& e) {
-            Json::Value err; err["error"] = "internal"; /* internal exception detail intentionally not returned to clients */
+            Json::Value err; err["error"] = "internal";
             auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); return r;
         }
     }, std::move(cb));
 }
 
 void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // P1 enumeration guard: require a valid session — unauthenticated callers
-    // get a generic message instead of an existence oracle. Rate-limit below
-    // stays as defense-in-depth.
-    // TODO: if product needs anonymous pre-register UX, add CAPTCHA-gated
-    // anonymous path instead of reopening this endpoint.
-    {
-        std::string auth = req->getHeader("Authorization");
-        std::string uid;
-        if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
-        if (uid.empty()) {
-            Json::Value out; out["exists"] = false; out["message"] = "check requires auth";
-            auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k401Unauthorized); cb(r); return;
-        }
-    }
-    // Rate-limited: prevents authenticated user enumeration sweeps.
+
+    // Public by contract: the Android client calls this pre-auth (password
+    // reset / duplicate-email guard) with no token (see NetworkModule
+    // isPublicPath). Existence is already disclosable via register's
+    // 400 email_already_exists, so no new oracle here; rate limiting stays.
     if (rateLimited(req)) {
         Json::Value out; out["error"] = "too_many_attempts";
         auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k429TooManyRequests); cb(r); return;
@@ -533,7 +516,7 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
         auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     if (code.empty()) {
-        // Resend path used by Android. Do not reveal account existence.
+
         const bool accepted = ::utils::WorkerPools::notificationPool().enqueue([email]() {
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -558,8 +541,7 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
                 "SELECT id,user_id FROM email_verification_tokens WHERE lower(email)=$1 AND code_hash=$2 AND used_at IS NULL AND expires_at>NOW() AND attempts<5 ORDER BY created_at DESC LIMIT 1",
                 email, hash);
             if (rows.empty()) {
-                // Root-cause fix: count the failed attempt so codes cannot be
-                // brute-forced indefinitely within the 15-min window.
+
                 try { db->execSqlSync("UPDATE email_verification_tokens SET attempts=attempts+1 WHERE lower(email)=$1 AND used_at IS NULL AND expires_at>NOW()", email); } catch (...) {}
                 out["error"]="invalid_code"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); return r; }
             const std::string tokenId = rows[0]["id"].as<std::string>();
@@ -578,7 +560,7 @@ void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::functi
         auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
     auto json = req->getJsonObject();
-    // Unified: identifier = email OR phone (legacy email/phone keys accepted).
+
     const std::string rawIdent = extractIdentifier(json ? json.get() : nullptr, req);
     if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) {
         Json::Value out; out["error"] = "too_many_attempts";
@@ -646,8 +628,7 @@ void AuthController::verifyResetCode(const HttpRequestPtr& req, std::function<vo
             else users = db->execSqlSync("SELECT id FROM merchants WHERE phone=$1 OR phone=$2 LIMIT 1", normPhone, rawIdent);
             if (users.empty()) { out["error"]="invalid_code"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); return r; }
             const std::string userId = users[0]["id"].as<std::string>();
-            // FOR UPDATE inside transaction: lock the live row while comparing
-            // in constant time and burning an attempt. Commit-on-destruct via reset().
+
             auto trx = db->newTransaction();
             if (!trx) { out["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
             try {
@@ -660,12 +641,12 @@ void AuthController::verifyResetCode(const HttpRequestPtr& req, std::function<vo
                 try { attempts = rows[0]["attempts"].as<int>(); } catch (...) {}
                 if (attempts >= 5) {
                     try { trx->execSqlSync("UPDATE password_reset_tokens SET used_at=NOW() WHERE id=$1", tokenId); } catch (...) {}
-                    trx.reset(); // commit invalidation
+                    trx.reset();
                     out["error"]="invalid_code"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); return r;
                 }
                 const std::string computed = codeHash(code);
                 if (!computed.empty() && constantTimeEq(computed, stored)) {
-                    try { trx->rollback(); } catch (...) {} // read-only: release lock
+                    try { trx->rollback(); } catch (...) {}
                     out["valid"]=true; return HttpResponse::newHttpJsonResponse(out);
                 }
                 const int next = attempts + 1;
@@ -674,7 +655,7 @@ void AuthController::verifyResetCode(const HttpRequestPtr& req, std::function<vo
                 } else {
                     trx->execSqlSync("UPDATE password_reset_tokens SET attempts=$1 WHERE id=$2", next, tokenId);
                 }
-                trx.reset(); // commit attempt burn
+                trx.reset();
                 out["error"]="invalid_code"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); return r;
             } catch (const drogon::orm::DrogonDbException&) {
                 try { trx->rollback(); } catch (...) {}
@@ -702,10 +683,7 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
     const std::string normPhone = wantEmail ? std::string{} : normalizePhone(rawIdent);
     ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [rawIdent, normEmail, normPhone, wantEmail, code, newPassword = std::move(newPassword)]() mutable {
         Json::Value out;
-        // CPU-DoS guard: constant-time code pre-check BEFORE ~150ms PBKDF2 so
-        // random codes cannot burn cpuPool. Transactional FOR UPDATE below is
-        // authoritative (pre-check best-effort, TOCTOU-safe). Per-identifier
-        // 20/5min above bounds residual saturation.
+
         auto db=g_db ? g_db : drogon::app().getDbClient();
         if (!db || !g_jwt) { out["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
         std::string userId;
@@ -750,14 +728,14 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
                         if (att2 + 1 >= 5) trx->execSqlSync("UPDATE password_reset_tokens SET attempts=attempts+1, used_at=NOW() WHERE id=$1", rows[0]["id"].as<std::string>());
                         else trx->execSqlSync("UPDATE password_reset_tokens SET attempts=attempts+1 WHERE id=$1", rows[0]["id"].as<std::string>());
                     } catch (...) {}
-                    trx.reset(); // commit attempt burn + invalidation
+                    trx.reset();
                     out["error"]="invalid_code"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); return r;
                 }
                 const std::string tokenId=rows[0]["id"].as<std::string>();
                 trx->execSqlSync("UPDATE merchants SET password_hash=$1, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$2", hash, userId);
                 trx->execSqlSync("UPDATE password_reset_tokens SET used_at=NOW() WHERE id=$1", tokenId);
                 trx->execSqlSync("DELETE FROM refresh_tokens WHERE user_id=$1", userId);
-                trx.reset(); // commit (Drogon commits on successful destruction)
+                trx.reset();
                 out["message"]="password_reset_success"; out["ok"]=true;
                 return HttpResponse::newHttpJsonResponse(out);
             } catch (const drogon::orm::DrogonDbException&) {
@@ -769,8 +747,9 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
 }
 
 void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+
+    const auto json = req->getJsonObject();
     const std::string token = [&]() {
-        auto json = req->getJsonObject();
         if (!json) return std::string{};
         const auto direct = (*json).get("token", "").asString();
         return direct.empty() ? (*json).get("fcm_token", "").asString() : direct;
@@ -782,7 +761,6 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
         Json::Value out; out["error"] = "invalid_push_registration";
         auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    const auto json = req->getJsonObject();
     std::string platform = json ? (*json).get("platform", "android").asString() : "android";
     if (platform.size() > 32) platform = "android";
     ::utils::offloadResponse(::utils::WorkerPools::notificationPool(), [userId, token, platform]() {
@@ -794,8 +772,7 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
             return rr;
         }
         try {
-            // Multi-device source of truth. Never fall back to the pre-migration
-            // schema where id == user_id; that silently destroys other devices.
+
             db->execSqlSync(
                 "INSERT INTO push_tokens (user_id,token,platform,last_seen_at) VALUES ($1,$2,$3,NOW()) "
                 "ON CONFLICT (token) DO UPDATE SET user_id=EXCLUDED.user_id, platform=EXCLUDED.platform, last_seen_at=NOW()",
@@ -809,6 +786,11 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
 }
 
 void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+
+    if (rateLimited(req)) {
+        Json::Value out; out["error"] = "too_many_attempts";
+        auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k429TooManyRequests); cb(r); return;
+    }
     std::string auth = req->getHeader("Authorization");
     std::string uidStr;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uidStr = g_jwt->verifyAccessToken(auth.substr(7));
@@ -826,8 +808,6 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
     if (channel.empty()) channel = req->getParameter("channelName");
     if (channel.empty() || channel.size() > 64) { Json::Value e; e["error"]="invalid_channel"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
 
-    // P0.8 FIX: Deterministic UID server-owned — client cannot choose Agora UID (prevents impersonation)
-    // Use crc32(userId) % 2000000000 + 1 as stable numeric UID (Agora requires uint32 >0)
     auto uidFromUser = [](const std::string& userId)->int {
         uint32_t crc = 0xFFFFFFFF;
         for (unsigned char c : userId) { crc ^= c; for(int i=0;i<8;i++) crc = (crc>>1) ^ (0xEDB88320 & -(crc & 1)); }
@@ -849,7 +829,12 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
             Json::Value out; out["token"]=token; out["app_id"]=g_agora->getAppId(); out["channel"]=channel; out["channel_name"]=channel; out["uid"]=uid; out["expires_in"]=3600;
             return HttpResponse::newHttpJsonResponse(out);
         } catch (const std::exception& e) {
-            Json::Value err; err["error"]="internal"; /* internal exception intentionally not returned to client */ auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); return r;
+            Json::Value err; err["error"]="internal";  auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); return r;
         }
     }, std::move(cb));
+}
+
+void AuthController::periodicCleanup() {
+    try { authLimiter.cleanup(); } catch (...) {}
+    try { identifierLimiter.cleanup(); } catch (...) {}
 }

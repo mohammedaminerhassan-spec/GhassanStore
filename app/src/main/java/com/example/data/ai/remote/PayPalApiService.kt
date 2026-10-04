@@ -27,7 +27,4 @@ interface PayPalApiService {
     @GET("api/v1/payments/plans")
     suspend fun getPlans(): Response<SubscriptionPlansResponse>
 
-    // NOTE: POST /payments/webhook is intentionally absent here. PayPal calls
-    // it server-to-server with signature headers; a client call can never
-    // verify and always fails. Activation flows must poll subscription/status.
 }

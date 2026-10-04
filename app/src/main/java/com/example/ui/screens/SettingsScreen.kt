@@ -15,6 +15,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Help
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -76,13 +78,13 @@ fun SettingsScreen(
     val subscriptionTier by viewModel.subscriptionTier.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scrollState = rememberScrollState()
-    // Coil 3 cache clear is suspend — lifecycle-aware scope for the dialog action.
+
     val cacheScope = rememberCoroutineScope()
 
     var showLangDialog by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var showSecurityDialog by remember { mutableStateOf(false) }
-    // Entrance: fade + rise on open
+
     var screenVisible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { screenVisible = true }
     var selectedTheme by remember(isDark) {
@@ -92,7 +94,6 @@ fun SettingsScreen(
     val merchantName = currentUser?.name ?: "Ghassanstore"
     val merchantEmail = currentUser?.email ?: "merchant@ghassanstore.ma"
 
-    // Shimmer animation
     val infiniteTransition = rememberInfiniteTransition(label = "shimmer")
     val shimmerOffset by infiniteTransition.animateFloat(
         initialValue = -1f,
@@ -116,7 +117,7 @@ fun SettingsScreen(
             .verticalScroll(scrollState),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        // ── Header ────────────────────────────────────────────
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -146,7 +147,6 @@ fun SettingsScreen(
                 )
             }
 
-            // Premium Badge
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -196,7 +196,6 @@ fun SettingsScreen(
             }
         }
 
-        // ── Account Card ──────────────────────────────────────
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -271,7 +270,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // ── Appearance Section ────────────────────────────────
         SectionHeader(text = Localization.getString("appearance_section", lang))
         Box(
             modifier = Modifier
@@ -352,9 +350,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // ── Data & Storage Section ─────────────────────────────
-        // NOTE: security row lives ONCE in Appearance box above (dedup fix) —
-        // hna ghir clear-cache bach mayt3awdch.
         SectionHeader(text = Localization.getString("security_section", lang))
         Box(
             modifier = Modifier
@@ -377,7 +372,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // ── Premium Features Section ────────────────────────────
         if (isPremium) {
             SectionHeader(text = Localization.getString("premium_features", lang))
             Box(
@@ -474,7 +468,6 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(24.dp))
         }
 
-        // ── Support Section ────────────────────────────────────
         SectionHeader(text = Localization.getString("support_section", lang))
         Box(
             modifier = Modifier
@@ -506,7 +499,7 @@ fun SettingsScreen(
                 SettingsRow(
                     title = Localization.getString("faq_label", lang),
                     subtitle = Localization.getString("faq_subtitle", lang),
-                    icon = Icons.Rounded.Help,
+                    icon = Icons.AutoMirrored.Rounded.Help,
                     gradient = listOf(Cyan1, Cyan2),
                     onClick = {
                         Toast.makeText(context, Localization.getString("help_center_soon", lang), Toast.LENGTH_SHORT).show()
@@ -517,8 +510,7 @@ fun SettingsScreen(
                     color = LocalAppColors.current.border,
                     thickness = 0.5.dp
                 )
-                // Crash reports opt-in (Crashlytics OFF by default — privacy first).
-                // Tapping toggles collection at runtime; takes effect immediately.
+
                 val crashPrefs = remember(context) {
                     context.getSharedPreferences("ghassanstore_ui_prefs", Context.MODE_PRIVATE)
                 }
@@ -540,7 +532,7 @@ fun SettingsScreen(
                         try {
                             com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
                                 .setCrashlyticsCollectionEnabled(crashEnabled)
-                        } catch (_: Exception) { /* Firebase not configured — ignore */ }
+                        } catch (_: Exception) {  }
                         Toast.makeText(
                             context,
                             if (lang == AppLanguage.ARABIC) {
@@ -557,7 +549,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // ── Account Actions ────────────────────────────────────
         SectionHeader(text = Localization.getString("account_section", lang))
         Box(
             modifier = Modifier
@@ -599,9 +590,7 @@ fun SettingsScreen(
                 .shadow(3.dp, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
                 .background(LocalAppColors.current.surface)
-                // SINGLE source: AuthViewModel.logout() clears loginResult/signupResult
-                // + wipes session. Central gate f AppNavigation kaydi l Login w kayms7
-                // backstack — screen ma kat-navigich b yedha (isti9lal).
+
                 .clickable { authViewModel.logout() }
         ) {
             Row(
@@ -619,7 +608,7 @@ fun SettingsScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Logout,
+                        imageVector = Icons.AutoMirrored.Rounded.Logout,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(22.dp)
@@ -641,7 +630,6 @@ fun SettingsScreen(
             }
         }
 
-        // ── App Version Footer ─────────────────────────────────
         Spacer(modifier = Modifier.height(32.dp))
         Text(
             text = "Ghassanstore v1.0.0 • 2026",
@@ -655,7 +643,6 @@ fun SettingsScreen(
     }
     }
 
-    // ── Language Dialog ────────────────────────────────────────
     if (showLangDialog) {
         AlertDialog(
             onDismissRequest = { showLangDialog = false },
@@ -714,7 +701,6 @@ fun SettingsScreen(
         )
     }
 
-    // ── Clear Cache Dialog ─────────────────────────────────────
     if (showClearCacheDialog) {
         AlertDialog(
             onDismissRequest = { showClearCacheDialog = false },
@@ -753,16 +739,14 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         showClearCacheDialog = false
-                        // Coil 3 + real singleton: previously built a THROWAWAY loader
-                        // whose fresh caches were cleared instead of the app's
-                        // (clear did nothing). Now clears the actual app caches.
+
                         cacheScope.launch {
                             try {
                                 coil3.SingletonImageLoader.get(context).let { loader ->
                                     loader.diskCache?.clear()
                                     loader.memoryCache?.clear()
                                 }
-                            } catch (_: Exception) { /* cache clear is best-effort */ }
+                            } catch (_: Exception) {  }
                         }
                         try {
                             context.cacheDir.listFiles()?.forEach { it.delete() }
@@ -787,7 +771,6 @@ fun SettingsScreen(
         )
     }
 
-    // ── Security Dialog ────────────────────────────────────────
     if (showSecurityDialog) {
         AlertDialog(
             onDismissRequest = { showSecurityDialog = false },

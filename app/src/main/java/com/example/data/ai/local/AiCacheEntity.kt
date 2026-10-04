@@ -3,23 +3,17 @@ package com.example.data.ai.local
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
-// ══════════════════════════════════════════════════════════
-// AI CACHE — Room Entity & DAO
-// Stores AI analysis results locally for offline access.
-// Cache entries expire after TTL to force re-analysis.
-// ══════════════════════════════════════════════════════════
-
 @Entity(
     tableName = "ai_cache",
     indices = [androidx.room.Index("cacheType"), androidx.room.Index("expiresAt")]
 )
 data class AiCacheEntity(
-    @PrimaryKey val cacheKey: String,           // e.g. "analysis_productId" or "ranking_feedHash"
+    @PrimaryKey val cacheKey: String,
     val cacheType: AiCacheType,
-    val jsonPayload: String,                    // serialized result as JSON
+    val jsonPayload: String,
     val createdAt: Long = System.currentTimeMillis(),
-    val expiresAt: Long,                        // TTL-based expiry
-    val version: Int = 1                        // for invalidating old cache formats
+    val expiresAt: Long,
+    val version: Int = 1
 ) {
     val isExpired: Boolean get() = System.currentTimeMillis() > expiresAt
 }
@@ -35,19 +29,17 @@ enum class AiCacheType {
     VISION_ANALYSIS
 }
 
-// ── Cache TTL Constants ───────────────────────────────────
 object AiCacheTtl {
-    const val PRODUCT_ANALYSIS_MS = 24 * 60 * 60 * 1000L         // 24 hours
-    const val RANKING_FEED_MS = 5 * 60 * 1000L                   // 5 minutes (high churn)
-    const val SEARCH_RESULT_MS = 2 * 60 * 1000L                  // 2 minutes
-    const val RECOMMENDATIONS_MS = 30 * 60 * 1000L               // 30 minutes
-    const val ANALYTICS_REPORT_MS = 60 * 60 * 1000L              // 1 hour
-    const val NOTIFICATIONS_MS = 15 * 60 * 1000L                 // 15 minutes
-    const val AUTOCOMPLETE_MS = 10 * 60 * 1000L                  // 10 minutes
-    const val VISION_ANALYSIS_MS = 7 * 24 * 60 * 60 * 1000L     // 7 days (image rarely changes)
+    const val PRODUCT_ANALYSIS_MS = 24 * 60 * 60 * 1000L
+    const val RANKING_FEED_MS = 5 * 60 * 1000L
+    const val SEARCH_RESULT_MS = 2 * 60 * 1000L
+    const val RECOMMENDATIONS_MS = 30 * 60 * 1000L
+    const val ANALYTICS_REPORT_MS = 60 * 60 * 1000L
+    const val NOTIFICATIONS_MS = 15 * 60 * 1000L
+    const val AUTOCOMPLETE_MS = 10 * 60 * 1000L
+    const val VISION_ANALYSIS_MS = 7 * 24 * 60 * 60 * 1000L
 }
 
-// ── DAO ───────────────────────────────────────────────────
 @Dao
 interface AiCacheDao {
 

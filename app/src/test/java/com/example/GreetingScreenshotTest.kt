@@ -21,10 +21,10 @@ class GreetingScreenshotTest {
 
   @Test
   fun greeting_screenshot() {
-    composeTestRule.setContent { 
-      MyApplicationTheme { 
-        androidx.compose.material3.Text("Ghassanstore Home Preview") 
-      } 
+    composeTestRule.setContent {
+      MyApplicationTheme {
+        androidx.compose.material3.Text("Ghassanstore Home Preview")
+      }
     }
 
     composeTestRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/greeting.png")

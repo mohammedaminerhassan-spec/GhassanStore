@@ -46,8 +46,7 @@ fun EditProfileScreen(
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
-    // P1 FIX: was `profileViewModel.currentProfile.value` (one-shot, non-reactive —
-    // stale after refresh). Now lifecycle-aware so edits always start from fresh data.
+
     val user by profileViewModel.currentProfile.collectAsStateWithLifecycle(initialValue = null)
     val context = LocalContext.current
     val scrollState = rememberScrollState()
@@ -121,7 +120,6 @@ fun EditProfileScreen(
         ) {
             Spacer(modifier = Modifier.height(16.dp))
 
-            // ── Cover Photo Section ────────────────────────────
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -149,7 +147,6 @@ fun EditProfileScreen(
                     )
                 }
 
-                // Camera icon overlay
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -167,7 +164,6 @@ fun EditProfileScreen(
                 }
             }
 
-            // ── Profile Picture Section ────────────────────────
             Box(
                 modifier = Modifier
                     .offset(y = (-40).dp)
@@ -209,7 +205,6 @@ fun EditProfileScreen(
                     }
                 }
 
-                // Camera icon overlay
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -226,7 +221,6 @@ fun EditProfileScreen(
                 }
             }
 
-            // ── Form Fields ────────────────────────────────────
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -234,7 +228,7 @@ fun EditProfileScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                // Name Field
+
                 EditProfileField(
                     label = if (lang == AppLanguage.ENGLISH) "Name" else "الاسم",
                     value = name,
@@ -242,7 +236,6 @@ fun EditProfileScreen(
                     icon = Icons.Default.Person
                 )
 
-                // Phone Field
                 EditProfileField(
                     label = if (lang == AppLanguage.ENGLISH) "Phone" else "رقم الهاتف",
                     value = phone,
@@ -254,7 +247,6 @@ fun EditProfileScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // ── Save Button ────────────────────────────────────
             PrimaryButton(
                 text = if (lang == AppLanguage.ENGLISH) "Save Changes" else "حفظ التغييرات",
                 onClick = {

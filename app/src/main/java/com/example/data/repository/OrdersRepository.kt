@@ -14,25 +14,23 @@ data class Order(
     val id: String = UUID.randomUUID().toString(),
     val product: ProductEntity,
     val quantity: Int = 1,
-    val status: String = "pending", // pending, shipped, delivered
+    val status: String = "pending",
     val createdAt: Long = System.currentTimeMillis()
 )
 
 @Singleton
 class OrdersRepository @Inject constructor(
     private val secureStorage: SecureStorage,
-    // P0 FIX: server-side orders — optional injection keeps unit tests green
-    // (Hilt provides it in prod via NetworkModule.provideOrderApiService).
+
     private val orderApi: com.example.data.ai.remote.OrderApiService? = null,
-    // P2 FIX: لا Scope جديد كل طلب — حقن ApplicationScope المُدار (بلا تسريب).
+
     @com.example.core.common.ApplicationScope private val appScope: kotlinx.coroutines.CoroutineScope
 ) {
     private val _orders = MutableStateFlow(loadOrders())
     val orders: StateFlow<List<Order>> = _orders.asStateFlow()
 
     private fun loadOrders(): List<Order> {
-        // Local-first orders (no orders endpoint on the backend). Persist full
-        // lightweight snapshots so the list survives process death.
+
         return try {
             val json = secureStorage.getString(KEY, null) ?: return emptyList()
             if (json.isBlank()) return emptyList()
@@ -98,7 +96,7 @@ class OrdersRepository @Inject constructor(
                 )
             }
             secureStorage.putString(KEY, arr.toString())
-        } catch (_: Exception) { /* persistence is best-effort; memory stays authoritative */ }
+        } catch (_: Exception) {  }
     }
 
     fun addOrder(product: ProductEntity, quantity: Int = 1) {
@@ -106,11 +104,9 @@ class OrdersRepository @Inject constructor(
         val updated = listOf(order) + _orders.value
         _orders.value = updated
         persist(updated)
-        // P0 FIX: also create server-side (durable stock decrement + merchant view).
-        // Fire-and-forget with idempotency key = order id; failures keep local copy
-        // and reconcile on next refreshOrders() — never block the UI.
+
         val api = orderApi ?: return
-        // P2 FIX: appScope المحقون بدل CoroutineScope(Dispatchers.IO) جديد كل طلب.
+
         appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 api.createOrder(
@@ -121,7 +117,7 @@ class OrdersRepository @Inject constructor(
                         id = order.id
                     )
                 )
-            } catch (_: Exception) { /* local copy stays; sync on refresh */ }
+            } catch (_: Exception) {  }
         }
     }
 
@@ -143,10 +139,6 @@ class OrdersRepository @Inject constructor(
         persist(emptyList())
     }
 
-    /**
-     * P0 FIX: reconcile local cache with the server (source of truth for status).
-     * Keeps local-only orders created offline; overlays server status on matches.
-     */
     suspend fun refreshOrders() {
         val api = orderApi ?: return
         try {
@@ -161,7 +153,7 @@ class OrdersRepository @Inject constructor(
             }
             _orders.value = merged
             persist(merged)
-        } catch (_: Exception) { /* offline — keep local */ }
+        } catch (_: Exception) {  }
     }
 
     fun getOrdersCount(): Int = _orders.value.size

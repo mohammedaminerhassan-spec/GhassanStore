@@ -1,13 +1,3 @@
--- ══════════════════════════════════════════════════════════════
--- 07_media_quota.sql — P3: per-user daily upload quota (disk-exhaustion guard).
--- The 16MB/file cap + 512MB free-space guard stop single huge files and a
--- full disk, but one authenticated user could still hoard 16MB×∞. This table
--- tracks admitted bytes per user per UTC day; MediaController reserves before
--- writing and releases on failure. All statements idempotent (IF NOT EXISTS).
--- Mounted as 07-quota.sql in docker-compose (after 06-cleanup).
--- Applied on Neon via migrate-prod.sh step 7/7.
--- ══════════════════════════════════════════════════════════════
-
 CREATE TABLE IF NOT EXISTS user_upload_bytes (
     user_id TEXT PRIMARY KEY REFERENCES merchants(id) ON DELETE CASCADE,
     day DATE NOT NULL DEFAULT CURRENT_DATE,
@@ -15,8 +5,6 @@ CREATE TABLE IF NOT EXISTS user_upload_bytes (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Atomic daily reservation: rolls the window on day change, then adds.
--- Returns the new total for the current day.
 CREATE OR REPLACE FUNCTION reserve_upload_bytes(p_user TEXT, p_bytes BIGINT)
 RETURNS BIGINT AS $$
 DECLARE
@@ -35,7 +23,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- Best-effort release (file write / magic-byte validation failed afterwards).
 CREATE OR REPLACE FUNCTION release_upload_bytes(p_user TEXT, p_bytes BIGINT)
 RETURNS VOID AS $$
 BEGIN

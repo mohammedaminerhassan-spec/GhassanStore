@@ -15,12 +15,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-// ══════════════════════════════════════════════════════════
-// SEMANTIC SEARCH REPOSITORY — Implementation
-// Primary: C++ Drogon + PostgreSQL full-text search
-// Fallback: Local in-memory search with trigram-like scoring
-// ══════════════════════════════════════════════════════════
-
 class SemanticSearchRepositoryImpl(
     private val cacheDao: AiCacheDao,
     private val aiApiService: AiApiService,
@@ -29,16 +23,14 @@ class SemanticSearchRepositoryImpl(
 
     private val TAG = "SemanticSearchRepo"
 
-    // In-memory search history (backed by cache)
     private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
 
     override suspend fun search(request: SemanticSearchRequest): Result<SearchResult> {
         return try {
-            // Try backend search first
+
             val backendResult = tryBackendSearch(request)
             if (backendResult != null) return Result.success(backendResult)
 
-            // Fallback: local fuzzy search
             Result.success(localFuzzySearch(request))
         } catch (e: Exception) {
             Log.e(TAG, "Search error", e)
@@ -70,7 +62,7 @@ class SemanticSearchRepositoryImpl(
         val current = _searchHistory.value.toMutableList()
         current.remove(query)
         current.add(0, query)
-        _searchHistory.value = current.take(20)  // keep last 20
+        _searchHistory.value = current.take(20)
     }
 
     override suspend fun clearSearchHistory() { _searchHistory.value = emptyList() }
@@ -84,8 +76,6 @@ class SemanticSearchRepositoryImpl(
             defaultTrending()
         }
     }
-
-    // ── Private Helpers ───────────────────────────────────
 
     private suspend fun tryBackendSearch(request: SemanticSearchRequest): SearchResult? {
         return try {
@@ -149,10 +139,6 @@ class SemanticSearchRepositoryImpl(
         }
     }
 
-    /**
-     * Local fuzzy search over in-memory product list.
-     * Uses token overlap + substring scoring.
-     */
     private suspend fun localFuzzySearch(request: SemanticSearchRequest): SearchResult {
         val startMs = System.currentTimeMillis()
         val query = request.query.lowercase().trim()
@@ -161,7 +147,7 @@ class SemanticSearchRepositoryImpl(
         val products = localProductsProvider()
         val hits = products
             .filter { product ->
-                // Apply category filter if set
+
                 request.categoryFilter == null || product.category == request.categoryFilter
             }
             .filter { product ->
@@ -175,14 +161,13 @@ class SemanticSearchRepositoryImpl(
                 val descLower = product.description.lowercase()
                 val catLower = product.category.lowercase()
 
-                // Score = weighted token matches
                 var score = 0f
                 synonymExpanded.forEach { term ->
                     if (titleLower.contains(term)) score += 0.5f
                     if (descLower.contains(term)) score += 0.2f
                     if (catLower.contains(term)) score += 0.3f
                 }
-                // Exact match bonus
+
                 if (titleLower == query) score += 1.0f
                 if (titleLower.startsWith(query)) score += 0.5f
 
@@ -190,8 +175,7 @@ class SemanticSearchRepositoryImpl(
             }
             .filter { (_, score) -> score > 0f }
             .let { scored ->
-                // Root-cause fix: local fallback ignored sortBy (always
-                // relevance). Honor the requested ordering locally too.
+
                 when (request.sortBy) {
                     com.example.domain.model.ai.SearchSortBy.PRICE_ASC ->
                         scored.sortedBy { (p, _) -> p.price }

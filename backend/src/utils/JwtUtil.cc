@@ -12,13 +12,12 @@ namespace utils {
 
 JwtUtil::JwtUtil(std::string secret) : secret_(std::move(secret)) {}
 
-// P2 FIX: لا تترك مادة المفتاح في heap بعد التدمير (cold-boot/RAM analysis).
 JwtUtil::~JwtUtil() {
     try { OPENSSL_cleanse(secret_.data(), secret_.size()); } catch (...) {}
 }
 
 std::string JwtUtil::base64UrlEncode(const std::string& input) {
-    // smart pointer for BIO chain
+
     int inLen = static_cast<int>(input.size());
     int outLen = 4 * ((inLen + 2) / 3);
     std::string out;
@@ -33,13 +32,11 @@ std::string JwtUtil::base64UrlEncode(const std::string& input) {
 
 std::string JwtUtil::base64UrlDecode(const std::string& input) {
     if (input.empty()) return "";
-    // P1 FIX: unbounded decode turned a 10MB Authorization header into a ~7MB
-    // heap alloc before any validation (DoS). JWT segments are tiny — reject
-    // oversized input fail-fast (verifyAccessToken enforces the same 8192 cap).
+
     if (input.size() > 8192) return "";
     std::string b64 = input;
     for (auto &c : b64) { if (c == '-') c = '+'; else if (c == '_') c = '/'; }
-    // pad to multiple of 4
+
     size_t mod = b64.size() % 4;
     if (mod) b64.append(4 - mod, '=');
     std::string out;
@@ -47,7 +44,7 @@ std::string JwtUtil::base64UrlDecode(const std::string& input) {
     int len = EVP_DecodeBlock(reinterpret_cast<unsigned char*>(out.data()),
                               reinterpret_cast<const unsigned char*>(b64.data()), static_cast<int>(b64.size()));
     if (len < 0) return "";
-    // EVP_DecodeBlock counts padding as bytes - subtract padding chars in input
+
     size_t padCount = 0;
     if (!b64.empty() && b64.back() == '=') padCount++;
     if (b64.size() >= 2 && b64[b64.size()-2] == '=') padCount++;
@@ -94,9 +91,7 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
     long expSec = std::chrono::duration_cast<std::chrono::seconds>(exp.time_since_epoch()).count();
     long iatSec = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
     Json::Value payload;
-    // Root-cause fix: jti makes every refresh token unique even when two are
-    // minted in the same second (previously identical iat+sub produced
-    // byte-identical tokens, breaking single-use rotation accounting).
+
     unsigned char jbuf[16] = {0};
     std::string jti;
     if (RAND_bytes(jbuf, sizeof(jbuf)) == 1) {
@@ -104,8 +99,7 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
         jti.reserve(32);
         for (unsigned char c : jbuf) { jti.push_back(hexd[c >> 4]); jti.push_back(hexd[c & 15]); }
     } else {
-        // P2 FIX: fail-closed — التخمين القديم (iat-userId) كان يعيد خلق ثغرة
-        // تطابق التوكنات. المنادون يعالجون "" كفشل إصدار (buildSuccess يفشل).
+
         OPENSSL_cleanse(jbuf, sizeof(jbuf));
         return "";
     }
@@ -121,7 +115,7 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
 }
 
 std::string JwtUtil::verifyAccessToken(const std::string& token) const {
-    // P0 FIX: bound token size (DoS guard — huge Authorization headers).
+
     if (token.empty() || token.size() > 8192) return "";
     size_t p1 = token.find('.');
     size_t p2 = std::string::npos;
@@ -130,7 +124,7 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     std::string encH = token.substr(0,p1);
     std::string encP = token.substr(p1+1, p2-p1-1);
     std::string sig = token.substr(p2+1);
-    // alg header check — reject none / !=HS256
+
     std::string headerJson = base64UrlDecode(encH);
     if (!headerJson.empty()) {
         Json::Value h; std::string e; std::istringstream hs(headerJson);
@@ -151,8 +145,7 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     long exp = payload.get("exp", 0).asInt64();
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     if (exp < now) return "";
-    // P1 FIX: 60s iat leeway for clock skew between API hosts/mobile devices —
-    // reject tokens issued more than 60s in the future (likely forged clock).
+
     long iat = payload.get("iat", 0).asInt64();
     if (iat > now + 60) return "";
     if (payload.get("type","").asString() != "access") return "";
@@ -161,4 +154,4 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     return sub;
 }
 
-} // namespace utils
+}

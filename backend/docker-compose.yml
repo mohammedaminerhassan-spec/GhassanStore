@@ -1,9 +1,6 @@
 services:
-  # LOCAL DB — optional only. Default stack uses Neon (DATABASE_URL from .env).
-  # Start explicitly with: docker compose --profile local-db up
   db:
     profiles: ["local-db"]
-    # P0 FIX: pinned minor (was floating `15-alpine` → non-reproducible pulls).
     image: postgres:15.7-alpine
     container_name: ghassanstore_db
     logging:
@@ -11,11 +8,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    # P0 FIX: db had NO restart policy — after host reboot Postgres stayed down
-    # while backend CrashLooped. Now matches redis/backend/nginx.
     restart: unless-stopped
-    # P0 FIX: no memory limit + PBKDF2 600k x4 threads = OOM host risk.
-    # 2-4GB host budget: db 1G, backend 1G, redis 600M, nginx 128M.
     deploy:
       resources:
         limits:
@@ -39,16 +32,16 @@ services:
       - ./database/06_cleanup.sql:/docker-entrypoint-initdb.d/06-cleanup.sql:ro
       - ./database/07_media_quota.sql:/docker-entrypoint-initdb.d/07-quota.sql:ro
       - ./database/08_money_type.sql:/docker-entrypoint-initdb.d/08-money-type.sql:ro
+      - ./database/09_comment_images.sql:/docker-entrypoint-initdb.d/09-comment-images.sql:ro
+      - ./database/10_architecture_fixes.sql:/docker-entrypoint-initdb.d/10-architecture-fixes.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
       timeout: 5s
       retries: 15
-    # P1.43-45 FIX: calibrated for 2-4GB host + 10 DB conns (not 100) + total RAM budget
     command: ["postgres", "-c", "max_connections=30", "-c", "shared_buffers=128MB", "-c", "effective_cache_size=512MB", "-c", "work_mem=2MB", "-c", "maintenance_work_mem=64MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=100", "-c", "checkpoint_completion_target=0.9", "-c", "autovacuum=on", "-c", "autovacuum_vacuum_scale_factor=0.05", "-c", "autovacuum_analyze_scale_factor=0.02", "-c", "log_min_duration_statement=500", "-c", "idle_in_transaction_session_timeout=30000", "-c", "statement_timeout=30000"]
 
   redis:
-    # P0 FIX: pinned minor (was floating `7-alpine`).
     image: redis:7.2-alpine
     container_name: ghassanstore_redis
     logging:
@@ -56,16 +49,12 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    # P0 FIX: auth via env (was no auth — any container on the compose network
-    # could FLUSHALL). Default is dev-only; ROTATE via REDIS_PASSWORD in prod.
-    # Ports stay localhost-only (127.0.0.1) as second layer.
     command: ["redis-server", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--hz", "10", "--tcp-keepalive", "60", "--timeout", "0", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     ports:
       - "127.0.0.1:6379:6379"
     environment:
       REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
     healthcheck:
-      # P0 FIX: old `redis-cli ping` bla auth => NOAUTH => redis never healthy => backend never starts.
       test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
@@ -83,26 +72,32 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # Oracle A1 ARM: docker compose build --build-arg USE_MIMALLOC=ON
+        # mimalloc reduces fragmentation under chat/media churn on 2 OCPU.
+        USE_MIMALLOC: "${USE_MIMALLOC:-OFF}"
     container_name: ghassanstore_backend
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
-    # P0 FIX: memory cap (was unbounded + PBKDF2-heavy → OOM host risk).
     deploy:
       resources:
         limits:
-          memory: 1G
+          # P0 Oracle A1 Free (2 OCPU/12GB): backend 2G + db 1G + redis 600M
+          # fits in 12GB with OS overhead, avoids OOM on WS/media bursts.
+          memory: 2G
           cpus: "2.0"
         reservations:
-          memory: 256M
+          memory: 512M
     depends_on:
       redis:
         condition: service_healthy
     environment:
       ENV: ${ENV:-dev}
-      # NEON-FIRST: ila DATABASE_URL kayn f .env (Neon) kaytkhdem bih; sinon local db fallback.
+      # ORACLE_CLOUD=1 enforces prod JWT/DATABASE_URL checks in main.cc
+      ORACLE_CLOUD: "${ORACLE_CLOUD:-}"
       DATABASE_URL: "${DATABASE_URL:-postgresql://ghassan:${POSTGRES_PASSWORD:-dev_only_change_me}@db:5432/ghassanstore}"
       REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
       REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
@@ -118,16 +113,14 @@ services:
       PAYPAL_MODE: "${PAYPAL_MODE:-sandbox}"
       PAYPAL_WEBHOOK_ID: "${PAYPAL_WEBHOOK_ID:-}"
       PAYPAL_BASE_URL: "${PAYPAL_BASE_URL:-https://api-m.sandbox.paypal.com}"
-      # Social login verification (backend-only, never shipped in the APK).
-      # Required: loginFacebook fails closed without FACEBOOK_APP_ID/SECRET;
-      # Google aud is enforced when GOOGLE_CLIENT_ID is set.
       FACEBOOK_APP_ID: "${FACEBOOK_APP_ID:-}"
       FACEBOOK_APP_SECRET: "${FACEBOOK_APP_SECRET:-}"
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
       BASE_URL: "${BASE_URL:-https://uniformed-porous-idly.ngrok-free.dev/}"
-      DROGON_THREADS: "${DROGON_THREADS:-4}"
-      # P1-1 FIX: الافتراضي 4 (كان 2 — PBKDF2 600k ~150ms يخنق الـ pool)
-      CPU_THREADS: "${CPU_THREADS:-4}"
+      # P0 Oracle 2 OCPU tuning: 2 IO + 2 cpu + 4 critical = 8 hot threads,
+      # rest 2/2/2/1 = 15 total (was 17). Less context-switch on ARM.
+      DROGON_THREADS: "${DROGON_THREADS:-2}"
+      CPU_THREADS: "${CPU_THREADS:-2}"
       CRITICAL_THREADS: "${CRITICAL_THREADS:-4}"
       NOTIF_THREADS: "${NOTIF_THREADS:-2}"
       MEDIA_THREADS: "${MEDIA_THREADS:-2}"
@@ -135,9 +128,6 @@ services:
       AI_THREADS: "${AI_THREADS:-2}"
       ANALYTICS_THREADS: "${ANALYTICS_THREADS:-1}"
       DB_CONNS: "${DB_CONNS:-10}"
-      # P0 FIX: capacities تساوي السقوف الفعلية في WorkerPools.cc (كانت تكذب:
-      # 5000 بينما السقف 1024/2048 فيطبق clamp صامت). أي رفع فوق هذه القيم
-      # سيظهر في stderr كـ clamped — لا ترفعها بلا benchmark لقسم 44.
       CPU_QUEUE_CAPACITY: "500"
       CRITICAL_QUEUE_CAPACITY: "1024"
       NOTIF_QUEUE_CAPACITY: "2048"
@@ -145,7 +135,6 @@ services:
       WEBHOOK_QUEUE_CAPACITY: "1024"
       AI_QUEUE_CAPACITY: "128"
       ANALYTICS_QUEUE_CAPACITY: "1000"
-    # P0.11 FIX: no host port — nginx only edge, prevents bypass of rate limits
     expose:
       - "8080"
     volumes:
@@ -163,7 +152,6 @@ services:
       retries: 6
 
   nginx:
-    # P0 FIX: pinned (was floating `nginx:alpine` → supply-chain drift).
     image: nginx:1.27-alpine
     container_name: ghassanstore_nginx
     logging:
@@ -207,8 +195,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    # Canonical BASE_URL = ngrok domain (https://uniformed-porous-idly.ngrok-free.dev/).
-    # Cloudflare quick-tunnel hna seulement edge redondant l nafs nginx:80 — app w PayPal kayst3mlo BASE_URL ngrok.
     deploy:
       resources:
         limits:

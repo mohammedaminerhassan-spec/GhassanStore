@@ -15,7 +15,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.*
 
-// ─── SEARCH BAR ─────────────────────────────────────────
 @Composable
 fun GsSearchBar(
     query: String,
@@ -61,7 +60,7 @@ fun GsSearchBar(
         singleLine = true
     )
 }
-// ─── TEXT FIELD COLORS HELPER ───────────────────────────
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun gsTextFieldColors() = OutlinedTextFieldDefaults.colors(

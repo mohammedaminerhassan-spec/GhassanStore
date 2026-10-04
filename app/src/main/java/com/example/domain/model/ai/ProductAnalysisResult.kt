@@ -2,53 +2,43 @@ package com.example.domain.model.ai
 
 import com.squareup.moshi.JsonClass
 
-// ══════════════════════════════════════════════════════════
-// AI PRODUCT ANALYSIS — Domain Model
-// Represents the full AI analysis result for a product.
-// ══════════════════════════════════════════════════════════
-
 @JsonClass(generateAdapter = true)
 data class ProductAnalysisResult(
     val productId: String,
     val timestamp: Long = System.currentTimeMillis(),
 
-    // ── Image Analysis ─────────────────────────────────────
     val imageAnalysis: ImageAnalysis,
 
-    // ── Text Analysis ──────────────────────────────────────
     val titleAnalysis: TextQualityAnalysis,
     val descriptionAnalysis: TextQualityAnalysis,
-    val categoryAccuracy: Float,           // 0.0..1.0
+    val categoryAccuracy: Float,
     val priceRealism: PriceRealism,
 
-    // ── Overall Scores ─────────────────────────────────────
-    val overallScore: Float,               // 0.0..100.0
-    val confidenceScore: Float,            // 0.0..1.0
-    val completenessScore: Float,          // 0.0..1.0
+    val overallScore: Float,
+    val confidenceScore: Float,
+    val completenessScore: Float,
 
-    // ── Actionable Feedback ────────────────────────────────
     val suggestions: List<String>,
     val warnings: List<String>,
     val recommendedImprovements: List<Improvement>,
 
-    // ── Ranking Impact ─────────────────────────────────────
-    val estimatedRankingBoost: Float,     // how much this product benefits from AI boost
+    val estimatedRankingBoost: Float,
     val readyToPublish: Boolean
 )
 
 @JsonClass(generateAdapter = true)
 data class ImageAnalysis(
-    val score: Float,                    // 0.0..1.0
+    val score: Float,
     val resolution: ImageResolution,
     val isBlurry: Boolean,
-    val blurScore: Float,               // higher = more blur
-    val lightingScore: Float,           // 0.0..1.0 (1.0 = perfect lighting)
-    val backgroundScore: Float,         // 0.0..1.0 (1.0 = clean/white background)
-    val productVisibilityScore: Float,  // 0.0..1.0 (is product clearly visible?)
-    val angleScore: Float,              // 0.0..1.0 (good product angle?)
+    val blurScore: Float,
+    val lightingScore: Float,
+    val backgroundScore: Float,
+    val productVisibilityScore: Float,
+    val angleScore: Float,
     val isCropped: Boolean,
     val appearsFake: Boolean,
-    val fakeConfidence: Float,          // 0.0..1.0 (confidence that image is fake)
+    val fakeConfidence: Float,
     val isDuplicate: Boolean,
     val issues: List<String>
 )
@@ -65,13 +55,13 @@ enum class ResolutionQuality { VERY_LOW, LOW, ACCEPTABLE, GOOD, EXCELLENT }
 
 @JsonClass(generateAdapter = true)
 data class TextQualityAnalysis(
-    val score: Float,              // 0.0..1.0
+    val score: Float,
     val length: Int,
     val hasKeywords: Boolean,
     val keywordsFound: List<String>,
     val missingInfo: List<String>,
     val languageDetected: String,
-    val readabilityScore: Float,   // 0.0..1.0
+    val readabilityScore: Float,
     val issues: List<String>
 )
 
@@ -79,7 +69,7 @@ data class TextQualityAnalysis(
 data class PriceRealism(
     val isRealistic: Boolean,
     val estimatedMarketValue: Double,
-    val priceGapPercent: Float,        // % difference from market value
+    val priceGapPercent: Float,
     val currency: String,
     val assessment: PriceAssessment
 )

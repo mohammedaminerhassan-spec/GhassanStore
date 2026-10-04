@@ -5,42 +5,40 @@ kotlin = "2.1.20"
 googleDevtoolsKsp = "2.1.20-1.0.31"
 
 coreKtx = "1.15.0"
-activityCompose = "1.10.1"
+activityCompose = "1.9.3"
 
-composeBom = "2025.01.01"
+composeBom = "2024.10.01"
 
-navigationCompose = "2.9.0"
+navigationCompose = "2.8.5"
 
-lifecycle = "2.9.2"
+lifecycle = "2.8.7"
 splashscreen = "1.0.1"
 
-room = "2.7.2"
-paging = "3.3.0"
+room = "2.8.5"
+paging = "3.5.1"
 
 retrofit = "2.11.0"
 okhttp = "4.12.0"
 moshi = "1.15.2"
 
-# Coil 3 (multiplatform rewrite): smaller, faster, modular. Artifacts moved to
-# io.coil-kt.coil3 — AsyncImage is now coil3.compose.AsyncImage.
-coil = "3.1.0"
+coil = "3.0.4"
 
 coroutines = "1.10.2"
 
-firebaseBom = "34.2.0"
-# Crashlytics needs its Gradle plugin (see [plugins] below) + google-services.
-# NOTE: enable in Firebase console before release; collection is opt-in at runtime.
-firebaseCrashlyticsPlugin = "3.0.2"
+firebaseBom = "34.19.0"
+firebaseCrashlyticsPlugin = "3.0.3"
 googleServices = "4.4.2"
 playServicesAuth = "21.2.0"
+credentials = "1.6.0"
+googleId = "1.2.0"
 coroutinesPlayServices = "1.10.2"
 
-hilt = "2.57"
+hilt = "2.57.2"
 
-hiltNavigationCompose = "1.2.0"
+hiltNavigationCompose = "1.3.0"
 
-work = "2.10.2"
-material = "1.12.0"
+work = "2.12.0"
+material = "1.13.0"
 
 junit = "4.13.2"
 androidxJunit = "1.3.0"
@@ -52,23 +50,21 @@ roborazzi = "1.59.0"
 secrets = "2.0.1"
 
 ffmpegKit = "6.0.3"
-# P1 FIX (was 1.1.0-alpha07): alpha crypto on the encrypted-storage path.
-# 1.1.0 is the stable release — same EncryptedSharedPreferences/MasterKey API.
 securityCrypto = "1.1.0"
 timber = "5.0.1"
 mockito = "5.18.0"
 mockitoKotlin = "5.2.0"
 truth = "1.4.4"
 
-camerax = "1.4.2"
-media3 = "1.4.1"
+camerax = "1.6.2"
+media3 = "1.7.1"
 mlkitBarcode = "17.3.0"
 osmdroid = "6.1.20"
 playServicesLocation = "21.3.0"
 agora = "4.4.1"
 
 zxing = "3.5.3"
-leakcanary = "2.13"
+leakcanary = "2.14"
 baselineProfile = "1.4.1"
 profileinstaller = "1.4.1"
 
@@ -100,8 +96,6 @@ androidx-navigation-compose = { group = "androidx.navigation", name = "navigatio
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
-# P4 FIX: room-paging artifact — Room PagingSource DAO queries need it at KSP
-# time (LimitOffsetPagingSource). Same pinned version as the rest of Room.
 androidx-room-paging = { group = "androidx.room", name = "room-paging", version.ref = "room" }
 
 retrofit = { group = "com.squareup.retrofit2", name = "retrofit", version.ref = "retrofit" }
@@ -126,6 +120,9 @@ firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging
 firebase-crashlytics = { group = "com.google.firebase", name = "firebase-crashlytics" }
 firebase-crashlytics-ndk = { group = "com.google.firebase", name = "firebase-crashlytics-ndk" }
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
+androidx-credentials = { group = "androidx.credentials", name = "credentials", version.ref = "credentials" }
+androidx-credentials-play-services-auth = { group = "androidx.credentials", name = "credentials-play-services-auth", version.ref = "credentials" }
+googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleId" }
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutinesPlayServices" }
 agora-rtc = { group = "io.agora.rtc", name = "full-sdk", version.ref = "agora" }
 

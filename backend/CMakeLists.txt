@@ -5,10 +5,6 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Build profiles are deliberately separated. Debug builds keep assertions and
-# easy symbols; RelWithDebInfo is intended for production-like profiling; Release
-# enables stronger optimization. We do not make unverified claims about RAM or
-# latency from compiler flags alone — those numbers must come from benchmarks.
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
 endif()
@@ -28,7 +24,7 @@ elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
     add_compile_definitions(NDEBUG)
 elseif(CMAKE_BUILD_TYPE STREQUAL "ASAN")
-    # P1.115: ASAN+UBSAN for stress tests (not for prod): -fsanitize=address,undefined
+
     add_compile_options(-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all)
     add_link_options(-fsanitize=address,undefined -g)
     add_compile_definitions(ASAN_BUILD)
@@ -37,8 +33,6 @@ elseif(CMAKE_BUILD_TYPE STREQUAL "UBSAN")
     add_link_options(-fsanitize=undefined -g)
 endif()
 
-# Memory allocators are mutually exclusive. The default remains the system
-# allocator until a benchmark proves that mimalloc is better for this workload.
 option(USE_MIMALLOC "Use mimalloc instead of the system allocator" OFF)
 if(USE_MIMALLOC)
     find_library(MIMALLOC_LIB mimalloc REQUIRED)
@@ -53,8 +47,6 @@ pkg_check_modules(LIBCURL REQUIRED libcurl)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 
-# hiredis remains optional. When Redis is unavailable the application can keep
-# working through its L1 cache / direct database path according to cache policy.
 find_library(HIREDIS_LIB hiredis)
 if(HIREDIS_LIB)
     message(STATUS "hiredis found: ${HIREDIS_LIB} -> Redis L2 enabled")

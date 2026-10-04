@@ -13,10 +13,6 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object AppModule {
 
-    /**
-     * Senior fix: previously empty module — now provides Application-scoped CoroutineScope
-     * for singletons (SyncManager, CallSignaling, etc.) instead of leaking GlobalScope / CoroutineScope(Dispatchers.IO).
-     */
     @Provides
     @Singleton
     @ApplicationScope

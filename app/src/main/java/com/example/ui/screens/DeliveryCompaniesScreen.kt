@@ -44,8 +44,7 @@ fun DeliveryCompaniesScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isSearchFocused by remember { mutableStateOf(false) }
 
-    // Dummy data to simulate google-like search autocomplete
-    val allCompanies = listOf<String>() // Currently empty as requested
+    val allCompanies = listOf<String>()
     val filteredSuggestions by remember(searchQuery) {
         derivedStateOf {
             if (searchQuery.isBlank()) emptyList()
@@ -58,7 +57,7 @@ fun DeliveryCompaniesScreen(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-        // Top App Bar
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -74,9 +73,9 @@ fun DeliveryCompaniesScreen(
                     .background(LocalAppColors.current.surfaceVariant, CircleShape)
             ) {
                 Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack, 
-                    contentDescription = "Back", 
-                    tint = LocalAppColors.current.onBackground, 
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = LocalAppColors.current.onBackground,
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -89,7 +88,7 @@ fun DeliveryCompaniesScreen(
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Language Toggle
+
                 Box(
                     modifier = Modifier
                         .size(40.dp)
@@ -109,7 +108,6 @@ fun DeliveryCompaniesScreen(
                     )
                 }
 
-                // Theme Toggle
                 Box(
                     modifier = Modifier
                         .size(40.dp)
@@ -128,7 +126,6 @@ fun DeliveryCompaniesScreen(
             }
         }
 
-        // Search Bar
         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             GsTextField(
                 value = searchQuery,
@@ -142,7 +139,6 @@ fun DeliveryCompaniesScreen(
             )
         }
 
-        // Search Suggestions (Google-like Autocomplete)
         AnimatedVisibility(
             visible = isSearchFocused || filteredSuggestions.isNotEmpty(),
             enter = fadeIn() + expandVertically(),
@@ -178,7 +174,6 @@ fun DeliveryCompaniesScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // Empty State content (Since list is currently empty)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -199,20 +194,20 @@ fun DeliveryCompaniesScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        Icons.Default.LocalShipping, 
-                        contentDescription = "Empty", 
-                        tint = Brand, 
+                        Icons.Default.LocalShipping,
+                        contentDescription = "Empty",
+                        tint = Brand,
                         modifier = Modifier.size(48.dp)
                     )
                 }
-                
+
                 Text(
                     text = if (lang == AppLanguage.ARABIC) "لا توجد شركات توصيل حالياً" else "No delivery companies yet",
                     color = LocalAppColors.current.onBackground,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
-                
+
                 Text(
                     text = if (lang == AppLanguage.ARABIC) "سيتم إضافة شركات التوصيل قريباً، يمكنك البحث عنها لاحقاً." else "Delivery companies will be added soon, you can search for them later.",
                     color = LocalAppColors.current.onSurfaceMuted,

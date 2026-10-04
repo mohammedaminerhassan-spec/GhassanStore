@@ -1,5 +1,7 @@
 ﻿#include "FcmService.h"
 #include "../utils/JwtUtil.h"
+#include "../utils/Globals.h"
+#include <drogon/drogon.h>
 #include <json/json.h>
 #include <openssl/evp.h>
 #include <openssl/bio.h>
@@ -18,7 +20,7 @@ FcmService::FcmService(std::string projectId, std::string serviceAccountJson)
 }
 
 FcmService::ServiceAccount FcmService::parseServiceAccountOnce(const std::string& rawJsonOrPath) {
-    // P1-5 FIX: تُستدعى مرة واحدة فقط من constructor — النتيجة const بعد ذلك
+
     ServiceAccount out;
     try {
         Json::CharReaderBuilder rb;
@@ -42,10 +44,7 @@ FcmService::ServiceAccount FcmService::parseServiceAccountOnce(const std::string
 std::string FcmService::getAccessToken() {
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty() && tokenExpiry_ > now + 60) return cachedToken_; }
-    // P1: single-flight election without sleep polling. The winner performs the
-    // OAuth exchange with NO lock held; losers wait efficiently on refreshCv_
-    // (bounded 20s) and then re-read the cache. Wakes via notify_all, so a 50k
-    // burst parks instead of spinning 100ms sleeps x200 per sender.
+
     {
         std::unique_lock<std::mutex> lk(refreshMtx_);
         if (!refreshing_.load(std::memory_order_acquire)) {
@@ -71,21 +70,16 @@ std::string FcmService::getAccessToken() {
     return "";
 }
 
-// Extracted verbatim from the old getAccessToken body below the election point:
-// builds the RS256 assertion and exchanges it — called with NO lock held.
 std::string FcmService::refreshAccessTokenNow() {
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    // double-check after winning election — another winner may have just finished
+
     { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty() && tokenExpiry_ > now + 60) return cachedToken_; }
 
-    // P1: identity comes from the ctor-parsed immutable ServiceAccount — no lazy
-    // re-parse (and no unsynchronised mutation) on the hot path. Fail closed.
     if (!sa_.ok) return "";
     const std::string& client_email = sa_.clientEmail;
     const std::string& private_key = sa_.privateKey;
     if (client_email.empty() || private_key.empty()) return "";
 
-    // Create JWT for Google OAuth2
     Json::Value header; header["alg"]="RS256"; header["typ"]="JWT";
     Json::Value payload;
     payload["iss"]=client_email;
@@ -98,7 +92,6 @@ std::string FcmService::refreshAccessTokenNow() {
     std::string encP = ::utils::JwtUtil::base64UrlEncode(Json::writeString(wb, payload));
     std::string signing = encH + "." + encP;
 
-    // RS256 sign — RAII, no leak on early return (P0 leak fix)
     std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(private_key.data(), (int)private_key.size()), BIO_free);
     if (!bio) return "";
     EVP_PKEY* rawPkey = PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr);
@@ -116,7 +109,6 @@ std::string FcmService::refreshAccessTokenNow() {
     std::string encSig = ::utils::JwtUtil::base64UrlEncode(sig);
     std::string jwt = signing + "." + encSig;
 
-    // Exchange for access token
     std::string body = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=" + jwt;
     std::vector<std::string> hdrs = {"Content-Type: application/x-www-form-urlencoded"};
     auto resp = http_->postJsonWithHeaders("https://oauth2.googleapis.com/token", body, hdrs);
@@ -140,7 +132,7 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
     msg["message"]["notification"]["title"]=title;
     msg["message"]["notification"]["body"]=body;
     msg["message"]["data"]["type"]=type;
-    // merge extraJson
+
     Json::Value extra;
     std::istringstream iss(extraJson);
     Json::CharReaderBuilder rb;
@@ -149,7 +141,16 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
         for (auto &k : extra.getMemberNames()) msg["message"]["data"][k]=extra[k];
     }
     msg["message"]["android"]["priority"]="HIGH";
-    msg["message"]["android"]["notification"]["channel_id"]=(type=="call_incoming"?"calls":"follows");
+
+    {
+        std::string channelId = "follows";
+        if (type == "call_incoming") channelId = "calls";
+        else if (type == "message" || type == "new_message" || type == "chat") channelId = "messages";
+        else if (type == "comment" || type == "like" || type == "social") channelId = "social";
+        else if (type == "follow") channelId = "follows";
+        else if (type == "order" || type == "product" || type == "reel" || type == "new_product" || type == "new_reel") channelId = "social";
+        msg["message"]["android"]["notification"]["channel_id"] = channelId;
+    }
     Json::StreamWriterBuilder wb; wb["indentation"]="";
     std::string jsonStr = Json::writeString(wb, msg);
     std::vector<std::string> hdrs = {"Content-Type: application/json", "Authorization: Bearer " + access};
@@ -162,7 +163,7 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
         resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
         if (resp.code == 200) return true;
         if (resp.code == 401 && !didRefresh) {
-            // token expired race — force refresh once (not counted as backoff attempt)
+
             didRefresh = true;
             { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
             access = getAccessToken();
@@ -170,22 +171,26 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
             hdrs[1] = "Authorization: Bearer " + access;
             resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
             if (resp.code == 200) return true;
-            // 401-after-refresh is permanent (bad SA / revoked) — never retry.
+
             if (resp.code == 401) return false;
         }
-        // Permanent client errors (400/404/...) — never retry.
+
+        if (resp.code == 404 || resp.code == 410) {
+            LOG_WARN << "FCM stale token detected (code=" << resp.code << "), removing from push_tokens";
+            try {
+                auto db = g_db;
+                if (db) db->execSqlSync("DELETE FROM push_tokens WHERE token=$1", token);
+            } catch (const std::exception& e) {
+                LOG_WARN << "FCM stale token cleanup failed: " << e.what();
+            } catch (...) {}
+            return false;
+        }
+
         if (!isRetriable(resp.code)) return false;
         if (attempt == 2) break;
-        // P0 FIX: NO sleep/backoff on the caller thread. The old code did
-        // sleep(1s/2s/4s+jitter) here while running on notificationPool
-        // (2 threads) — two slow FCM sends froze ALL notifications up to 7s
-        // per task and piled the bounded queue. Notifications are P2
-        // non-critical → fail-fast with bounded immediate retries; the HTTP
-        // call itself already has connect/read timeouts in HttpClient.
-        // Delayed retry with backoff belongs to a dedicated background
-        // scheduler, not the request/notification path.
+
     }
-    // FCM 429/503 -> false after bounded retries (caller logs only, never blocks)
+
     return false;
 }
 
@@ -209,4 +214,4 @@ bool FcmService::sendCallIncoming(const std::string& token, long callId, const s
     return sendToToken(token, title, body, "call_incoming", ej);
 }
 
-} // namespace services
+}

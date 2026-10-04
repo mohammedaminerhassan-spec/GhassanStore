@@ -1,12 +1,10 @@
+@file:Suppress("DEPRECATION")
+
 package com.example.core.utils
 
 import com.example.core.domain.AppError
 import com.example.core.domain.Result
 
-/**
- * Senior fix: unified error model — Resource is deprecated, use Result<AppError> instead.
- * Kept for backward compatibility; delegates to Result via toResult() / fromResult().
- */
 @Deprecated(
     message = "Use com.example.core.domain.Result<AppError> instead — unified error model",
     replaceWith = ReplaceWith("com.example.core.domain.Result", "com.example.core.domain.Result")
@@ -17,7 +15,10 @@ sealed class Resource<T>(val data: T? = null, val message: String? = null) {
     class Loading<T>(data: T? = null) : Resource<T>(data)
 
     fun toResult(): Result<T> = when (this) {
-        is Success -> Result.Success(data as T)
+        is Success -> {
+            val d = data
+            if (d != null) Result.Success(d) else Result.Error(AppError.NetworkError("Unknown"))
+        }
         is Error -> Result.Error(AppError.NetworkError(message ?: "Unknown"))
         is Loading -> Result.Loading
     }

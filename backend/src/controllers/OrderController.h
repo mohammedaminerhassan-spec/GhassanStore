@@ -1,13 +1,6 @@
 #pragma once
 #include <drogon/HttpController.h>
 
-// P0 FIX: server-side orders. Previously checkout was local-only SharedPrefs
-// (`orders_json`) — wiped on clear-data, no stock decrement, no merchant view.
-// Endpoints:
-//   POST   /api/v1/orders              {product_id, quantity, idempotency_key?} → 201 {order}
-//   GET    /api/v1/orders              ?role=buyer|merchant&limit&offset → {orders[],hasMore}
-//   GET    /api/v1/orders/{id}         → {order}
-//   PATCH  /api/v1/orders/{id}/status  {status} (merchant only, pending→confirmed→shipped→delivered, or cancelled)
 class OrderController : public drogon::HttpController<OrderController> {
 public:
     METHOD_LIST_BEGIN

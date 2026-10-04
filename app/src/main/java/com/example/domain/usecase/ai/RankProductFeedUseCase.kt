@@ -10,20 +10,10 @@ import com.example.domain.repository.ai.RankingSignalUpdate
 import com.example.domain.repository.ai.SignalType
 import javax.inject.Inject
 
-// ══════════════════════════════════════════════════════════
-// RANK PRODUCT FEED USE CASE
-// Applies AI multi-signal ranking to a raw product list.
-// Used in HomeScreen and ExploreScreen to replace linear sort.
-// ══════════════════════════════════════════════════════════
-
 class RankProductFeedUseCase @Inject constructor(
     private val repository: ISearchRankingRepository
 ) {
 
-    /**
-     * Rank a list of products using multi-signal AI algorithm.
-     * Falls back to freshness-only sort if backend is unavailable.
-     */
     suspend operator fun invoke(
         products: List<ProductEntity>,
         userProfile: UserInterestProfile? = null,
@@ -39,7 +29,6 @@ class RankProductFeedUseCase @Inject constructor(
         }
     }
 
-    /** Record a user interaction signal for ranking improvement */
     suspend fun recordSignal(productId: String, signal: SignalType, userId: String? = null) {
         repository.updateRankingSignal(
             productId,
@@ -47,10 +36,6 @@ class RankProductFeedUseCase @Inject constructor(
         )
     }
 
-    /**
-     * Pure local ranking fallback when backend is unavailable.
-     * Uses only local signals: freshness + likes + views.
-     */
     private fun localRankFallback(
         products: List<ProductEntity>,
         page: Int,
@@ -61,7 +46,7 @@ class RankProductFeedUseCase @Inject constructor(
             .sortedByDescending { product ->
                 val freshness = RankingScore.computeFreshness(product.dateAdded)
                 val likesNorm = RankingScore.normalizeCount(product.likes)
-                // Weighted local score
+
                 (freshness * 0.6f) + (likesNorm * 0.4f)
             }
             .drop(page * pageSize)
@@ -100,6 +85,5 @@ class RankProductFeedUseCase @Inject constructor(
     }
 }
 
-// Extension to allow clean fallback chaining
 private fun <T> Result<T>.recoverWith(fallback: () -> Result<T>): Result<T> =
     if (isSuccess) this else fallback()

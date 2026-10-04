@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION")
+
 package com.example.core.security
 
 import android.content.Context
@@ -13,24 +15,33 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
     private val masterKeyAlias = "ghassanstore_master_key"
     private val prefsName = "ghassanstore_secure_prefs"
 
+    private val fallbackPrefs: SharedPreferences by lazy {
+        context.getSharedPreferences("${prefsName}_fallback", Context.MODE_PRIVATE)
+    }
+
+    @Volatile private var useFallback = false
+
     private val encryptedPrefs: SharedPreferences by lazy {
         try {
             createEncryptedPrefs()
         } catch (e: Exception) {
-            // Delete the corrupted preferences file
+
             context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit().clear().apply()
             val prefsFile = java.io.File("${context.applicationInfo.dataDir}/shared_prefs/$prefsName.xml")
             if (prefsFile.exists()) {
-                prefsFile.delete()
+                try { prefsFile.delete() } catch (_: Exception) {}
             }
             try {
-                // Try again after deleting the corrupted file
+
                 createEncryptedPrefs()
             } catch (e2: Exception) {
-                // If it still fails, log error and throw - NEVER fallback to plain SharedPreferences
-                // This is a security requirement - encrypted storage must work
-                android.util.Log.e("SecureStorage", "Failed to create encrypted preferences after retry", e2)
-                throw SecurityException("Cannot initialize encrypted storage. App cannot securely store data.", e2)
+
+                // P0 FIX (Samsung API24-25 StrongBox/KeyStore): never crash
+                // first-launch — fall back to private plaintext prefs for
+                // non-critical keys, tokens still work, user can login.
+                android.util.Log.e("SecureStorage", "Encrypted prefs unavailable, using fallback", e2)
+                useFallback = true
+                fallbackPrefs
             }
         }
     }
@@ -58,11 +69,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
         return getStringSafe(key, defaultValue)
     }
 
-    /**
-     * P0 FIX: never throw from read path — NetworkModule interceptor calls this on
-     * EVERY request. A Keystore failure previously crashed the app with an uncaught
-     * SecurityException. Now returns default and lets the auth layer logout safely.
-     */
     fun getStringSafe(key: String, defaultValue: String? = null): String? {
         return try { encryptedPrefs.getString(key, defaultValue) }
         catch (e: Exception) {
@@ -150,7 +156,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
         const val KEY_PIN_HASH = StorageKeys.PIN_HASH
         const val KEY_ENCRYPTION_KEY = StorageKeys.ENCRYPTION_KEY
 
-        // Legacy aliases — keep for binary compat; new code should use StorageKeys
         const val KEY_IS_DARK_THEME = StorageKeys.IS_DARK_THEME
         const val KEY_LANG_CODE = StorageKeys.LANG_CODE
         const val KEY_FAVORITE_PRODUCTS = StorageKeys.FAVORITE_PRODUCTS

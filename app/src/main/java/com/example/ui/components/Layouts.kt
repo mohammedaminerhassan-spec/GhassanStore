@@ -19,7 +19,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.*
 
-// ─── BRAND GRADIENT BACKGROUND ──────────────────────────
 @Composable
 fun GradientBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     Box(
@@ -36,7 +35,6 @@ fun GradientBackground(modifier: Modifier = Modifier, content: @Composable BoxSc
     )
 }
 
-// ─── SECTION HEADER ─────────────────────────────────────
 @Composable
 fun SectionHeader(
     title: String,
@@ -70,7 +68,6 @@ fun SectionHeader(
     }
 }
 
-// ─── TOP APP BAR ────────────────────────────────────────
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GsTopBar(
@@ -107,7 +104,6 @@ fun GsTopBar(
     )
 }
 
-// ─── GRADIENT TOP BAR BACKGROUND ────────────────────────
 @Composable
 fun Modifier.gradientTopBarBackground(): Modifier = this.then(
     Modifier.background(
@@ -115,7 +111,6 @@ fun Modifier.gradientTopBarBackground(): Modifier = this.then(
     )
 )
 
-// ─── BOTTOM SHEET WRAPPER ───────────────────────────────
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GsBottomSheet(
@@ -141,9 +136,6 @@ fun GsBottomSheet(
     }
 }
 
-// GsDivider moved to MaterialComponents.kt
-
-// ─── BADGE ──────────────────────────────────────────────
 @Composable
 fun GsBadge(
     text: String,

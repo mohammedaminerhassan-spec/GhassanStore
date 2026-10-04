@@ -14,6 +14,9 @@ data class AppColors(
     val onSurfaceDim: Color,
     val border: Color,
     val borderBright: Color,
+    val success: Color,
+    val warning: Color,
+    val error: Color,
     val isDark: Boolean
 )
 
@@ -28,6 +31,9 @@ val LightAppColors = AppColors(
     onSurfaceDim = Color(0xFF999999),
     border = Color(0xFFD0D0D0),
     borderBright = Color(0xFFE0E0E0),
+    success = SuccessDark,
+    warning = Gold,
+    error = ErrorDark,
     isDark = false
 )
 
@@ -42,6 +48,9 @@ val DarkAppColors = AppColors(
     onSurfaceDim = DarkOnSurfaceDim,
     border = DarkBorder,
     borderBright = DarkBorderBright,
+    success = Success,
+    warning = Warning,
+    error = Error,
     isDark = true
 )
 

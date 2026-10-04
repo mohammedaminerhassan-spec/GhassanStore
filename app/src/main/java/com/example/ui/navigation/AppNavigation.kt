@@ -8,7 +8,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,7 +27,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,7 +57,6 @@ import com.example.ui.navigation.components.AddProductBottomSheet
 import kotlinx.coroutines.launch
 import androidx.hilt.navigation.compose.hiltViewModel
 
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,24 +79,23 @@ fun AppNavigation() {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
-    val unreadNotifCount = remember(notifications) { notifications.count { !it.isRead } }
+    val unreadNotifCount by remember {
+        derivedStateOf { notifications.count { !it.isRead } }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (showSplash) {
         SplashScreen(
-            onVideoEnd = { 
+            onVideoEnd = {
                 showSplash = false
             },
-            onLoginClick = { 
+            onLoginClick = {
                 showSplash = false
             }
         )
     } else {
         var showAddDialog by remember { mutableStateOf(false) }
 
-        // Drawer rule: ghir f Home screen + logged-in. Login/Privacy/wlad drawer
-        // + reels/stats/profile mayt7elch fihom la b swipe la b button (button
-        // kayn ghir f HomeAppBar). Hadi kat7eyed bug "drawer kayban f login".
         val drawerBackStackEntry by navController.currentBackStackEntryAsState()
         val drawerRoute = drawerBackStackEntry?.destination?.route
         val drawerEnabled = user != null && drawerRoute == Screen.Home.route
@@ -159,16 +155,8 @@ fun AppNavigation() {
                     AddProductBottomSheet(navController = navController, onDismiss = { showAddDialog = false })
                 }
 
-                // ── AUTH GATE v2 — single source of truth, kol screen msta9la ──
-                // startDestination FIXED at first composition (session restored synchronously
-                // in ShopRepository.init, so first `user` value is authoritative).
-                // Recomputing it on every user change does NOT recreate NavHost —
-                // old code left stale backstack + flicker. All transitions go via effects below.
                 val startDestination = remember { if (user == null) Screen.Login.route else Screen.Home.route }
-                // Public routes (guest allowed): Login + Privacy + EmailVerification.
-                // Kolchi lokher requires auth — Home/Explore/Settings/Orders/... included.
-                // Hadi kat7el mochkil "logout kayb9a f Home/Settings" dyal guard l9dim li kan
-                // kay7mi ghir 12 route w kaynsa Home/Explore/Settings/Orders/ProductDetails.
+
                 fun isPublicRoute(route: String?): Boolean {
                     if (route == null) return true
                     if (route == Screen.Login.route) return true
@@ -176,10 +164,7 @@ fun AppNavigation() {
                     if (route.startsWith("email_verification")) return true
                     return false
                 }
-                // 1) Central logout gate: user -> null => clear ENTIRE backstack to Login.
-                // popUpTo(0){inclusive=true} katms7 kolchi (Home/Dashboard/...), back button
-                // mayrja3ch l screens dyal l-account l9dim. + clearResults bach Login
-                // mayt-triggerach onLoginSuccess mn stale SUCCESS.
+
                 LaunchedEffect(user) {
                     if (user == null) {
                         authViewModel.clearResults()
@@ -194,8 +179,7 @@ fun AppNavigation() {
                         }
                     }
                 }
-                // 2) Route guard: covers deep-links + race where currentRoute changes while logged out,
-                // + prevents logged-in user from returning to Login via back button.
+
                 LaunchedEffect(currentRoute, user) {
                     try {
                         if (user == null && currentRoute != null && !isPublicRoute(currentRoute)) {
@@ -213,9 +197,7 @@ fun AppNavigation() {
                         }
                     } catch (_: Exception) {}
                 }
-                // 3) FCM deep-link consumer: follow->MerchantProfile, reel->ReelView,
-                // product->ProductDetails, chat/message->Chat. Single-shot via consume().
-                // Ila logged-out, auth gate lfou9 ghadi yrdo l Login (deep-link ytdrop).
+
                 val deepLink by com.example.data.push.DeepLinkManager.pending.collectAsStateWithLifecycle()
                 LaunchedEffect(deepLink) {
                     val target = deepLink ?: return@LaunchedEffect
@@ -250,21 +232,22 @@ fun AppNavigation() {
                             top = innerPadding.calculateTopPadding(),
                             bottom = if (showBar) innerPadding.calculateBottomPadding() else 0.dp
                         ),
+
                     enterTransition = {
-                        slideInHorizontally(initialOffsetX = { it / 5 }, animationSpec = tween(350)) +
-                        fadeIn(animationSpec = tween(300))
+                        slideInHorizontally(initialOffsetX = { it / 5 }, animationSpec = tween(180)) +
+                        fadeIn(animationSpec = tween(150))
                     },
                     exitTransition = {
-                        slideOutHorizontally(targetOffsetX = { -it / 5 }, animationSpec = tween(300)) +
-                        fadeOut(animationSpec = tween(250))
+                        slideOutHorizontally(targetOffsetX = { -it / 5 }, animationSpec = tween(150)) +
+                        fadeOut(animationSpec = tween(120))
                     },
                     popEnterTransition = {
-                        slideInHorizontally(initialOffsetX = { -it / 5 }, animationSpec = tween(350)) +
-                        fadeIn(animationSpec = tween(300))
+                        slideInHorizontally(initialOffsetX = { -it / 5 }, animationSpec = tween(180)) +
+                        fadeIn(animationSpec = tween(150))
                     },
                     popExitTransition = {
-                        slideOutHorizontally(targetOffsetX = { it / 5 }, animationSpec = tween(300)) +
-                        fadeOut(animationSpec = tween(250))
+                        slideOutHorizontally(targetOffsetX = { it / 5 }, animationSpec = tween(150)) +
+                        fadeOut(animationSpec = tween(120))
                     }
                 ) {
                     composable(Screen.Home.route) {
@@ -316,7 +299,7 @@ fun AppNavigation() {
                     composable(Screen.Explore.route) {
                         ExploreScreen(
                             viewModel = shopViewModel,
-                            // Single source lang — kol screens kayakhdo mn AuthViewModel.
+
                             lang = lang,
                             onNavigateToProfile = { merchantId ->
                                 if (merchantId == authViewModel.currentUser.value?.id) {
@@ -557,7 +540,7 @@ fun AppNavigation() {
                         )
                     }
                     composable(Screen.VoiceCall.route) { backStackEntry ->
-                        // Same guarded decode as Chat (raw '%' sequences throw).
+
                         val callName = try {
                             java.net.URLDecoder.decode(
                                 backStackEntry.arguments?.getString("callerName") ?: "User",
@@ -598,7 +581,7 @@ fun AppNavigation() {
                         )
                     }
                     composable(Screen.EmailVerification.route) { backStackEntry ->
-                        // P0 FIX: bare URLDecoder.decode crashes on malformed '%' sequences.
+
                         val rawEmail = backStackEntry.arguments?.getString("email") ?: ""
                         val email = try {
                             if (rawEmail.isBlank()) "" else java.net.URLDecoder.decode(rawEmail, "UTF-8")
@@ -634,8 +617,7 @@ fun AppNavigation() {
                                 }
                             },
                             onOpenProduct = { scannedId ->
-                                // launchSingleTop: opening a product from inside a
-                                // product (QR scan) must not stack product/.../...
+
                                 navController.navigate(Screen.ProductDetails.createRoute(scannedId)) {
                                     launchSingleTop = true
                                 }
@@ -710,7 +692,7 @@ fun AppNavigation() {
                             onBack = { navController.popBackStack() }
                         )
                     }
-                    // P1 FIX: previously dead screens (no route) — now reachable.
+
                     composable(Screen.CategoriesBrowser.route) {
                         CategoriesBrowserScreen(
                             onBack = { navController.popBackStack() }
@@ -730,8 +712,7 @@ fun AppNavigation() {
             lang = lang,
             navController = navController,
             onOpenCall = { session ->
-                // Root-cause fix: peerId was dropped here, so the call screens
-                // received userId="" and issued createCall("").
+
                 navController.navigate(
                     if (session.callType == "video") {
                         Screen.VideoCall.createRoute(session.peerName, session.peerInitial, session.peerId)
@@ -744,9 +725,6 @@ fun AppNavigation() {
     }
 }
 
-// ─── Bottom Navigation — dark floating bar bhal design: pill purple l selected,
-// + circle f center, reels = play-square, stats = ic_statistik. Order b RTL
-// kay3ti (limen): الرئيسية | ريلز | + | الإحصائيات | الملف الشخصي.
 @Composable
 fun AppBottomNavigation(
     navController: NavHostController,
@@ -756,24 +734,27 @@ fun AppBottomNavigation(
     onAddClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+
+    val appContext = LocalContext.current.applicationContext
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(70.dp)
-                .shadow(8.dp, RoundedCornerShape(28.dp))
-                .clip(RoundedCornerShape(28.dp))
+                .height(72.dp)
+                .shadow(8.dp, RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(Color(0xFF17171F))
-                .padding(horizontal = 6.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // الرئيسية
+
             BottomNavPillItem(
                 label = Localization.getString("nav_home", lang),
                 selected = currentRoute == Screen.Home.route,
@@ -786,20 +767,23 @@ fun AppBottomNavigation(
             ) {
                 Icon(imageVector = Icons.Default.Home, contentDescription = null, modifier = Modifier.size(24.dp))
             }
-            // ريلز
+
             BottomNavPillItem(
                 label = Localization.getString("nav_reels", lang),
                 selected = currentRoute == Screen.Explore.route,
                 onClick = {
+
+                    try { com.example.data.media.ExoPlayerCache.shared(appContext) } catch (_: Exception) {}
                     navController.navigate(Screen.Explore.route) {
                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                         launchSingleTop = true; restoreState = true
                     }
                 }
             ) {
-                ReelsGlyph(label = Localization.getString("nav_reels", lang))
+
+                Icon(imageVector = Icons.Default.OndemandVideo, contentDescription = null, modifier = Modifier.size(24.dp))
             }
-            // زر + (المنتصف)
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -829,7 +813,7 @@ fun AppBottomNavigation(
                     )
                 }
             }
-            // إحصائيات
+
             BottomNavPillItem(
                 label = Localization.getString("nav_stats", lang),
                 selected = currentRoute == Screen.Dashboard.route,
@@ -840,14 +824,14 @@ fun AppBottomNavigation(
                     }
                 }
             ) {
+
                 Icon(
-                    painter = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_statistik),
+                    imageVector = Icons.Default.BarChart,
                     contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = Color.Unspecified
+                    modifier = Modifier.size(24.dp)
                 )
             }
-            // الملف الشخصي
+
             BottomNavPillItem(
                 label = Localization.getString("nav_profile", lang),
                 selected = currentRoute == Screen.Profile.route,
@@ -900,26 +884,6 @@ private fun RowScope.BottomNavPillItem(
     }
 }
 
-@Composable
-private fun ReelsGlyph(label: String) {
-    // Play-square bhal design: border + triangle, kaywret lon mn parent pill
-    val tint = LocalContentColor.current
-    Box(
-        modifier = Modifier
-            .size(24.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .border(1.5.dp, tint, RoundedCornerShape(7.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = Icons.Default.PlayArrow,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(14.dp)
-        )
-    }
-}
-
 fun launchWhatsAppSupport(context: Context) {
     val phone = "212785726415"
     val msg = "مرحباً، أود الاستفسار عن الدعم الفني لتطبيق Ghassanstore."
@@ -931,6 +895,6 @@ fun launchWhatsAppSupport(context: Context) {
         }
         context.startActivity(intent)
     } catch (e: Exception) {
-        // WhatsApp not installed, ignore silently
+
     }
 }

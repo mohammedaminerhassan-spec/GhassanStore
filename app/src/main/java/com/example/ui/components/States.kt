@@ -24,7 +24,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
 
-// ─── SHIMMER EFFECT ────────────────────────────────────
 fun Modifier.shimmerEffect(): Modifier = composed {
     val transition = rememberInfiniteTransition(label = "shimmer")
     val translateAnim by transition.animateFloat(
@@ -49,7 +48,6 @@ fun Modifier.shimmerEffect(): Modifier = composed {
     )
 }
 
-// ─── SHIMMER PLACEHOLDER ────────────────────────────────
 @Composable
 fun ShimmerBox(modifier: Modifier = Modifier, cornerRadius: Dp = AppRadius.sm) {
     Box(
@@ -59,7 +57,6 @@ fun ShimmerBox(modifier: Modifier = Modifier, cornerRadius: Dp = AppRadius.sm) {
     )
 }
 
-// ─── LOADING STATE ────────────────────────────────────────
 @Composable
 fun LoadingState(
     modifier: Modifier = Modifier,
@@ -84,7 +81,6 @@ fun LoadingState(
     }
 }
 
-// ─── LOADING OVERLAY ────────────────────────────────────
 @Composable
 fun LoadingOverlay(isVisible: Boolean) {
     if (isVisible) {
@@ -103,7 +99,6 @@ fun LoadingOverlay(isVisible: Boolean) {
     }
 }
 
-// ─── EMPTY STATE ────────────────────────────────────────
 @Composable
 fun EmptyState(
     icon: ImageVector,
@@ -152,13 +147,11 @@ fun EmptyState(
     }
 }
 
-// ─── SHIMMER PLACEHOLDER ─────────────────────────────────
 @Composable
 fun ShimmerPlaceholder(modifier: Modifier = Modifier, shape: RoundedCornerShape = RoundedCornerShape(AppRadius.sm)) {
     Box(modifier = modifier.clip(shape).shimmerEffect())
 }
 
-// ─── ANIMATED ICON CONTAINER ────────────────────────────
 @Composable
 fun AnimatedIconContainer(
     icon: ImageVector,
@@ -197,7 +190,6 @@ fun AnimatedIconContainer(
     }
 }
 
-// ─── PREMIUM LOCKED CARD ────────────────────────────────
 @Composable
 fun PremiumLockedCard(
     title: String,
@@ -238,7 +230,6 @@ fun PremiumLockedCard(
     }
 }
 
-// ─── ERROR STATE ────────────────────────────────────────
 @Composable
 fun ErrorState(
     message: String,

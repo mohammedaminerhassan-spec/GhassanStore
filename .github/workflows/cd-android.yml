@@ -1,24 +1,5 @@
 name: CD Android → Play Internal (DORMANT — manual only)
 
-# ═══════════════════════════════════════════════════════════════════
-# DORMANT BY DESIGN. NEVER runs on push/PR — human clicks "Run workflow"
-# and types true. Debug builds keep flowing through CI; this is ONLY for
-# signed release artifacts (AAB → Play Internal track).
-#
-# Required GitHub Secrets:
-#   STORE_PASSWORD, KEY_PASSWORD, KEY_ALIAS     — release keystore
-#   KEYSTORE_BASE64                             — `base64 -w0 my-upload-key.jks`
-#   RELEASE_BASE_URL                            — e.g. https://api.ghassanstore.ma/
-#   PLAY_SERVICE_ACCOUNT_JSON                   — Google Cloud service account
-#                                                with "Release Manager" on the app
-#
-# What it does:
-#   1. Restores the upload keystore from KEYSTORE_BASE64.
-#   2. Builds signed bundleRelease (versionCode = 1 + BUILD_NUMBER).
-#   3. Uploads AAB to Play INTERNAL track (no review, testers only).
-#   4. Keeps the APK as a workflow artifact for sideload testing.
-# ═══════════════════════════════════════════════════════════════════
-
 on:
   workflow_dispatch:
     inputs:
@@ -61,7 +42,7 @@ jobs:
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: com.exemple.ghassanstore
+          packageName: com.example.ghassanstore
           releaseFiles: app/build/outputs/bundle/release/*.aab
           track: ${{ inputs.track }}
           status: draft

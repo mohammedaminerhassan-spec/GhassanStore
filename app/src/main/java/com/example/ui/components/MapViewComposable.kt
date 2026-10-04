@@ -10,7 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -22,13 +22,12 @@ import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 
-/** Purple location pin drawable for the map. */
 fun buildPinIcon(context: Context): android.graphics.drawable.Drawable {
     val size = context.resources.displayMetrics.density * 42f
     val bitmap = android.graphics.Bitmap.createBitmap(size.toInt(), size.toInt(), android.graphics.Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF7C3AED.toInt() // BrandLight purple
+        color = 0xFF7C3AED.toInt()
         style = Paint.Style.FILL
     }
     val cx = size / 2f
@@ -47,13 +46,6 @@ fun buildPinIcon(context: Context): android.graphics.drawable.Drawable {
     return android.graphics.drawable.BitmapDrawable(context.resources, bitmap)
 }
 
-/**
- * Ready-to-use OSM map (no API key required).
- * @param center initial map center geolocation
- * @param markers list of pins to show
- * @param onTap optional callback when the user taps the map (returns geo point)
- * @param enabled if false the map is display-only (no gestures, no taps)
- */
 @Composable
 fun OsmMapView(
     center: GeoPoint,
@@ -67,20 +59,20 @@ fun OsmMapView(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val mapView = remember(context) {
-        // OSM config must have userAgent, else tiles return 403 and map stays blank (kharita ma katbanch)
+
         Configuration.getInstance().userAgentValue = context.packageName
-        Configuration.getInstance().load(context, android.preference.PreferenceManager.getDefaultSharedPreferences(context))
+        Configuration.getInstance().load(context, context.getSharedPreferences("osmdroid", Context.MODE_PRIVATE))
         Configuration.getInstance().osmdroidBasePath = java.io.File(context.filesDir, "osmdroid")
         Configuration.getInstance().osmdroidTileCache = java.io.File(context.filesDir, "osmdroid/tiles")
         try { Configuration.getInstance().osmdroidBasePath.mkdirs(); Configuration.getInstance().osmdroidTileCache.mkdirs() } catch(_:Exception){}
-        // Cap the tile cache so the map never eats the whole disk.
+
         Configuration.getInstance().tileFileSystemCacheMaxBytes = 64L * 1024 * 1024
         Configuration.getInstance().tileFileSystemCacheTrimBytes = 32L * 1024 * 1024
         Configuration.getInstance().isDebugMapView = false
         MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             controller.setZoom(15.0)
-            // Zoom limits + lower-DPI tiles save memory on high-res screens.
+
             setMinZoomLevel(3.0)
             setMaxZoomLevel(19.0)
             setTilesScaledToDpi(true)
@@ -91,7 +83,6 @@ fun OsmMapView(
         }
     }
 
-    // Senior fix: lifecycle-aware — prevents tile loader thread leaks on config change
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -105,7 +96,7 @@ fun OsmMapView(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        // Ensure map is resumed if lifecycle already resumed
+
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             try { mapView.onResume() } catch (_: Exception) {}
         }

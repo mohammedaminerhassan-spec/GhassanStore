@@ -18,6 +18,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -64,7 +67,7 @@ fun AiChatScreen(
     val isPremium by authViewModel.isPremium.collectAsStateWithLifecycle()
     val messages by aiViewModel.coachMessages.collectAsStateWithLifecycle()
     val isLoading by aiViewModel.isCoachLoading.collectAsStateWithLifecycle()
-    
+
     val allProductsState by productViewModel.allProducts.collectAsStateWithLifecycle()
     val allReelsState by reelViewModel.reels.collectAsStateWithLifecycle()
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
@@ -75,13 +78,13 @@ fun AiChatScreen(
             ProductContextDto(it.id, it.title, it.description, it.price, it.currency, it.category, it.logoUri)
         }
     }
-    
+
     val userReels = remember(allReelsState, currentUser) {
         allReelsState.filter { it.merchantId == currentUser?.id }.map {
             ReelContextDto(it.id, it.description, it.viewsCount, it.likesCount, it.thumbnailUri)
         }
     }
-    
+
     val totalViews = remember(userReels) { userReels.sumOf { it.views } }
     val totalLikes = remember(userReels) { userReels.sumOf { it.likes } }
 
@@ -90,7 +93,6 @@ fun AiChatScreen(
     var inputText by remember { mutableStateOf("") }
     val appColors = LocalAppColors.current
 
-    // Auto-scroll to bottom when new message arrives
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             scope.launch { listState.animateScrollToItem(messages.size - 1) }
@@ -112,8 +114,7 @@ fun AiChatScreen(
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         }
                         Column {
-                            // P1 light-theme: title uses theme onBackground (was White);
-                            // decorative badge icon over gradient keeps white.
+
                             Text("المساعد الذكي", fontWeight = FontWeight.Bold, color = appColors.onBackground, fontSize = 15.sp)
                             Text(
                                 text = if (isPremium) "● نشط — Sales Coach" else "● وضع التجربة — Sales Coach",
@@ -135,7 +136,7 @@ fun AiChatScreen(
                                 val markdown = messages.last().second
                                 val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
                                 val fileName = "Business_Plan_$timestamp.md"
-                                // Senior fix: scoped storage — MediaStore for Android Q+, fallback for older
+
                                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                                     val resolver = context.contentResolver
                                     val contentValues = android.content.ContentValues().apply {
@@ -173,23 +174,22 @@ fun AiChatScreen(
             )
         }
     ) { padding ->
-        // TEST MODE: 9fl m7eyed bach ttesti Groq t7lil lmatjar.
-        // Raj3o b: if (!isPremium) { LockedAiScreen... } mli tsali test.
+
         val aiTestUnlocked = true
         if (!isPremium && !aiTestUnlocked) {
-            // ── Locked Screen ──────────────────────────────────────
+
             LockedAiScreen(
                 modifier = Modifier.padding(padding),
                 onSubscribeClick = onNavigateToSubscription
             )
         } else {
-            // ── Chat Interface ────────────────────────────────────
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
             ) {
-                // Messages list
+
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -205,7 +205,7 @@ fun AiChatScreen(
                     }
 
                     itemsIndexed(messages) { index, (role, content) ->
-                        // Index key: chat is append-only; content pairs may repeat.
+
                         ChatBubble(role = role, content = content)
                     }
 
@@ -216,7 +216,6 @@ fun AiChatScreen(
                     }
                 }
 
-                // Quick suggestions row — only at start
                 AnimatedVisibility(visible = messages.isEmpty(), enter = fadeIn(), exit = fadeOut()) {
                     QuickSuggestionsRow { suggestion ->
                         aiViewModel.sendCoachMessage(
@@ -234,7 +233,6 @@ fun AiChatScreen(
                     }
                 }
 
-                // Input bar
                 ChatInputBar(
                     value = inputText,
                     isLoading = isLoading,
@@ -263,7 +261,6 @@ fun AiChatScreen(
     }
 }
 
-// ── Locked Screen ─────────────────────────────────────────────────
 @Composable
 private fun LockedAiScreen(
     modifier: Modifier = Modifier,
@@ -331,11 +328,10 @@ private fun LockedAiScreen(
 
         Spacer(modifier = Modifier.height(32.dp))
 
-        // Features list
         val features = listOf(
-            "تحليل مبيعاتك ومنتجاتك يومياً" to Icons.Default.TrendingUp,
+            "تحليل مبيعاتك ومنتجاتك يومياً" to Icons.AutoMirrored.Filled.TrendingUp,
             "نصائح لزيادة انتشار ريلزاتك" to Icons.Default.Videocam,
-            "ردود فورية بالعربية الدارجة" to Icons.Default.Chat,
+            "ردود فورية بالعربية الدارجة" to Icons.AutoMirrored.Filled.Chat,
             "تحليل ريلزاتك ومنتجاتك مباشرة" to Icons.Default.Psychology
         )
         features.forEach { (label, icon) ->
@@ -368,7 +364,6 @@ private fun LockedAiScreen(
     }
 }
 
-// ── Welcome Card ─────────────────────────────────────────────
 @Composable
 private fun WelcomeCard() {
     val appColors = LocalAppColors.current
@@ -400,7 +395,6 @@ private fun WelcomeCard() {
     }
 }
 
-// ── Chat Bubble ──────────────────────────────────────────────
 @Composable
 private fun ChatBubble(role: String, content: String) {
     val appColors = LocalAppColors.current
@@ -430,14 +424,18 @@ private fun ChatBubble(role: String, content: String) {
                 bottomEnd = if (isUser) 4.dp else 16.dp
             ),
             colors = CardDefaults.cardColors(
-                containerColor = if (isUser) Color(0xFF6D28D9) else appColors.surfaceHigh
+                // P1: was hardcoded slate/purple — now theme brand + surface.
+                containerColor = if (isUser) MaterialTheme.colorScheme.primary else appColors.surfaceHigh
             )
         ) {
             MarkdownText(
                 markdown = content,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                color = Color.White,
-                fontSize = 13.sp,
+                style = androidx.compose.ui.text.TextStyle(
+                    color = if (isUser) MaterialTheme.colorScheme.onPrimary else appColors.onSurface,
+                    fontSize = 13.sp,
+                    fontFamily = AppFontFamily
+                ),
                 isTextSelectable = true
             )
         }
@@ -457,7 +455,6 @@ private fun ChatBubble(role: String, content: String) {
     }
 }
 
-// ── Typing Indicator ───────────────────────────────────────────────
 @Composable
 private fun TypingIndicator() {
     val infiniteTransition = rememberInfiniteTransition(label = "typing")
@@ -481,7 +478,8 @@ private fun TypingIndicator() {
         Spacer(modifier = Modifier.width(6.dp))
         Card(
             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 4.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
+            // P1: was hardcoded slate 0xFF1E293B — now theme surface.
+            colors = CardDefaults.cardColors(containerColor = appColors.surfaceHigh)
         ) {
             Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 repeat(3) { i ->
@@ -496,7 +494,6 @@ private fun TypingIndicator() {
     }
 }
 
-// ── Quick Suggestions ─────────────────────────────────────────────
 @Composable
 private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
     val suggestions = listOf(
@@ -516,25 +513,21 @@ private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        // P1 light-theme: hint uses theme muted (was hardcoded Gray).
+
         Text("اسأل عن:", fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.padding(bottom = 6.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             suggestions.take(2).forEachIndexed { i, label ->
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xFF1E293B))
-                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(20.dp))
-                        .clickable { onSuggestion(fullTexts[i]) }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(label, fontSize = 11.sp, color = Color.White, textAlign = TextAlign.Center)
-                }
+                // P1: was custom Box slate — now M3 AssistChip (ripple + theme).
+                AssistChip(
+                    onClick = { onSuggestion(fullTexts[i]) },
+                    label = {
+                        Text(label, fontSize = 11.sp, fontFamily = AppFontFamily, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
         Spacer(modifier = Modifier.height(4.dp))
@@ -543,24 +536,18 @@ private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             suggestions.drop(2).forEachIndexed { i, label ->
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xFF1E293B))
-                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(20.dp))
-                        .clickable { onSuggestion(fullTexts[i + 2]) }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(label, fontSize = 11.sp, color = Color.White, textAlign = TextAlign.Center)
-                }
+                AssistChip(
+                    onClick = { onSuggestion(fullTexts[i + 2]) },
+                    label = {
+                        Text(label, fontSize = 11.sp, fontFamily = AppFontFamily, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }
 }
 
-// ── Chat Input Bar ───────────────────────────────────────────────
 @Composable
 private fun ChatInputBar(
     value: String,
@@ -571,7 +558,8 @@ private fun ChatInputBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF0F172A))
+            // P1: was hardcoded slate 0xFF0F172A — now theme background.
+            .background(LocalAppColors.current.background)
             .navigationBarsPadding()
             .imePadding()
             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -582,26 +570,26 @@ private fun ChatInputBar(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.weight(1f),
-            placeholder = { Text("اسألني أي شيء...", fontSize = 13.sp, color = LocalAppColors.current.onSurfaceMuted) },
+            placeholder = { Text("اسألني أي شيء...", fontSize = 13.sp, fontFamily = AppFontFamily, color = LocalAppColors.current.onSurfaceMuted) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { if (!isLoading) onSend() }),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = BrandLight,
-                unfocusedBorderColor = Color(0xFF334155),
-                focusedContainerColor = Color(0xFF1E293B),
-                unfocusedContainerColor = Color(0xFF1E293B),
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White
+                unfocusedBorderColor = LocalAppColors.current.border,
+                focusedContainerColor = LocalAppColors.current.surfaceHigh,
+                unfocusedContainerColor = LocalAppColors.current.surfaceHigh,
+                focusedTextColor = LocalAppColors.current.onSurface,
+                unfocusedTextColor = LocalAppColors.current.onSurface
             ),
             shape = RoundedCornerShape(24.dp)
         )
 
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(48.dp)
                 .background(
-                    if (isLoading || value.isBlank()) androidx.compose.ui.graphics.SolidColor(Color(0xFF334155))
+                    if (isLoading || value.isBlank()) LocalAppColors.current.surfaceVariant
                     else Brush.linearGradient(GradientBrand),
                     CircleShape
                 )
@@ -615,7 +603,7 @@ private fun ChatInputBar(
                     strokeWidth = 2.dp
                 )
             } else {
-                Icon(Icons.Default.Send, contentDescription = "إرسال", tint = Color.White, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال", tint = Color.White, modifier = Modifier.size(18.dp))
             }
         }
     }

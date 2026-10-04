@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import android.content.Context
 import android.content.Intent
@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -75,8 +76,7 @@ fun HomeScreen(
     val ordersCount = orders.size
     val serverSearchQuery by productViewModel.searchQuery.collectAsStateWithLifecycle()
     val pagedProducts = productViewModel.pagedProducts.collectAsLazyPagingItems()
-    // Reactive connectivity: the old snapshot never updated when the network
-    // came back, leaving a stale banner with no recovery action.
+
     val bannerContext = LocalContext.current
     val isOffline by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(bannerContext)) {
         val cm = bannerContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -88,20 +88,20 @@ fun HomeScreen(
         }
         try {
             cm.registerDefaultNetworkCallback(cb)
-        } catch (_: Exception) { /* pre-N fallback: keep initial snapshot */ }
+        } catch (_: Exception) {  }
         awaitDispose {
             try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
         }
     }
 
     var searchQuery by remember { mutableStateOf("") }
+
     LaunchedEffect(searchQuery) {
         delay(300)
         productViewModel.setSearchQuery(searchQuery)
-        if (searchQuery.isNotBlank()) productViewModel.addSearchQuery(searchQuery)
+        if (searchQuery.trim().length >= 2) productViewModel.addSearchQuery(searchQuery.trim())
     }
     var activeCategory by remember { mutableStateOf("الكل") }
-
 
     val filteredProducts by remember(products, activeCategory, searchQuery, showOnlyFavorites, favoriteProductIds) {
         derivedStateOf {
@@ -123,12 +123,11 @@ fun HomeScreen(
     ) {
         HomeAppBar(
             onOpenDrawer = onOpenDrawer,
+            onOrdersClick = onOrdersClick,
+            ordersCount = ordersCount,
             lang = lang
         )
 
-
-        // Offline banner with recovery: background WorkManager sync already
-        // fires on reconnect (SyncManager), the button refreshes the view now.
         if (isOffline) {
             Row(
                 modifier = Modifier.fillMaxWidth().background(Color(0xFFEF4444)).padding(vertical = 6.dp, horizontal = 12.dp),
@@ -147,69 +146,33 @@ fun HomeScreen(
                 .weight(1f)
                 .padding(bottom = 80.dp)
         ) {
-            // Search + Orders jnb ba3d — Orders kan fo9 daba 7dah search b design nadya
-            Row(
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("ابحث عن منتج...", color = LocalAppColors.current.onSurfaceMuted) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BrandLight) },
-                    trailingIcon = {
-                        if (searchQuery.isNotBlank()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "مسح", tint = LocalAppColors.current.onSurfaceMuted)
-                            }
+                placeholder = { Text("ابحث عن منتج...", color = LocalAppColors.current.onSurfaceMuted) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BrandLight) },
+                trailingIcon = {
+                    if (searchQuery.isNotBlank()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "مسح", tint = LocalAppColors.current.onSurfaceMuted)
                         }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BrandLight,
-                        unfocusedBorderColor = LocalAppColors.current.border,
-                        focusedContainerColor = LocalAppColors.current.surfaceVariant,
-                        unfocusedContainerColor = LocalAppColors.current.surfaceVariant,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
-                    )
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = BrandLight,
+                    unfocusedBorderColor = LocalAppColors.current.border,
+                    focusedContainerColor = LocalAppColors.current.surfaceVariant,
+                    unfocusedContainerColor = LocalAppColors.current.surfaceVariant,
+                    focusedTextColor = LocalAppColors.current.onSurface,
+                    unfocusedTextColor = LocalAppColors.current.onSurface
                 )
-                Box(contentAlignment = Alignment.TopEnd) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Brush.linearGradient(listOf(Color(0xFFF59E0B), Color(0xFFD97706))))
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
-                            .clickable { onOrdersClick() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.ShoppingBag, contentDescription = "طلباتي", tint = Color.White, modifier = Modifier.size(22.dp))
-                    }
-                    if (ordersCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .offset(x = 4.dp, y = (-4).dp)
-                                .size(18.dp)
-                                .background(Color(0xFFEF4444), CircleShape)
-                                .border(1.5.dp, Color.White, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (ordersCount > 9) "9+" else "$ordersCount",
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
+            )
             if (serverSearchQuery.isNotBlank()) {
-                // Server results — Paging
+
                 androidx.compose.foundation.lazy.LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -260,10 +223,6 @@ fun HomeScreen(
     }
 }
 
-// ═══════════════════════════════════════════════════════════════
-// AUTO-ROTATING HERO BANNER CAROUSEL
-// ═══════════════════════════════════════════════════════════════
-
 data class BannerData(
     val title: String,
     val subtitle: String,
@@ -311,7 +270,6 @@ fun HeroBannerCarousel() {
     val pagerState = rememberPagerState(pageCount = { banners.size })
     val scope = rememberCoroutineScope()
 
-    // Auto-scroll every 4 seconds
     LaunchedEffect(Unit) {
         while (true) {
             delay(4000)
@@ -339,7 +297,6 @@ fun HeroBannerCarousel() {
             BannerCard(banner = banner, context = context)
         }
 
-        // Pagination dots
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -370,14 +327,14 @@ private fun BannerCard(banner: BannerData, context: Context) {
                 Brush.linearGradient(colors = banner.gradient)
             )
     ) {
-        AsyncImage(
-            model = banner.drawableRes,
-            contentDescription = null,
+
+        androidx.compose.foundation.Image(
+            painter = androidx.compose.ui.res.painterResource(banner.drawableRes),
+            contentDescription = banner.title,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )
 
-        // Dark overlay for text readability
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -436,7 +393,6 @@ private fun BannerCard(banner: BannerData, context: Context) {
                 }
             }
 
-            // Location pin / decoration
             Box(
                 modifier = Modifier
                     .weight(0.6f)
@@ -462,16 +418,14 @@ private fun BannerCard(banner: BannerData, context: Context) {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════
-// APP BAR
-// ═══════════════════════════════════════════════════════════════
-
 @Composable
 fun HomeAppBar(
     onOpenDrawer: () -> Unit,
+    onOrdersClick: () -> Unit,
+    ordersCount: Int,
     lang: AppLanguage
 ) {
-    // Premium header — ghir logo + Ghassanstore bohdhom f a9sa lisser, b3ad 3la hamburger limen kima f sora, Ghassan akbar xi chwiya
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -479,7 +433,7 @@ fun HomeAppBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Yassar — Logo + Ghassanstore bohdhom, akbar xi chwiya (22sp)
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -523,23 +477,55 @@ fun HomeAppBar(
                 )
             }
         }
-        // Yamin — hamburger bo7do b3id
-        IconButton(
-            onClick = onOpenDrawer,
-            modifier = Modifier
-                .size(42.dp)
-                .shadow(4.dp, CircleShape, spotColor = Brand.copy(alpha = 0.25f))
-                .background(LocalAppColors.current.surfaceVariant.copy(alpha = 0.9f), CircleShape)
-                .border(1.dp, Color.White.copy(alpha = 0.06f), CircleShape)
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(Icons.Default.Menu, contentDescription = "Drawer", tint = LocalAppColors.current.onBackground, modifier = Modifier.size(22.dp))
+
+            Box(contentAlignment = Alignment.TopEnd) {
+                IconButton(
+                    onClick = onOrdersClick,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(
+                        Icons.Default.ShoppingCart,
+                        contentDescription = "طلباتي",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                if (ordersCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = 4.dp, y = (-4).dp)
+                            .size(18.dp)
+                            .background(Color(0xFFEF4444), CircleShape)
+                            .border(1.5.dp, Color.White, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (ordersCount > 9) "9+" else "$ordersCount",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            IconButton(
+                onClick = onOpenDrawer,
+                modifier = Modifier
+                    .size(42.dp)
+                    .shadow(4.dp, CircleShape, spotColor = Brand.copy(alpha = 0.25f))
+                    .background(LocalAppColors.current.surfaceVariant.copy(alpha = 0.9f), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.06f), CircleShape)
+            ) {
+                Icon(Icons.Default.Menu, contentDescription = "Drawer", tint = LocalAppColors.current.onBackground, modifier = Modifier.size(22.dp))
+            }
         }
     }
 }
-
-// ═══════════════════════════════════════════════════════════════
-// SEARCH SUGGESTIONS DROPDOWN
-// ═══════════════════════════════════════════════════════════════
 
 @Composable
 fun SearchSuggestionsDropdown(
@@ -571,7 +557,7 @@ fun SearchSuggestionsDropdown(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
                     ) {
-                        Icon(Icons.Default.TrendingUp, contentDescription = null, tint = Brand, modifier = Modifier.size(14.dp))
+                        Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = Brand, modifier = Modifier.size(14.dp))
                         Text(text = "اقتراحات", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Bold)
                     }
                     filteredSuggestions.take(4).forEach { suggestion ->
@@ -638,10 +624,6 @@ fun SearchSuggestionsDropdown(
     }
 }
 
-// ═══════════════════════════════════════════════════════════════
-// CATEGORIES (with auto-highlight)
-// ═══════════════════════════════════════════════════════════════
-
 @Composable
 fun CategoryRow(
     activeCategory: String,
@@ -654,8 +636,6 @@ fun CategoryRow(
             CategoryData("إلكترونيات", Icons.Default.PhoneAndroid, Color(0xFF3B82F6), Color(0xFFDBEAFE)),
             CategoryData("ملابس", Icons.Default.Checkroom, Color(0xFF10B981), Color(0xFFD1FAE5)),
             CategoryData("منازل", Icons.Default.Home, Color(0xFFF59E0B), Color(0xFFFEF3C7)),
-            CategoryData("هدايا", Icons.Default.CardGiftcard, Color(0xFFF43F5E), Color(0xFFFFE4E6)),
-            CategoryData("طعام", Icons.Default.LocalDining, Color(0xFF14B8A6), Color(0xFFCCFBF1)),
             CategoryData("المزيد", Icons.Default.GridView, Color(0xFFEC4899), Color(0xFFFCE7F3))
         )
     }
@@ -665,7 +645,7 @@ fun CategoryRow(
             text = "الفئات الشهيرة",
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = LocalAppColors.current.onSurface,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
         )
         Row(
@@ -723,10 +703,6 @@ data class CategoryData(
     val bgColor: Color
 )
 
-// ═══════════════════════════════════════════════════════════════
-// PRODUCTS SECTION
-// ═══════════════════════════════════════════════════════════════
-
 @Composable
 fun ProductsSection(
     products: List<ProductEntity>,
@@ -756,7 +732,7 @@ fun ProductsSection(
             text = if (showOnlyFavorites) "المنتجات المفضلة" else "أحدث المنتجات",
             fontWeight = FontWeight.ExtraBold,
             fontSize = 17.sp,
-            color = Color.White
+            color = LocalAppColors.current.onSurface
         )
         Text(
             text = "عرض الكل",
@@ -869,7 +845,7 @@ fun EmptyProductsState(showOnlyFavorites: Boolean) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Default.FavoriteBorder, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(36.dp))
-                Text(text = "مفضلتك فارغة حالياً", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(text = "مفضلتك فارغة حالياً", color = LocalAppColors.current.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 Text(
                     text = "تصفح ريلز المنتجات وقم بالإعجاب بها لتظهر هنا كوصول سريع لمنتجاتك المفضلة!",
                     color = Color.Gray,
@@ -896,16 +872,12 @@ fun EmptyProductsState(showOnlyFavorites: Boolean) {
                 ) {
                     Icon(Icons.Default.Search, contentDescription = "Empty", tint = Brand.copy(alpha = 0.8f), modifier = Modifier.size(40.dp))
                 }
-                Text(text = "لا توجد منتجات مطابقة", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(text = "لا توجد منتجات مطابقة", color = LocalAppColors.current.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text(text = "جرب البحث بكلمات مختلفة أو تصفح فئات أخرى.", color = Color.LightGray, fontSize = 12.sp, textAlign = TextAlign.Center)
             }
         }
     }
 }
-
-// ═══════════════════════════════════════════════════════════════
-// PRODUCT ITEM CARD
-// ═══════════════════════════════════════════════════════════════
 
 @Composable
 fun ProductItemCard(
@@ -914,10 +886,7 @@ fun ProductItemCard(
     onFavoriteToggle: () -> Unit,
     onClick: () -> Unit
 ) {
-    // FIX tswira 7a9i9iya f Home: logo (tswira dyal lmantog) hya lawla,
-    // mora imagesUris, w barcode fallback lkher (9bel kan barcode lawel
-    // w kaygheti 3la tswira l7a9i9iya). + resolveMediaUrl bach relative
-    // "/uploads/..." ywali absolute lkolchi.
+
     val rawDisplayImage = when {
         product.logoUri.isNotBlank() && product.logoUri != "placeholder" && product.logoUri != "default_logo" -> product.logoUri
         product.imagesUris.isNotBlank() -> product.imagesUris.split(",").firstOrNull()?.takeIf { it.isNotBlank() } ?: ""
@@ -926,7 +895,7 @@ fun ProductItemCard(
     }
     val displayImage = if (rawDisplayImage.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(rawDisplayImage)
     val isBarcode = rawDisplayImage.isNotBlank() && rawDisplayImage == product.barcodeImageUri && product.logoUri.isBlank()
-    // Entrance pop
+
     var cardVisible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { cardVisible = true }
     AnimatedVisibility(
@@ -1033,7 +1002,7 @@ fun ProductItemCard(
                 ) {
                     Text(
                         text = "${product.price} $formattedCurrency",
-                        color = Color(0xFFFBBF24), // Premium Gold
+                        color = Color(0xFFFBBF24),
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 15.sp
                     )
@@ -1070,9 +1039,3 @@ fun ProductItemCard(
     }
     }
 }
-
-// ═══════════════════════════════════════════════════════════════
-// FEATURED REELS SECTION
-// ═══════════════════════════════════════════════════════════════
-// FEATURED REELS SECTION
-

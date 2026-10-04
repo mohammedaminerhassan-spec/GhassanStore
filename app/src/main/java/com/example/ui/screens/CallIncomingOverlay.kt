@@ -47,8 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 fun dismissCallNotification(context: Context, callId: Long?) {
     if (callId != null && callId > 0) {
         try {
-            // P4 FIX: tag-based cancel matching the post site (raw toInt()
-            // mismatched the masked post id for callIds > 2^31).
+
             NotificationManagerCompat.from(context).cancel(
                 com.example.data.push.MyFirebaseMessagingService.callTag(callId), 0
             )
@@ -56,10 +55,6 @@ fun dismissCallNotification(context: Context, callId: Long?) {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────
-// Full-screen overlay shown when an incoming call arrives (WS or FCM)
-// while the user is anywhere inside the app.
-// ─────────────────────────────────────────────────────────────────────────
 @Composable
 fun CallIncomingOverlay(
     lang: AppLanguage,
@@ -78,7 +73,6 @@ fun CallIncomingOverlay(
     val show = currentSession != null && !currentSession.isOutgoing &&
         state == CallSessionManager.State.RINGING && !isOnCallScreen
 
-    // Notification "رد / Accept" action → auto-accept and open the call screen.
     LaunchedEffect(session) {
         val s = CallSessionManager.session.value
         if (s != null && s.autoAccept) {
@@ -200,7 +194,7 @@ fun CallIncomingOverlay(
                     horizontalArrangement = Arrangement.spacedBy(48.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Decline
+
                     IncomingActionButton(
                         icon = Icons.Default.CallEnd,
                         label = "رفض",
@@ -212,7 +206,7 @@ fun CallIncomingOverlay(
                             CallSessionManager.clear()
                         }
                     )
-                    // Accept
+
                     IncomingActionButton(
                         icon = if (current?.callType == "video") Icons.Default.Videocam else Icons.Default.Call,
                         label = if (current?.callType == "video") "قبول بالفيديو" else "قبول",

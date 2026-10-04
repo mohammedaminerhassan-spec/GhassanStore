@@ -13,8 +13,6 @@
 #include <string>
 #include <sstream>
 
-// P1 FIX: g_jwt/g_db declared in utils/Globals.h — no per-file re-extern.
-
 namespace {
 using namespace drogon;
 
@@ -51,7 +49,7 @@ Json::Value parseProductJson(const std::string& raw) {
     return Json::Value();
 }
 
-} // namespace
+}
 
 void ConversationController::list(const drogon::HttpRequestPtr& req,
                                    std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
@@ -62,8 +60,7 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
-                // P1: unread counts via one derived-table LEFT JOIN + GROUP BY —
-                // the old correlated subquery executed once per conversation (x100).
+
                 const auto rows = db->execSqlSync(
                     "SELECT c.id, c.user1_id, c.user2_id, "
                     "COALESCE(o.name,'' ) AS other_name, COALESCE(o.avatar_uri,'') AS other_avatar, "
@@ -100,16 +97,16 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
     if (!validId(id)) { cb(errorResp(k400BadRequest, "invalid_conversation")); return; }
-    // P1: stoi (throws, caught) instead of atoi (silent 0 on garbage) + clamps.
+
     int limit = 50, offset = 0;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
         if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
     } catch (...) {}
     limit = std::clamp(limit, 1, 100);
-    offset = std::clamp(offset, 0, 100000);
-    // P3: keyset cursor (additive — offset path unchanged for old clients).
-    // cursor = base64url("<seq>:<id>"), forward-only, immune to insert-shift.
+
+    offset = std::clamp(offset, 0, 1000);
+
     const std::string cursorParam = req->getParameter("cursor");
     bool hasCursor = false;
     long long cursorSeq = 0;
@@ -143,20 +140,24 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                         "WHERE m.conversation_id=$1 AND (m.conversation_seq > $2::bigint OR (m.conversation_seq=$2::bigint AND m.id > $3)) "
                         "ORDER BY m.conversation_seq ASC, m.id ASC LIMIT " + std::to_string(limit + 1), id, std::to_string(cursorSeq), cursorMsgId);
                 } else {
+
                     rows = db->execSqlSync(
                         "SELECT m.id,m.sender_id,COALESCE(u.name,'') AS sender_name,COALESCE(u.avatar_uri,'') AS sender_avatar,"
                         "COALESCE(m.message_text,'') AS message_text,COALESCE(m.message_type,'text') AS message_type,COALESCE(m.media_url,'') AS media_url,m.is_read,m.timestamp,m.conversation_seq,"
                         "m.duration_seconds,COALESCE(m.file_name,'') AS file_name,m.file_size,COALESCE(m.mime_type,'') AS mime_type,COALESCE(m.thumbnail_url,'') AS thumbnail_url,COALESCE(m.product_json,'') AS product_json "
                         "FROM messages m JOIN merchants u ON u.id=m.sender_id "
-                        "WHERE m.conversation_id=$1 ORDER BY m.conversation_seq ASC LIMIT " + std::to_string(limit + 1) + " OFFSET " + std::to_string(offset), id);
+                        "WHERE m.conversation_id=$1 ORDER BY m.conversation_seq DESC, m.id DESC LIMIT " + std::to_string(limit + 1) + " OFFSET " + std::to_string(offset), id);
                 }
                 const bool hasMore = rows.size() > static_cast<size_t>(limit);
                 Json::Value out; out["hasMore"] = hasMore; out["messages"] = Json::Value(Json::arrayValue);
-                // P3: next_cursor (additive) lets clients migrate off OFFSET.
+
                 long long lastSeq = 0;
                 std::string lastId;
-                for (size_t i=0; i<std::min<size_t>(rows.size(), static_cast<size_t>(limit)); ++i) {
-                    const auto& r = rows[i]; Json::Value m;
+                const size_t n = std::min<size_t>(rows.size(), static_cast<size_t>(limit));
+
+                const bool descRows = !hasCursor;
+                for (size_t k = 0; k < n; ++k) {
+                    const auto& r = descRows ? rows[n - 1 - k] : rows[k]; Json::Value m;
                     m["id"] = r["id"].as<std::string>();
                     m["senderId"] = r["sender_id"].as<std::string>();
                     m["senderName"] = r["sender_name"].as<std::string>();
@@ -181,7 +182,10 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                 if (hasMore && !lastId.empty()) {
                     out["next_cursor"] = ::utils::JwtUtil::base64UrlEncode(std::to_string(lastSeq) + ":" + lastId);
                 }
-                done(HttpResponse::newHttpJsonResponse(out));
+                auto resp = HttpResponse::newHttpJsonResponse(out);
+
+                if (!hasCursor) resp->addHeader("Deprecation", "true");
+                done(resp);
             } catch (...) { done(errorResp(k503ServiceUnavailable, "messages_failed")); }
         }, std::move(cb));
 }
@@ -200,8 +204,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     const std::string media = json.get("mediaUrl", json.get("media_url", "")).asString();
     const int durationSeconds = std::clamp(json.get("durationSeconds", json.get("duration_seconds", 0)).asInt(), 0, 86400);
     const std::string fileName = json.get("fileName", json.get("file_name", "")).asString();
-    // Root-cause fix: oversized file metadata was silently clamped (a 1GB
-    // upload recorded as 16MB). Reject loudly so the client can explain it.
+
     const long long fileSizeRaw = json.get("fileSize", json.get("file_size", 0)).asInt64();
     if (fileSizeRaw < 0 || fileSizeRaw > 16777216) { cb(errorResp(k400BadRequest, "file_too_large")); return; }
     const long long fileSize = fileSizeRaw;
@@ -213,9 +216,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
         cb(errorResp(k400BadRequest, "invalid_message")); return;
     }
     const std::string idempotency = idem.empty() ? drogon::utils::getUuid() : idem;
-    // P0 FIX (crash): capture the reactor loop on the reactor thread BEFORE
-    // enqueue. getLoop() from a worker returns the calling thread's loop
-    // (nullptr off-loop) — the old code dereferenced it unconditionally.
+
     auto* replyLoop = ::utils::reactorLoop();
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [uid,id,idempotency,text,type,media,durationSeconds,fileName,fileSize,mimeType,thumbnailUrl,productJson,replyLoop](auto&& done) {
@@ -223,6 +224,8 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
                 auto trx = db->newTransaction();
+
+                try { if (trx) trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
                 auto memberRows = trx->execSqlSync("SELECT user1_id,user2_id FROM conversations WHERE id=$1 FOR SHARE", id);
                 if (memberRows.empty()) { done(errorResp(k404NotFound, "conversation_not_found")); return; }
                 const auto u1 = memberRows[0]["user1_id"].as<std::string>();
@@ -256,15 +259,13 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 const auto product = parseProductJson(productJson);
                 if (!product.isNull() && product.isObject()) out["message"]["product"] = product;
                 out["message"]["conversation_seq"]=Json::Int64(seq); out["message"]["createdAt"]=Json::Int64(ts);
-                const std::string encoded = Json::writeString(Json::StreamWriterBuilder(), out);
-                // P0 FIX: never dereference getLoop() from a worker. Use the
-                // reactor loop captured before enqueue; fall back to direct
-                // send (Drogon send is thread-safe) when it is null.
+
+                const std::string encoded = compactJson(out);
+
                 auto fanout = [uid,target,encoded]{ ChatWsController::sendToUser(uid, encoded); if (target!=uid) ChatWsController::sendToUser(target, encoded); };
                 if (replyLoop) replyLoop->queueInLoop(std::move(fanout));
                 else fanout();
-                // FCM fallback (text/voice/video/file): WS may not reach killed app.
-                // Best-effort background, never blocks ack. Deep-link extras for chat screen.
+
                 {
                     std::string fUid = uid, fTarget = target, fText = text.empty() ? "📎 مرفق" : text;
                     std::string fConv = id; std::string fType = type;
@@ -329,9 +330,7 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
           auto target=db->execSqlSync("SELECT id,name,avatar_uri FROM merchants WHERE id=$1",userId); if(target.empty()){done(errorResp(k404NotFound,"user_not_found"));return;}
           const std::string a=std::min(uid,userId), b=std::max(uid,userId);
           auto trx=db->newTransaction();
-          // Serialize creation for this canonical pair, even when both users tap
-          // "message" at exactly the same time. This avoids duplicate conversations
-          // without risking a destructive unique-index migration on existing data.
+
           trx->execSqlSync("SELECT pg_advisory_xact_lock(hashtext($1 || ':' || $2))",a,b);
           auto existing=trx->execSqlSync("SELECT id FROM conversations WHERE user1_id=$1 AND user2_id=$2 LIMIT 1",a,b);
           std::string conv;

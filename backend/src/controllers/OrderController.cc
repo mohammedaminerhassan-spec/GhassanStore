@@ -10,8 +10,6 @@
 #include <string>
 using namespace drogon;
 
-// P1 FIX: g_jwt/g_db declared in utils/Globals.h — no per-file re-extern.
-
 namespace {
 std::string authUid(const HttpRequestPtr& req) {
     std::string auth = req->getHeader("Authorization");
@@ -61,8 +59,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
     std::string orderId = (*j).get("id", "").asString();
     if (productId.empty() || productId.size() > 128) { cb(err(k400BadRequest, "invalid_product")); return; }
     if (qty < 1 || qty > 999) { cb(err(k400BadRequest, "invalid_quantity")); return; }
-    // P1 FIX: الاقتطاع الصامت resize(128) كان يصادم مفتاحين مختلفين بنفس البادئة
-    // كتكرار كاذب. ارفض بصوت عالٍ ليفهم العميل.
+
     if (idem.size() > 128) { cb(err(k400BadRequest, "invalid_idempotency_key")); return; }
     if (orderId.empty()) orderId = drogon::utils::getUuid();
     if (orderId.size() > 128) { cb(err(k400BadRequest, "invalid_id")); return; }
@@ -70,7 +67,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) return err(k503ServiceUnavailable, "database_unavailable");
         try {
-            // Idempotency: same buyer + key returns the original order (safe retry).
+
             if (!idem.empty()) {
                 try {
                     auto prev = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.buyer_id=$1 AND o.idempotency_key=$2 LIMIT 1", uid, idem);
@@ -79,9 +76,11 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 auto prevId = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 AND o.buyer_id=$2 LIMIT 1", orderId, uid);
                 if (!prevId.empty()) { Json::Value out; out["order"] = rowToOrder(prevId[0]); out["duplicate"] = true; return HttpResponse::newHttpJsonResponse(out); }
             }
-            // Lock product row, validate stock, decrement atomically (P0: inside trx — FOR UPDATE is a no-op without one).
+
             auto trx = db->newTransaction();
             if (!trx) return err(k503ServiceUnavailable, "database_unavailable");
+
+            try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
             try {
             auto prow = trx->execSqlSync("SELECT id,merchant_id,title,price,currency,quantity,is_deleted FROM products WHERE id=$1 FOR UPDATE", productId);
             if (prow.empty()) { try { trx->rollback(); } catch (...) {} return err(k404NotFound, "product_not_found"); }
@@ -98,11 +97,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             try {
                 trx->execSqlSync("INSERT INTO orders(id,buyer_id,merchant_id,product_id,quantity,unit_price,total_price,currency,status,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9)", orderId, uid, merchantId, productId, qty, unit, total, currency, idem);
             } catch (const drogon::orm::DrogonDbException&) {
-                // Unique violation on retry → return existing (idempotent).
-                // NOTE: DrogonDbException does NOT derive std::exception — must
-                // catch it explicitly, otherwise retries 500 instead of deduping.
-                // P1 FIX: ابحث بالمفتاح أولاً — طلبان متزامنان بنفس idempotency_key
-                // لكن orderId مختلفين كان الثاني يفشل 500 بدل إرجاع الأول.
+
                 try { trx->rollback(); } catch (...) {}
                 try {
                     if (!idem.empty()) {
@@ -114,7 +109,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 } catch (...) {}
                 throw;
             }
-            trx.reset(); // commit (Drogon commits on successful destruction)
+            trx.reset();
             } catch (const drogon::orm::DrogonDbException& e) {
                 try { LOG_ERROR << "orders/create DB error: " << e.base().what(); } catch (...) {}
                 return err(k500InternalServerError, "internal");
@@ -151,10 +146,7 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
         try {
             drogon::orm::Result res{nullptr};
             std::string col = (role == "merchant") ? "o.merchant_id" : "o.buyer_id";
-            // NOTE: LIMIT/OFFSET are inlined as literals (clamped ints above —
-            // injection-safe). Binding them as binary params breaks the PG
-            // extended protocol on some paths ("insufficient data left in
-            // message"). Same pattern as ProductController cursor paging.
+
             res = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE " + col + "=$1 ORDER BY o.created_at DESC LIMIT " + std::to_string(limit + 1) + " OFFSET " + std::to_string(offset), uid);
             bool hasMore = res.size() > static_cast<size_t>(limit);
             Json::Value arr(Json::arrayValue);
@@ -194,7 +186,7 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
     if (!db) return err(k503ServiceUnavailable, "database_unavailable");
     if (to != "confirmed" && to != "shipped" && to != "delivered" && to != "cancelled") return err(k400BadRequest, "invalid_status");
     try {
-        // P0 FIX: FOR UPDATE requires a transaction — otherwise the lock is released immediately.
+
         auto trx = db->newTransaction();
         if (!trx) return err(k503ServiceUnavailable, "database_unavailable");
         try {
@@ -205,18 +197,17 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
         std::string from; try { from = r0["status"].as<std::string>(); } catch (...) { from = "pending"; }
         bool isMerchant = (merchant == uid), isBuyer = (buyer == uid);
         if (!isMerchant && !isBuyer) { try { trx->rollback(); } catch (...) {} return err(k403Forbidden, "forbidden"); }
-        // Buyers may only cancel their own pending/confirmed orders; all forward
-        // transitions are merchant-only (prevents buyer self-shipping).
+
         if (!isMerchant) {
             if (!(to == "cancelled" && (from == "pending" || from == "confirmed"))) { try { trx->rollback(); } catch (...) {} return err(k403Forbidden, "merchant_only"); }
         }
         if (!validTransition(from, to)) { try { trx->rollback(); } catch (...) {} return err(k409Conflict, "invalid_transition"); }
         if (to == "cancelled") {
-            // Restock on cancel (best-effort, never fail the cancel if restock races).
+
             try { trx->execSqlSync("UPDATE products SET quantity = quantity + $1 WHERE id=$2", r0["quantity"].as<int>(), r0["product_id"].as<std::string>()); } catch (...) {}
         }
         trx->execSqlSync("UPDATE orders SET status=$1 WHERE id=$2", to, id);
-        trx.reset(); // commit
+        trx.reset();
         } catch (...) { try { trx->rollback(); } catch (...) {} throw; }
         auto res2 = db->execSqlSync("SELECT o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1", id);
         Json::Value out; out["order"] = rowToOrder(res2[0]);

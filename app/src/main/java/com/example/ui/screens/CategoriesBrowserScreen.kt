@@ -148,7 +148,7 @@ private fun TreeCategoryItem(
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
     ) {
         Column {
-            // Category header (tree node)
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -157,7 +157,7 @@ private fun TreeCategoryItem(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Expand/collapse arrow
+
                 Icon(
                     imageVector = if (isExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
                     contentDescription = null,
@@ -165,7 +165,6 @@ private fun TreeCategoryItem(
                     modifier = Modifier.size(18.dp)
                 )
 
-                // Category icon
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -180,7 +179,6 @@ private fun TreeCategoryItem(
                     )
                 }
 
-                // Category name
                 Text(
                     text = category.name,
                     fontWeight = FontWeight.Bold,
@@ -189,7 +187,6 @@ private fun TreeCategoryItem(
                     modifier = Modifier.weight(1f)
                 )
 
-                // Product count badge
                 Box(
                     modifier = Modifier
                         .background(category.color.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
@@ -204,7 +201,6 @@ private fun TreeCategoryItem(
                 }
             }
 
-            // Products list (tree children)
             if (isExpanded && category.products.isNotEmpty()) {
                 HorizontalDivider(color = LocalAppColors.current.border, modifier = Modifier.padding(horizontal = 14.dp))
                 category.products.forEach { product ->
@@ -255,7 +251,7 @@ private fun ProductTreeItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Product thumbnail
+
         Box(
             modifier = Modifier
                 .size(44.dp)
@@ -288,7 +284,6 @@ private fun ProductTreeItem(
             }
         }
 
-        // Product info
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = product.title,
@@ -306,7 +301,6 @@ private fun ProductTreeItem(
             )
         }
 
-        // Arrow indicator
         Icon(
             imageVector = Icons.Default.ChevronRight,
             contentDescription = null,

@@ -16,8 +16,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,10 +42,8 @@ fun ReelViewScreen(
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
 
     val reel = reels.find { it.id == reelId }
+    var showComments by remember { mutableStateOf(false) }
 
-    // P1 FIX: previously searched only the local top-500 → deep links to any other
-    // reel showed "unavailable" forever. Now fetch-by-id as fallback (Room insert
-    // flows back into sortedReels reactively).
     LaunchedEffect(reelId) {
         if (reel == null) {
             try { viewModel.fetchReelById(reelId) } catch (_: Exception) {}
@@ -55,18 +55,17 @@ fun ReelViewScreen(
             ReelFullScreenItem(
                 reel = reel,
                 allProducts = allProducts,
-                isActive = true,
+                isActive = !showComments,
                 isLiked = likedReelIds.contains(reel.id),
                 onLikeToggle = { viewModel.toggleReelLike(reel.id, reel.productId) },
                 lang = lang,
                 viewModel = viewModel,
-                onCommentsClick = { /* Handle comments */ },
+                onCommentsClick = { showComments = true },
                 onNavigateToProfile = onNavigateToProfile,
                 onProductClick = onProductClick
             )
         } else {
-            // Root-cause fix: deep links / not-yet-synced reels rendered an
-            // empty black screen. Show an explicit empty state with recovery.
+
             Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -95,6 +94,15 @@ fun ReelViewScreen(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "رجوع",
                 tint = Color.White
+            )
+        }
+
+        // P1 FIX: comments were dead (onCommentsClick={}) — wire same sheet as Explore
+        if (showComments && reel != null) {
+            InstagramCommentsSheet(
+                reelId = reel.id,
+                viewModel = viewModel,
+                onDismiss = { showComments = false }
             )
         }
     }

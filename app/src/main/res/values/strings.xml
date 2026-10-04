@@ -1,23 +1,14 @@
 <resources>
     <string name="app_name">Ghassanstore</string>
     <string name="admob_app_id">ca-app-pub-3940256099942544~3347511713</string>
-    <!-- P0-4 FIX: Web Client ID الحقيقي من google-services.json (client_type 3) -->
+
     <string name="default_web_client_id">780759268899-36jts2i1o5hvdgg160i7k0i6e9h3geh5.apps.googleusercontent.com</string>
 
-    <!-- SECURITY: native Facebook SDK removed — facebook_app_id /
-         facebook_client_token / fb_login_protocol_scheme deleted.
-         The old values were EXPOSED in a screenshot: ROTATE the Facebook
-         App Secret + Client Token in the Meta developer dashboard, then
-         enable the Facebook provider in the Firebase console (Firebase
-         Auth OAuthProvider needs no client-side secret). -->
-
-    <!-- Web URLs - Netlify deployed legal sites -->
     <string name="privacy_policy_url">https://kaleidoscopic-malabi-b41064.netlify.app/</string>
     <string name="terms_url">https://marvelous-souffle-cd2400.netlify.app/</string>
     <string name="data_deletion_url">https://fastidious-khapse-f82e29.netlify.app/</string>
     <string name="security_policy_url">https://ghassanstore-security-policy.netlify.app</string>
-    
-    <!-- Auth & Login -->
+
     <string name="login_title">مرحباً بك مجدداً!</string>
     <string name="signup_title">انضم إلى آلاف التجار المغاربة</string>
     <string name="email_label">البريد الإلكتروني (Gmail)</string>
@@ -30,8 +21,7 @@
     <string name="has_account">لديك حساب بالفعل؟</string>
     <string name="no_account">ليس لديك حساب؟</string>
     <string name="loading">جاري التحميل...</string>
-    
-    <!-- Errors -->
+
     <string name="error_invalid_email">البريد الإلكتروني يجب أن يكون Gmail صحيح</string>
     <string name="error_user_not_found">المستخدم غير موجود</string>
     <string name="error_wrong_password">كلمة المرور غير صحيحة</string>

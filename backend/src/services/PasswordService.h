@@ -9,4 +9,4 @@ public:
     static bool verifyPbkdf2(const std::string& password, const std::string& storedHash);
 };
 
-} // namespace services
+}
