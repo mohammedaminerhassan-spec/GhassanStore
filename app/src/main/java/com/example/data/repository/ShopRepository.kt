@@ -305,6 +305,109 @@ class ShopRepository @Inject constructor(
         _currentUser.value = merchant
     }
 
+    /**
+     * TEMPORARY testing backdoor — full offline demo session, no server.
+     * Gated by DemoConfig.ENABLED. DELETE before any store release.
+     * Session survives restart: same SecureStorage keys the init block reads.
+     */
+    suspend fun demoLogin(): LoginResult = withContext(Dispatchers.IO) {
+        if (!com.example.core.common.DemoConfig.ENABLED) return@withContext LoginResult.NETWORK_ERROR
+        try {
+            val demoId = com.example.core.common.DemoConfig.MERCHANT_ID
+            val merchant = MerchantEntity(
+                id = demoId,
+                name = "متجر تجريبي",
+                phone = "0600000000",
+                email = "demo@ghassanstore.ma",
+                avatarUri = "",
+                coverUri = "",
+                followersCount = 128,
+                productsCount = 0,
+                reelsCount = 0,
+                isVerified = true
+            )
+            secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, com.example.core.common.DemoConfig.TOKEN)
+            com.example.data.ai.remote.TokenStore.setToken(com.example.core.common.DemoConfig.TOKEN)
+            secureStorage.putString(SecureStorage.KEY_USER_ID, merchant.id)
+            secureStorage.putString(StorageKeys.LOGGED_IN_EMAIL, merchant.email)
+            secureStorage.putString(StorageKeys.LOGGED_IN_NAME, merchant.name)
+            secureStorage.putString(StorageKeys.LOGGED_IN_PHONE, merchant.phone)
+            secureStorage.putString(StorageKeys.LOGGED_IN_AVATAR, "")
+            shopDao.insertMerchant(merchant)
+            _currentUser.value = merchant
+            seedDemoCatalog(merchant)
+            LoginResult.SUCCESS
+        } catch (_: Exception) {
+            LoginResult.NETWORK_ERROR
+        }
+    }
+
+    private suspend fun seedDemoCatalog(owner: MerchantEntity) {
+        val mine = listOf(
+            DemoProduct("demo-p1", "قفطان مغربي فاخر", "قفطان تقليدي مطرز يدويًا بخيوط ذهبية", "Fashion", 12, 1299.0),
+            DemoProduct("demo-p2", "زيت أركان طبيعي", "زيت أركان أصلي من سوس ماسة", "Beauty", 30, 189.0),
+            DemoProduct("demo-p3", "ساعة يد جلدية", "ساعة أنيقة بحزام جلد طبيعي", "Accessories", 8, 549.0),
+            DemoProduct("demo-p4", "حقيبة جلد طبيعي", "حقيبة يد نسائية من الجلد الحر", "Fashion", 15, 799.0),
+            DemoProduct("demo-p5", "عسل حر جبلي", "عسل جبلي حر من الأطلس المتوسط", "Food", 25, 249.0)
+        )
+        val others = listOf(
+            DemoProduct("demo-p6", "هاتف ذكي", "هاتف بمواصفات عالية وذاكرة كبيرة", "Electronics", 10, 3499.0, "متجر التقنية", "0688888888"),
+            DemoProduct("demo-p7", "حذاء رياضي", "حذاء مريح للجري اليومي", "Fashion", 20, 899.0, "سبور ستار", "0677777777"),
+            DemoProduct("demo-p8", "عطر عود ملكي", "عطر شرقي فاخر بثبات عالي", "Beauty", 18, 649.0, "دار العود", "0666666666")
+        )
+        (mine.map { it to owner } + others.map { it to null }).forEach { (d, o) ->
+            shopDao.insertProduct(
+                ProductEntity(
+                    id = d.id,
+                    title = d.title,
+                    description = d.description,
+                    category = d.category,
+                    quantity = d.quantity,
+                    price = d.price,
+                    currency = "MAD",
+                    logoUri = "https://picsum.photos/seed/${d.id}/600/600",
+                    reelsUri = "",
+                    merchantId = o?.id ?: "demo-other",
+                    merchantName = o?.name ?: d.sellerName,
+                    merchantPhone = o?.phone ?: d.sellerPhone,
+                    likes = (20..400).random(),
+                    rating = 4.5f
+                )
+            )
+        }
+        val reels = listOf(
+            Triple("demo-r1", "جولة في متجري الجديد ✨", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"),
+            Triple("demo-r2", "طريقة استعمال زيت الأركان 💧", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4")
+        )
+        reels.forEachIndexed { i, (id, desc, video) ->
+            shopDao.insertReel(
+                ReelEntity(
+                    id = id,
+                    productId = mine[i % mine.size].id,
+                    videoUri = video,
+                    thumbnailUri = "https://picsum.photos/seed/$id/400/700",
+                    description = desc,
+                    viewsCount = 1200 + i * 800,
+                    likesCount = 150 + i * 90,
+                    merchantId = owner.id,
+                    merchantName = owner.name,
+                    merchantAvatar = ""
+                )
+            )
+        }
+    }
+
+    private data class DemoProduct(
+        val id: String,
+        val title: String,
+        val description: String,
+        val category: String,
+        val quantity: Int,
+        val price: Double,
+        val sellerName: String = "متجر تجريبي",
+        val sellerPhone: String = "0600000000"
+    )
+
     suspend fun fetchMe(): UserDto? {
         return try {
             val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) ?: return null

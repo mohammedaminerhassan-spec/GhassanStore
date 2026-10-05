@@ -482,6 +482,17 @@ fun LoginScreen(
                                 }
                             }
 
+                            // TEMPORARY testing backdoor — demo login without a server.
+                            // Gated by DemoConfig. REMOVE before any store release.
+                            if (com.example.core.common.DemoConfig.ENABLED) {
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = { authViewModel.demoLogin() },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("دخول تجريبي — بدون سيرفر")
+                                }
+                            }
                             Spacer(Modifier.height(14.dp))
                             SocialDivider(lang = lang)
                             Spacer(Modifier.height(14.dp))

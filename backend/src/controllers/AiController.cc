@@ -136,7 +136,7 @@ void AiController::rankingSignal(const HttpRequestPtr& req,std::function<void(co
     const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=req->getJsonObject(); if(!j){cb(err(k400BadRequest,"invalid_json"));return;} auto ev=*j;
 
     if(ev.get("signal_type","").asString().size()>64||ev.get("product_id","").asString().size()>128||ev.get("session_id","").asString().size()>128||ev.get("query","").asString().size()>200){cb(err(k400BadRequest,"signal_too_large"));return;}
-    ::utils::offloadResponse(::utils::WorkerPools::analyticsPool(),[uid,ev](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{db->execSqlSync("INSERT INTO analytics_events(id,event_type,product_id,user_id,query,results_count,session_id,event_at) VALUES($1,$2,$3,$4,$5,$6,$7,to_timestamp($8))",drogon::utils::getUuid(),ev.get("signal_type","signal").asString(),ev.get("product_id","").asString(),uid,ev.get("query","").asString(),ev.get("results_count",0).asInt(),ev.get("session_id","").asString(),static_cast<double>(ev.get("timestamp",Json::Int64(nowMs())).asInt64())/1000.0);return HttpResponse::newHttpJsonResponse(Json::Value(Json::objectValue));}catch(...){return err(k503ServiceUnavailable,"analytics_failed");}},std::move(cb));
+    ::utils::offloadResponse(::utils::WorkerPools::analyticsPool(),[uid,ev](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{db->execSqlSync("INSERT INTO analytics_events(id,event_type,product_id,user_id,query,results_count,session_id,event_at) VALUES($1,lower($2),$3,$4,$5,$6,$7,to_timestamp($8))",drogon::utils::getUuid(),ev.get("signal_type","signal").asString(),ev.get("product_id","").asString(),uid,ev.get("query","").asString(),ev.get("results_count",0).asInt(),ev.get("session_id","").asString(),static_cast<double>(ev.get("timestamp",Json::Int64(nowMs())).asInt64())/1000.0);return HttpResponse::newHttpJsonResponse(Json::Value(Json::objectValue));}catch(...){return err(k503ServiceUnavailable,"analytics_failed");}},std::move(cb));
 }
 
 void AiController::search(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){
@@ -208,7 +208,7 @@ if(e.get("event_type","").asString().size()>64||e.get("product_id","").asString(
 ::utils::offloadResponse(::utils::WorkerPools::analyticsPool(),[uid,e](){
     auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");
     try{
-        db->execSqlSync("INSERT INTO analytics_events(id,event_type,product_id,user_id,query,results_count,session_id,event_at) VALUES($1,$2,$3,$4,$5,$6,$7,to_timestamp($8))",drogon::utils::getUuid(),e.get("event_type","").asString(),e.get("product_id","").asString(),uid,e.get("query","").asString(),e.get("results_count",0).asInt(),e.get("session_id","").asString(),e.get("timestamp",Json::Int64(nowMs())).asInt64()/1000.0);
+        db->execSqlSync("INSERT INTO analytics_events(id,event_type,product_id,user_id,query,results_count,session_id,event_at) VALUES($1,lower($2),$3,$4,$5,$6,$7,to_timestamp($8))",drogon::utils::getUuid(),e.get("event_type","").asString(),e.get("product_id","").asString(),uid,e.get("query","").asString(),e.get("results_count",0).asInt(),e.get("session_id","").asString(),e.get("timestamp",Json::Int64(nowMs())).asInt64()/1000.0);
 
         try {
             std::string evt = e.get("event_type","").asString();

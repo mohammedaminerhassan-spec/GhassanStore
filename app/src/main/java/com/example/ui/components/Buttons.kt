@@ -65,7 +65,19 @@ fun PrimaryButton(
 
 // P1: unified alias — migrate all screens to GsPrimaryButton, then delete
 // PrimaryButton / GradientActionButton / LiquidButton duplicates.
-typealias GsPrimaryButton = PrimaryButton
+// NOTE: `typealias` cannot name a function (functions are not types) —
+// use a forwarding composable instead.
+@Composable
+fun GsPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    isLoading: Boolean = false
+) {
+    PrimaryButton(text, onClick, modifier, enabled, icon, isLoading)
+}
 
 @Composable
 fun SecondaryButton(

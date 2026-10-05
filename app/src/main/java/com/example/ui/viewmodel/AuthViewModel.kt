@@ -131,6 +131,33 @@ class AuthViewModel @Inject constructor(
         }
     }
 
+    /**
+     * TEMPORARY testing backdoor — offline demo login, no server.
+     * Same SUCCESS path as real login so navigation behaves identically.
+     * Skips push-token registration and call signaling (no server to talk to).
+     * DELETE together with DemoConfig before any store release.
+     */
+    fun demoLogin() {
+        if (!com.example.core.common.DemoConfig.ENABLED) return
+        _isLoading.value = true
+        _error.value = null
+        viewModelScope.launch {
+            try {
+                val result = shopRepository.demoLogin()
+                _loginResult.value = result
+                if (result != LoginResult.SUCCESS) {
+                    _error.value = Localization.getString("error_network", _appLanguage.value)
+                } else {
+                    refreshPremiumStatus()
+                }
+            } catch (_: Exception) {
+                _error.value = Localization.getString("error_network", _appLanguage.value)
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
     private fun registerPushTokenForCurrentUser() {
         viewModelScope.launch {
             try {
