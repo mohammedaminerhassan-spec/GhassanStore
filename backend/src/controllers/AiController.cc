@@ -86,7 +86,7 @@ void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const
     for (auto &v : (*j).get("product_ids",Json::Value(Json::arrayValue))) {
         std::string s = v.asString();
 
-        if (!s.empty() && s.size() <= 128 && s.find('\'') == std::string::npos && s.find('\\') == std::string::npos && cand.size() < 200) cand.push_back(s);
+        if (!s.empty() && s.size() <= 128 && s.find('\'') == std::string::npos && s.find('\\') == std::string::npos && s.find(',') == std::string::npos && cand.size() < 200) cand.push_back(s);
     }
 
     if (cand.empty() && page > kRankedMaxPage) { cb(err(k400BadRequest, "page_too_deep")); return; }
@@ -103,22 +103,18 @@ void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const
     else if (cand.size()==1) { rows=db->execSqlSync(sql,cand[0]); }
     else if (cand.size()==2) { rows=db->execSqlSync(sql,cand[0],cand[1]); }
             else {
-
+                // P0 FIX: was up to 200 per-ID round-trips (execSqlSync has fixed
+                // compile-time arity, so IN($1..$n) can't scale) — melted
+                // criticalPool + PG under load. One ANY() query per 100-chunk.
                 std::vector<drogon::orm::Row> merged;
                 for (size_t off=0; off<cand.size(); off+=100) {
                     size_t n=std::min<size_t>(100,cand.size()-off);
-                    std::string csql="SELECT id,likes,rating,date_added FROM products WHERE is_deleted=false AND id IN (";
-                    for (size_t i=0;i<n;++i){ if(i) csql+=","; csql+="$"+std::to_string(i+1); }
-                    csql += ")";
-
-                    if (n==1) { auto r=db->execSqlSync(csql,cand[off]); for(auto&x:r) merged.push_back(x); }
-                    else if (n==2) { auto r=db->execSqlSync(csql,cand[off],cand[off+1]); for(auto&x:r) merged.push_back(x); }
-                    else {
-                        for (size_t i=0;i<n;++i) {
-                            try { auto r=db->execSqlSync("SELECT id,likes,rating,date_added FROM products WHERE is_deleted=false AND id=$1", cand[off+i]); for(auto&x:r) merged.push_back(x); }
-                            catch (...) {  }
-                        }
-                    }
+                    std::string joined;
+                    for (size_t i=0;i<n;++i) { if (i) joined.push_back(','); joined += cand[off+i]; }
+                    try {
+                        auto r=db->execSqlSync("SELECT id,likes,rating,date_added FROM products WHERE is_deleted=false AND id = ANY(string_to_array($1, ','))", joined);
+                        for(auto&x:r) merged.push_back(x);
+                    } catch (...) {}
                 }
         std::sort(merged.begin(),merged.end(),[](const drogon::orm::Row& a,const drogon::orm::Row& b){
             if(a["likes"].as<int>()!=b["likes"].as<int>()) return a["likes"].as<int>()>b["likes"].as<int>();
@@ -152,15 +148,18 @@ void AiController::autocomplete(const HttpRequestPtr& req,std::function<void(con
 
 void AiController::trending(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){if(userId(req).empty()){cb(err(k401Unauthorized,"unauthorized"));return;}int limit=std::clamp(req->getParameter("limit").empty()?10:std::atoi(req->getParameter("limit").c_str()),1,20);::utils::offloadResponse(::utils::WorkerPools::criticalPool(),[limit](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{auto r=db->execSqlSync("SELECT category,COUNT(*) AS c FROM products WHERE is_deleted=false AND category<>'' GROUP BY category ORDER BY c DESC LIMIT "+std::to_string(limit));Json::Value a(Json::arrayValue);for(auto&x:r)a.append(x["category"].as<std::string>());return HttpResponse::newHttpJsonResponse(a);}catch(...){return err(k503ServiceUnavailable,"trending_failed");}},std::move(cb));}
 
-void AiController::recommendations(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}auto j=req->getJsonObject();if(!j){cb(err(k400BadRequest,"invalid_json"));return;}int limit=std::clamp((*j).get("limit_per_section",10).asInt(),1,30);std::vector<std::string> interests;for(auto&v:(*j).get("category_interests",Json::Value(Json::arrayValue))){std::string s=v.asString(); if(!s.empty()&&s.size()<=100&&s.find('\'')==std::string::npos&&interests.size()<10) interests.push_back(s);}::utils::offloadResponse(::utils::WorkerPools::criticalPool(),[uid,limit,interests](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{
+void AiController::recommendations(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}auto j=req->getJsonObject();if(!j){cb(err(k400BadRequest,"invalid_json"));return;}int limit=std::clamp((*j).get("limit_per_section",10).asInt(),1,30);std::vector<std::string> interests;for(auto&v:(*j).get("category_interests",Json::Value(Json::arrayValue))){std::string s=v.asString(); if(!s.empty()&&s.size()<=100&&s.find('\'')==std::string::npos&&s.find(',')==std::string::npos&&interests.size()<10) interests.push_back(s);}::utils::offloadResponse(::utils::WorkerPools::criticalPool(),[uid,limit,interests](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{
 auto fillItems=[](const drogon::orm::Result& rows,int lim,const std::string& code,const std::string& label){Json::Value arr(Json::arrayValue);int added=0;for(auto&r:rows){if(added>=lim)break;Json::Value x;x["product_id"]=r["id"].as<std::string>();x["title"]=r["title"].as<std::string>();x["price"]=r["price"].as<double>();x["currency"]=r["currency"].as<std::string>();x["logo_uri"]=r["logo_uri"].as<std::string>();x["merchant_name"]=r["merchant_name"].as<std::string>();x["category"]=r["category"].as<std::string>();x["confidence_score"]=0.65f;x["reason_code"]=code;x["reason_label"]=label;arr.append(x);++added;}return arr;};
 Json::Value out;out["user_id"]=uid;out["generated_at"]=Json::Int64(nowMs());out["sections"]=Json::Value(Json::arrayValue);
 
 if(!interests.empty()){
   Json::Value collected(Json::arrayValue);
-  for (auto &cat : interests) {
+  {
+      // P0 FIX: was one query per interest category (≤10 sequential round-trips).
+      std::string catsJoined;
+      for (auto &c : interests) { if (!catsJoined.empty()) catsJoined.push_back(','); catsJoined += c; }
       try {
-          auto r = db->execSqlSync("SELECT id,title,price,currency,logo_uri,merchant_name,category,likes,date_added FROM products WHERE is_deleted=false AND category=$1 ORDER BY likes DESC,date_added DESC LIMIT 100", cat);
+          auto r = db->execSqlSync("SELECT id,title,price,currency,logo_uri,merchant_name,category,likes,date_added FROM products WHERE is_deleted=false AND category = ANY(string_to_array($1, ',')) ORDER BY likes DESC,date_added DESC LIMIT 100", catsJoined);
           for (auto &row : r) {
               Json::Value x; x["id"]=row["id"].as<std::string>(); x["title"]=row["title"].as<std::string>();
               x["price"]=row["price"].as<double>(); x["currency"]=row["currency"].as<std::string>();
@@ -171,7 +170,6 @@ if(!interests.empty()){
               collected.append(x);
           }
       } catch (...) {  }
-      if (collected.size() >= 100) break;
   }
   Json::Value sec(Json::objectValue);sec["type"]="RECOMMENDED_FOR_YOU";sec["title"]="مقترح لك";sec["subtitle"]="حسب اهتماماتك";sec["algorithm"]="CONTENT_BASED";
 

@@ -35,6 +35,7 @@ services:
       - ./database/09_comment_images.sql:/docker-entrypoint-initdb.d/09-comment-images.sql:ro
       - ./database/10_architecture_fixes.sql:/docker-entrypoint-initdb.d/10-architecture-fixes.sql:ro
       - ./database/11_analytics_dashboard.sql:/docker-entrypoint-initdb.d/11-analytics-dashboard.sql:ro
+      - ./database/12_backend_p0_indexes.sql:/docker-entrypoint-initdb.d/12-backend-p0-indexes.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
