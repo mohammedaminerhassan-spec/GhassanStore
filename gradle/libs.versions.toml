@@ -57,7 +57,7 @@ mockitoKotlin = "5.2.0"
 truth = "1.4.4"
 
 camerax = "1.6.2"
-media3 = "1.7.1"
+media3 = "1.11.1"
 mlkitBarcode = "17.3.0"
 osmdroid = "6.1.20"
 playServicesLocation = "21.3.0"
