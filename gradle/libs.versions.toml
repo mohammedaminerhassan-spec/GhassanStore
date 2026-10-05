@@ -7,7 +7,7 @@ googleDevtoolsKsp = "2.1.20-1.0.31"
 coreKtx = "1.15.0"
 activityCompose = "1.9.3"
 
-composeBom = "2024.12.01"
+composeBom = "2026.09.00"
 
 navigationCompose = "2.8.5"
 
