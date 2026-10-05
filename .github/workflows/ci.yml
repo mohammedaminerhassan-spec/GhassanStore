@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { java-version: '17', distribution: 'temurin' }
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - run: chmod +x ./gradlew
       - run: ./gradlew :app:lintDebug --stacktrace
       - run: ./gradlew :app:lintVitalRelease --stacktrace
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { java-version: '17', distribution: 'temurin' }
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - run: chmod +x ./gradlew
       - run: ./gradlew :app:testDebugUnitTest --stacktrace --tests "com.example.data.repository.*" --tests "com.example.ui.viewmodel.ProductViewModelTest"
       - uses: actions/upload-artifact@v4
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { java-version: '17', distribution: 'temurin' }
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - run: chmod +x ./gradlew
       - name: Create CI release keystore
         run: keytool -genkeypair -v -keystore ci-upload-key.jks -alias ghassanstore -storepass changeit -keypass changeit -keyalg RSA -keysize 2048 -validity 1 -dname "CN=CI,O=GhassanStore"
