@@ -590,12 +590,16 @@ fun AddProductScreen(
 
 @Composable
 private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
+    val isDark = LocalAppColors.current.isDark
+    val heroTop = if (isDark) Color(0xFF1A0A3D) else BrandLight.copy(alpha = 0.16f)
+    val titleColor = if (isDark) Color.White else LocalAppColors.current.onBackground
+    val subtitleColor = if (isDark) Color(0xFF9CA3AF) else LocalAppColors.current.onSurfaceMuted
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF1A0A3D), LocalAppColors.current.background)
+                    listOf(heroTop, LocalAppColors.current.background)
                 )
             )
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -611,8 +615,8 @@ private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", tint = LocalAppColors.current.onBackground)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text("منتج جديد", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White)
-                Text("4 خطوات سريعة للنشر", fontSize = 12.sp, color = Color(0xFF9CA3AF))
+                Text("منتج جديد", fontWeight = FontWeight.Black, fontSize = 20.sp, color = titleColor)
+                Text("4 خطوات سريعة للنشر", fontSize = 12.sp, color = subtitleColor)
             }
 
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp)) {
@@ -620,10 +624,10 @@ private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
                     progress = { (filledSteps + 1) / 3f },
                     modifier = Modifier.fillMaxSize(),
                     color = BrandLight,
-                    trackColor = Color.White.copy(alpha = 0.12f),
+                    trackColor = subtitleColor.copy(alpha = 0.25f),
                     strokeWidth = 4.dp
                 )
-                Text("${filledSteps + 1}/3", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text("${filledSteps + 1}/3", color = titleColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
