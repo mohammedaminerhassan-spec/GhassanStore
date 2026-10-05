@@ -60,7 +60,7 @@ jobs:
           target: ${{ secrets.ORACLE_DEPLOY_DIR }}
           strip_components: 0
       - name: Migrate + roll out
-        uses: appleboy/ssh-action@v1.0.3
+        uses: appleboy/ssh-action@v1.2.5
         with:
           host: ${{ secrets.ORACLE_SSH_HOST }}
           username: ${{ secrets.ORACLE_SSH_USER }}
