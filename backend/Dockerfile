@@ -4,7 +4,7 @@ ARG DROGON_VERSION=v1.9.13
 # Dockerfile works on both. For max perf on 2 OCPU: docker build --build-arg USE_MIMALLOC=ON
 ARG USE_MIMALLOC=OFF
 
-FROM ubuntu:24.04 AS drogon-builder
+FROM ubuntu:25.10 AS drogon-builder
 ARG DROGON_VERSION
 ARG USE_MIMALLOC
 ENV DEBIAN_FRONTEND=noninteractive
@@ -32,7 +32,7 @@ ARG USE_MIMALLOC=OFF
 COPY src ./src
 RUN mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} && make -j$(nproc) && strip ghassanstore_backend
 
-FROM ubuntu:24.04
+FROM ubuntu:25.10
 ENV DEBIAN_FRONTEND=noninteractive
 # Oracle Free notes: runtime needs mimalloc only if built with USE_MIMALLOC=ON.
 # libmimalloc2t64 on 24.04 noble, fallback to libmimalloc2.
