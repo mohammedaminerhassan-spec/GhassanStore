@@ -102,6 +102,42 @@ fun DrawerContent(
                 onCloseDrawer()
             }
         )
+        DrawerNavItem(
+            label = Localization.getString("nav_orders", lang),
+            icon = Icons.Default.ReceiptLong,
+            isSelected = currentRoute == Screen.Orders.route,
+            onClick = {
+                navController.navigate(Screen.Orders.route) { launchSingleTop = true }
+                onCloseDrawer()
+            }
+        )
+        DrawerNavItem(
+            label = Localization.getString("nav_delivery", lang),
+            icon = Icons.Default.LocalShipping,
+            isSelected = currentRoute == Screen.DeliveryCompanies.route,
+            onClick = {
+                navController.navigate(Screen.DeliveryCompanies.route) { launchSingleTop = true }
+                onCloseDrawer()
+            }
+        )
+        DrawerNavItem(
+            label = Localization.getString("nav_content", lang),
+            icon = Icons.Default.Dashboard,
+            isSelected = currentRoute == Screen.ContentManagement.route,
+            onClick = {
+                navController.navigate(Screen.ContentManagement.route) { launchSingleTop = true }
+                onCloseDrawer()
+            }
+        )
+        DrawerNavItem(
+            label = Localization.getString("nav_subscription", lang),
+            icon = Icons.Default.WorkspacePremium,
+            isSelected = currentRoute == Screen.Subscription.route,
+            onClick = {
+                navController.navigate(Screen.Subscription.route) { launchSingleTop = true }
+                onCloseDrawer()
+            }
+        )
         HorizontalDivider(color = LocalAppColors.current.border, modifier = Modifier.padding(vertical = 8.dp))
         DrawerNavItem(
             label = Localization.getString("nav_settings", lang),
@@ -176,7 +212,7 @@ private fun DrawerNavItem(
             Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold, color = if (isSelected) BrandLight else LocalAppColors.current.onBackground, fontSize = 15.sp, modifier = Modifier.weight(1f))
             if (badge != null && badge > 0) {
                 Box(modifier = Modifier.size(20.dp).background(Error, androidx.compose.foundation.shape.CircleShape), contentAlignment = Alignment.Center) {
-                    Text(if (badge > 9) "9+" else badge.toString(), color = LocalAppColors.current.onBackground, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text(if (badge > 9) "9+" else badge.toString(), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
