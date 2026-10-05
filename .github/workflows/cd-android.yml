@@ -46,7 +46,7 @@ jobs:
           releaseFiles: app/build/outputs/bundle/release/*.aab
           track: ${{ inputs.track }}
           status: draft
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: app-release-${{ github.run_number }}
           path: |

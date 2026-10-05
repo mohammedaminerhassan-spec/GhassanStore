@@ -27,7 +27,7 @@ jobs:
       - uses: android-actions/setup-android@v3
       - run: chmod +x ./gradlew
       - run: ./gradlew :app:testDebugUnitTest --stacktrace --tests "com.example.data.repository.*" --tests "com.example.ui.viewmodel.ProductViewModelTest"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: unit-test-report, path: app/build/reports/tests/testDebugUnitTest/ }
 
@@ -68,7 +68,7 @@ jobs:
           fi
       - run: ./gradlew :app:assembleDebug --stacktrace
       - run: ./gradlew :app:bundleRelease --stacktrace
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: apk-debug, path: app/build/outputs/apk/debug/*.apk }
 
   backend-sanitize:
