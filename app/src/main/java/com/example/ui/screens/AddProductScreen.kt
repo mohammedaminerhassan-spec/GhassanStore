@@ -193,7 +193,10 @@ fun AddProductScreen(
             Spacer(Modifier.height(4.dp))
 
             EditorSectionCard(number = "1", title = "صور المنتج", subtitle = "أول صورة هي الغلاف — حتى 6 صور") {
-                if (productImages.isEmpty()) {
+                // Snapshot once: branch + cover stay consistent even if the list
+                // mutates mid-composition (first() would throw on empty).
+                val coverImage = productImages.firstOrNull()
+                if (coverImage == null) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -230,7 +233,7 @@ fun AddProductScreen(
                                 .clip(RoundedCornerShape(18.dp))
                         ) {
                             AsyncImage(
-                                model = productImages.first(),
+                                model = coverImage,
                                 contentDescription = "غلاف المنتج",
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop

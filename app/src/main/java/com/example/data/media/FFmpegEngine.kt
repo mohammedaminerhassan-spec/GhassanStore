@@ -34,6 +34,21 @@ object FFmpegEngine {
     private fun fitTier(h: Int) =
         "scale=w='if(gt(iw,ih),-2,min($h,iw))':h='if(gt(iw,ih),$h,-2)',scale=trunc(iw/2)*2:trunc(ih/2)*2"
 
+    /**
+     * P0 FIX: getSafParameter returns null on API24 SAF and may throw — a null
+     * path into FFmpegKit native code = segfault (uncatchable by try/catch).
+     * Never propagate null: fall back to "" so FFprobe returns a failed
+     * session (mediaInformation == null, already handled everywhere) and
+     * escapePath() throws a catchable IllegalArgumentException for commands.
+     */
+    private fun safInputPath(context: Context, uri: Uri): String {
+        return try {
+            FFmpegKitConfig.getSafParameter(context, uri, "r")?.takeIf { it.isNotBlank() } ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun escapePath(path: String?): String {
         // P0 FIX: getSafParameter returns null on API24 SAF — NPE = native crash.
         if (path.isNullOrBlank()) throw IllegalArgumentException("Invalid media path (SAF null)")
@@ -239,7 +254,7 @@ object FFmpegEngine {
 
     suspend fun getVideoFps(context: Context, inputUri: android.net.Uri): Double? = withContext(Dispatchers.IO) {
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             val session = FFprobeKit.getMediaInformation(inputPath)
             val info = session.mediaInformation ?: return@withContext null
             val streams = info.streams ?: return@withContext null
@@ -275,7 +290,7 @@ object FFmpegEngine {
     ): Result<File> = withContext(Dispatchers.IO) {
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
 
             val originalFps = getVideoFps(context, inputUri)
             val targetFps = getTargetFps(originalFps)
@@ -352,7 +367,7 @@ object FFmpegEngine {
         }
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             val originalFps = getVideoFps(context, inputUri)
             val targetFps = getTargetFps(originalFps)
             val fpsInfo = if (originalFps != null) " (${originalFps.toInt()}fps → ${targetFps}fps)" else ""
@@ -393,7 +408,7 @@ object FFmpegEngine {
         }
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             outputFile = File(
                 MediaStorage.getExportsDir(context),
                 "compressed_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
@@ -437,7 +452,7 @@ object FFmpegEngine {
         }
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             outputFile = File(
                 MediaStorage.getExportsDir(context),
                 "compressed_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
@@ -469,7 +484,7 @@ object FFmpegEngine {
     ): Result<File> = withContext(Dispatchers.IO) {
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             outputFile = File(
                 MediaStorage.getExportsDir(context),
                 "audio_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp3"
@@ -500,7 +515,7 @@ object FFmpegEngine {
     ): Result<File> = withContext(Dispatchers.IO) {
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             outputFile = File(
                 MediaStorage.getThumbnailsDir(context),
                 "thumb_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
@@ -529,7 +544,7 @@ object FFmpegEngine {
         inputUri: android.net.Uri
     ): MediaInfo? = withContext(Dispatchers.IO) {
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             val session = FFprobeKit.getMediaInformation(inputPath)
             val info = session.mediaInformation ?: return@withContext null
             MediaInfo(
