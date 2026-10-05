@@ -34,6 +34,21 @@ object FFmpegEngine {
     private fun fitTier(h: Int) =
         "scale=w='if(gt(iw,ih),-2,min($h,iw))':h='if(gt(iw,ih),$h,-2)',scale=trunc(iw/2)*2:trunc(ih/2)*2"
 
+    /**
+     * P0 FIX: getSafParameter returns null on API24 SAF and may throw — a null
+     * path into FFmpegKit native code = segfault (uncatchable by try/catch).
+     * Never propagate null: fall back to "" so FFprobe returns a failed
+     * session (mediaInformation == null, already handled everywhere) and
+     * escapePath() throws a catchable IllegalArgumentException for commands.
+     */
+    private fun safInputPath(context: Context, uri: Uri): String {
+        return try {
+            FFmpegKitConfig.getSafParameter(context, uri, "r")?.takeIf { it.isNotBlank() } ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun escapePath(path: String?): String {
         // P0 FIX: getSafParameter returns null on API24 SAF — NPE = native crash.
         if (path.isNullOrBlank()) throw IllegalArgumentException("Invalid media path (SAF null)")
@@ -78,10 +93,47 @@ object FFmpegEngine {
         }
     }
 
+    data class VideoProbe(
+        val width: Int,
+        val height: Int,
+        val fps: Double?,
+        val durationMs: Long,
+        val sizeBytes: Long
+    )
+
+    /**
+     * Fast metadata-only probe (no encode). Used at selection time so picking
+     * a video is instant; the real compression runs at publish time.
+     */
+    suspend fun probeVideo(context: Context, inputUri: Uri): Result<VideoProbe> = withContext(Dispatchers.IO) {
+        try {
+            val inputPath = try { FFmpegKitConfig.getSafParameter(context, inputUri, "r") } catch (_: Exception) { null }
+            if (inputPath.isNullOrBlank()) return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
+            val sizeBytes = try {
+                context.contentResolver.openFileDescriptor(inputUri, "r")?.use { it.statSize } ?: 0L
+            } catch (_: Exception) { 0L }
+            if (sizeBytes <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
+            val session = FFprobeKit.getMediaInformation(inputPath)
+            val info = session.mediaInformation ?: return@withContext Result.failure(Exception("Cannot probe media"))
+            val videoStream = info.streams?.find { it.type == "video" }
+                ?: return@withContext Result.failure(Exception("No video stream"))
+            val w = videoStream.width?.toInt() ?: 0
+            val h = videoStream.height?.toInt() ?: 0
+            if (w <= 0 || h <= 0) return@withContext Result.failure(Exception("Invalid video dimensions"))
+            val durationMs = ((info.duration?.toDoubleOrNull() ?: 0.0) * 1000).toLong()
+            if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
+            Result.success(VideoProbe(w, h, getVideoFps(context, inputUri), durationMs, sizeBytes))
+        } catch (e: Throwable) {
+            Log.e(TAG, "probeVideo failed: ${e.message}", e)
+            Result.failure(Exception("Probe failed: ${e.message}"))
+        }
+    }
+
     suspend fun prepareReelVideo(
         context: Context,
         inputUri: Uri,
-        onProgress: ((Float) -> Unit)? = null
+        onProgress: ((Float) -> Unit)? = null,
+        forceNormalize: Boolean = false
     ): Result<ReelPrepareResult> = withContext(Dispatchers.IO) {
         var outputFile: File? = null
         try {
@@ -111,7 +163,7 @@ object FFmpegEngine {
             } catch (_: Exception) {}
 
             val needsCompression =
-                origHeight > 720 || origWidth > 1280 || (origFps != null && origFps > 30)
+                forceNormalize || origHeight > 720 || origWidth > 1280 || (origFps != null && origFps > 30)
 
             if (!needsCompression) {
                 Log.i(TAG, "Reel passthrough (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps ≤ 720p/30fps) — original kept")
@@ -202,7 +254,7 @@ object FFmpegEngine {
 
     suspend fun getVideoFps(context: Context, inputUri: android.net.Uri): Double? = withContext(Dispatchers.IO) {
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             val session = FFprobeKit.getMediaInformation(inputPath)
             val info = session.mediaInformation ?: return@withContext null
             val streams = info.streams ?: return@withContext null
@@ -238,7 +290,7 @@ object FFmpegEngine {
     ): Result<File> = withContext(Dispatchers.IO) {
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
 
             val originalFps = getVideoFps(context, inputUri)
             val targetFps = getTargetFps(originalFps)
@@ -315,7 +367,7 @@ object FFmpegEngine {
         }
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             val originalFps = getVideoFps(context, inputUri)
             val targetFps = getTargetFps(originalFps)
             val fpsInfo = if (originalFps != null) " (${originalFps.toInt()}fps → ${targetFps}fps)" else ""
@@ -356,7 +408,7 @@ object FFmpegEngine {
         }
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             outputFile = File(
                 MediaStorage.getExportsDir(context),
                 "compressed_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
@@ -400,7 +452,7 @@ object FFmpegEngine {
         }
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             outputFile = File(
                 MediaStorage.getExportsDir(context),
                 "compressed_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
@@ -432,7 +484,7 @@ object FFmpegEngine {
     ): Result<File> = withContext(Dispatchers.IO) {
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             outputFile = File(
                 MediaStorage.getExportsDir(context),
                 "audio_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp3"
@@ -463,7 +515,7 @@ object FFmpegEngine {
     ): Result<File> = withContext(Dispatchers.IO) {
         var outputFile: File? = null
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             outputFile = File(
                 MediaStorage.getThumbnailsDir(context),
                 "thumb_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
@@ -492,7 +544,7 @@ object FFmpegEngine {
         inputUri: android.net.Uri
     ): MediaInfo? = withContext(Dispatchers.IO) {
         try {
-            val inputPath = FFmpegKitConfig.getSafParameter(context, inputUri, "r")
+            val inputPath = safInputPath(context, inputUri)
             val session = FFprobeKit.getMediaInformation(inputPath)
             val info = session.mediaInformation ?: return@withContext null
             MediaInfo(

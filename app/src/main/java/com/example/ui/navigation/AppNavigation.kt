@@ -750,7 +750,7 @@ fun AppBottomNavigation(
                 .height(72.dp)
                 .shadow(8.dp, RoundedCornerShape(24.dp))
                 .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xFF17171F))
+                .background(LocalAppColors.current.surface)
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -855,7 +855,7 @@ private fun RowScope.BottomNavPillItem(
     onClick: () -> Unit,
     icon: @Composable () -> Unit
 ) {
-    val contentColor = if (selected) Color.White else Color(0xFF8E8E93)
+    val contentColor = if (selected) Color.White else LocalAppColors.current.onSurfaceMuted
     Box(
         modifier = Modifier
             .weight(1f)

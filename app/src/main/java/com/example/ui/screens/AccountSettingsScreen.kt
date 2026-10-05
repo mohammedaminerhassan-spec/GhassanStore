@@ -59,10 +59,10 @@ fun AccountSettingsScreen(
         containerColor = LocalAppColors.current.background,
         topBar = {
             TopAppBar(
-                title = { Text(Localization.getString("account_settings", lang), fontWeight = FontWeight.Bold, color = Color.White) },
+                title = { Text(Localization.getString("account_settings", lang), fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = LocalAppColors.current.onBackground)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = LocalAppColors.current.background)

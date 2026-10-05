@@ -16,6 +16,7 @@ import com.example.data.database.CommentEntity
 import com.example.data.repository.DraftRepository
 import com.example.data.repository.EngagementRepository
 import com.example.data.repository.ShopRepository
+import com.example.core.domain.AppError
 import com.example.core.domain.Result
 import com.example.core.localization.AppLanguage
 import com.example.data.ai.remote.AiApiService
@@ -660,6 +661,72 @@ class ShopViewModel @Inject constructor(
                 is Result.Loading -> {}
             }
         }
+    }
+
+    /**
+     * Publish-gate moderation with an HONEST offline branch.
+     * - Server reachable → real AI moderation (Accepted / Rejected).
+     * - No server (network error) → OfflineSkipped: publish stays allowed,
+     *   video is stored locally. Never blocks the user on a network failure.
+     */
+    sealed interface PublishModerationDecision {
+        data class Accepted(val generatedDescription: String) : PublishModerationDecision
+        data class Rejected(val reason: String) : PublishModerationDecision
+        data object OfflineSkipped : PublishModerationDecision
+    }
+
+    fun inspectContentForPublish(
+        title: String,
+        category: String,
+        desc: String,
+        onDecision: (PublishModerationDecision) -> Unit
+    ) {
+        _moderationLoading.value = true
+        _moderationViolation.value = null
+        _moderationSuccessDesc.value = null
+
+        viewModelScope.launch {
+            val result = getSalesCoachResponse.moderateContent(
+                title = title,
+                description = desc,
+                category = category,
+                targetLanguageName = _appLanguage.value.displayName
+            )
+            _moderationLoading.value = false
+            when (result) {
+                is Result.Success -> {
+                    val moderationResult = result.data
+                    if (moderationResult.isSafe) {
+                        _moderationSuccessDesc.value = moderationResult.generatedDescription
+                        onDecision(PublishModerationDecision.Accepted(moderationResult.generatedDescription))
+                    } else {
+                        _moderationViolation.value = moderationResult.reason
+                        onDecision(PublishModerationDecision.Rejected(moderationResult.reason))
+                    }
+                }
+                is Result.Error -> {
+                    if (isConnectivityError(result.error)) {
+                        onDecision(PublishModerationDecision.OfflineSkipped)
+                    } else {
+                        val msg = result.error.message ?: "خطأ في التحقق من المحتوى"
+                        _moderationViolation.value = msg
+                        onDecision(PublishModerationDecision.Rejected(msg))
+                    }
+                }
+                is Result.Loading -> {}
+            }
+        }
+    }
+
+    private fun isConnectivityError(error: AppError): Boolean {
+        if (error is AppError.Network || error is AppError.NetworkError) return true
+        var cause: Throwable? = (error as? AppError.Unknown)?.exception ?: return false
+        while (cause != null) {
+            if (cause is java.io.IOException) return true
+            if (cause.message?.contains("Unable to resolve host", ignoreCase = true) == true) return true
+            cause = cause.cause
+        }
+        return false
     }
 
     fun getCompetitivePriceSuggestion(title: String, description: String, category: String) {

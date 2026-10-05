@@ -354,7 +354,8 @@ fun PremiumConversationItem(
             listOf(Color(0xFFDC2626), Color(0xFFF87171)),
             listOf(Color(0xFF7C3AED), Color(0xFFEC4899))
         )
-        palettes[abs(avatarInitial.hashCode()) % palettes.size]
+        // floorMod: abs(Int.MIN_VALUE) stays negative → would crash with %.
+        palettes[Math.floorMod(avatarInitial.hashCode(), palettes.size)]
     }
 
     val hasUnread = conversation.unreadCount > 0

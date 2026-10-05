@@ -15,6 +15,12 @@ services:
       - ./backend/database/04_repair.sql:/docker-entrypoint-initdb.d/04-repair.sql:ro
       - ./backend/database/05_orders.sql:/docker-entrypoint-initdb.d/05-orders.sql:ro
       - ./backend/database/06_cleanup.sql:/docker-entrypoint-initdb.d/06-cleanup.sql:ro
+      - ./backend/database/07_media_quota.sql:/docker-entrypoint-initdb.d/07-quota.sql:ro
+      - ./backend/database/08_money_type.sql:/docker-entrypoint-initdb.d/08-money-type.sql:ro
+      - ./backend/database/09_comment_images.sql:/docker-entrypoint-initdb.d/09-comment-images.sql:ro
+      - ./backend/database/10_architecture_fixes.sql:/docker-entrypoint-initdb.d/10-architecture-fixes.sql:ro
+      - ./backend/database/11_analytics_dashboard.sql:/docker-entrypoint-initdb.d/11-analytics-dashboard.sql:ro
+      - ./backend/database/12_backend_p0_indexes.sql:/docker-entrypoint-initdb.d/12-backend-p0-indexes.sql:ro
     expose: ["5432"]
     restart: unless-stopped
     deploy:

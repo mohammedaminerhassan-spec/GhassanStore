@@ -282,7 +282,7 @@ fun ProductDetailsScreen(
                 ) {
                     Text(
                         text = product.title,
-                        color = Color.White,
+                        color = LocalAppColors.current.onBackground,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
@@ -324,18 +324,18 @@ fun ProductDetailsScreen(
 
                 Spacer(modifier = Modifier.height(24.dp))
 
-                Text("الوصف", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("الوصف", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = product.description.ifEmpty { "لا يوجد وصف لهذا المنتج." },
-                    color = Color.LightGray,
+                    color = LocalAppColors.current.onSurfaceMuted,
                     fontSize = 14.sp,
                     lineHeight = 22.sp
                 )
 
                 if (hasLocation) {
                     Spacer(modifier = Modifier.height(24.dp))
-                    Text("الموقع الجغرافي ورمز QR", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("الموقع الجغرافي ورمز QR", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -357,7 +357,7 @@ fun ProductDetailsScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = product.address.ifBlank { "عرض الموقع" },
-                                            color = Color.White,
+                                            color = LocalAppColors.current.onBackground,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium
                                         )
@@ -402,7 +402,7 @@ fun ProductDetailsScreen(
                                         Icon(Icons.Default.QrCode2, contentDescription = "QR Code", tint = Color.Black, modifier = Modifier.fillMaxSize().padding(8.dp))
                                     }
                                 }
-                                Text(product.title.take(12), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(product.title.take(12), color = LocalAppColors.current.onBackground, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                 Box(modifier = Modifier.background(BrandLight, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
                                     Text("قراءة", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
@@ -423,11 +423,11 @@ fun ProductDetailsScreen(
                                 ) {
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Column {
-                                            Text("رمز QR", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                            Text(product.title, color = Color.White.copy(alpha=0.7f), fontSize = 12.sp, maxLines = 1)
+                                            Text("رمز QR", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                            Text(product.title, color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, maxLines = 1)
                                         }
                                         IconButton(onClick = { showQrSheet = false }) {
-                                            Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = Color.White)
+                                            Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = LocalAppColors.current.onBackground)
                                         }
                                     }
                                     var qrBitmapLarge by remember(qrValue) { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -457,14 +457,14 @@ fun ProductDetailsScreen(
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 AsyncImage(model = images.firstOrNull(), contentDescription = null, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Text(product.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                    Text(product.title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                                     Text("${product.price} ${product.currency} • ${product.category}", color = BrandLight, fontSize = 12.sp)
                                                 }
                                             }
-                                            Text(product.description.take(120), color = Color.White.copy(alpha=0.8f), fontSize = 12.sp, lineHeight = 16.sp)
+                                            Text(product.description.take(120), color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, lineHeight = 16.sp)
                                         }
                                     }
-                                    PrimaryButton(text = "نسخ الرابط", onClick = { try{ val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("qr", qrValue)); android.widget.Toast.makeText(context, "تم النسخ ✓", android.widget.Toast.LENGTH_SHORT).show() }catch(_:Exception){} }, modifier = Modifier.fillMaxWidth())
+                                    PrimaryButton(text = "نسخ الرابط", onClick = { try { val cm = androidx.core.content.ContextCompat.getSystemService(context, android.content.ClipboardManager::class.java); cm?.setPrimaryClip(android.content.ClipData.newPlainText("qr", qrValue)); android.widget.Toast.makeText(context, "تم النسخ ✓", android.widget.Toast.LENGTH_SHORT).show() } catch (_: Exception) {} }, modifier = Modifier.fillMaxWidth())
                                     Spacer(modifier = Modifier.height(8.dp))
                                 }
                             }
@@ -474,9 +474,9 @@ fun ProductDetailsScreen(
 
                 if (product.barcodeImageUri.isNotBlank()) {
                     Spacer(modifier = Modifier.height(24.dp))
-                    Text("باركود المنتج الحقيقي", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("باركود المنتج الحقيقي", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text("QR مربع أو باركود مخطط — اضغط على الصورة لعرضها بحجم كبير", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                    Text("QR مربع أو باركود مخطط — اضغط على الصورة لعرضها بحجم كبير", color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(10.dp))
                     Box(
                         modifier = Modifier
@@ -562,7 +562,7 @@ fun ProductDetailsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("البائع", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("البائع", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     TextButton(onClick = { onNavigateToProfile?.invoke(product.merchantId) }) {
                         Text("استكشاف المزيد", color = BrandLight, fontWeight = FontWeight.Bold)
                     }
@@ -587,7 +587,7 @@ fun ProductDetailsScreen(
                     Column {
                         Text(
                             text = product.merchantName,
-                            color = Color.White,
+                            color = LocalAppColors.current.onBackground,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -633,8 +633,8 @@ private fun ContactChip(
         ) {
             Icon(icon, null, tint = color, modifier = Modifier.size(20.dp))
         }
-        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        Text(sub, color = Color.White.copy(alpha = 0.5f), fontSize = 9.sp, maxLines = 1)
+        Text(label, color = LocalAppColors.current.onBackground, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(sub, color = LocalAppColors.current.onSurfaceMuted, fontSize = 9.sp, maxLines = 1)
     }
 }
 
@@ -707,13 +707,13 @@ private fun ProductLocationDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             "موقع المنتج",
-                            color = Color.White,
+                            color = LocalAppColors.current.onBackground,
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp
                         )
                         Text(
                             productTitle,
-                            color = Color.White.copy(alpha = 0.6f),
+                            color = LocalAppColors.current.onSurfaceMuted,
                             fontSize = 12.sp,
                             maxLines = 1
                         )
@@ -794,7 +794,7 @@ private fun ProductLocationDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = detailedAddress.ifBlank { "العنوان الدقيق" },
-                                color = Color.White,
+                                color = LocalAppColors.current.onBackground,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -817,7 +817,7 @@ private fun ProductLocationDialog(
                         }
                         Text(
                             GeoUtils.formatCoordinates(latitude, longitude),
-                            color = Color.White.copy(alpha = 0.5f),
+                            color = LocalAppColors.current.onSurfaceMuted,
                             fontSize = 10.sp
                         )
                     }

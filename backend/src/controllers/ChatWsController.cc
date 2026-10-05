@@ -102,26 +102,45 @@ private:
     std::thread worker_;
 };
 
-bool isWsBanned(const std::string& userId) {
-    if (userId.empty()) return false;
+// P0 FIX (Oracle stability): the ban check used to run execSqlSync on the
+// Drogon IO loop on every LRU miss — one slow DB stall froze ALL connections.
+// Now: IO loop does a cache-only lookup (never blocks); a miss admits the
+// connection and verifies asynchronously on criticalPool, shutting down the
+// socket if the user is actually banned. Stale-while-revalidate.
+bool isWsBannedCached(const std::string& userId, bool& known) {
+    known = false;
+    if (userId.empty()) { known = true; return false; }
     const std::string key = "ban:" + userId;
-    if (auto c = ::utils::LruCache::instance().get(key)) return *c == "1";
-    bool banned = false;
-    try {
-        auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (db) {
-            auto r = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
-            if (!r.empty()) {
-                try { banned = !r[0]["is_banned"].isNull() && r[0]["is_banned"].as<bool>(); }
-                catch (...) {
-                    try { std::string s = r[0]["is_banned"].as<std::string>(); banned = (s=="t"||s=="true"||s=="1"); }
-                    catch (...) {}
+    if (auto c = ::utils::LruCache::instance().get(key)) { known = true; return *c == "1"; }
+    return false;
+}
+
+void verifyWsBanAsync(std::string userId, drogon::WebSocketConnectionPtr wsConn) {
+    const bool accepted = ::utils::WorkerPools::criticalPool().enqueue([userId = std::move(userId), wsConn]() mutable {
+        bool banned = false;
+        try {
+            auto db = g_db ? g_db : drogon::app().getDbClient();
+            if (db) {
+                auto r = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
+                if (!r.empty()) {
+                    try { banned = !r[0]["is_banned"].isNull() && r[0]["is_banned"].as<bool>(); }
+                    catch (...) {
+                        try { std::string s = r[0]["is_banned"].as<std::string>(); banned = (s=="t"||s=="true"||s=="1"); }
+                        catch (...) {}
+                    }
                 }
             }
+        } catch (...) {}
+        try { ::utils::LruCache::instance().put("ban:" + userId, banned ? "1" : "0", 60); } catch (...) {}
+        if (banned) {
+            LOG_WARN << "WS async-rejected banned user " << userId;
+            // Precedent: HeartbeatExecutor already send()/shutdown() from worker
+            // threads — trantor connections are thread-safe.
+            try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
         }
-    } catch (...) {}
-    try { ::utils::LruCache::instance().put(key, banned ? "1" : "0", 60); } catch (...) {}
-    return banned;
+    });
+    // Fail-open on pool saturation: connection stays, LRU re-checks later.
+    (void)accepted;
 }
 
 }
@@ -154,10 +173,12 @@ bool ChatWsController::checkRateLimit(const std::string& userId){
     auto& s = shards_[shardIdx(userId)];
     std::lock_guard<std::mutex> lk(s.mtx);
 
-    if (s.lastMsgTime.size() > 20000) {
+    // P0 FIX: bound orphan growth — 16 shards × 20k entries held dead userIds
+    // between 5-min sweeps. Cap lower + evict faster (rate window is 1s).
+    if (s.lastMsgTime.size() > 5000) {
         for (auto it = s.lastMsgTime.begin(); it != s.lastMsgTime.end();) {
             const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
-            if (age > 300) {
+            if (age > 120) {
                 s.msgCount.erase(it->first);
                 it = s.lastMsgTime.erase(it);
             } else {
@@ -230,10 +251,14 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
         return;
     }
 
-    if (isWsBanned(userId)) {
+    bool banKnown = false;
+    if (isWsBannedCached(userId, banKnown) && banKnown) {
         LOG_WARN << "WS rejected banned user " << userId;
         try { wsConn->shutdown(); } catch (...) {}
         return;
+    }
+    if (!banKnown) {
+        verifyWsBanAsync(userId, wsConn);
     }
 
     if (g_liveConns.load(std::memory_order_relaxed) >= kMaxConnections) {

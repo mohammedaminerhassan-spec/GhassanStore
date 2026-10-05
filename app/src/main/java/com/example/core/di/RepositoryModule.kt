@@ -168,6 +168,13 @@ object RepositoryModule {
 
     @Provides
     @Singleton
+    fun provideDashboardAnalyticsRepository(
+        aiApiService: AiApiService
+    ): com.example.domain.repository.ai.IDashboardAnalyticsRepository =
+        com.example.data.ai.repository.DashboardAnalyticsRepositoryImpl(aiApiService)
+
+    @Provides
+    @Singleton
     fun provideRecommendationRepository(
         aiCacheDao: AiCacheDao,
         aiApiService: AiApiService,

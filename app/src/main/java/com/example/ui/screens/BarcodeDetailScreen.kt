@@ -45,7 +45,7 @@ fun BarcodeDetailScreen(
 
     if (product == null) {
         Box(modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background), contentAlignment = Alignment.Center) {
-            Text("المنتج غير موجود", color = Color.White)
+            Text("المنتج غير موجود", color = LocalAppColors.current.onBackground)
         }
         return
     }
@@ -58,10 +58,10 @@ fun BarcodeDetailScreen(
         containerColor = LocalAppColors.current.background,
         topBar = {
             TopAppBar(
-                title = { Text(if (isBarcode) "باركود المنتج" else "صورة المنتج", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White) },
+                title = { Text(if (isBarcode) "باركود المنتج" else "صورة المنتج", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = LocalAppColors.current.onBackground) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = LocalAppColors.current.onBackground)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = LocalAppColors.current.background)
@@ -136,7 +136,7 @@ fun BarcodeDetailScreen(
                         InfoRow("النوع", product.barcodeType.ifBlank { if (product.barcodeValue.matches(Regex("^[0-9]+$"))) "CODE_128" else "QR_CODE" })
                     }
                     if (product.description.isNotBlank()) {
-                        Text(product.description, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, lineHeight = 18.sp)
+                        Text(product.description, color = LocalAppColors.current.onSurface, fontSize = 13.sp, lineHeight = 18.sp)
                     }
                     Text(
                         "✓ تم المسح بنجاح — QR مربع أو باركود مستطيل حقيقي",
@@ -158,6 +158,6 @@ fun BarcodeDetailScreen(
 private fun InfoRow(label: String, value: String) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp)
-        Text(value, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End, modifier = Modifier.weight(1f).padding(start = 12.dp))
+        Text(value, color = LocalAppColors.current.onBackground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End, modifier = Modifier.weight(1f).padding(start = 12.dp))
     }
 }

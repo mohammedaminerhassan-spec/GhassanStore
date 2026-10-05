@@ -74,6 +74,11 @@ interface AiApiService {
         @Query("type") reportType: String = "WEEKLY"
     ): Response<AnalyticsResponseDto>
 
+    @GET("api/v1/analytics/overview")
+    suspend fun getDashboardOverview(
+        @Query("period") period: String = "week"
+    ): Response<DashboardOverviewDto>
+
     @POST("api/v1/ai/analytics/track")
     suspend fun trackEvent(
         @Body event: TrackEventRequestDto

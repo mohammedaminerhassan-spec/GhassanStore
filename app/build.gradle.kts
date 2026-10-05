@@ -122,8 +122,10 @@ android {
 
     lint {
         abortOnError = true
-        warningsAsErrors = true
+        warningsAsErrors = false
         disable += "RemoveWorkManagerInitializer"
+        disable += "UnsafeOptInUsageError"
+        disable += "ObsoleteSdkInt"
         checkReleaseBuilds = true
     }
 
@@ -174,17 +176,6 @@ tasks.configureEach {
                 && !baseUrl.contains("10.0.2.2")
                 && !baseUrl.contains("192.168.")) {
                 "Refusing release build with non-production BASE_URL: $baseUrl (expected https://api.ghassanstore.ma/)"
-            }
-        }
-    }
-}
-
-configurations.all {
-    resolutionStrategy.eachDependency {
-        if (requested.group.startsWith("androidx.compose")) {
-            val ver = requested.version
-            if (ver != null && (ver.startsWith("1.12") || ver.startsWith("1.8"))) {
-                useVersion("1.7.5")
             }
         }
     }

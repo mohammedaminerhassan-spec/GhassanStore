@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -479,7 +480,7 @@ private fun TypingIndicator() {
         Card(
             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 4.dp),
             // P1: was hardcoded slate 0xFF1E293B — now theme surface.
-            colors = CardDefaults.cardColors(containerColor = appColors.surfaceHigh)
+            colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceHigh)
         ) {
             Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 repeat(3) { i ->
@@ -589,9 +590,9 @@ private fun ChatInputBar(
             modifier = Modifier
                 .size(48.dp)
                 .background(
-                    if (isLoading || value.isBlank()) LocalAppColors.current.surfaceVariant
+                    brush = if (isLoading || value.isBlank()) SolidColor(LocalAppColors.current.surfaceVariant)
                     else Brush.linearGradient(GradientBrand),
-                    CircleShape
+                    shape = CircleShape
                 )
                 .clickable(enabled = !isLoading && value.isNotBlank()) { onSend() },
             contentAlignment = Alignment.Center

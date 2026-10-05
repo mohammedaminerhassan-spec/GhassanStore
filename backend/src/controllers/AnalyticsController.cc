@@ -1,0 +1,248 @@
+#include "AnalyticsController.h"
+#include "../utils/Globals.h"
+#include "../utils/JwtUtil.h"
+#include "../utils/RequestOffload.h"
+#include "../utils/WorkerPools.h"
+#include "../utils/Cache.h"
+#include <drogon/drogon.h>
+#include <json/json.h>
+#include <algorithm>
+#include <chrono>
+#include <string>
+
+namespace {
+using namespace drogon;
+
+std::string userId(const HttpRequestPtr& req) {
+    const auto a = req->getHeader("Authorization");
+    if (!g_jwt || a.rfind("Bearer ", 0) != 0) return {};
+    return g_jwt->verifyAccessToken(a.substr(7));
+}
+
+HttpResponsePtr err(HttpStatusCode code, const char* msg) {
+    Json::Value e; e["error"] = msg;
+    auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(code); return r;
+}
+
+long long nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+// Every field is a compile-time constant — period is one of four fixed values,
+// never user-controlled text, so nothing is concatenated from raw input.
+struct PeriodCfg {
+    const char* unit;   // date_trunc unit / bucket granularity
+    const char* step;   // generate_series step
+    const char* fmt;    // to_char label format
+    const char* since;  // series + current-window start expression
+    const char* span;   // previous-window length (growth baseline)
+};
+
+const PeriodCfg& cfgFor(const std::string& p) {
+    static const PeriodCfg dayCfg   {"hour",  "1 hour",   "HH24:MI", "date_trunc('hour', now()) - interval '23 hours'",  "24 hours"};
+    static const PeriodCfg weekCfg  {"day",   "1 day",    "MM-DD",   "date_trunc('day', now()) - interval '6 days'",    "7 days"};
+    static const PeriodCfg monthCfg {"day",   "1 day",    "MM-DD",   "date_trunc('day', now()) - interval '29 days'",   "30 days"};
+    static const PeriodCfg yearCfg  {"month", "1 month",  "YYYY-MM", "date_trunc('month', now()) - interval '11 months'", "12 months"};
+    if (p == "day") return dayCfg;
+    if (p == "month") return monthCfg;
+    if (p == "year") return yearCfg;
+    return weekCfg;
+}
+
+double growthPct(double cur, double prev) {
+    if (prev <= 0.0) return cur > 0.0 ? 100.0 : 0.0;
+    return (cur - prev) / prev * 100.0;
+}
+}  // namespace
+
+void AnalyticsController::overview(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::offloadCallback(::utils::WorkerPools::analyticsPool(),
+        [this, req](auto&& workerCb) {
+            this->overviewBlocking(req, std::move(workerCb));
+        },
+        std::move(cb));
+}
+
+void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    const std::string uid = userId(req);
+    if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
+
+    std::string period = req->getParameter("period");
+    if (period != "day" && period != "week" && period != "month" && period != "year") period = "week";
+    const PeriodCfg& cfg = cfgFor(period);
+
+    const std::string cacheKey = "analytics:overview:" + uid + ":" + period;
+    if (auto c = ::utils::LruCache::instance().get(cacheKey)) {
+        auto r = HttpResponse::newHttpResponse();
+        r->setBody(*c);
+        r->addHeader("Content-Type", "application/json");
+        r->addHeader("X-Cache", "HIT");
+        cb(r);
+        return;
+    }
+
+    try {
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { cb(err(k503ServiceUnavailable, "database_unavailable")); return; }
+
+        const std::string since = cfg.since;
+        const std::string span = cfg.span;
+
+        // 1) Zero-filled time series + current totals in one pass.
+        const std::string seriesSql =
+            std::string("WITH b AS (SELECT generate_series((") + since + "), date_trunc('" + cfg.unit + "', now()), interval '" + cfg.step + "') AS bucket), "
+            "ev AS (SELECT date_trunc('" + cfg.unit + "', e.event_at) AS bucket, "
+                   "count(*) FILTER (WHERE lower(e.event_type)='view') AS views, "
+                   "count(*) FILTER (WHERE lower(e.event_type)='click') AS clicks, "
+                   "count(*) FILTER (WHERE lower(e.event_type) IN ('favorite','like')) AS favs "
+                "FROM analytics_events e JOIN products p ON p.id = e.product_id "
+                "WHERE p.merchant_id=$1 AND e.event_at >= (" + since + ") GROUP BY 1), "
+            "od AS (SELECT date_trunc('" + cfg.unit + "', o.created_at) AS bucket, count(*) AS orders, "
+                   "COALESCE(sum(o.total_price) FILTER (WHERE o.status <> 'cancelled'), 0) AS revenue "
+                "FROM orders o WHERE o.merchant_id=$1 AND o.created_at >= (" + since + ") GROUP BY 1) "
+            "SELECT to_char(b.bucket, '" + cfg.fmt + "') AS label, "
+                   "COALESCE(ev.views, 0) AS views, COALESCE(ev.clicks, 0) AS clicks, COALESCE(ev.favs, 0) AS favs, "
+                   "COALESCE(od.orders, 0) AS orders, COALESCE(od.revenue, 0) AS revenue "
+            "FROM b LEFT JOIN ev ON ev.bucket = b.bucket LEFT JOIN od ON od.bucket = b.bucket "
+            "ORDER BY b.bucket";
+        auto rows = db->execSqlSync(seriesSql, uid);
+
+        // 2) Previous equal-length window → growth baseline.
+        const std::string prevSql =
+            std::string("WITH bounds AS (SELECT (" + since + ") AS s) "
+            "SELECT "
+            "(SELECT count(*) FROM analytics_events e JOIN products p ON p.id = e.product_id "
+              "WHERE p.merchant_id=$1 AND lower(e.event_type)='view' "
+              "AND e.event_at >= (SELECT s FROM bounds) - interval '" + span + "' AND e.event_at < (SELECT s FROM bounds)) AS views, "
+            "(SELECT count(*) FROM analytics_events e JOIN products p ON p.id = e.product_id "
+              "WHERE p.merchant_id=$1 AND lower(e.event_type)='click' "
+              "AND e.event_at >= (SELECT s FROM bounds) - interval '" + span + "' AND e.event_at < (SELECT s FROM bounds)) AS clicks, "
+            "(SELECT count(*) FROM analytics_events e JOIN products p ON p.id = e.product_id "
+              "WHERE p.merchant_id=$1 AND lower(e.event_type) IN ('favorite','like') "
+              "AND e.event_at >= (SELECT s FROM bounds) - interval '" + span + "' AND e.event_at < (SELECT s FROM bounds)) AS favs, "
+            "(SELECT count(*) FROM orders o WHERE o.merchant_id=$1 "
+              "AND o.created_at >= (SELECT s FROM bounds) - interval '" + span + "' AND o.created_at < (SELECT s FROM bounds)) AS orders, "
+            "(SELECT COALESCE(sum(o.total_price) FILTER (WHERE o.status <> 'cancelled'), 0) FROM orders o WHERE o.merchant_id=$1 "
+              "AND o.created_at >= (SELECT s FROM bounds) - interval '" + span + "' AND o.created_at < (SELECT s FROM bounds)) AS revenue");
+        auto prev = db->execSqlSync(prevSql, uid);
+
+        // 3) Top products by views in the window.
+        const std::string topSql =
+            std::string("SELECT p.id AS id, p.title AS title, COALESCE(p.logo_uri, '') AS logo_uri, "
+                   "count(*) FILTER (WHERE lower(e.event_type)='view') AS views, "
+                   "count(*) FILTER (WHERE lower(e.event_type)='click') AS clicks, "
+                   "count(*) FILTER (WHERE lower(e.event_type) IN ('favorite','like')) AS favs "
+                "FROM products p "
+                "LEFT JOIN analytics_events e ON e.product_id = p.id AND e.event_at >= (" + since + ") "
+                "WHERE p.merchant_id=$1 AND p.is_deleted = false "
+                "GROUP BY p.id, p.title, p.logo_uri "
+                "HAVING count(e.id) > 0 "
+                "ORDER BY views DESC, clicks DESC, p.title ASC LIMIT 5");
+        auto top = db->execSqlSync(topSql, uid);
+
+        // 4) Catalog counts + store currency.
+        const std::string catSql =
+            std::string("SELECT count(*) AS total, "
+                   "count(*) FILTER (WHERE is_deleted = false) AS active, "
+                   "count(*) FILTER (WHERE created_at >= (" + since + ")) AS fresh, "
+                   "COALESCE((SELECT currency FROM products WHERE merchant_id=$1 AND currency <> '' LIMIT 1), 'MAD') AS currency "
+                "FROM products WHERE merchant_id=$1");
+        auto cat = db->execSqlSync(catSql, uid);
+
+        long long curViews = 0, curClicks = 0, curFavs = 0, curOrders = 0;
+        double curRevenue = 0.0;
+
+        Json::Value series(Json::arrayValue);
+        for (auto& r : rows) {
+            Json::Value pt;
+            std::string label;
+            try { label = r["label"].as<std::string>(); } catch (...) { label = ""; }
+            const long long v = r["views"].as<long long>();
+            const long long c = r["clicks"].as<long long>();
+            const long long f = r["favs"].as<long long>();
+            const long long o = r["orders"].as<long long>();
+            double rev = 0.0;
+            try { rev = r["revenue"].as<double>(); } catch (...) { rev = 0.0; }
+            curViews += v; curClicks += c; curFavs += f; curOrders += o; curRevenue += rev;
+            pt["date"] = label;
+            pt["views"] = Json::Int64(v);
+            pt["clicks"] = Json::Int64(c);
+            pt["favorites"] = Json::Int64(f);
+            pt["orders"] = Json::Int64(o);
+            pt["revenue"] = rev;
+            series.append(pt);
+        }
+
+        double pViews = 0, pClicks = 0, pFavs = 0, pOrders = 0, pRevenue = 0;
+        if (!prev.empty()) {
+            try { pViews = prev[0]["views"].as<double>(); } catch (...) {}
+            try { pClicks = prev[0]["clicks"].as<double>(); } catch (...) {}
+            try { pFavs = prev[0]["favs"].as<double>(); } catch (...) {}
+            try { pOrders = prev[0]["orders"].as<double>(); } catch (...) {}
+            try { pRevenue = prev[0]["revenue"].as<double>(); } catch (...) {}
+        }
+
+        Json::Value topArr(Json::arrayValue);
+        for (auto& r : top) {
+            Json::Value t;
+            try { t["product_id"] = r["id"].as<std::string>(); } catch (...) { t["product_id"] = ""; }
+            try { t["title"] = r["title"].as<std::string>(); } catch (...) { t["title"] = ""; }
+            try { t["logo_uri"] = r["logo_uri"].as<std::string>(); } catch (...) { t["logo_uri"] = ""; }
+            try { t["views"] = Json::Int64(r["views"].as<long long>()); } catch (...) { t["views"] = Json::Int64(0); }
+            try { t["clicks"] = Json::Int64(r["clicks"].as<long long>()); } catch (...) { t["clicks"] = Json::Int64(0); }
+            try { t["favorites"] = Json::Int64(r["favs"].as<long long>()); } catch (...) { t["favorites"] = Json::Int64(0); }
+            topArr.append(t);
+        }
+
+        long long totalProducts = 0, activeProducts = 0, newProducts = 0;
+        std::string currency = "MAD";
+        if (!cat.empty()) {
+            try { totalProducts = cat[0]["total"].as<long long>(); } catch (...) {}
+            try { activeProducts = cat[0]["active"].as<long long>(); } catch (...) {}
+            try { newProducts = cat[0]["fresh"].as<long long>(); } catch (...) {}
+            try { currency = cat[0]["currency"].as<std::string>(); } catch (...) {}
+        }
+
+        Json::Value totals;
+        totals["views"] = Json::Int64(curViews);
+        totals["clicks"] = Json::Int64(curClicks);
+        totals["favorites"] = Json::Int64(curFavs);
+        totals["orders"] = Json::Int64(curOrders);
+        totals["revenue"] = curRevenue;
+        totals["currency"] = currency;
+        totals["products"] = static_cast<int>(totalProducts);
+        totals["active_products"] = static_cast<int>(activeProducts);
+        totals["new_products"] = static_cast<int>(newProducts);
+
+        Json::Value rates;
+        rates["ctr"] = curViews > 0 ? static_cast<double>(curClicks) / static_cast<double>(curViews) : 0.0;
+        rates["conversion"] = curViews > 0 ? static_cast<double>(curOrders) / static_cast<double>(curViews) : 0.0;
+
+        Json::Value growth;
+        growth["views"] = growthPct(static_cast<double>(curViews), pViews);
+        growth["clicks"] = growthPct(static_cast<double>(curClicks), pClicks);
+        growth["favorites"] = growthPct(static_cast<double>(curFavs), pFavs);
+        growth["orders"] = growthPct(static_cast<double>(curOrders), pOrders);
+        growth["revenue"] = growthPct(curRevenue, pRevenue);
+
+        Json::Value out;
+        out["period"] = period;
+        out["generated_at"] = Json::Int64(nowMs());
+        out["totals"] = totals;
+        out["rates"] = rates;
+        out["growth"] = growth;
+        out["series"] = series;
+        out["top_products"] = topArr;
+
+        auto resp = HttpResponse::newHttpJsonResponse(out);
+        resp->addHeader("X-Cache", "MISS");
+        std::string body = Json::writeString(Json::StreamWriterBuilder(), out);
+        ::utils::LruCache::instance().put(cacheKey, body, 60);
+        cb(resp);
+    } catch (const std::exception&) {
+        cb(err(k503ServiceUnavailable, "analytics_failed"));
+    } catch (...) {
+        cb(err(k503ServiceUnavailable, "analytics_failed"));
+    }
+}
