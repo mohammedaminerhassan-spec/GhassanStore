@@ -131,14 +131,8 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    /**
-     * TEMPORARY testing backdoor — offline demo login, no server.
-     * Same SUCCESS path as real login so navigation behaves identically.
-     * Skips push-token registration and call signaling (no server to talk to).
-     * DELETE together with DemoConfig before any store release.
-     */
     fun demoLogin() {
-        if (!com.example.core.common.DemoConfig.ENABLED) return
+        if (!com.example.core.common.DemoConfig.isDemoAllowed()) return
         _isLoading.value = true
         _error.value = null
         viewModelScope.launch {

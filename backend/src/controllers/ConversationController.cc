@@ -1,4 +1,4 @@
-﻿#include "ConversationController.h"
+#include "ConversationController.h"
 #include "ChatWsController.h"
 #include "../services/FcmService.h"
 #include "../utils/Globals.h"
@@ -55,7 +55,7 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                                    std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [uid](auto&& done) {
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -123,7 +123,7 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
             hasCursor = true;
         } catch (...) { cb(errorResp(k400BadRequest, "invalid_cursor")); return; }
     }
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [uid,id,limit,offset,hasCursor,cursorSeq,cursorMsgId](auto&& done) {
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -179,7 +179,7 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                     try { lastSeq = r["conversation_seq"].as<long long>(); lastId = r["id"].as<std::string>(); } catch (...) {}
                     out["messages"].append(std::move(m));
                 }
-                if (hasMore && !lastId.empty()) {
+                if (hasCursor && hasMore && !lastId.empty()) {
                     out["next_cursor"] = ::utils::JwtUtil::base64UrlEncode(std::to_string(lastSeq) + ":" + lastId);
                 }
                 auto resp = HttpResponse::newHttpJsonResponse(out);
@@ -218,7 +218,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     const std::string idempotency = idem.empty() ? drogon::utils::getUuid() : idem;
 
     auto* replyLoop = ::utils::reactorLoop();
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
         [uid,id,idempotency,text,type,media,durationSeconds,fileName,fileSize,mimeType,thumbnailUrl,productJson,replyLoop](auto&& done) {
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -306,7 +306,7 @@ void ConversationController::markRead(const drogon::HttpRequestPtr& req,
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
     if (!validId(id)) { cb(errorResp(k400BadRequest, "invalid_conversation")); return; }
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
         [uid,id](auto&& done) {
             try {
                 auto db=g_db?g_db:drogon::app().getDbClient(); if(!db){done(errorResp(k503ServiceUnavailable,"database_unavailable"));return;}
@@ -323,7 +323,7 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                                           std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string userId) {
     const auto uid=uidFrom(req); if(uid.empty()){cb(errorResp(k401Unauthorized,"unauthorized"));return;}
     if(!validId(userId)||userId==uid){cb(errorResp(k400BadRequest,"invalid_user"));return;}
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
       [uid,userId](auto&& done){
         try{
           auto db=g_db?g_db:drogon::app().getDbClient(); if(!db){done(errorResp(k503ServiceUnavailable,"database_unavailable"));return;}

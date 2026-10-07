@@ -78,7 +78,6 @@ class AnalyticsWebSocketClient @Inject constructor(
                 try {
                     val json = JSONObject(text)
                     val type = json.optString("type")
-                    // Integration fix: answer server heartbeat so we're never force-dropped.
                     if (type == "ping") {
                         webSocket.send("{\"type\":\"pong\"}")
                         return

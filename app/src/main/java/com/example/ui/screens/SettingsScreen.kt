@@ -85,8 +85,6 @@ fun SettingsScreen(
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var showSecurityDialog by remember { mutableStateOf(false) }
 
-    var screenVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { screenVisible = true }
     var selectedTheme by remember(isDark) {
         mutableStateOf(if (isDark) "dark" else "light")
     }
@@ -94,22 +92,6 @@ fun SettingsScreen(
     val merchantName = currentUser?.name ?: "Ghassanstore"
     val merchantEmail = currentUser?.email ?: "merchant@ghassanstore.ma"
 
-    val infiniteTransition = rememberInfiniteTransition(label = "shimmer")
-    val shimmerOffset by infiniteTransition.animateFloat(
-        initialValue = -1f,
-        targetValue = 2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmer_offset"
-    )
-
-    AnimatedVisibility(
-        visible = screenVisible,
-        enter = fadeIn(tween(450)) + slideInVertically(tween(450)) { it / 6 },
-        modifier = Modifier.fillMaxSize()
-    ) {
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -118,114 +100,82 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
 
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF1A0A3D),
-                            Color(0xFF2D1B69).copy(alpha = 0.5f),
-                            LocalAppColors.current.background
-                        )
-                    )
-                )
-                .padding(AppSpacing.lg)
+                .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.lg),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
                 Text(
                     text = Localization.getString("settings", lang),
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.onBackground
                 )
                 Text(
                     text = Localization.getString("settings_subtitle", lang),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF9CA3AF),
-                    modifier = Modifier.padding(top = AppSpacing.xs)
+                    color = LocalAppColors.current.onSurfaceMuted,
+                    modifier = Modifier.padding(top = 2.dp)
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(
-                        if (isPremium) {
-                            if (subscriptionTier.isGold) Brush.linearGradient(listOf(Orange1, Orange2))
-                            else Brush.linearGradient(listOf(Purple1, Purple2))
-                        } else {
-                            Brush.linearGradient(listOf(Purple3, Purple1))
-                        }
-                    )
-                    .clickable { onNavigateToSubscription() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            Surface(
+                onClick = { onNavigateToSubscription() },
+                shape = RoundedCornerShape(AppRadius.pill),
+                color = if (isPremium) (if (subscriptionTier.isGold) Warning else Brand) else LocalAppColors.current.surfaceVariant
             ) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.White.copy(alpha = 0.4f),
-                                    Color.Transparent
-                                ),
-                                start = androidx.compose.ui.geometry.Offset(shimmerOffset * 300f, 0f),
-                                end = androidx.compose.ui.geometry.Offset((shimmerOffset + 0.5f) * 300f, 200f)
-                            )
-                        )
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Icon(
                         if (isPremium) {
                             if (subscriptionTier.isGold) Icons.Default.EmojiEvents else Icons.Default.Verified
                         } else Icons.Default.WorkspacePremium,
                         contentDescription = "Premium",
-                        tint = Color.White,
+                        tint = if (isPremium) Color.White else LocalAppColors.current.onSurface,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
                         if (isPremium) subscriptionTier.displayNameAr else Localization.getString("upgrade_account", lang),
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        color = if (isPremium) Color.White else LocalAppColors.current.onSurface,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
         }
 
-        Box(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .shadow(4.dp, RoundedCornerShape(16.dp))
-                .clip(RoundedCornerShape(16.dp))
-                .background(LocalAppColors.current.surface)
-                .clickable { onNavigateToProfile() }
+                .padding(horizontal = 16.dp),
+            shape = RoundedCornerShape(AppRadius.md),
+            color = LocalAppColors.current.surfaceVariant,
+            onClick = { onNavigateToProfile() }
         ) {
             Row(
                 modifier = Modifier.padding(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .shadow(6.dp, CircleShape)
-                        .background(
-                            Brush.linearGradient(listOf(Purple1, Indigo1)),
-                            CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
+                Surface(
+                    shape = CircleShape,
+                    color = Brand,
+                    modifier = Modifier.size(50.dp)
                 ) {
-                    Text(
-                        text = merchantName.take(1).uppercase(),
-                        fontWeight = FontWeight.Black,
-                        color = Color.White,
-                        fontSize = 22.sp
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = merchantName.take(1).uppercase(),
+                            fontWeight = FontWeight.Black,
+                            color = Color.White,
+                            fontSize = 20.sp
+                        )
+                    }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -640,7 +590,6 @@ fun SettingsScreen(
                 .padding(bottom = 32.dp),
             textAlign = TextAlign.Center
         )
-    }
     }
 
     if (showLangDialog) {

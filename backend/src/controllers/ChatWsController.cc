@@ -1,4 +1,4 @@
-﻿#include "ChatWsController.h"
+#include "ChatWsController.h"
 #include <drogon/drogon.h>
 #include "../utils/Globals.h"
 #include "../utils/WorkerPools.h"
@@ -13,6 +13,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <queue>
+#include <memory>
 using namespace drogon;
 
 std::array<ChatWsController::Shard, ChatWsController::kShards> ChatWsController::shards_;
@@ -20,6 +21,8 @@ std::array<ChatWsController::Shard, ChatWsController::kShards> ChatWsController:
 static std::atomic<std::size_t> g_liveConns{0};
 
 namespace {
+
+void startWsFanoutOnce();
 
 struct ConversationMembers {
     bool valid{false};
@@ -56,8 +59,6 @@ public:
         std::call_once(flag_, [this] {
             running_.store(true);
             worker_ = std::thread([this] { this->loop(); });
-            // P0 FIX: never detach — join on shutdown to avoid thread leak
-            // + use-after-free on Oracle restart. stop() called from quit().
         });
     }
     void stop() {
@@ -102,11 +103,6 @@ private:
     std::thread worker_;
 };
 
-// P0 FIX (Oracle stability): the ban check used to run execSqlSync on the
-// Drogon IO loop on every LRU miss — one slow DB stall froze ALL connections.
-// Now: IO loop does a cache-only lookup (never blocks); a miss admits the
-// connection and verifies asynchronously on criticalPool, shutting down the
-// socket if the user is actually banned. Stale-while-revalidate.
 bool isWsBannedCached(const std::string& userId, bool& known) {
     known = false;
     if (userId.empty()) { known = true; return false; }
@@ -116,7 +112,7 @@ bool isWsBannedCached(const std::string& userId, bool& known) {
 }
 
 void verifyWsBanAsync(std::string userId, drogon::WebSocketConnectionPtr wsConn) {
-    const bool accepted = ::utils::WorkerPools::criticalPool().enqueue([userId = std::move(userId), wsConn]() mutable {
+    const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId = std::move(userId), wsConn]() mutable {
         bool banned = false;
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -134,12 +130,9 @@ void verifyWsBanAsync(std::string userId, drogon::WebSocketConnectionPtr wsConn)
         try { ::utils::LruCache::instance().put("ban:" + userId, banned ? "1" : "0", 60); } catch (...) {}
         if (banned) {
             LOG_WARN << "WS async-rejected banned user " << userId;
-            // Precedent: HeartbeatExecutor already send()/shutdown() from worker
-            // threads — trantor connections are thread-safe.
             try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
         }
     });
-    // Fail-open on pool saturation: connection stays, LRU re-checks later.
     (void)accepted;
 }
 
@@ -173,8 +166,6 @@ bool ChatWsController::checkRateLimit(const std::string& userId){
     auto& s = shards_[shardIdx(userId)];
     std::lock_guard<std::mutex> lk(s.mtx);
 
-    // P0 FIX: bound orphan growth — 16 shards × 20k entries held dead userIds
-    // between 5-min sweeps. Cap lower + evict faster (rate window is 1s).
     if (s.lastMsgTime.size() > 5000) {
         for (auto it = s.lastMsgTime.begin(); it != s.lastMsgTime.end();) {
             const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
@@ -209,6 +200,7 @@ bool ChatWsController::checkRateLimit(const std::string& userId){
 void ChatWsController::startHeartbeatOnce() {
     static std::once_flag flag;
     std::call_once(flag, [] {
+        startWsFanoutOnce();
 
         drogon::app().getLoop()->runEvery(kPingIntervalSec, [] {
             const auto now = std::chrono::steady_clock::now();
@@ -334,8 +326,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     if (senderId.empty()) { wsConn->shutdown(); return; }
     if (!checkRateLimit(senderId)) return;
 
-    // P0 FIX (Oracle UAF): do NOT capture raw EventLoop* across threads.
-    // Each worker resolves loop lazily at delivery time + checks isRunning.
     auto queueSafe = [](auto&& fn) {
         try {
             if (drogon::app().isRunning()) {
@@ -403,7 +393,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
             return;
         }
 
-        const bool accepted = ::utils::WorkerPools::criticalPool().enqueue(
+        const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
             [convId, senderId, isTyping, cacheKey, sendTyping, queueSafe]() {
                 try {
                     auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -430,7 +420,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     if (msgType == "subscribe" || msgType == "unsubscribe" || msgType == "mark_read") {
         const std::string requestedConv = j.get("conversationId", j.get("conversation_id", "")).asString();
         if (requestedConv.empty() || requestedConv.size() > 128) return;
-        const bool accepted = ::utils::WorkerPools::criticalPool().enqueue(
+        const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
             [requestedConv, senderId, msgType, wsConn, queueSafe]() {
                 bool allowed = false;
                 try {
@@ -476,7 +466,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
         const Json::Value payload = j.get("payload", Json::Value(Json::objectValue));
         if (!payload.isObject() || jsonCompact(payload).size() > 65536) return;
 
-        const bool accepted = ::utils::WorkerPools::criticalPool().enqueue(
+        const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
             [senderId, targetId, signalType, roomName, callId, payload, callType = j.get("callType", "").asString()]() {
                 try {
                     auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -547,7 +537,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 
-    const bool accepted = ::utils::WorkerPools::criticalPool().enqueue(
+    const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
         [convId, senderId, text, mediaUrl, mType, idempotencyKey, msgId, nowMs, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson, queueSafe]() {
             struct PersistResult {
                 bool ok{false};
@@ -732,20 +722,100 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);
         auto it = s.conns.find(userId);
+        if (it != s.conns.end() && !it->second.empty()) {
+            targets.reserve(it->second.size());
+            for (auto& c : it->second) {
+                try { if (c && c->connected()) targets.push_back(c); } catch (...) {}
+            }
+        }
+    }
+
+    bool queued = false;
+    if (!targets.empty()) {
+        auto shared = std::make_shared<std::string>(rawJson);
+        try {
+            auto loop = drogon::app().getLoop();
+            if (loop != nullptr) {
+                for (auto& c : targets) {
+                    try {
+                        loop->queueInLoop([c, shared]() {
+                            try {
+                                if (c && c->connected()) c->send(*shared);
+                            } catch (...) {}
+                        });
+                        queued = true;
+                    } catch (...) {}
+                }
+            }
+        } catch (...) {}
+        if (!queued) {
+            for (auto& c : targets) {
+                try { c->send(*shared); queued = true; } catch (...) {}
+            }
+        }
+        return queued;
+    }
+
+    if (!userId.empty() && !rawJson.empty() && rawJson.size() <= 128u * 1024u) {
+        try {
+            queued = ::utils::RedisCache::instance().publish("ws_fanout", userId + "\n" + rawJson);
+        } catch (...) {}
+    }
+    return queued;
+}
+
+namespace {
+void deliverRemoteFanout(const std::string& payload) {
+    const auto sep = payload.find('\n');
+    if (sep == std::string::npos || sep == 0 || sep + 1 >= payload.size()) return;
+    auto uid = payload.substr(0, sep);
+    auto json = std::make_shared<std::string>(payload.substr(sep + 1));
+    if (uid.empty() || uid.size() > 128 || json->empty()) return;
+    try {
+        auto* loop = drogon::app().getLoop();
+        if (loop != nullptr) {
+            loop->queueInLoop([uid = std::move(uid), json]() {
+                try {
+                    ChatWsController::sendToUserOnLoop(uid, *json);
+                } catch (...) {}
+            });
+            return;
+        }
+    } catch (...) {}
+}
+void startWsFanoutOnce() {
+    static std::once_flag flag;
+    std::call_once(flag, [] {
+        try {
+            std::thread([] {
+                try {
+                    ::utils::RedisCache::instance().subscribeLoop("ws_fanout",
+                        [](const std::string& ch, const std::string& msg) {
+                            (void)ch;
+                            deliverRemoteFanout(msg);
+                        });
+                } catch (...) {}
+            }).detach();
+        } catch (...) {}
+    });
+}
+}
+
+bool ChatWsController::sendToUserOnLoop(const std::string& userId, const std::string& rawJson) {
+    std::vector<WebSocketConnectionPtr> targets;
+    {
+        auto& s = shards_[shardIdx(userId)];
+        std::lock_guard<std::mutex> lk(s.mtx);
+        auto it = s.conns.find(userId);
         if (it == s.conns.end() || it->second.empty()) return false;
-        targets.reserve(it->second.size());
         for (auto& c : it->second) {
             try { if (c && c->connected()) targets.push_back(c); } catch (...) {}
         }
         if (targets.empty()) return false;
     }
-
     bool anySent = false;
     for (auto& c : targets) {
-        try {
-            c->send(rawJson);
-            anySent = true;
-        } catch (...) {}
+        try { c->send(rawJson); anySent = true; } catch (...) {}
     }
     return anySent;
 }

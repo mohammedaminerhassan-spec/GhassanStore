@@ -29,8 +29,6 @@ private val DarkColorScheme = darkColorScheme(
     onTertiaryContainer = Color(0xFFFDE68A),
 
     error = ErrorLight,
-    // P1 FIX: onError was 0xFF690005 on ErrorLight — fails 4.5:1 contrast.
-    // Use near-black for readable text on light-red error.
     onError = Color(0xFF1A0000),
     errorContainer = ErrorContainer,
     onErrorContainer = ErrorLight,

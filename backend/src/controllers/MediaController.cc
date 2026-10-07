@@ -7,6 +7,8 @@
 #include <random>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cstdlib>
 #include "../utils/Globals.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/WorkerPools.h"
@@ -81,6 +83,22 @@ static std::string uploadBase() {
     return "./uploads";
 }
 
+static std::string cdnBase() {
+    const char* e = std::getenv("CDN_BASE_URL");
+    if (!e || !*e) return "";
+    std::string b = e;
+    while (!b.empty() && b.back() == '/') b.pop_back();
+    if (b.empty() || b == "http://" || b == "https://") return "";
+    return b;
+}
+
+static std::string publicUrlFor(const std::string& filename) {
+    const std::string local = "/uploads/products/" + filename;
+    const std::string cdn = cdnBase();
+    if (!cdn.empty()) return cdn + local;
+    return local;
+}
+
 void MediaController::upload(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
     ::utils::offloadCallback(::utils::WorkerPools::mediaPool(),
@@ -99,6 +117,19 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         uid = g_jwt->verifyAccessToken(auth.substr(7));
     }
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    {
+        const std::string cl = req->getHeader("Content-Length");
+        if (!cl.empty()) {
+            try {
+                const auto v = static_cast<std::size_t>(std::stoull(cl));
+                constexpr std::size_t kMaxWire = 17u * 1024u * 1024u;
+                if (v > kMaxWire) {
+                    Json::Value e; e["error"]="file too large (16M max)";
+                    auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k413RequestEntityTooLarge); cb(r); return;
+                }
+            } catch (...) {}
+        }
+    }
     drogon::MultiPartParser parser;
     if (parser.parse(req) != 0) {
         Json::Value err; err["error"]="invalid multipart";
@@ -201,7 +232,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             releaseQuota();
             Json::Value e; e["error"]="upload validation failed"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
-        cdnUrl = isPrivate ? ("/api/v1/media/private/" + newName) : ("/uploads/products/" + newName);
+        cdnUrl = isPrivate ? ("/api/v1/media/private/" + newName) : publicUrlFor(newName);
         break;
     }
     Json::Value out; out["cdn_url"]=cdnUrl; out["url"]=cdnUrl;

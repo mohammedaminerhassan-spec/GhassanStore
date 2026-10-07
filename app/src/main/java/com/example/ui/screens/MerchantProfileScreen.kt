@@ -153,9 +153,9 @@ fun MerchantProfileScreen(
                 if (avatarUrl.isNotBlank()) {
 
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current).data(avatarUrl).crossfade(true).size(800, 800).build(),
-                        placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                        error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        model = ImageRequest.Builder(LocalContext.current).data(avatarUrl).crossfade(true).size(256, 256).build(),
+                        placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                        error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                         contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
                     Text(
@@ -568,9 +568,9 @@ private fun ProductProfileThumbnail(
             }
         } else {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(product.logoUri).crossfade(true).size(800, 800).build(),
-                placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                model = ImageRequest.Builder(LocalContext.current).data(product.logoUri).crossfade(true).size(480, 480).build(),
+                placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                 contentDescription = product.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
 
@@ -605,9 +605,9 @@ private fun ReelProfileThumbnail(
         val thumbUrl = reel.thumbnailUri.takeIf { it.isNotBlank() } ?: reel.videoUri
         if (thumbUrl.isNotBlank()) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(thumbUrl).crossfade(true).size(800, 800).build(),
-                placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                model = ImageRequest.Builder(LocalContext.current).data(thumbUrl).crossfade(true).size(480, 480).build(),
+                placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                 contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
             Box(modifier = Modifier.fillMaxSize().background(Color(0xFF1E293B)), contentAlignment = Alignment.Center) {

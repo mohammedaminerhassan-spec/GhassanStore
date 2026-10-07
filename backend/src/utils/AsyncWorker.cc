@@ -1,6 +1,7 @@
 #include "AsyncWorker.h"
 #include <drogon/drogon.h>
 #include <chrono>
+#include <thread>
 
 namespace utils {
 
@@ -26,6 +27,7 @@ void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
                     if (q_.empty()) continue;
                     task = std::move(q_.front());
                     q_.pop();
+                    active_.fetch_add(1, std::memory_order_acq_rel);
                 }
                 try {
                     task();
@@ -34,6 +36,7 @@ void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
                 } catch (...) {
                     LOG_ERROR << "AsyncWorker task failed: unknown exception";
                 }
+                active_.fetch_sub(1, std::memory_order_acq_rel);
             }
         });
     }
@@ -43,23 +46,41 @@ void AsyncWorker::stop() {
     bool wasRunning = running_.exchange(false, std::memory_order_acq_rel);
     if (!wasRunning && workers_.empty()) return;
 
-    cv_.notify_all();
-    for (auto& t : workers_) {
-        if (t.joinable()) t.join();
-    }
-    workers_.clear();
-
     std::queue<std::function<void()>> remaining;
     {
         std::lock_guard<std::mutex> lk(mtx_);
         remaining.swap(q_);
     }
+    cv_.notify_all();
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (active_.load(std::memory_order_acquire) > 0) {
+        if (std::chrono::steady_clock::now() >= deadline) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    const bool activeStuck = active_.load(std::memory_order_acquire) > 0;
+    if (activeStuck) {
+        LOG_ERROR << "AsyncWorker shutdown: " << active_.load() << " active task(s) exceeded 5s; detaching to avoid blocking SIGTERM";
+        for (auto& t : workers_) {
+            if (t.joinable()) {
+                t.detach();
+            }
+        }
+        workers_.clear();
+        if (!remaining.empty()) {
+            LOG_ERROR << "AsyncWorker shutdown: dropping " << remaining.size() << " queued tasks (active stuck)";
+        }
+        return;
+    }
+
+    for (auto& t : workers_) {
+        if (t.joinable()) t.join();
+    }
+    workers_.clear();
 
     if (!remaining.empty()) {
         LOG_WARN << "AsyncWorker draining " << remaining.size() << " queued tasks synchronously on shutdown";
     }
-
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     size_t executed = 0;
     while (!remaining.empty()) {
         if (std::chrono::steady_clock::now() >= deadline) {

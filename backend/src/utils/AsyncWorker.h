@@ -37,6 +37,7 @@ private:
     mutable std::mutex mtx_;
     std::condition_variable cv_;
     std::atomic<bool> running_{false};
+    std::atomic<std::size_t> active_{0};
 
     std::atomic<std::size_t> capacity_{2048};
 };

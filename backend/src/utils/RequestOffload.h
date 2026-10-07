@@ -26,9 +26,6 @@ inline trantor::EventLoop* reactorLoop() {
 
 inline void queueToLoopSafe(std::shared_ptr<std::function<void(const drogon::HttpResponsePtr&)>> responseCb,
                              drogon::HttpResponsePtr response) {
-    // P0 FIX (Oracle stability): never trust a captured raw EventLoop* across
-    // threads — Drogon may restart/quit between enqueue and execution (UAF).
-    // Resolve lazily + check isRunning before queueInLoop.
     try {
         if (drogon::app().isRunning()) {
             try {

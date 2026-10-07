@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_set>
 #include <trantor/utils/Logger.h>
 #ifdef HAVE_HIREDIS
@@ -72,6 +73,7 @@ std::atomic<int> LruCache::productVersion_{1};
 std::atomic<int> LruCache::reelVersion_{1};
 
 LruCache& LruCache::instance() { static LruCache c; return c; }
+LruCache& LruCache::viewInstance() { static LruCache v; return v; }
 LruCache::LruCache() : shards_(kShards) {}
 
 int LruCache::getProductVersion() { return productVersion_.load(); }
@@ -179,6 +181,12 @@ RedisCache::RedisCache(){
 RedisCache::~RedisCache(){ clearPool(); }
 bool RedisCache::initPool(){
 #ifdef HAVE_HIREDIS
+    if (const char* e = std::getenv("REDIS_POOL_SIZE")) {
+        try {
+            int v = std::stoi(e);
+            if (v >= 4 && v <= 32) maxPool_ = static_cast<size_t>(v);
+        } catch (...) {}
+    }
     std::lock_guard<std::mutex> lk(poolMtx_);
     for(size_t i=0;i<maxPool_;++i){
 
@@ -343,6 +351,89 @@ bool RedisCache::del(const std::string& key){
     return ok;
 #else
     return false;
+#endif
+}
+
+bool RedisCache::publish(const std::string& channel, const std::string& msg) {
+#ifdef HAVE_HIREDIS
+    if (channel.empty() || channel.size() > 256 || msg.empty() || msg.size() > 128u * 1024u) return false;
+    if (!available_.load() && !probe()) return false;
+    void* ctx = borrowFromPool();
+    if (ctx == nullptr) { recordFailure(); return false; }
+    redisReply* raw = static_cast<redisReply*>(redisCommand(
+        static_cast<redisContext*>(ctx), "PUBLISH %b %b",
+        channel.data(), channel.size(), msg.data(), msg.size()));
+    bool ok = false;
+    if (raw != nullptr) {
+        std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject);
+        ok = (r->type != REDIS_REPLY_ERROR);
+        if (ok) recordSuccess(); else recordFailure();
+    } else {
+        freeRedisContext(ctx);
+        recordFailure();
+        return false;
+    }
+    returnToPool(ctx);
+    return ok;
+#else
+    (void)channel; (void)msg;
+    return false;
+#endif
+}
+
+void RedisCache::subscribeLoop(const std::string& channel, SubCallback cb) {
+#ifdef HAVE_HIREDIS
+    if (channel.empty() || !cb) return;
+    for (;;) {
+        redisContext* c = nullptr;
+        {
+            struct timeval ctv{2, 0};
+            c = redisConnectWithTimeout(host_.c_str(), port_, ctv);
+            if (c == nullptr) {
+                std::this_thread::sleep_for(std::chrono::seconds(2));
+                continue;
+            }
+            if (c->err != 0) {
+                redisFree(c);
+                std::this_thread::sleep_for(std::chrono::seconds(2));
+                continue;
+            }
+            struct timeval tv{0, 0};
+            tv.tv_sec = 0;
+            tv.tv_usec = 0;
+            redisSetTimeout(c, tv);
+            if (!redisAuthIfNeeded(c)) {
+                redisFree(c);
+                std::this_thread::sleep_for(std::chrono::seconds(2));
+                continue;
+            }
+            void* r = redisCommand(c, "SUBSCRIBE %b", channel.data(), channel.size());
+            if (r == nullptr) {
+                redisFree(c);
+                std::this_thread::sleep_for(std::chrono::seconds(2));
+                continue;
+            }
+            freeReplyObject(r);
+        }
+        for (;;) {
+            redisReply* reply = nullptr;
+            const int rc = redisGetReply(c, reinterpret_cast<void**>(&reply));
+            if (rc != REDIS_OK || reply == nullptr) break;
+            std::unique_ptr<redisReply, decltype(&freeReplyObject)> guard(reply, &freeReplyObject);
+            if (guard->type == REDIS_REPLY_ARRAY && guard->elements == 3 && guard->element[0]->type == REDIS_REPLY_STRING) {
+                std::string kind(guard->element[0]->str != nullptr ? guard->element[0]->str : "", guard->element[0]->len);
+                if (kind == "message" && guard->element[1]->type == REDIS_REPLY_STRING && guard->element[2]->type == REDIS_REPLY_STRING) {
+                    std::string ch(guard->element[1]->str != nullptr ? guard->element[1]->str : "", guard->element[1]->len);
+                    std::string payload(guard->element[2]->str != nullptr ? guard->element[2]->str : "", guard->element[2]->len);
+                    try { cb(ch, payload); } catch (...) {}
+                }
+            }
+        }
+        redisFree(c);
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+    }
+#else
+    (void)channel; (void)cb;
 #endif
 }
 

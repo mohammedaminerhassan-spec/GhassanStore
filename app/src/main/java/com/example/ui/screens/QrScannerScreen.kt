@@ -194,8 +194,6 @@ fun QrScannerScreen(
                         val text = barcodes.firstOrNull()?.rawValue
                         if (text != null) handleRaw(text)
                     }
-                    // P0 FIX: single close in onComplete only — onFailure+onComplete
-                    // both fire on error => double close => IllegalStateException
                     .addOnFailureListener { e -> Log.w("QrScanner", "Scan failed: ${e.message}") }
                     .addOnCompleteListener { try { imageProxy.close() } catch (_: Exception) {} }
             }

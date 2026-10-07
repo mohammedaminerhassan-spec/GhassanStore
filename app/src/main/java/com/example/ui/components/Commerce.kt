@@ -31,12 +31,7 @@ import com.example.ui.theme.AppFontFamily
 import com.example.ui.theme.GoldLight
 import com.example.ui.theme.LocalAppColors
 
-/**
- * P1 DesignSystem commerce kit — Shopify/AliExpress parity.
- * Single source for price/rating/images/badges. All theme-aware (light+dark).
- */
 
-/** Price + currency + optional strikethrough old price, formatted د.م. style. */
 @Composable
 fun PriceText(
     price: String,
@@ -68,7 +63,6 @@ fun PriceText(
     }
 }
 
-/** Star rating row 0..5 with half-star + count. Replaces ad-hoc gold texts. */
 @Composable
 fun RatingRow(
     rating: Float,
@@ -104,7 +98,6 @@ fun RatingRow(
     }
 }
 
-/** Quantity stepper with 48.dp touch targets (a11y). */
 @Composable
 fun QuantityStepper(
     quantity: Int,
@@ -142,7 +135,6 @@ fun QuantityStepper(
     }
 }
 
-/** Discount badge (-20%) — replaces ad-hoc Box texts per screen. */
 @Composable
 fun DiscountBadge(
     percent: Int,
@@ -166,10 +158,6 @@ fun DiscountBadge(
     }
 }
 
-/**
- * Theme-aware image with shimmer placeholder + error fallback.
- * Wraps Coil AsyncImage so screens stop building raw image stacks.
- */
 @Composable
 fun NetworkImage(
     url: String?,

@@ -23,6 +23,9 @@ elseif(CMAKE_BUILD_TYPE STREQUAL "Release")
     add_link_options(-flto)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
     add_compile_definitions(NDEBUG)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+        add_compile_options(-mcpu=neoverse-n1+crypto -march=armv8.2-a+crypto)
+    endif()
 elseif(CMAKE_BUILD_TYPE STREQUAL "ASAN")
 
     add_compile_options(-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all)
@@ -44,6 +47,7 @@ find_package(Drogon CONFIG REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(JSONCPP REQUIRED jsoncpp)
 pkg_check_modules(LIBCURL REQUIRED libcurl)
+pkg_check_modules(FMT REQUIRED fmt)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -53,6 +57,13 @@ if(HIREDIS_LIB)
     add_compile_definitions(HAVE_HIREDIS)
 else()
     message(STATUS "hiredis not found -> Redis L2 disabled")
+endif()
+
+find_library(XXHASH_LIB xxhash)
+if(XXHASH_LIB)
+    message(STATUS "xxhash found: ${XXHASH_LIB} -> fast shard hashing enabled")
+else()
+    message(STATUS "xxhash not found -> falling back to std::hash (no functional impact)")
 endif()
 
 find_library(PQ_LIB pq)
@@ -79,6 +90,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     Drogon::Drogon
     ${JSONCPP_LIBRARIES}
     ${LIBCURL_LIBRARIES}
+    ${FMT_LIBRARIES}
     OpenSSL::SSL OpenSSL::Crypto
     ${PQ_LIB}
     Threads::Threads
@@ -88,6 +100,11 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 if(HIREDIS_LIB)
     target_link_libraries(${PROJECT_NAME} PRIVATE ${HIREDIS_LIB})
 endif()
+
+if(XXHASH_LIB)
+    target_link_libraries(${PROJECT_NAME} PRIVATE ${XXHASH_LIB})
+endif()
+
 
 if(USE_MIMALLOC)
     target_link_libraries(${PROJECT_NAME} PRIVATE ${MIMALLOC_LIB})

@@ -1,4 +1,4 @@
-﻿package com.example.ui.components
+package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -32,41 +32,30 @@ fun PrimaryButton(
     icon: ImageVector? = null,
     isLoading: Boolean = false
 ) {
-    // P1 FIX: was Box+clickable(indication=null) — no ripple, no semantics,
-    // not accessible. Now M3 Button (ripple + semantics + min touch target)
-    // with gradient brush container.
-    val gradient = if (enabled && !isLoading) GradientBrandSoft else listOf(LocalAppColors.current.surfaceVariant, LocalAppColors.current.surfaceVariant)
     Button(
         onClick = onClick,
         enabled = enabled && !isLoading,
         shape = RoundedCornerShape(AppRadius.lg),
-        border = if (enabled && !isLoading) BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)) else null,
         colors = ButtonDefaults.buttonColors(
-            containerColor = Color.Transparent,
+            containerColor = Brand,
             contentColor = Color.White,
-            disabledContainerColor = Color.Transparent,
+            disabledContainerColor = LocalAppColors.current.surfaceVariant,
             disabledContentColor = LocalAppColors.current.onSurfaceMuted
         ),
         contentPadding = PaddingValues(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
-        modifier = modifier
-            .height(52.dp)
-            .background(Brush.linearGradient(gradient), RoundedCornerShape(AppRadius.lg))
+        modifier = modifier.height(52.dp)
     ) {
         if (isLoading) {
             CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
         } else {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                 if (icon != null) Icon(icon, null, modifier = Modifier.size(18.dp))
-                Text(text, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, fontFamily = AppFontFamily)
+                Text(text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, fontFamily = AppFontFamily)
             }
         }
     }
 }
 
-// P1: unified alias — migrate all screens to GsPrimaryButton, then delete
-// PrimaryButton / GradientActionButton / LiquidButton duplicates.
-// NOTE: `typealias` cannot name a function (functions are not types) —
-// use a forwarding composable instead.
 @Composable
 fun GsPrimaryButton(
     text: String,
@@ -89,11 +78,8 @@ fun SecondaryButton(
     OutlinedButton(
         onClick = onClick,
         shape = RoundedCornerShape(AppRadius.lg),
-        border = ButtonDefaults.outlinedButtonBorder(enabled = true).copy(
-            brush = Brush.linearGradient(GradientBrand)
-        ),
         colors = ButtonDefaults.outlinedButtonColors(
-            contentColor = BrandLight
+            contentColor = Brand
         ),
         modifier = modifier.height(52.dp)
     ) {
@@ -116,7 +102,6 @@ fun SelectableChip(
     selectedBorderColor: Color = BrandLight,
     unselectedBorderColor: Color = LocalAppColors.current.border
 ) {
-    // P1 FIX: was Box+clickable(indication=null) — restored M3 FilterChip ripple + semantics.
     FilterChip(
         selected = isSelected,
         onClick = onClick,
@@ -150,31 +135,25 @@ fun GradientActionButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    gradient: List<Color> = listOf(Color(0xFFEC4899), Color(0xFF8B5CF6)),
+    gradient: List<Color> = listOf(Brand, Brand),
     enabled: Boolean = true
 ) {
-    Box(
-        modifier = modifier
-            .height(52.dp)
-            .fillMaxWidth()
-            .let { mod ->
-                if (enabled) mod
-                    .background(Brush.linearGradient(gradient), RoundedCornerShape(AppRadius.lg))
-                    .clip(RoundedCornerShape(AppRadius.lg))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onClick() }
-                else mod
-                    .background(LocalAppColors.current.surfaceVariant, RoundedCornerShape(AppRadius.lg))
-            },
-        contentAlignment = Alignment.Center
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(AppRadius.lg),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Brand,
+            contentColor = Color.White,
+            disabledContainerColor = LocalAppColors.current.surfaceVariant,
+            disabledContentColor = LocalAppColors.current.onSurfaceMuted
+        ),
+        modifier = modifier.height(52.dp).fillMaxWidth()
     ) {
         Text(
             text = text,
-            fontWeight = FontWeight.Bold,
-            fontSize = 16.sp,
-            color = if (enabled) Color.White else LocalAppColors.current.onSurfaceMuted
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 16.sp
         )
     }
 }

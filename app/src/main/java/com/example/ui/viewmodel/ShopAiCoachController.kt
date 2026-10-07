@@ -1,0 +1,92 @@
+package com.example.ui.viewmodel
+
+import com.example.core.domain.AppError
+import com.example.core.domain.Result
+import com.example.core.localization.AppLanguage
+import com.example.domain.usecase.ai.GetSalesCoachResponseUseCase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+
+class ShopAiCoachController(
+    private val scope: CoroutineScope,
+    private val getSalesCoachResponse: GetSalesCoachResponseUseCase,
+    private val appLanguage: StateFlow<AppLanguage>
+) {
+
+    fun inspectAndGenerateAd(
+        title: String,
+        category: String,
+        desc: String,
+        onEvaluationResult: (Boolean, String, String) -> Unit
+    ) {
+        scope.launch {
+            val result = getSalesCoachResponse.moderateContent(
+                title = title,
+                description = desc,
+                category = category,
+                targetLanguageName = appLanguage.value.displayName
+            )
+            when (result) {
+                is Result.Success -> {
+                    val moderationResult = result.data
+                    if (moderationResult.isSafe) {
+                        onEvaluationResult(true, "", moderationResult.generatedDescription)
+                    } else {
+                        onEvaluationResult(false, moderationResult.reason, "")
+                    }
+                }
+                is Result.Error -> {
+                    onEvaluationResult(false, result.error.message ?: "خطأ في التحقق من المحتوى", "")
+                }
+                is Result.Loading -> {}
+            }
+        }
+    }
+
+    fun inspectContentForPublish(
+        title: String,
+        category: String,
+        desc: String,
+        onDecision: (ShopViewModel.PublishModerationDecision) -> Unit
+    ) {
+        scope.launch {
+            val result = getSalesCoachResponse.moderateContent(
+                title = title,
+                description = desc,
+                category = category,
+                targetLanguageName = appLanguage.value.displayName
+            )
+            when (result) {
+                is Result.Success -> {
+                    val moderationResult = result.data
+                    if (moderationResult.isSafe) {
+                        onDecision(ShopViewModel.PublishModerationDecision.Accepted(moderationResult.generatedDescription))
+                    } else {
+                        onDecision(ShopViewModel.PublishModerationDecision.Rejected(moderationResult.reason))
+                    }
+                }
+                is Result.Error -> {
+                    if (isConnectivityError(result.error)) {
+                        onDecision(ShopViewModel.PublishModerationDecision.OfflineSkipped)
+                    } else {
+                        val msg = result.error.message ?: "خطأ في التحقق من المحتوى"
+                        onDecision(ShopViewModel.PublishModerationDecision.Rejected(msg))
+                    }
+                }
+                is Result.Loading -> {}
+            }
+        }
+    }
+
+    private fun isConnectivityError(error: AppError): Boolean {
+        if (error is AppError.Network || error is AppError.NetworkError) return true
+        var cause: Throwable? = (error as? AppError.Unknown)?.exception ?: return false
+        while (cause != null) {
+            if (cause is java.io.IOException) return true
+            if (cause.message?.contains("Unable to resolve host", ignoreCase = true) == true) return true
+            cause = cause.cause
+        }
+        return false
+    }
+}

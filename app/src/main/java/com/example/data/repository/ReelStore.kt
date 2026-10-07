@@ -1,0 +1,164 @@
+package com.example.data.repository
+
+import android.content.Context
+import androidx.room.withTransaction
+import com.example.core.security.SecureStorage
+import com.example.data.ai.remote.AiApiService
+import com.example.data.database.ReelEntity
+import com.example.data.database.ShopDao
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class ReelStore(
+    private val shopDao: ShopDao,
+    private val context: Context,
+    private val secureStorage: SecureStorage,
+    private val appScope: CoroutineScope,
+    private val aiApiService: AiApiService,
+    private val session: SessionState,
+    private val media: MediaStore
+) {
+
+    fun getAllReels(): Flow<List<ReelEntity>> = shopDao.getAllReels()
+
+    suspend fun insertReel(reel: ReelEntity) {
+        val user = session.currentUserValue()
+        shopDao.insertReel(reel)
+        if (user != null) {
+            val updatedUser = user.copy(reelsCount = user.reelsCount + 1)
+            shopDao.insertMerchant(updatedUser)
+            session.setCurrentUser(updatedUser)
+        }
+    }
+
+    fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>> =
+        shopDao.getReelsByMerchant(merchantId)
+
+    suspend fun addReelDirectly(productId: String, videoUri: String, description: String) {
+        val user = session.currentUserValue() ?: return
+        val reelId = java.util.UUID.randomUUID().toString()
+        val reel = ReelEntity(
+            id = reelId,
+            productId = productId,
+            videoUri = videoUri,
+            description = description,
+            viewsCount = 0,
+            likesCount = 0,
+            merchantId = user.id,
+            merchantName = user.name,
+            merchantAvatar = user.avatarUri
+        )
+        shopDao.insertReel(reel)
+
+        appScope.launch(Dispatchers.IO) {
+            try {
+                val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+                if (token.isNullOrEmpty()) return@launch
+                val remoteVideo = media.uploadToCdn(videoUri)
+                aiApiService.createReelOnServer(
+                    com.example.data.ai.dto.CreateReelRequest(
+                        id = reelId,
+                        productId = productId,
+                        videoUri = remoteVideo,
+                        description = description,
+                        merchantId = user.id,
+                        merchantName = user.name
+                    )
+                )
+            } catch (_: Exception) { }
+        }
+
+        val updatedUser = user.copy(reelsCount = user.reelsCount + 1)
+        shopDao.insertMerchant(updatedUser)
+        session.setCurrentUser(updatedUser)
+    }
+
+    suspend fun softDeleteReel(reelId: String) {
+
+        val deletedOnServer = try {
+            aiApiService.deleteReelOnServer(reelId).isSuccessful
+        } catch (_: Exception) { false }
+        if (!deletedOnServer) return
+        shopDao.softDeleteReel(reelId)
+    }
+
+    suspend fun reportReelView(reelId: String): Boolean = withContext(Dispatchers.IO) {
+        if (reelId.isBlank()) return@withContext false
+        return@withContext try {
+            val resp = aiApiService.reportReelView(reelId)
+            if (resp.isSuccessful) {
+                val local = shopDao.getReelById(reelId)
+                if (local != null) shopDao.updateReelViews(reelId, local.viewsCount + 1)
+                true
+            } else false
+        } catch (_: Exception) { false }
+    }
+
+    suspend fun syncReelsFromServer(maxPages: Int = 20 ): Boolean = withContext(Dispatchers.IO) {
+        try {
+
+            val localIds = shopDao.getAllReelsSync(limit = 1000).map { it.id }.toSet().toMutableSet()
+
+            var cursor: String? = null
+            var pageCount = 0
+            var hasMore = true
+            while (hasMore && pageCount++ < maxPages) {
+                val response = try {
+                    aiApiService.getReels(page = null, limit = 100, cursor = cursor)
+                } catch (e: java.io.IOException) {
+                    return@withContext false
+                }
+                if (!response.isSuccessful) {
+                    return@withContext false
+                }
+                val serverReels = response.body() ?: break
+                if (serverReels.isEmpty()) break
+                val db = com.example.data.database.ShopDatabase.getDatabase(context)
+                db.withTransaction {
+                    for (dto in serverReels) {
+                        if (dto.id !in localIds) {
+                            shopDao.insertReel(
+                                com.example.data.database.ReelEntity(
+                                    id = dto.id,
+                                    productId = dto.productId,
+                                    videoUri = dto.videoUri,
+                                    thumbnailUri = dto.thumbnailUri,
+                                    audioUri = dto.audioUri,
+                                    description = dto.description,
+                                    viewsCount = dto.viewsCount,
+                                    likesCount = dto.likesCount,
+                                    merchantId = dto.merchantId,
+                                    merchantName = dto.merchantName,
+                                    merchantAvatar = dto.merchantAvatar,
+                                    isVisible = dto.isVisible,
+                                    dateAdded = if (dto.dateAdded != 0L) dto.dateAdded else System.currentTimeMillis()
+                                ).resolved()
+                            )
+                            localIds.add(dto.id)
+                        } else {
+                            val ex = shopDao.getReelById(dto.id)
+                            if (ex != null) shopDao.insertReel(ex.copy(
+                                videoUri = dto.videoUri, thumbnailUri = dto.thumbnailUri, audioUri = dto.audioUri,
+                                description = dto.description, viewsCount = dto.viewsCount, likesCount = dto.likesCount,
+                                isVisible = dto.isVisible
+                            ).resolved())
+                        }
+                    }
+                }
+
+                val (nextCursor, more) = parseCursorHeaders(response.headers())
+                cursor = nextCursor
+                hasMore = more && cursor != null && serverReels.isNotEmpty()
+                session.storeCursor("reels", cursor)
+                if (!hasMore) break
+                kotlinx.coroutines.delay(50)
+            }
+            true
+        } catch (e: java.io.IOException) { false }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { false }
+    }
+}

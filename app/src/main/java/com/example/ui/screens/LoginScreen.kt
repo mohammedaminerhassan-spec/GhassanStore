@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
 import com.example.core.util.ConnectivityUtil
+import com.example.ui.components.AppLogo
 import com.example.ui.components.AppRadius
 import com.example.ui.components.AppSpacing
 import com.example.ui.theme.Brand
@@ -263,24 +264,30 @@ fun LoginScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
 
-                Spacer(modifier = Modifier.height(140.dp))
+                Spacer(modifier = Modifier.height(48.dp))
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(GlassBg)
-                        .border(
-                            width = 1.2.dp,
-                            brush = Brush.linearGradient(
-                                listOf(
-                                    Color.White.copy(alpha = 0.40f),
-                                    PurpleMain.copy(alpha = 0.45f),
-                                    Color.White.copy(alpha = 0.15f)
-                                )
-                            ),
-                            shape = RoundedCornerShape(26.dp)
-                        )
+                AppLogo(maxWidth = 112.dp, corner = 26.dp)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Ghassanstore",
+                    color = Color.White,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 22.sp,
+                    letterSpacing = 1.sp
+                )
+                Text(
+                    text = if (lang == AppLanguage.ENGLISH) "Moroccan Marketplace" else "سوق المغرب الأصيل",
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(AppRadius.xl),
+                    color = LocalAppColors.current.surface.copy(alpha = 0.95f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, LocalAppColors.current.border.copy(alpha = 0.7f))
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
@@ -482,9 +489,7 @@ fun LoginScreen(
                                 }
                             }
 
-                            // TEMPORARY testing backdoor — demo login without a server.
-                            // Gated by DemoConfig. REMOVE before any store release.
-                            if (com.example.core.common.DemoConfig.ENABLED) {
+                            if (com.example.BuildConfig.DEBUG && com.example.core.common.DemoConfig.isDemoAllowed()) {
                                 Spacer(Modifier.height(10.dp))
                                 OutlinedButton(
                                     onClick = { authViewModel.demoLogin() },
@@ -552,21 +557,8 @@ private fun AuthSegmentedTabs(
                     .offset(x = pillOffset)
                     .width(tabWidth)
                     .height(46.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color(0xFF9333EA),
-                                PurpleDeep,
-                                Color(0xFF6366F1)
-                            )
-                        )
-                    )
-                    .border(
-                        1.dp,
-                        Color.White.copy(alpha = 0.35f),
-                        RoundedCornerShape(18.dp)
-                    )
+                    .clip(RoundedCornerShape(AppRadius.md))
+                    .background(Brand)
             )
 
             Row(modifier = Modifier.fillMaxWidth().height(46.dp)) {
@@ -830,37 +822,25 @@ private fun LoginErrorText(currentError: String?) {
 
 @Composable
 private fun AuthPrimaryButton(text: String, isLoading: Boolean, onClick: () -> Unit) {
-    Box(
+    Button(
+        onClick = onClick,
+        enabled = !isLoading,
+        shape = RoundedCornerShape(AppRadius.lg),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Brand,
+            contentColor = Color.White,
+            disabledContainerColor = LocalAppColors.current.surfaceVariant,
+            disabledContentColor = LocalAppColors.current.onSurfaceMuted
+        ),
         modifier = Modifier
             .fillMaxWidth()
-            .height(54.dp)
-            .shadow(
-                elevation = 14.dp,
-                shape = RoundedCornerShape(16.dp),
-                ambientColor = PurpleMain.copy(alpha = 0.5f),
-                spotColor = PurpleDeep.copy(alpha = 0.4f)
-            )
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                Brush.horizontalGradient(
-                    colors = if (isLoading)
-                        listOf(Color(0xFF4C3A7A), Color(0xFF3D2D6B))
-                    else
-                        listOf(Color(0xFFAB3CF7), PurpleDeep, Color(0xFF6366F1))
-                )
-            )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = !isLoading
-            ) { onClick() },
-        contentAlignment = Alignment.Center
+            .height(50.dp)
     ) {
         if (isLoading) {
             CircularProgressIndicator(
                 color = Color.White,
-                strokeWidth = 2.5.dp,
-                modifier = Modifier.size(24.dp)
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(22.dp)
             )
         } else {
             Row(
@@ -870,14 +850,14 @@ private fun AuthPrimaryButton(text: String, isLoading: Boolean, onClick: () -> U
                 Text(
                     text = text,
                     color = Color.White,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp
                 )
                 Spacer(Modifier.width(8.dp))
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowForward,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.9f),
+                    tint = Color.White,
                     modifier = Modifier.size(18.dp)
                 )
             }

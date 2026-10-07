@@ -34,6 +34,22 @@ android {
     }
     val fileVersionCode = versionProps.getProperty("VERSION_CODE", "1").toIntOrNull() ?: 1
     val fileVersionName = versionProps.getProperty("VERSION_NAME", "1.0.0")
+    fun cloudinaryProp(name: String): String {
+        val fromProps = versionProps.getProperty(name, "").trim().trim('"')
+        if (fromProps.isNotEmpty()) return fromProps
+        val secretsFile = rootProject.file("app/secrets.properties")
+        if (secretsFile.exists()) {
+            try {
+                val p = Properties()
+                FileInputStream(secretsFile).use { p.load(it) }
+                val v = p.getProperty(name, "").trim().trim('"')
+                if (v.isNotEmpty()) return v
+            } catch (_: Exception) {}
+        }
+        return System.getenv(name) ?: ""
+    }
+    val cloudinaryCloudName = cloudinaryProp("CLOUDINARY_CLOUD_NAME")
+    val cloudinaryPreset = cloudinaryProp("CLOUDINARY_UPLOAD_PRESET")
     val ciBuildNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull()
         ?: project.findProperty("BUILD_NUMBER")?.toString()?.toIntOrNull()
     val computedVersionCode = ciBuildNumber?.let { fileVersionCode + it } ?: fileVersionCode
@@ -51,6 +67,9 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
+
+        buildConfigField("String", "CLOUDINARY_CLOUD_NAME", "\"$cloudinaryCloudName\"")
+        buildConfigField("String", "CLOUDINARY_UPLOAD_PRESET", "\"$cloudinaryPreset\"")
     }
 
     signingConfigs {
@@ -58,7 +77,15 @@ android {
             val customPath = project.findProperty("KEYSTORE_PATH")?.toString()
                 ?: System.getenv("KEYSTORE_PATH")
                 ?: localProps.getProperty("KEYSTORE_PATH")
-            val resolvedFile = if (!customPath.isNullOrBlank() && file(customPath).exists()) file(customPath) else file("${rootDir}/my-upload-key.jks")
+            val isStrict = System.getenv("CI") == "true" || System.getenv("RELEASE_STRICT") == "1"
+            val fallbackFile = file("${rootDir}/my-upload-key.jks")
+            if (customPath.isNullOrBlank() && isStrict) {
+                throw GradleException("Refusing release signing with repo-root fallback in strict mode: set KEYSTORE_PATH to a CI secret path")
+            }
+            val resolvedFile = if (!customPath.isNullOrBlank() && file(customPath).exists()) file(customPath) else fallbackFile
+            if (resolvedFile == fallbackFile && isStrict && fallbackFile.exists()) {
+                throw GradleException("Refusing release signing with archived fallback keystore (did you leak my-upload-key.jks?). Set KEYSTORE_PATH.")
+            }
             storeFile = resolvedFile
             storePassword = project.findProperty("STORE_PASSWORD")?.toString()
                 ?: System.getenv("STORE_PASSWORD")
@@ -82,11 +109,6 @@ android {
                 "proguard-rules.pro"
             )
             signingConfig = signingConfigs.getByName("release")
-            // FIX 2026-09-10: never fail a local release build on Firebase reachability
-            // (flaky networks killed assembleRelease at the very last step). Upload the
-            // mapping manually when online:
-            //   ./gradlew :app:uploadCrashlyticsMappingFileRelease
-            // mapping file: app/build/outputs/mapping/release/mapping.txt
             configure<CrashlyticsExtension> {
                 mappingFileUploadEnabled = false
             }
@@ -142,15 +164,28 @@ secrets {
   defaultPropertiesFileName = ".env.example"
 }
 
-// (mapping upload disabled via configure<CrashlyticsExtension> in release buildType above)
 
 tasks.configureEach {
     if (name == "assembleRelease" || name == "bundleRelease") {
         doFirst {
+            val demoFile = rootProject.file("app/src/main/java/com/example/core/common/DemoConfig.kt")
+            if (demoFile.exists()) {
+                val text = demoFile.readText()
+                if (text.contains("const val ENABLED = true")) {
+                    throw GradleException("Refusing release: DemoConfig.ENABLED = true. Set to false before store release.")
+                }
+                if (text.contains("demo-offline-token") && !text.contains("const val ENABLED = false")) {
+                    throw GradleException("Refusing release: demo token present without fail-closed guard.")
+                }
+            }
             val customPath = project.findProperty("KEYSTORE_PATH")?.toString()
                 ?: System.getenv("KEYSTORE_PATH")
                 ?: localProps.getProperty("KEYSTORE_PATH")
             val keystoreFile = if (!customPath.isNullOrBlank() && file(customPath).exists()) file(customPath) else file("${rootDir}/my-upload-key.jks")
+            val isStrict = System.getenv("CI") == "true" || System.getenv("RELEASE_STRICT") == "1"
+            if (isStrict && keystoreFile.absolutePath == file("${rootDir}/my-upload-key.jks").absolutePath) {
+                throw GradleException("Refusing release in strict mode with repo-root keystore fallback. Set KEYSTORE_PATH.")
+            }
             check(keystoreFile.exists()) {
                 "Release signing keystore is missing: $keystoreFile"
             }
@@ -267,7 +302,6 @@ dependencies {
   "ksp"(libs.hilt.android.compiler)
   implementation(libs.hilt.android)
   implementation(libs.androidx.hilt.navigation.compose)
-  // P0 FIX: was hardcoded 1.2.0 diverging from Hilt catalog — use 1.3.0 to pair with Hilt 2.60
   implementation("androidx.hilt:hilt-work:1.3.0")
   "ksp"("androidx.hilt:hilt-compiler:1.3.0")
   implementation(libs.androidx.security.crypto)

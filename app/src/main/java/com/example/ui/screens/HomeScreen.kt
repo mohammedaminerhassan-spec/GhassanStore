@@ -128,18 +128,10 @@ fun HomeScreen(
             lang = lang
         )
 
-        if (isOffline) {
-            Row(
-                modifier = Modifier.fillMaxWidth().background(Color(0xFFEF4444)).padding(vertical = 6.dp, horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Text("⚠ لا يوجد اتصال — البيانات من الخادم قد تكون قديمة", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                TextButton(onClick = { productViewModel.refreshProducts() }) {
-                    Text("إعادة المحاولة", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
+        OfflineBanner(
+            isOffline = isOffline,
+            onRetry = { productViewModel.refreshProducts() }
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -357,63 +349,61 @@ private fun BannerCard(banner: BannerData, context: Context) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(
-                modifier = Modifier.weight(1.2f),
-                verticalArrangement = Arrangement.Center
+            modifier = Modifier
+                .weight(1.2f),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = banner.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                lineHeight = 24.sp
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = banner.subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.8f)
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Surface(
+                onClick = {},
+                shape = RoundedCornerShape(AppRadius.sm),
+                color = Color.White.copy(alpha = 0.18f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
             ) {
                 Text(
-                    text = banner.title,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    text = banner.cta,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
                     color = Color.White,
-                    lineHeight = 24.sp
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = banner.subtitle,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = 0.8f)
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Box(
-                    modifier = Modifier
-                        .background(
-                            Color.White.copy(alpha = 0.15f),
-                            RoundedCornerShape(12.dp)
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
-                ) {
-                    Text(
-                        text = banner.cta,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
             }
+        }
 
+        Box(
+            modifier = Modifier
+                .weight(0.6f)
+                .fillMaxHeight(),
+            contentAlignment = Alignment.Center
+        ) {
             Box(
                 modifier = Modifier
-                    .weight(0.6f)
-                    .fillMaxHeight(),
+                    .size(64.dp)
+                    .background(Color.White.copy(alpha = 0.12f), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .background(Color.White.copy(alpha = 0.15f), CircleShape)
-                        .border(3.dp, Color.White.copy(alpha = 0.25f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.LocationOn,
-                        contentDescription = "Morocco",
-                        tint = Color(0xFF10B981),
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
+                Icon(
+                    Icons.Default.LocalMall,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.size(30.dp)
+                )
             }
+        }
         }
     }
 }
@@ -439,40 +429,19 @@ fun HomeAppBar(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.weight(1f)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .shadow(6.dp, CircleShape, spotColor = BrandLight.copy(alpha = 0.4f))
-                    .background(Brush.linearGradient(GradientBrandExtended), CircleShape)
-                    .border(1.2.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                    .padding(1.dp)
-                    .background(Brush.linearGradient(GradientBrand), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.LocalMall,
-                    contentDescription = "Ghassanstore logo",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            com.example.ui.components.AppLogoMini(size = 40.dp, corner = 12.dp)
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = "Ghassanstore",
-                    fontSize = 22.sp,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Black,
-                    style = androidx.compose.ui.text.TextStyle(
-                        brush = Brush.linearGradient(GradientBrandExtended)
-                    ),
-                    letterSpacing = (-0.4).sp,
+                    color = LocalAppColors.current.onBackground,
                     maxLines = 1
                 )
                 Text(
                     text = if (lang == AppLanguage.ENGLISH) "Moroccan Marketplace" else "سوق المغرب الأصيل",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = LocalAppColors.current.onSurfaceMuted.copy(alpha = 0.85f),
-                    letterSpacing = 0.3.sp,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LocalAppColors.current.onSurfaceMuted,
                     maxLines = 1
                 )
             }
@@ -630,28 +599,29 @@ fun CategoryRow(
     onCategoryClick: (String) -> Unit,
     lang: AppLanguage
 ) {
-    val categories = remember {
+    val surfaceVariant = LocalAppColors.current.surfaceVariant
+    val categories = remember(surfaceVariant) {
         listOf(
-            CategoryData("سيارات", Icons.Default.DirectionsCar, Color(0xFF8B5CF6), Color(0xFFEDE9FE)),
-            CategoryData("إلكترونيات", Icons.Default.PhoneAndroid, Color(0xFF3B82F6), Color(0xFFDBEAFE)),
-            CategoryData("ملابس", Icons.Default.Checkroom, Color(0xFF10B981), Color(0xFFD1FAE5)),
-            CategoryData("منازل", Icons.Default.Home, Color(0xFFF59E0B), Color(0xFFFEF3C7)),
-            CategoryData("المزيد", Icons.Default.GridView, Color(0xFFEC4899), Color(0xFFFCE7F3))
+            CategoryData("سيارات", Icons.Default.DirectionsCar, Brand, surfaceVariant),
+            CategoryData("إلكترونيات", Icons.Default.PhoneAndroid, Brand, surfaceVariant),
+            CategoryData("ملابس", Icons.Default.Checkroom, Brand, surfaceVariant),
+            CategoryData("منازل", Icons.Default.Home, Brand, surfaceVariant),
+            CategoryData("المزيد", Icons.Default.GridView, Brand, surfaceVariant)
         )
     }
 
     Column {
         Text(
             text = "الفئات الشهيرة",
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
             color = LocalAppColors.current.onSurface,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = AppSpacing.lg, vertical = 4.dp)
         )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 10.dp, horizontal = 16.dp),
+                .padding(vertical = 10.dp, horizontal = AppSpacing.lg),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -660,35 +630,27 @@ fun CategoryRow(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onCategoryClick(category.name) }
+                    modifier = Modifier.clickable { onCategoryClick(category.name) }
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .then(
-                                if (isSelected) Modifier
-                                    .background(category.iconColor, RoundedCornerShape(16.dp))
-                                    .border(2.dp, Color.White, RoundedCornerShape(16.dp))
-                                else Modifier
-                                    .background(category.bgColor, RoundedCornerShape(16.dp))
-                            ),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        shape = RoundedCornerShape(AppRadius.md),
+                        color = if (isSelected) Brand else LocalAppColors.current.surfaceVariant,
+                        modifier = Modifier.size(52.dp)
                     ) {
-                        Icon(
-                            imageVector = category.icon,
-                            contentDescription = category.name,
-                            tint = if (isSelected) Color.White else category.iconColor,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = category.icon,
+                                contentDescription = category.name,
+                                tint = if (isSelected) Color.White else LocalAppColors.current.onSurfaceMuted,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                     Text(
                         text = category.name,
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.labelSmall,
                         color = if (isSelected) Brand else LocalAppColors.current.onSurfaceMuted,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                     )
                 }
             }
@@ -896,12 +858,6 @@ fun ProductItemCard(
     val displayImage = if (rawDisplayImage.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(rawDisplayImage)
     val isBarcode = rawDisplayImage.isNotBlank() && rawDisplayImage == product.barcodeImageUri && product.logoUri.isBlank()
 
-    var cardVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { cardVisible = true }
-    AnimatedVisibility(
-        visible = cardVisible,
-        enter = fadeIn(tween(350)) + scaleIn(tween(350), initialScale = 0.94f)
-    ) {
     GsCard(
         modifier = Modifier
             .width(168.dp)
@@ -931,8 +887,8 @@ fun ProductItemCard(
                         contentDescription = product.title,
                         modifier = Modifier.fillMaxSize().padding(if (isBarcode) AppSpacing.sm else 0.dp),
                         contentScale = if (isBarcode) ContentScale.Fit else ContentScale.Crop,
-                        placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                        error = painterResource(id = com.example.R.drawable.ic_launcher_foreground)
+                        placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                        error = painterResource(id = com.example.R.drawable.ic_image_placeholder)
                     )
                     if (!isBarcode) {
                         Box(
@@ -1036,6 +992,5 @@ fun ProductItemCard(
                 Spacer(modifier = Modifier.height(10.dp))
             }
         }
-    }
     }
 }

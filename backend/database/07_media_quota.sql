@@ -28,6 +28,6 @@ RETURNS VOID AS $$
 BEGIN
     UPDATE user_upload_bytes
     SET bytes = GREATEST(0, bytes - p_bytes), updated_at = NOW()
-    WHERE user_id = p_user;
+    WHERE user_id = p_user AND day = CURRENT_DATE;
 END;
 $$ LANGUAGE plpgsql;

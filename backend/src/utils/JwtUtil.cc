@@ -1,4 +1,4 @@
-﻿#include "JwtUtil.h"
+#include "JwtUtil.h"
 #include <openssl/hmac.h>
 #include <openssl/evp.h>
 #include <openssl/crypto.h>
@@ -117,6 +117,23 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
 std::string JwtUtil::verifyAccessToken(const std::string& token) const {
 
     if (token.empty() || token.size() > 8192) return "";
+    {
+        const long nowSec = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        std::lock_guard<std::mutex> lk(cacheMtx_);
+        auto it = verifyCache_.find(token);
+        if (it != verifyCache_.end()) {
+            const auto age = std::chrono::steady_clock::now() - it->second.cachedAt;
+            if (age < std::chrono::seconds(kVerifyCacheTtlSec) && it->second.expSec > nowSec) {
+                verifyLru_.erase(it->second.lruIt);
+                verifyLru_.push_front(token);
+                it->second.lruIt = verifyLru_.begin();
+                return it->second.uid;
+            }
+            verifyLru_.erase(it->second.lruIt);
+            verifyCache_.erase(it);
+        }
+    }
     size_t p1 = token.find('.');
     size_t p2 = std::string::npos;
     if (p1 != std::string::npos) p2 = token.find('.', p1+1);
@@ -151,6 +168,21 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     if (payload.get("type","").asString() != "access") return "";
     std::string sub = payload.get("sub","").asString();
     if (sub.empty()) return "";
+    {
+        std::lock_guard<std::mutex> lk(cacheMtx_);
+        if (verifyCache_.size() >= kVerifyCacheMax && !verifyLru_.empty()) {
+            const std::string& oldest = verifyLru_.back();
+            verifyCache_.erase(oldest);
+            verifyLru_.pop_back();
+        }
+        verifyLru_.push_front(token);
+        VerifyCacheEntry e;
+        e.uid = sub;
+        e.expSec = exp;
+        e.cachedAt = std::chrono::steady_clock::now();
+        e.lruIt = verifyLru_.begin();
+        verifyCache_.emplace(token, std::move(e));
+    }
     return sub;
 }
 

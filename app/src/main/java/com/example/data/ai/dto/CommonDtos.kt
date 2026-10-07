@@ -94,3 +94,14 @@ data class ModerationCheckRequest(
     @Json(name = "description") val description: String = "",
     @Json(name = "language") val language: String = "ar"
 )
+
+@JsonClass(generateAdapter = true)
+data class UpdateProductRequest(
+    @Json(name = "title") val title: String? = null,
+    @Json(name = "description") val description: String? = null,
+    @Json(name = "category") val category: String? = null,
+    @Json(name = "price") val price: Double? = null,
+    @Json(name = "quantity") val quantity: Int? = null,
+    @Json(name = "logo_uri") val logoUri: String? = null,
+    @Json(name = "images_uris") val imagesUris: String? = null
+)

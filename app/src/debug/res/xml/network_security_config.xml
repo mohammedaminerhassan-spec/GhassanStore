@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- DEBUG-ONLY network security: emulator loopback + developer LAN cleartext.
-     Release builds use src/main's config (no LAN IPs, no cleartext). -->
 <network-security-config>
     <debug-overrides>
         <trust-anchors>
@@ -29,7 +27,6 @@
         </trust-anchors>
     </domain-config>
 
-    <!-- Localhost & developer LAN for development (debug builds only) -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="true">10.0.2.2</domain>
         <domain includeSubdomains="true">localhost</domain>

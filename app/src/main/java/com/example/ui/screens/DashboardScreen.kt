@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -221,32 +222,41 @@ private fun DashboardHeader(overview: DashboardOverview?, fallbackViews: Int, pr
     val ordersValue = totals?.let { formatCount(it.orders) } ?: "—"
     val revenueValue = totals?.let { String.format("%.0f %s", it.revenue, it.currency) } ?: "—"
     Column(
-        modifier = Modifier.fillMaxWidth().background(
-            Brush.verticalGradient(listOf(Color(0xFF1A0A3D), Color(0xFF2D1B69).copy(alpha = 0.3f), LocalAppColors.current.background))
-        ).padding(top = 24.dp, start = 16.dp, end = 16.dp, bottom = 16.dp)
+        modifier = Modifier.fillMaxWidth()
+            .background(LocalAppColors.current.background)
+            .padding(top = 20.dp, start = 16.dp, end = 16.dp, bottom = 16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Column {
-
-                Text("إحصائيات", fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, color = LocalAppColors.current.onBackground)
-                Text("بيانات حقيقية لحظة بلحظة", color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp)
-            }
-            Box(
-                modifier = Modifier.size(44.dp).shadow(4.dp, CircleShape)
-                    .background(Brush.linearGradient(listOf(Purple1, Purple2)), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_statistik),
-
-                    contentDescription = "إحصائيات",
-                    tint = Color.Unspecified,
-                    modifier = Modifier.size(26.dp)
+                Text(
+                    "إحصائيات",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.onBackground
                 )
+                Text(
+                    "بيانات حقيقية لحظة بلحظة",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalAppColors.current.onSurfaceMuted
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = Brand.copy(alpha = 0.1f),
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_statistik),
+                        contentDescription = "إحصائيات",
+                        tint = Brand,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             MiniStatCard("المشاهدات", viewsValue, Blue1, Icons.Default.Visibility, Modifier.weight(1f), growth = growth?.views)
             MiniStatCard("النقرات", clicksValue, Purple1, Icons.Default.TouchApp, Modifier.weight(1f), growth = growth?.clicks)
             MiniStatCard("الطلبات", ordersValue, Orange1, Icons.Default.ShoppingCart, Modifier.weight(1f), growth = growth?.orders)
@@ -254,13 +264,13 @@ private fun DashboardHeader(overview: DashboardOverview?, fallbackViews: Int, pr
         }
         if (overview == null) {
             Spacer(Modifier.height(8.dp))
-            Text("جاري تحميل بيانات الفترة…", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+            Text("جاري تحميل بيانات الفترة…", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted)
         }
         Spacer(Modifier.height(4.dp))
         Text(
             "منتجاتك: $productsCount · ريلزك: $reelsCount",
-            color = LocalAppColors.current.onSurfaceMuted,
-            fontSize = 11.sp
+            style = MaterialTheme.typography.labelSmall,
+            color = LocalAppColors.current.onSurfaceMuted
         )
     }
 }
@@ -274,31 +284,29 @@ private fun MiniStatCard(
     modifier: Modifier = Modifier,
     growth: Double? = null
 ) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(Brush.linearGradient(listOf(color.copy(alpha = 0.22f), color.copy(alpha = 0.07f))))
-            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-            .padding(vertical = 12.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(AppRadius.md),
+        color = LocalAppColors.current.surfaceVariant,
+        tonalElevation = 0.dp
     ) {
-        Box(
-            modifier = Modifier.size(30.dp).background(color, CircleShape),
-            contentAlignment = Alignment.Center
+        Column(
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Icon(icon, null, tint = Color.White, modifier = Modifier.size(15.dp))
-        }
-        Text(value, fontSize = 17.sp, fontWeight = FontWeight.Black, color = LocalAppColors.current.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(title, fontSize = 9.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Medium)
-        if (growth != null) {
-            val positive = growth >= 0.0
-            Text(
-                text = (if (positive) "▲ " else "▼ ") + String.format("%.1f%%", abs(growth)),
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (positive) Green1 else Red1
-            )
+            Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
+            Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted)
+            if (growth != null) {
+                val positive = growth >= 0.0
+                Text(
+                    text = (if (positive) "+" else "") + String.format("%.1f%%", growth),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (positive) Green1 else Red1
+                )
+            }
         }
     }
 }
@@ -332,20 +340,24 @@ private fun LiveStatsSection(liveViews: Int, liveLikes: Int, isConnected: Boolea
 
 @Composable
 private fun LiveStatCard(title: String, value: String, icon: ImageVector, color: Color, modifier: Modifier = Modifier) {
-    val scale by animateFloatAsState(if (true) 1f else 0.95f, label = "scale")
-    Box(
-        modifier = modifier.scale(scale).shadow(3.dp, RoundedCornerShape(12.dp)).background(
-            Brush.linearGradient(listOf(LocalAppColors.current.surfaceVariant, color.copy(alpha = 0.06f))), RoundedCornerShape(12.dp)
-        ).padding(14.dp)
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(AppRadius.md),
+        color = LocalAppColors.current.surfaceVariant,
+        tonalElevation = 0.dp
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(modifier = Modifier.size(26.dp).background(color.copy(alpha = 0.2f), CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
-                }
-                Text(title, color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(modifier = Modifier.size(36.dp).background(color.copy(alpha = 0.15f), CircleShape), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
             }
-            Text(value, color = LocalAppColors.current.onBackground, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+            Column {
+                Text(title, style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted)
+                Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground)
+            }
         }
     }
 }
@@ -354,19 +366,27 @@ private fun LiveStatCard(title: String, value: String, icon: ImageVector, color:
 private fun TimePeriodSelector(selectedPeriod: TimePeriod, onPeriodChange: (TimePeriod) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(12.dp)).background(LocalAppColors.current.surfaceVariant).padding(4.dp),
+            .clip(RoundedCornerShape(AppRadius.md))
+            .background(LocalAppColors.current.surfaceVariant)
+            .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         TimePeriod.entries.forEach { period ->
             val isSelected = period == selectedPeriod
-            Box(
-                modifier = Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) Brush.linearGradient(listOf(Purple1, Purple2)) else SolidColor(Color.Transparent))
-                    .clickable { onPeriodChange(period) },
-                contentAlignment = Alignment.Center
+            Surface(
+                onClick = { onPeriodChange(period) },
+                modifier = Modifier.weight(1f).height(38.dp),
+                shape = RoundedCornerShape(AppRadius.sm),
+                color = if (isSelected) Brand else Color.Transparent
             ) {
-                Text(period.labelAr, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    fontSize = 12.sp, color = if (isSelected) Color.White else LocalAppColors.current.onSurfaceMuted)
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        period.labelAr,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) Color.White else LocalAppColors.current.onSurfaceMuted
+                    )
+                }
             }
         }
     }
@@ -384,13 +404,15 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
     val viewsPercent = if (combinedTotal > 0) totalViews.toFloat() / combinedTotal else 0.5f
     val likesPercent = if (combinedTotal > 0) totalLikes.toFloat() / combinedTotal else 0.5f
 
+    val centerTextColor = LocalAppColors.current.onSurface.toArgb()
+
     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
         Text("أداء التفاعل", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = LocalAppColors.current.onBackground)
 
         Spacer(Modifier.height(12.dp))
 
         Box(
-            modifier = Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(16.dp))
+            modifier = Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(AppRadius.md))
                 .background(LocalAppColors.current.surfaceVariant).padding(start = 8.dp, end = 12.dp, top = 16.dp, bottom = 24.dp)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -449,7 +471,7 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
-                modifier = Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(16.dp))
+                modifier = Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(AppRadius.md))
                     .background(LocalAppColors.current.surfaceVariant).padding(12.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxSize()) {
@@ -483,7 +505,7 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                             val centerText = "${(viewsPercent * 100).toInt()}%"
                             drawContext.canvas.apply {
                                 val textPaint = android.graphics.Paint().apply {
-                                    color = android.graphics.Color.WHITE
+                                    color = centerTextColor
                                     textSize = 28.dp.toPx()
                                     textAlign = android.graphics.Paint.Align.CENTER
                                     isFakeBoldText = true
@@ -622,9 +644,9 @@ private fun TopPerformingReelsSection(reels: List<ReelEntity>) {
                     if (reel.thumbnailUri.isNotBlank()) {
 
                         coil3.compose.AsyncImage(
-                            model = coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(800, 800).build(),
-                            placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                            error = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                            model = coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(480, 480).build(),
+                            placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                            error = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
                             contentDescription = "Reel thumbnail", modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
                     }
                     Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))))

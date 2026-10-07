@@ -99,6 +99,27 @@ class OrdersRepository @Inject constructor(
         } catch (_: Exception) {  }
     }
 
+    suspend fun placeServerOrder(
+        productId: String,
+        quantity: Int
+    ): com.example.data.ai.dto.ServerOrderDto? {
+        val api = orderApi ?: return null
+        if (productId.isBlank()) return null
+        val q = quantity.coerceIn(1, 999)
+        val idem = UUID.randomUUID().toString()
+        return try {
+            val resp = api.createOrder(
+                com.example.data.ai.dto.CreateOrderRequest(
+                    productId = productId,
+                    quantity = q,
+                    idempotencyKey = idem,
+                    id = idem
+                )
+            )
+            if (!resp.isSuccessful) null else resp.body()?.order?.takeIf { it.id.isNotBlank() }
+        } catch (_: Exception) { null }
+    }
+
     fun addOrder(product: ProductEntity, quantity: Int = 1) {
         val order = Order(product = product, quantity = quantity.coerceIn(1, 999))
         val updated = listOf(order) + _orders.value
@@ -109,14 +130,14 @@ class OrdersRepository @Inject constructor(
 
         appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
-                api.createOrder(
-                    com.example.data.ai.dto.CreateOrderRequest(
-                        productId = product.id,
-                        quantity = quantity.coerceIn(1, 999),
-                        idempotencyKey = order.id,
-                        id = order.id
-                    )
-                )
+                val server = placeServerOrder(product.id, quantity.coerceIn(1, 999))
+                if (server != null) {
+                    val reconciled = _orders.value.map {
+                        if (it.id == order.id) it.copy(status = server.status) else it
+                    }
+                    _orders.value = reconciled
+                    persist(reconciled)
+                }
             } catch (_: Exception) {  }
         }
     }

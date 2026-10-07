@@ -13,9 +13,6 @@ import kotlinx.coroutines.launch
 class CallActionReceiver : BroadcastReceiver() {
 
     companion object {
-        // Shared bounded scope: decline handling is finite work (respond +
-        // clear + cancel notification), tracked by goAsync()/pending.finish().
-        // A fresh scope per broadcast was wasteful; this one holds no state.
         private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 

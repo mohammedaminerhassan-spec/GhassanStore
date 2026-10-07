@@ -3,12 +3,14 @@ package com.example.ui.screens
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -39,14 +41,12 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.example.core.localization.AppLanguage
-import com.example.core.localization.Localization
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.ProfileViewModel
 import com.example.ui.viewmodel.ReelViewModel
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 fun ProfileScreen(
@@ -79,12 +79,9 @@ fun ProfileScreen(
 
     var selectedSubTab by remember { mutableIntStateOf(0) }
     var showEditSheet by remember { mutableStateOf(false) }
-    var headerVisible by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("ghassanstore_settings", android.content.Context.MODE_PRIVATE) }
-
-    LaunchedEffect(Unit) { headerVisible = true }
 
     val verifiedMerchantName = user?.name ?: "التاجر المغربي"
     val merchantBadgeText = if (isPremium) {
@@ -102,155 +99,132 @@ fun ProfileScreen(
             .background(LocalAppColors.current.background)
     ) {
 
-        AnimatedVisibility(
-            visible = headerVisible,
-            enter = fadeIn(tween(500)) + slideInVertically(tween(500)) { -it / 3 }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(LocalAppColors.current.background)
+                .padding(horizontal = 20.dp)
+                .padding(top = 20.dp, bottom = 16.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                if (isPremium && subscriptionTier.isGold) Color(0xFF78350F)
-                                else if (isPremium) Color(0xFF2E1065)
-                                else Color(0xFF1A0A3D),
-                                LocalAppColors.current.background
-                            )
-                        )
-                    )
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 20.dp, bottom = 16.dp)
-            ) {
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
 
-                        val avatarUrl = user?.avatarUri ?: ""
-                        val avatarLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-                            uri?.let { profileViewModel.updateProfile(user?.name ?: "", user?.phone ?: "", it.toString(), user?.coverUri ?: "") }
-                        }
-                        Box(modifier = Modifier.size(92.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.linearGradient(
-                                            colors = when {
-                                                isPremium && subscriptionTier.isGold -> listOf(Warning, Gold)
-                                                isPremium -> listOf(BrandLight, Success)
-                                                else -> listOf(Accent, Brand)
-                                            }
-                                        ),
-                                        CircleShape
-                                    )
-                                    .padding(3.dp)
-                                    .background(LocalAppColors.current.background, CircleShape)
-                                    .padding(3.dp)
-                                    .clip(CircleShape)
-                                    .clickable { avatarLauncher.launch("image/*") },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (avatarUrl.isNotBlank()) {
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current).data(avatarUrl).crossfade(true).size(800, 800).build(),
-                                        placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                                        error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                                        contentDescription = verifiedMerchantName, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                } else {
-                                    Text(
-                                        verifiedMerchantName.take(1).uppercase(),
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 30.sp
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(28.dp)
-                                    .background(Brush.linearGradient(GradientBrand), CircleShape)
-                                    .border(2.dp, LocalAppColors.current.background, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.CameraAlt, null, tint = Color.White, modifier = Modifier.size(14.dp))
-                            }
-                        }
-
-                        Spacer(Modifier.width(20.dp))
-
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            ProfileStatBig("${activeProducts.size}", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
-                            ProfileStatBig("${user?.followersCount ?: 0}", if (lang == AppLanguage.ENGLISH) "Followers" else "متابعون")
-                            ProfileStatBig("${activeReels.size}", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
-                        }
+                    val avatarUrl = user?.avatarUri ?: ""
+                    val avatarLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                        uri?.let { profileViewModel.updateProfile(user?.name ?: "", user?.phone ?: "", it.toString(), user?.coverUri ?: "") }
                     }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(verifiedMerchantName, fontWeight = FontWeight.Black, fontSize = 19.sp, color = LocalAppColors.current.onSurface)
+                    Box(modifier = Modifier.size(88.dp)) {
                         Box(
                             modifier = Modifier
-                                .size(18.dp)
-                                .background(
-                                    when {
-                                        isPremium && subscriptionTier.isGold -> Brush.linearGradient(listOf(Warning, Gold))
-                                        isPremium -> Brush.linearGradient(listOf(Brand, Accent))
-                                        else -> Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF2563EB)))
-                                    },
-                                    CircleShape
-                                ),
+                                .fillMaxSize()
+                                .border(2.dp, Brand.copy(alpha = 0.6f), CircleShape)
+                                .padding(3.dp)
+                                .clip(CircleShape)
+                                .background(LocalAppColors.current.surfaceVariant, CircleShape)
+                                .clickable { avatarLauncher.launch("image/*") },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = if (isPremium && subscriptionTier.isGold) Icons.Default.EmojiEvents else if (isPremium) Icons.Default.Verified else Icons.Default.Check,
-                                contentDescription = merchantBadgeText, tint = Color.White, modifier = Modifier.size(11.dp)
-                            )
+                            if (avatarUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(LocalContext.current).data(avatarUrl).crossfade(true).size(256, 256).build(),
+                                    placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                                    error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                                    contentDescription = verifiedMerchantName, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            } else {
+                                Text(
+                                    verifiedMerchantName.take(1).uppercase(),
+                                    color = Brand,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 28.sp
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(26.dp)
+                                .background(Brand, CircleShape)
+                                .border(2.dp, LocalAppColors.current.background, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.CameraAlt, null, tint = Color.White, modifier = Modifier.size(13.dp))
                         }
                     }
-                    Text(merchantBadgeText, fontSize = 12.sp, color = Success, fontWeight = FontWeight.SemiBold)
-                    val savedBio = remember(user?.id) { prefs.getString("merchant_bio_${user?.id}", null) }
+
+                    Spacer(Modifier.width(20.dp))
+
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        ProfileStatBig("${activeProducts.size}", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
+                        ProfileStatBig("${user?.followersCount ?: 0}", if (lang == AppLanguage.ENGLISH) "Followers" else "متابعون")
+                        ProfileStatBig("${activeReels.size}", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = savedBio ?: "تاجر مغربي موثوق على منصة غسان ستور",
-                        fontSize = 13.sp,
-                        color = LocalAppColors.current.onSurfaceMuted,
-                        lineHeight = 19.sp,
-                        modifier = Modifier.padding(top = 4.dp)
+                        verifiedMerchantName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.onSurface
                     )
+                    if (isPremium) {
+                        Icon(
+                            imageVector = if (subscriptionTier.isGold) Icons.Default.EmojiEvents else Icons.Default.Verified,
+                            contentDescription = merchantBadgeText,
+                            tint = if (subscriptionTier.isGold) Warning else Brand,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Text(
+                    merchantBadgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isPremium) Success else LocalAppColors.current.onSurfaceMuted
+                )
+                val savedBio = remember(user?.id) { prefs.getString("merchant_bio_${user?.id}", null) }
+                Text(
+                    text = savedBio ?: "تاجر مغربي موثوق على منصة غسان ستور",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalAppColors.current.onSurfaceMuted,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
 
-                    Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(14.dp))
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .shadow(8.dp, RoundedCornerShape(14.dp), spotColor = BrandLight.copy(alpha = 0.4f))
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Brush.horizontalGradient(listOf(Color(0xFFAB3CF7), Brand, Color(0xFF6366F1))))
-                                .clickable { showEditSheet = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Default.Edit, null, tint = Color.White, modifier = Modifier.size(17.dp))
-                                Text(if (lang == AppLanguage.ENGLISH) "Edit Profile" else "تعديل الحساب", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(LocalAppColors.current.surfaceVariant)
-                                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(14.dp))
-                                .clickable { onNavigateToSettings() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.Settings, null, tint = LocalAppColors.current.onBackground, modifier = Modifier.size(20.dp))
-                        }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { showEditSheet = true },
+                        shape = RoundedCornerShape(AppRadius.md),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Brand,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f).height(44.dp)
+                    ) {
+                        Icon(Icons.Default.Edit, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (lang == AppLanguage.ENGLISH) "Edit Profile" else "تعديل الحساب",
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onNavigateToSettings() },
+                        shape = RoundedCornerShape(AppRadius.md),
+                        border = ButtonDefaults.outlinedButtonBorder(enabled = true),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = LocalAppColors.current.onBackground
+                        ),
+                        modifier = Modifier.size(44.dp),
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Icon(Icons.Default.Settings, null, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -397,25 +371,28 @@ private fun RowScope.ProfileSegmentTab(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Box(
+    val bgColor = if (isSelected) Brand else Color.Transparent
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(AppRadius.sm),
+        color = bgColor,
         modifier = modifier
-            .clip(RoundedCornerShape(11.dp))
-            .background(if (isSelected) Brush.linearGradient(GradientBrand) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() }
-            .padding(vertical = 9.dp),
-        contentAlignment = Alignment.Center
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(icon, null, tint = if (isSelected) Color.White else LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(17.dp))
+        Row(
+            modifier = Modifier.padding(vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Spacer(Modifier.width(6.dp))
+            Icon(icon, null, tint = if (isSelected) Color.White else LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
             Text(
                 label,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                 color = if (isSelected) Color.White else LocalAppColors.current.onSurfaceMuted
             )
+            Spacer(Modifier.width(6.dp))
         }
     }
 }
@@ -588,6 +565,15 @@ private fun ProductProfileThumbnail(
     product: com.example.data.database.ProductEntity,
     onClick: () -> Unit
 ) {
+    val displayImage = remember(product.logoUri, product.imagesUris) {
+        val raw = when {
+            product.logoUri.isNotBlank() && product.logoUri != "placeholder"
+                && product.logoUri != "logo_store" && product.logoUri != "default_logo" -> product.logoUri
+            product.imagesUris.isNotBlank() -> product.imagesUris.split(",").firstOrNull()?.trim() ?: ""
+            else -> ""
+        }
+        if (raw.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(raw)
+    }
     Box(
         modifier = Modifier
             .aspectRatio(1f)
@@ -595,7 +581,7 @@ private fun ProductProfileThumbnail(
             .background(LocalAppColors.current.surfaceVariant)
             .clickable { onClick() }
     ) {
-        if (product.logoUri.isBlank() || product.logoUri == "placeholder" || product.logoUri == "logo_store" || product.logoUri == "default_logo") {
+        if (displayImage.isBlank()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -606,9 +592,9 @@ private fun ProductProfileThumbnail(
             }
         } else {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(product.logoUri).crossfade(true).size(800, 800).build(),
-                placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                model = ImageRequest.Builder(LocalContext.current).data(displayImage).crossfade(true).size(480, 480).build(),
+                placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                 contentDescription = product.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
         Box(
@@ -631,6 +617,10 @@ private fun ReelProfileThumbnail(
     onClick: () -> Unit
 ) {
     val isLiked = reel.id in likedReelIds
+    val thumbUrl = remember(reel.thumbnailUri, reel.videoUri) {
+        val raw = reel.thumbnailUri.takeIf { it.isNotBlank() } ?: reel.videoUri
+        if (raw.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(raw)
+    }
 
     Box(
         modifier = Modifier
@@ -639,12 +629,11 @@ private fun ReelProfileThumbnail(
             .background(LocalAppColors.current.surfaceVariant)
             .clickable { onClick() }
     ) {
-        val thumbUrl = reel.thumbnailUri.takeIf { it.isNotBlank() } ?: reel.videoUri
         if (thumbUrl.isNotBlank()) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(thumbUrl).crossfade(true).size(800, 800).build(),
-                placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                model = ImageRequest.Builder(LocalContext.current).data(thumbUrl).crossfade(true).size(480, 480).build(),
+                placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                 contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
             Box(modifier = Modifier.fillMaxSize().background(Color(0xFF1E293B)), contentAlignment = Alignment.Center) {

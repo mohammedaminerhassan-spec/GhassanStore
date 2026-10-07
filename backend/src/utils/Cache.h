@@ -9,12 +9,20 @@
 #include <vector>
 #include <atomic>
 #include <condition_variable>
+#include <functional>
+#ifdef __has_include
+#  if __has_include(<xxhash.h>)
+#    include <xxhash.h>
+#    define GS_HAVE_XXHASH 1
+#  endif
+#endif
 
 namespace utils {
 
 class LruCache {
 public:
     static LruCache& instance();
+    static LruCache& viewInstance();
     std::optional<std::string> get(const std::string& key);
 
     std::shared_ptr<const std::string> getShared(const std::string& key);
@@ -48,7 +56,11 @@ private:
     static constexpr size_t kShards = 16;
     std::vector<Shard> shards_;
     size_t shardFor(const std::string& key) const {
+#ifdef GS_HAVE_XXHASH
+        return static_cast<size_t>(XXH3_64bits(key.data(), key.size())) % kShards;
+#else
         return std::hash<std::string>{}(key) % kShards;
+#endif
     }
     static std::atomic<int> productVersion_;
     static std::atomic<int> reelVersion_;
@@ -64,6 +76,10 @@ public:
 
     bool probe();
 
+    bool publish(const std::string& channel, const std::string& msg);
+    using SubCallback = std::function<void(const std::string& channel, const std::string& msg)>;
+    void subscribeLoop(const std::string& channel, SubCallback cb);
+
     size_t poolSize() const { std::lock_guard<std::mutex> lk(poolMtx_); return pool_.size(); }
 private:
     RedisCache();
@@ -74,7 +90,7 @@ private:
     std::vector<void*> pool_;
     mutable std::mutex poolMtx_;
     std::condition_variable poolCv_;
-    size_t maxPool_ = 8;
+    size_t maxPool_ = 16;
     std::atomic<bool> available_{false};
 
     std::atomic<int> consecFails_{0};

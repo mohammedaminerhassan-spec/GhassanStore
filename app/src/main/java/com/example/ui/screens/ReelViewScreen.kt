@@ -97,7 +97,6 @@ fun ReelViewScreen(
             )
         }
 
-        // P1 FIX: comments were dead (onCommentsClick={}) — wire same sheet as Explore
         if (showComments && reel != null) {
             InstagramCommentsSheet(
                 reelId = reel.id,

@@ -473,10 +473,6 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
 
 void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
-    // Public by contract: the Android client calls this pre-auth (password
-    // reset / duplicate-email guard) with no token (see NetworkModule
-    // isPublicPath). Existence is already disclosable via register's
-    // 400 email_already_exists, so no new oracle here; rate limiting stays.
     if (rateLimited(req)) {
         Json::Value out; out["error"] = "too_many_attempts";
         auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k429TooManyRequests); cb(r); return;
@@ -703,8 +699,10 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
             const std::string preHash = codeHash(code);
             if (preHash.empty() || !constantTimeEq(preHash, stored)) {
                 try {
-                    if (attempts + 1 >= 5) db->execSqlSync("UPDATE password_reset_tokens SET attempts=attempts+1, used_at=NOW() WHERE user_id=$1 AND used_at IS NULL AND expires_at>NOW()", userId);
-                    else db->execSqlSync("UPDATE password_reset_tokens SET attempts=attempts+1 WHERE user_id=$1 AND used_at IS NULL AND expires_at>NOW()", userId);
+                    db->execSqlSync(
+                        "UPDATE password_reset_tokens SET attempts=attempts+1, "
+                        "used_at = CASE WHEN attempts + 1 >= 5 THEN NOW() ELSE used_at END "
+                        "WHERE user_id=$1 AND used_at IS NULL AND expires_at>NOW()", userId);
                 } catch (...) {}
                 out["error"]="invalid_code"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); return r;
             }
@@ -724,10 +722,6 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
                 try { att2 = rows[0]["attempts"].as<int>(); } catch (...) {}
                 const std::string h=codeHash(code);
                 if (att2 >= 5 || h.empty() || !constantTimeEq(h, stored2)) {
-                    try {
-                        if (att2 + 1 >= 5) trx->execSqlSync("UPDATE password_reset_tokens SET attempts=attempts+1, used_at=NOW() WHERE id=$1", rows[0]["id"].as<std::string>());
-                        else trx->execSqlSync("UPDATE password_reset_tokens SET attempts=attempts+1 WHERE id=$1", rows[0]["id"].as<std::string>());
-                    } catch (...) {}
                     trx.reset();
                     out["error"]="invalid_code"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k400BadRequest); return r;
                 }

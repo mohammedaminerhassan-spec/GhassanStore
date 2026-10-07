@@ -88,7 +88,6 @@
 -keepclasseswithmembers class * {
     @retrofit2.http.* <methods>;
 }
-# P0 FIX: release barcode + workers + media3 stripped by R8 fullMode
 -keep class com.google.zxing.** { *; }
 -dontwarn com.google.zxing.**
 -keep class androidx.media3.** { *; }

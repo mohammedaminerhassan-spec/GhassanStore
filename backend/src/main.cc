@@ -245,6 +245,10 @@ int main() {
         else if (hc >= 2) drogon::app().setThreadNum(4);
         else drogon::app().setThreadNum(2);
     }
+    try {
+        drogon::app().setClientMaxBodySize(16u * 1024u * 1024u);
+        drogon::app().setClientMaxMemoryBodySize(1u * 1024u * 1024u);
+    } catch (...) {}
 
     ::utils::WorkerPools::startAll();
 
@@ -254,8 +258,6 @@ int main() {
                 try { ChatWsController::periodicCleanup(); } catch (...) {}
                 try { AuthController::periodicCleanup(); } catch (...) {}
 
-                // P0 FIX (Oracle): never execSqlSync on IO loop thread — blocks
-                // all connections 5min window. Offload to analyticsPool.
                 try {
                     ::utils::WorkerPools::analyticsPool().enqueue([] {
                         try {
@@ -272,12 +274,14 @@ int main() {
 
     LOG_INFO << "WorkerPools effective capacity cpu=" << ::utils::WorkerPools::cpuPool().capacity()
              << " critical=" << ::utils::WorkerPools::criticalPool().capacity()
+             << " read=" << ::utils::WorkerPools::readPool().capacity()
+             << " chat=" << ::utils::WorkerPools::chatPool().capacity()
              << " notif=" << ::utils::WorkerPools::notificationPool().capacity()
              << " media=" << ::utils::WorkerPools::mediaPool().capacity()
              << " webhook=" << ::utils::WorkerPools::webhookPool().capacity()
              << " ai=" << ::utils::WorkerPools::aiPool().capacity()
              << " analytics=" << ::utils::WorkerPools::analyticsPool().capacity();
-    LOG_INFO << "WorkerPools started (cpu/critical/notif/media/webhook/ai/analytics) + LRU ready "
+    LOG_INFO << "WorkerPools started (cpu/critical/read/chat/notif/media/webhook/ai/analytics) + LRU ready "
                << (::utils::RedisCache::instance().isAvailable() ? " + Redis L2" : " (in-memory only)");
 
     static const bool g_isDev = []{
@@ -364,7 +368,7 @@ int main() {
             resp->addHeader("Access-Control-Allow-Credentials", "true");
 
             resp->addHeader("Access-Control-Max-Age", "86400");
-            resp->addHeader("Access-Control-Expose-Headers", "X-Next-Cursor, X-Has-More, X-Total-Count");
+            resp->addHeader("Access-Control-Expose-Headers", "X-Next-Cursor, X-Has-More, X-Total-Count, X-Prefetch-Next, X-Nginx-Cache");
         }
 
         resp->addHeader("X-Content-Type-Options", "nosniff");

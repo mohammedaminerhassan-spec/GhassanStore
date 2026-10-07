@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -194,18 +194,25 @@ private fun ProductsList(
 
 @Composable
 private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, onDelete: () -> Unit, animProgress: Float) {
+    val displayImage = remember(product.logoUri, product.imagesUris) {
+        val raw = when {
+            product.logoUri.isNotBlank() && product.logoUri != "default_logo" && product.logoUri != "placeholder" -> product.logoUri
+            product.imagesUris.isNotBlank() -> product.imagesUris.split(",").firstOrNull()?.trim() ?: ""
+            else -> ""
+        }
+        if (raw.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(raw)
+    }
     Card(
         modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = animProgress; translationY = (1f - animProgress) * 30f },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant)
     ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (product.logoUri.isNotBlank() && product.logoUri != "default_logo") {
-
+            if (displayImage.isNotBlank()) {
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current).data(product.logoUri).crossfade(true).size(800, 800).build(),
-                    placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                    error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                    model = ImageRequest.Builder(LocalContext.current).data(displayImage).crossfade(true).size(192, 192).build(),
+                    placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                    error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                     contentDescription = product.title, modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
             } else {
                 Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(BrandLight.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
@@ -246,9 +253,9 @@ private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgr
             Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(Color.DarkGray), contentAlignment = Alignment.Center) {
                 if (reel.thumbnailUri.isNotBlank()) {
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(800, 800).build(),
-                        placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                        error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        model = ImageRequest.Builder(LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(192, 192).build(),
+                        placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                        error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                         contentDescription = "Reel thumbnail", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
                     Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))

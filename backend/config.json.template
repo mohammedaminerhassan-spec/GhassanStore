@@ -1,21 +1,11 @@
 {
-  // P1 FIX: number_of_threads below is only the FALLBACK default.
-  // main.cc overwrites it at startup: DROGON_THREADS env wins when set
-  // (clamped 1..32); otherwise hardware_concurrency decides (2 OCPU -> 4,
-  // >=8 cores -> 6). CPU_THREADS in docker-compose tunes the segregated
-  // WorkerPools instead (PBKDF2/AI/media), not the Drogon reactors.
-  // Client body limits are enforced at nginx (global client_max_body_size 64M,
-  // = /api/v1/media/upload 16M) AND in MediaController (16M). Drogon-side
-  // knobs, when needed: "client_max_body_size" (e.g. "16M", default 1M if
-  // unset — keep nginx as the authority), "idle_timeout" (keep-alive idle
-  // seconds before close), "max_body_size" is NOT a Drogon app key — use
-  // client_max_body_size. Do not raise body limits here without also
-  // updating nginx.conf + MediaController::MAX_FILE.
   "listeners": [{ "address": "0.0.0.0", "port": 8080, "https": false }],
   "app": {
     "number_of_threads": 8,
     "document_root": "./",
     "enable_session": false,
+    "client_max_body_size": "16M",
+    "client_max_memory_body_size": "1M",
     "log": { "log_path": "./", "logfile_base_name": "ghassanstore", "log_size_limit": 10000000, "log_level": "INFO" }
   }
 }

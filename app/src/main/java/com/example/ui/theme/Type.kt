@@ -8,9 +8,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
 
-// P1 DesignSystem: Arabic font Cairo (variable wght, res/font/cairo.ttf).
-// Replaces FontFamily.Default which renders Arabic thin via fallback.
-// Single variable file covers all weights via axis interpolation.
 val AppFontFamily = FontFamily(
     Font(R.font.cairo, FontWeight.Normal),
     Font(R.font.cairo, FontWeight.Medium),

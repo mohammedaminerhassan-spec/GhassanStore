@@ -175,8 +175,6 @@ class ChatWebSocketClient @Inject constructor(
                                 _events.tryEmit(ChatWsEvent.Error(json.optString("error", "forbidden")))
                             }
                         }
-                        // F-14 / Integration fix: answer the server's 30-second ping so the WS
-                        // is never idle-dropped (ChatWsController.h:53 drops after 300 s).
                         "ping" -> {
                             ws.send("{\"type\":\"pong\"}")
                         }
@@ -213,8 +211,6 @@ class ChatWebSocketClient @Inject constructor(
     }
 
     fun subscribeToConversation(conversationId: String) {
-        // F-13 fix: all mutation of the synchronizedSet must be inside synchronized() to avoid
-        // ConcurrentModificationException on size/firstOrNull/remove/add.
         synchronized(subscribedConversations) {
             if (subscribedConversations.size > 500) {
                 val oldest = subscribedConversations.firstOrNull()

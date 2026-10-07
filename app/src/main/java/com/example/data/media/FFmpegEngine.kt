@@ -16,6 +16,10 @@ import kotlin.coroutines.resume
 object FFmpegEngine {
     private const val TAG = "FFmpegEngine"
 
+    private val encodeSemaphore = kotlinx.coroutines.sync.Semaphore(1)
+    private const val ENCODE_THREADS = 2
+    private const val MAX_INPUT_BYTES = 256L * 1024L * 1024L
+
     data class ReelPrepareResult(
         val outputUri: Uri,
         val wasReencoded: Boolean,
@@ -34,13 +38,6 @@ object FFmpegEngine {
     private fun fitTier(h: Int) =
         "scale=w='if(gt(iw,ih),-2,min($h,iw))':h='if(gt(iw,ih),$h,-2)',scale=trunc(iw/2)*2:trunc(ih/2)*2"
 
-    /**
-     * P0 FIX: getSafParameter returns null on API24 SAF and may throw — a null
-     * path into FFmpegKit native code = segfault (uncatchable by try/catch).
-     * Never propagate null: fall back to "" so FFprobe returns a failed
-     * session (mediaInformation == null, already handled everywhere) and
-     * escapePath() throws a catchable IllegalArgumentException for commands.
-     */
     private fun safInputPath(context: Context, uri: Uri): String {
         return try {
             FFmpegKitConfig.getSafParameter(context, uri, "r")?.takeIf { it.isNotBlank() } ?: ""
@@ -50,7 +47,6 @@ object FFmpegEngine {
     }
 
     private fun escapePath(path: String?): String {
-        // P0 FIX: getSafParameter returns null on API24 SAF — NPE = native crash.
         if (path.isNullOrBlank()) throw IllegalArgumentException("Invalid media path (SAF null)")
         val sanitized = path.filter { c -> c.code >= 0x20 && c.code != 0x7F }
         return "\"${sanitized.replace("\"", "\\\"")}\""
@@ -101,10 +97,6 @@ object FFmpegEngine {
         val sizeBytes: Long
     )
 
-    /**
-     * Fast metadata-only probe (no encode). Used at selection time so picking
-     * a video is instant; the real compression runs at publish time.
-     */
     suspend fun probeVideo(context: Context, inputUri: Uri): Result<VideoProbe> = withContext(Dispatchers.IO) {
         try {
             val inputPath = try { FFmpegKitConfig.getSafParameter(context, inputUri, "r") } catch (_: Exception) { null }
@@ -144,7 +136,7 @@ object FFmpegEngine {
             } ?: 0L
             if (srcFile <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
 
-            if (srcFile > 1024L * 1024L * 1024L) return@withContext Result.failure(Exception("Video too large (max 1GB)"))
+            if (srcFile > MAX_INPUT_BYTES) return@withContext Result.failure(Exception("Video too large (max 256MB)"))
 
             val session = FFprobeKit.getMediaInformation(inputPath)
             val info = session.mediaInformation
@@ -163,10 +155,10 @@ object FFmpegEngine {
             } catch (_: Exception) {}
 
             val needsCompression =
-                forceNormalize || origHeight > 720 || origWidth > 1280 || (origFps != null && origFps > 30)
+                forceNormalize || origHeight > 720 || origWidth > 1280 || (origFps != null && origFps > 30) || srcFile > 12 * 1024 * 1024
 
             if (!needsCompression) {
-                Log.i(TAG, "Reel passthrough (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps ≤ 720p/30fps) — original kept")
+                Log.i(TAG, "Reel passthrough (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps ≤ 720p/30fps & ≤12MB) — original kept")
                 if (onProgress != null) onProgress(1f)
                 return@withContext Result.success(
                     ReelPrepareResult(
@@ -193,9 +185,9 @@ object FFmpegEngine {
             val scaleArg = if (origHeight > 720 || origWidth > 1280) "-vf \"${fitTier(720)}\" " else ""
             val fpsArg = if (targetFps > 0 && (origFps == null || origFps > 30f)) "-r $targetFps " else ""
 
-            val command = "-y -i ${escapePath(inputPath)} " +
+            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} " +
                     "-c:v libx264 -preset veryfast -crf 28 " +
-                    "-maxrate 1500k -bufsize 3000k " +
+                    "-maxrate 1800k -bufsize 3600k " +
                     "-pix_fmt yuv420p -profile:v high -level 4.0 " +
                     "-tune fastdecode " +
                     "-g 60 -keyint_min 30 " +
@@ -209,7 +201,12 @@ object FFmpegEngine {
             Log.i(TAG, "Reel re-encode (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps → 720p${if (targetFps > 0) " @ ${targetFps}fps" else ""}): $command")
 
             val durationUs = durationMs * 1000L
-            val done = executeCancellableFFmpeg(command, outputFile, durationUs, onProgress)
+            encodeSemaphore.acquire()
+            val done = try {
+                executeCancellableFFmpeg(command, outputFile, durationUs, onProgress)
+            } finally {
+                encodeSemaphore.release()
+            }
 
             if (ReturnCode.isSuccess(done.returnCode) && outputFile.exists() && outputFile.length() > 0L) {
                 val sizeAfter = outputFile.length()
@@ -327,7 +324,7 @@ object FFmpegEngine {
                 "reel_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
 
-            val command = "-y -i ${escapePath(inputPath)} " +
+            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} " +
                     "-c:v libx264 -preset veryfast -crf $crf " +
                     "-vf \"$scaleFilter\" " +
                     "-r $targetFps " +
@@ -375,7 +372,7 @@ object FFmpegEngine {
                 MediaStorage.getExportsDir(context),
                 "compressed_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
-            val command = "-y -i ${escapePath(inputPath)} -c:v libx264 -preset veryfast -crf $crf " +
+            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} -c:v libx264 -preset veryfast -crf $crf " +
                           "-r $targetFps -c:a aac -b:a 128k ${escapePath(outputFile.absolutePath)}"
 
             Log.i(TAG, "Compressing$fpsInfo: $command")
@@ -413,7 +410,7 @@ object FFmpegEngine {
                 MediaStorage.getExportsDir(context),
                 "compressed_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
-            val command = "-y -i ${escapePath(inputPath)} -c:v libx264 -preset veryfast -crf $crf " +
+            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} -c:v libx264 -preset veryfast -crf $crf " +
                           "-c:a aac -b:a 128k ${escapePath(outputFile.absolutePath)}"
 
             val session = executeCancellableFFmpeg(command, outputFile)
@@ -457,7 +454,7 @@ object FFmpegEngine {
                 MediaStorage.getExportsDir(context),
                 "compressed_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
-            val command = "-y -i ${escapePath(inputPath)} -c:v libx264 -preset veryfast -crf $crf -vf \"$scaleFilter\" " +
+            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} -c:v libx264 -preset veryfast -crf $crf -vf \"$scaleFilter\" " +
                           "-c:a aac -b:a 96k ${escapePath(outputFile.absolutePath)}"
 
             Log.i(TAG, "Compress with scale ($qualityLabel): $command")
@@ -489,7 +486,7 @@ object FFmpegEngine {
                 MediaStorage.getExportsDir(context),
                 "audio_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp3"
             )
-            val command = "-y -i ${escapePath(inputPath)} -vn -acodec libmp3lame -q:a 2 ${escapePath(outputFile.absolutePath)}"
+            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} -vn -acodec libmp3lame -q:a 2 ${escapePath(outputFile.absolutePath)}"
 
             val session = executeCancellableFFmpeg(command, outputFile)
             if (ReturnCode.isSuccess(session.returnCode) && (outputFile?.length() ?: 0L) > 0L) {
@@ -520,7 +517,7 @@ object FFmpegEngine {
                 MediaStorage.getThumbnailsDir(context),
                 "thumb_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
             )
-            val command = "-y -i ${escapePath(inputPath)} -ss $timeSeconds -vframes 1 -q:v 2 ${escapePath(outputFile.absolutePath)}"
+            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} -ss $timeSeconds -vframes 1 -q:v 2 ${escapePath(outputFile.absolutePath)}"
 
             val session = executeCancellableFFmpeg(command, outputFile)
             if (ReturnCode.isSuccess(session.returnCode) && (outputFile?.length() ?: 0L) > 0L) {
@@ -536,6 +533,123 @@ object FFmpegEngine {
             outputFile?.let { if (it.exists()) it.delete() }
             Log.e(TAG, "generateThumbnail failed: ${e.message}", e)
             Result.failure(Exception("Thumbnail generation failed: ${e.message}"))
+        }
+    }
+
+    suspend fun generateThumbnailSmall(
+        context: Context,
+        inputUri: android.net.Uri,
+        timeSeconds: Float = 1f
+    ): Result<File> = withContext(Dispatchers.IO) {
+        var outputFile: File? = null
+        try {
+            val inputPath = safInputPath(context, inputUri)
+            outputFile = File(
+                MediaStorage.getThumbnailsDir(context),
+                "thumb_s_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
+            )
+            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} " +
+                    "-ss $timeSeconds -vframes 1 " +
+                    "-vf \"scale='min(480,iw)':-2,scale=trunc(iw/2)*2:trunc(ih/2)*2\" " +
+                    "-q:v 5 -map_metadata -1 " +
+                    escapePath(outputFile.absolutePath)
+
+            val session = executeCancellableFFmpeg(command, outputFile)
+            if (ReturnCode.isSuccess(session.returnCode) && (outputFile?.length() ?: 0L) > 0L) {
+                Log.i(TAG, "Small thumbnail generated → ${outputFile.absolutePath} (${outputFile.length()}B)")
+                Result.success(outputFile)
+            } else {
+                outputFile?.let { if (it.exists()) it.delete() }
+                val error = "FFmpeg small thumbnail failed. RC=${session.returnCode}"
+                Log.e(TAG, error)
+                Result.failure(Exception(error))
+            }
+        } catch (e: Throwable) {
+            outputFile?.let { if (it.exists()) it.delete() }
+            Log.e(TAG, "generateThumbnailSmall failed: ${e.message}", e)
+            Result.failure(Exception("Small thumbnail failed: ${e.message}"))
+        }
+    }
+
+    suspend fun prepareReelVideoCompact(
+        context: Context,
+        inputUri: android.net.Uri,
+        onProgress: ((Float) -> Unit)? = null
+    ): Result<ReelPrepareResult> = withContext(Dispatchers.IO) {
+        var outputFile: File? = null
+        try {
+            val inputPath = safInputPath(context, inputUri)
+            if (inputPath.isBlank()) return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
+            val srcSize = try {
+                context.contentResolver.openFileDescriptor(inputUri, "r")?.use { it.statSize } ?: 0L
+            } catch (_: Exception) { 0L }
+            if (srcSize <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
+
+            val session = FFprobeKit.getMediaInformation(inputPath)
+            val info = session.mediaInformation
+            val videoStream = info?.streams?.find { it.type == "video" }
+            val origWidth = videoStream?.width?.toInt() ?: 0
+            val origHeight = videoStream?.height?.toInt() ?: 0
+            val origFps = getVideoFps(context, inputUri)
+            val durationMs = ((info?.duration?.toDoubleOrNull() ?: 0.0) * 1000).toLong()
+            if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
+
+            val targetFps = when {
+                origFps == null -> 24
+                origFps > 30 -> 24
+                else -> origFps.toInt().coerceIn(1, 24)
+            }
+            outputFile = File(
+                MediaStorage.getExportsDir(context),
+                "reel480_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
+            )
+            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} " +
+                    "-c:v libx264 -preset veryfast -crf 30 " +
+                    "-maxrate 900k -bufsize 1800k " +
+                    "-pix_fmt yuv420p -profile:v high -level 3.1 " +
+                    "-tune fastdecode " +
+                    "-g 48 -keyint_min 24 " +
+                    "-map_metadata -1 " +
+                    "-vf \"${fitTier(480)}\" " +
+                    "-r $targetFps " +
+                    "-c:a aac -b:a 64k -ac 1 " +
+                    "-movflags +faststart " +
+                    escapePath(outputFile.absolutePath)
+
+            Log.i(TAG, "Reel COMPACT re-encode (${origWidth}x$origHeight → 480p/CRF30/mono): $command")
+            val durationUs = durationMs * 1000L
+            encodeSemaphore.acquire()
+            val done = try {
+                executeCancellableFFmpeg(command, outputFile, durationUs, onProgress)
+            } finally {
+                encodeSemaphore.release()
+            }
+            if (ReturnCode.isSuccess(done.returnCode) && outputFile.exists() && outputFile.length() > 0L) {
+                val sizeAfter = outputFile.length()
+                Log.i(TAG, "Reel compact OK (${formatSize(srcSize)} → ${formatSize(sizeAfter)})")
+                if (onProgress != null) onProgress(1f)
+                Result.success(
+                    ReelPrepareResult(
+                        outputUri = Uri.fromFile(outputFile),
+                        wasReencoded = true,
+                        originalWidth = origWidth,
+                        originalHeight = origHeight,
+                        originalFps = origFps,
+                        targetFps = targetFps,
+                        durationMs = durationMs,
+                        sizeBefore = srcSize,
+                        sizeAfter = sizeAfter
+                    )
+                )
+            } else {
+                outputFile?.let { if (it.exists()) it.delete() }
+                val logs = done.logsAsString?.takeLast(300) ?: "unknown"
+                Result.failure(Exception("FFmpeg compact re-encode failed. RC=${done.returnCode}\n$logs"))
+            }
+        } catch (e: Throwable) {
+            outputFile?.let { if (it.exists()) it.delete() }
+            Log.e(TAG, "prepareReelVideoCompact failed: ${e.message}", e)
+            Result.failure(Exception("Compact compression failed: ${e.message}"))
         }
     }
 

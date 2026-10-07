@@ -12,6 +12,13 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
+object ReelPlayerBudget {
+    private val permits = kotlinx.coroutines.sync.Semaphore(2)
+    suspend fun acquire() = permits.acquire()
+    fun tryAcquire(): Boolean = permits.tryAcquire()
+    fun release() = permits.release()
+}
+
 @Singleton
 class ExoPlayerManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -19,6 +26,7 @@ class ExoPlayerManager @Inject constructor(
 ) {
     private val players = mutableMapOf<String, ExoPlayer>()
     private val lock = Any()
+    private val maxPlayers = 2
 
     private fun buildPlayer(): ExoPlayer {
         val cacheSourceFactory = CacheDataSource.Factory()
@@ -43,7 +51,7 @@ class ExoPlayerManager @Inject constructor(
                 return existing
             }
 
-            if (players.size >= 3) {
+            if (players.size >= maxPlayers) {
                 val evict = players.keys.firstOrNull { it != key }
                 if (evict != null) releaseLocked(evict)
             }
@@ -62,7 +70,7 @@ class ExoPlayerManager @Inject constructor(
 
     fun prefetch(key: String, uri: String) {
         synchronized(lock) {
-            if (players.containsKey(key) || players.size >= 3) return
+            if (players.containsKey(key) || players.size >= maxPlayers) return
             try {
                 val player = buildPlayer()
                 player.setMediaItem(MediaItem.fromUri(Uri.parse(uri)))

@@ -42,7 +42,7 @@
     <color name="gradient_brand_start">#7C3AED</color>
     <color name="gradient_brand_end">#06B6D4</color>
 
-    <color name="ic_launcher_background">#0D0520</color>
+    <color name="ic_launcher_background">#000000</color>
 
     <color name="purple_200">#FFBB86FC</color>
     <color name="purple_500">#FF6200EE</color>

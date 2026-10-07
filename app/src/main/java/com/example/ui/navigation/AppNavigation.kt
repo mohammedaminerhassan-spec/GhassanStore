@@ -4,13 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.*
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,16 +16,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -56,7 +47,6 @@ import com.example.ui.navigation.components.DrawerContent
 import com.example.ui.navigation.components.AddProductBottomSheet
 import kotlinx.coroutines.launch
 import androidx.hilt.navigation.compose.hiltViewModel
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -734,155 +724,115 @@ fun AppBottomNavigation(
     onAddClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-
     val appContext = LocalContext.current.applicationContext
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
 
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center
+    NavigationBar(
+        modifier = modifier.fillMaxWidth(),
+        containerColor = LocalAppColors.current.surface,
+        contentColor = LocalAppColors.current.onSurface,
+        tonalElevation = 3.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(72.dp)
-                .shadow(8.dp, RoundedCornerShape(24.dp))
-                .clip(RoundedCornerShape(24.dp))
-                .background(LocalAppColors.current.surface)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-
-            BottomNavPillItem(
-                label = Localization.getString("nav_home", lang),
-                selected = currentRoute == Screen.Home.route,
-                onClick = {
-                    navController.navigate(Screen.Home.route) {
-                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                        launchSingleTop = true; restoreState = true
-                    }
+        NavigationBarItem(
+            selected = currentRoute == Screen.Home.route,
+            onClick = {
+                navController.navigate(Screen.Home.route) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true; restoreState = true
                 }
-            ) {
-                Icon(imageVector = Icons.Default.Home, contentDescription = null, modifier = Modifier.size(24.dp))
-            }
-
-            BottomNavPillItem(
-                label = Localization.getString("nav_reels", lang),
-                selected = currentRoute == Screen.Explore.route,
-                onClick = {
-
-                    try { com.example.data.media.ExoPlayerCache.shared(appContext) } catch (_: Exception) {}
-                    navController.navigate(Screen.Explore.route) {
-                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                        launchSingleTop = true; restoreState = true
-                    }
-                }
-            ) {
-
-                Icon(imageVector = Icons.Default.OndemandVideo, contentDescription = null, modifier = Modifier.size(24.dp))
-            }
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClickLabel = "إضافة"
-                    ) { onAddClick() },
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .shadow(6.dp, CircleShape)
-                        .background(
-                            Brush.linearGradient(listOf(BrandLight, Color(0xFF6366F1))),
-                            CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "إضافة",
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-            }
-
-            BottomNavPillItem(
-                label = Localization.getString("nav_stats", lang),
-                selected = currentRoute == Screen.Dashboard.route,
-                onClick = {
-                    navController.navigate(Screen.Dashboard.route) {
-                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                        launchSingleTop = true; restoreState = true
-                    }
-                }
-            ) {
-
-                Icon(
-                    imageVector = Icons.Default.BarChart,
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-
-            BottomNavPillItem(
-                label = Localization.getString("nav_profile", lang),
-                selected = currentRoute == Screen.Profile.route,
-                onClick = {
-                    navController.navigate(Screen.Profile.route) {
-                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                        launchSingleTop = true; restoreState = true
-                    }
-                }
-            ) {
-                Icon(imageVector = Icons.Default.Person, contentDescription = null, modifier = Modifier.size(24.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun RowScope.BottomNavPillItem(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    icon: @Composable () -> Unit
-) {
-    val contentColor = if (selected) Color.White else LocalAppColors.current.onSurfaceMuted
-    Box(
-        modifier = Modifier
-            .weight(1f)
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(18.dp))
-            .background(if (selected) BrandLight else Color.Transparent)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() },
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            CompositionLocalProvider(LocalContentColor provides contentColor) { icon() }
-            Text(
-                label,
-                fontSize = 10.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = contentColor,
-                maxLines = 1
+            },
+            icon = { Icon(Icons.Default.Home, contentDescription = null) },
+            label = { Text(Localization.getString("nav_home", lang), style = MaterialTheme.typography.labelSmall) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = Brand,
+                selectedTextColor = Brand,
+                indicatorColor = Brand.copy(alpha = 0.12f),
+                unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+                unselectedTextColor = LocalAppColors.current.onSurfaceMuted
             )
-        }
+        )
+        NavigationBarItem(
+            selected = currentRoute == Screen.Explore.route,
+            onClick = {
+                try { com.example.data.media.ExoPlayerCache.shared(appContext) } catch (_: Exception) {}
+                navController.navigate(Screen.Explore.route) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true; restoreState = true
+                }
+            },
+            icon = { Icon(Icons.Default.OndemandVideo, contentDescription = null) },
+            label = { Text(Localization.getString("nav_reels", lang), style = MaterialTheme.typography.labelSmall) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = Brand,
+                selectedTextColor = Brand,
+                indicatorColor = Brand.copy(alpha = 0.12f),
+                unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+                unselectedTextColor = LocalAppColors.current.onSurfaceMuted
+            )
+        )
+        NavigationBarItem(
+            selected = false,
+            onClick = onAddClick,
+            icon = {
+                Surface(
+                    shape = CircleShape,
+                    color = Brand,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "إضافة",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            },
+            label = {},
+            alwaysShowLabel = false,
+            colors = NavigationBarItemDefaults.colors(
+                indicatorColor = Color.Transparent
+            )
+        )
+        NavigationBarItem(
+            selected = currentRoute == Screen.Dashboard.route,
+            onClick = {
+                navController.navigate(Screen.Dashboard.route) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true; restoreState = true
+                }
+            },
+            icon = { Icon(Icons.Default.BarChart, contentDescription = null) },
+            label = { Text(Localization.getString("nav_stats", lang), style = MaterialTheme.typography.labelSmall) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = Brand,
+                selectedTextColor = Brand,
+                indicatorColor = Brand.copy(alpha = 0.12f),
+                unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+                unselectedTextColor = LocalAppColors.current.onSurfaceMuted
+            )
+        )
+        NavigationBarItem(
+            selected = currentRoute == Screen.Profile.route,
+            onClick = {
+                navController.navigate(Screen.Profile.route) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true; restoreState = true
+                }
+            },
+            icon = { Icon(Icons.Default.Person, contentDescription = null) },
+            label = { Text(Localization.getString("nav_profile", lang), style = MaterialTheme.typography.labelSmall) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = Brand,
+                selectedTextColor = Brand,
+                indicatorColor = Brand.copy(alpha = 0.12f),
+                unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+                unselectedTextColor = LocalAppColors.current.onSurfaceMuted
+            )
+        )
     }
 }
+
 
 fun launchWhatsAppSupport(context: Context) {
     val phone = "212785726415"

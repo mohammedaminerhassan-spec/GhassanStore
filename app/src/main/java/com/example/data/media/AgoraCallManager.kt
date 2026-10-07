@@ -119,8 +119,6 @@ class AgoraCallManager(
     }
 
     fun leave() {
-        // P0 FIX: RtcEngine.destroy() is static synchronous — never block UI.
-        // Capture engine ref, destroy on IO thread.
         val eng = engine
         engine = null
         try {

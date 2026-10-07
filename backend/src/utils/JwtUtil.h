@@ -2,6 +2,9 @@
 #include <string>
 #include <memory>
 #include <chrono>
+#include <mutex>
+#include <list>
+#include <unordered_map>
 
 namespace utils {
 
@@ -21,6 +24,17 @@ public:
     const std::string& getSecret() const { return secret_; }
 private:
     std::string secret_;
+    struct VerifyCacheEntry {
+        std::string uid;
+        long expSec{0};
+        std::chrono::steady_clock::time_point cachedAt{};
+        std::list<std::string>::iterator lruIt{};
+    };
+    mutable std::mutex cacheMtx_;
+    mutable std::unordered_map<std::string, VerifyCacheEntry> verifyCache_;
+    mutable std::list<std::string> verifyLru_;
+    static constexpr std::size_t kVerifyCacheMax = 4096;
+    static constexpr long kVerifyCacheTtlSec = 60;
 };
 
 }

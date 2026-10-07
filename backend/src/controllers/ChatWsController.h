@@ -7,6 +7,12 @@
 #include <chrono>
 #include <array>
 #include <functional>
+#ifdef __has_include
+#  if __has_include(<xxhash.h>)
+#    include <xxhash.h>
+#    define GS_WS_HAVE_XXHASH 1
+#  endif
+#endif
 using namespace drogon;
 
 class ChatWsController : public drogon::WebSocketController<ChatWsController> {
@@ -21,6 +27,7 @@ public:
     void handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) override;
     static bool sendToUser(const std::string& userId, const Json::Value& message);
     static bool sendToUser(const std::string& userId, const std::string& rawJson);
+    static bool sendToUserOnLoop(const std::string& userId, const std::string& rawJson);
     static bool isUserConnected(const std::string& userId);
 
     static void periodicCleanup();
@@ -43,10 +50,12 @@ private:
     };
     static std::array<Shard, kShards> shards_;
     static inline std::size_t shardIdx(const std::string& userId) {
+#ifdef GS_WS_HAVE_XXHASH
+        return static_cast<std::size_t>(XXH3_64bits(userId.data(), userId.size())) % kShards;
+#else
         return std::hash<std::string>{}(userId) % kShards;
+#endif
     }
-    // P0 Oracle Free Tier (2 OCPU/12GB ARM): 50k conns ≈ 1GB+ RAM alone → OOM.
-    // Cap 8k + per-IP limit in nginx (addr_ws 10). Raise only with PgBouncer + 4 OCPU+.
     static constexpr std::size_t kMaxConnections = 8000;
 
     static constexpr int kPingIntervalSec = 30;

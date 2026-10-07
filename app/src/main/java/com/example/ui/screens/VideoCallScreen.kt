@@ -351,6 +351,10 @@ fun VideoCallScreen(
                             agoraManager?.setupRemoteVideo(remoteUid ?: 0, view)
                         }
                     },
+                    update = { view ->
+                        val uid = remoteUid ?: 0
+                        if (uid > 0) agoraManager?.setupRemoteVideo(uid, view)
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (!isCallConnected) {
@@ -433,6 +437,10 @@ fun VideoCallScreen(
                             localSurface = view
                             agoraManager?.setupLocalVideo(view)
                         }
+                    },
+                    update = { view ->
+                        localSurface = view
+                        agoraManager?.setupLocalVideo(view)
                     },
                     modifier = Modifier.fillMaxSize()
                 )

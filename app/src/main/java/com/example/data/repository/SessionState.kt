@@ -1,0 +1,177 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.example.core.security.SecureStorage
+import com.example.core.security.StorageKeys
+import com.example.data.database.MerchantEntity
+import com.example.data.database.ShopDao
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+class SessionState(
+    private val context: Context,
+    private val shopDao: ShopDao,
+    private val secureStorage: SecureStorage,
+    val appScope: CoroutineScope,
+    private val draftRepository: DraftRepository,
+    private val engagementRepository: EngagementRepository,
+    private val ordersRepository: OrdersRepository,
+    private val chatWsClient: com.example.data.websocket.ChatWebSocketClient?
+) {
+
+    private val _currentUser = MutableStateFlow<MerchantEntity?>(null)
+    val currentUser: StateFlow<MerchantEntity?> = _currentUser.asStateFlow()
+
+    private val likedReels = MutableStateFlow<Set<String>>(emptySet())
+    private val reelReactions = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    val scope: CoroutineScope get() = appScope
+
+    fun restoreSession() {
+        val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null)
+        val loggedInUserId = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
+        val loggedInEmail = secureStorage.getString(StorageKeys.LOGGED_IN_EMAIL, null)
+        val loggedInName = secureStorage.getString(StorageKeys.LOGGED_IN_NAME, null)
+        val canonicalId = loggedInUserId?.takeIf { it.isNotBlank() }
+        if (!token.isNullOrBlank() && !canonicalId.isNullOrBlank() && !loggedInName.isNullOrBlank()) {
+            val phone = secureStorage.getString(StorageKeys.LOGGED_IN_PHONE, "") ?: ""
+            val avatar = secureStorage.getString(StorageKeys.LOGGED_IN_AVATAR, "") ?: ""
+            val cover = secureStorage.getString(StorageKeys.LOGGED_IN_COVER, "") ?: ""
+            _currentUser.value = MerchantEntity(
+                id = canonicalId,
+                name = loggedInName,
+                phone = phone,
+                email = loggedInEmail ?: "",
+                avatarUri = avatar,
+                coverUri = cover,
+                followersCount = 0,
+                productsCount = 0,
+                reelsCount = 0
+            )
+            scope.launch {
+                val existing = shopDao.getMerchantById(canonicalId)
+                if (existing != null) _currentUser.value = existing
+            }
+        } else {
+            _currentUser.value = null
+
+            if (!token.isNullOrBlank() && canonicalId.isNullOrBlank()) {
+                secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
+                secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)
+            }
+            if (token.isNullOrBlank() || canonicalId.isNullOrBlank()) {
+                secureStorage.remove(StorageKeys.LOGGED_IN_EMAIL)
+                secureStorage.remove(StorageKeys.LOGGED_IN_NAME)
+                secureStorage.remove(StorageKeys.LOGGED_IN_PHONE)
+                secureStorage.remove(StorageKeys.LOGGED_IN_AVATAR)
+                secureStorage.remove(StorageKeys.LOGGED_IN_COVER)
+                secureStorage.remove(SecureStorage.KEY_USER_ID)
+            }
+        }
+    }
+
+    fun currentUserValue(): MerchantEntity? = _currentUser.value
+
+    fun setCurrentUser(merchant: MerchantEntity?) {
+        _currentUser.value = merchant
+    }
+
+    fun updateCurrentUser(transform: (MerchantEntity?) -> MerchantEntity?) {
+        _currentUser.value = transform(_currentUser.value)
+    }
+
+    fun applyLikeLocal(reelId: String, likedNow: Boolean?): Boolean {
+        val current = likedReels.value.toMutableSet()
+        val liked: Boolean = if (likedNow != null) {
+            if (likedNow) current.add(reelId) else current.remove(reelId)
+            likedNow
+        } else {
+            if (current.contains(reelId)) {
+                current.remove(reelId)
+                false
+            } else {
+                current.add(reelId)
+                true
+            }
+        }
+        likedReels.value = current
+        return liked
+    }
+
+    fun isReelLiked(reelId: String): Boolean = likedReels.value.contains(reelId)
+
+    fun likedReelIds(): Flow<Set<String>> = likedReels.asStateFlow()
+
+    fun reelReactions(): Flow<Map<String, String>> = reelReactions.asStateFlow()
+
+    fun setReelReaction(reelId: String, reaction: String?) {
+        val current = reelReactions.value.toMutableMap()
+        if (reaction == null) {
+            current.remove(reelId)
+        } else {
+            current[reelId] = reaction
+        }
+        reelReactions.value = current
+    }
+
+    fun getReelReaction(reelId: String): String? = reelReactions.value[reelId]
+
+    private fun prefs(): SharedPreferences =
+        context.getSharedPreferences("ghassanstore_cursor", Context.MODE_PRIVATE)
+
+    fun getStoredCursor(feed: String): String? =
+        try { prefs().getString("cursor_$feed", null)?.takeIf { it.isNotBlank() } } catch (_: Exception) { null }
+
+    fun storeCursor(feed: String, cursor: String?) {
+        try {
+            prefs().edit().apply {
+                if (cursor.isNullOrBlank()) remove("cursor_$feed") else putString("cursor_$feed", cursor)
+            }.apply()
+        } catch (_: Exception) {}
+    }
+
+    fun clearSessionLocal() {
+        scope.launch(Dispatchers.IO) { try { shopDao.clearAllData() } catch (_: Exception) {} }
+        try { draftRepository.clear() } catch (_: Exception) {}
+        try { engagementRepository.clearForLogout() } catch (_: Exception) {}
+        try { ordersRepository.clearAll() } catch (_: Exception) {}
+        try {
+            val wm = androidx.work.WorkManager.getInstance(context)
+            wm.cancelAllWorkByTag("periodic_sync")
+            wm.cancelAllWorkByTag("manual_sync")
+            wm.cancelAllWorkByTag("sync_on_boot")
+            wm.cancelAllWorkByTag("sync_on_connectivity")
+        } catch (_: Exception) {}
+
+        try { com.google.firebase.messaging.FirebaseMessaging.getInstance().deleteToken() } catch (_: Exception) {}
+        secureStorage.remove(StorageKeys.LOGGED_IN_EMAIL)
+        secureStorage.remove(StorageKeys.LOGGED_IN_NAME)
+        secureStorage.remove(StorageKeys.LOGGED_IN_PHONE)
+        secureStorage.remove(StorageKeys.LOGGED_IN_AVATAR)
+        secureStorage.remove(StorageKeys.LOGGED_IN_COVER)
+        secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
+        secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)
+        secureStorage.remove(SecureStorage.KEY_USER_ID)
+        com.example.data.ai.remote.TokenStore.clearToken()
+        com.example.data.calls.CallSignaling.stop()
+
+        try { chatWsClient?.disconnect() } catch (_: Exception) {}
+
+        try { context.getSharedPreferences("ghassanstore_cursor", android.content.Context.MODE_PRIVATE).edit().clear().apply() } catch (_: Exception) {}
+
+        try { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() } catch (_: Exception) {}
+        _currentUser.value = null
+        likedReels.value = emptySet()
+        reelReactions.value = emptyMap()
+    }
+
+    suspend fun wipeLocalData() {
+        clearSessionLocal()
+    }
+}

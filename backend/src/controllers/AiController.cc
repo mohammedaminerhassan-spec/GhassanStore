@@ -1,9 +1,10 @@
-﻿#include "AiController.h"
+#include "AiController.h"
 #include "ChatWsController.h"
 #include "../utils/Globals.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/RequestOffload.h"
 #include "../utils/WorkerPools.h"
+#include "../services/GeminiService.h"
 #include <drogon/drogon.h>
 #include <json/json.h>
 #include <algorithm>
@@ -103,9 +104,6 @@ void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const
     else if (cand.size()==1) { rows=db->execSqlSync(sql,cand[0]); }
     else if (cand.size()==2) { rows=db->execSqlSync(sql,cand[0],cand[1]); }
             else {
-                // P0 FIX: was up to 200 per-ID round-trips (execSqlSync has fixed
-                // compile-time arity, so IN($1..$n) can't scale) — melted
-                // criticalPool + PG under load. One ANY() query per 100-chunk.
                 std::vector<drogon::orm::Row> merged;
                 for (size_t off=0; off<cand.size(); off+=100) {
                     size_t n=std::min<size_t>(100,cand.size()-off);
@@ -141,7 +139,10 @@ void AiController::search(const HttpRequestPtr& req,std::function<void(const Htt
     std::string cursor=(*j).get("cursor","").asString(); bool hasCursor=false; long long cursorDate=0; std::string cursorId;
     if(!cursor.empty()){ const std::string dec=::utils::JwtUtil::base64UrlDecode(cursor); const auto sep=dec.find(':'); if(sep==std::string::npos){cb(err(k400BadRequest,"invalid_cursor"));return;} try{cursorDate=std::stoll(dec.substr(0,sep));cursorId=dec.substr(sep+1);hasCursor=!cursorId.empty();}catch(...){cb(err(k400BadRequest,"invalid_cursor"));return;}}
     const int fetch=size+1;
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(),[q,page,size,cat,minp,maxp,hasCursor,cursorDate,cursorId,fetch](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{std::string pat="%"+escapeLike(q)+"%"; std::string sql="SELECT id,title,description,category,price,currency,logo_uri,merchant_name,date_added FROM products WHERE is_deleted=false AND ($1='' OR title ILIKE $2 ESCAPE '\\' OR description ILIKE $2 ESCAPE '\\' OR category ILIKE $2 ESCAPE '\\') AND ($3='' OR category=$3) AND ($4<0 OR price>=$4) AND ($5<0 OR price<=$5) AND ($6::boolean=false OR date_added < $7 OR (date_added=$7 AND id < $8)) ORDER BY date_added DESC,id DESC LIMIT "+std::to_string(fetch);auto rows=db->execSqlSync(sql,q,pat,cat,minp,maxp,hasCursor,cursorDate,cursorId);const bool hasMore=rows.size()>static_cast<size_t>(size);Json::Value o;o["query"]=q;o["corrected_query"]=q;o["detected_language"]="MIXED";o["page"]=page;o["page_size"]=size;o["has_next_page"]=hasMore;o["results"]=Json::Value(Json::arrayValue);for(size_t i=0;i<rows.size()&&i<static_cast<size_t>(size);++i){auto r=rows[i];Json::Value x;x["product_id"]=r["id"].as<std::string>();x["title"]=r["title"].as<std::string>();x["description"]=r["description"].as<std::string>();x["category"]=r["category"].as<std::string>();x["price"]=r["price"].as<double>();x["currency"]=r["currency"].as<std::string>();x["logo_uri"]=r["logo_uri"].as<std::string>();x["merchant_name"]=r["merchant_name"].as<std::string>();float s=q.empty()?0.1f:(r["title"].as<std::string>().find(q)!=std::string::npos?1.f:0.5f);x["relevance_score"]=s;x["ranking_score"]=s;x["matched_tokens"]=Json::Value(Json::arrayValue);o["results"].append(x);}o["total_results"]=static_cast<int>(o["results"].size());std::string nextCursor; if(hasMore&&!o["results"].empty()){auto last=rows[static_cast<size_t>(size)-1]; nextCursor=::utils::JwtUtil::base64UrlEncode(std::to_string(last["date_added"].as<long long>())+":"+last["id"].as<std::string>());}o["suggestions"]=Json::Value(Json::arrayValue);o["related_searches"]=Json::Value(Json::arrayValue);o["search_duration_ms"]=0;auto resp=HttpResponse::newHttpJsonResponse(o); if(!nextCursor.empty()) resp->addHeader("X-Next-Cursor",nextCursor); return resp;}catch(...){return err(k503ServiceUnavailable,"search_failed");}},std::move(cb));
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(),[q,page,size,cat,minp,maxp,hasCursor,cursorDate,cursorId,fetch](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{
+        std::string sql="SELECT id,title,description,category,price,currency,logo_uri,merchant_name,date_added FROM products WHERE is_deleted=false AND ($1='' OR search_vector @@ plainto_tsquery($1)) AND ($2='' OR category=$2) AND ($3<0 OR price>=$3) AND ($4<0 OR price<=$4) AND ($5::boolean=false OR date_added < $6 OR (date_added=$6 AND id < $7)) ORDER BY date_added DESC,id DESC LIMIT "+std::to_string(fetch);
+        auto rows=db->execSqlSync(sql,q,cat,minp,maxp,hasCursor,cursorDate,cursorId);
+        const bool hasMore=rows.size()>static_cast<size_t>(size);Json::Value o;o["query"]=q;o["corrected_query"]=q;o["detected_language"]="MIXED";o["page"]=page;o["page_size"]=size;o["has_next_page"]=hasMore;o["results"]=Json::Value(Json::arrayValue);for(size_t i=0;i<rows.size()&&i<static_cast<size_t>(size);++i){auto r=rows[i];Json::Value x;x["product_id"]=r["id"].as<std::string>();x["title"]=r["title"].as<std::string>();x["description"]=r["description"].as<std::string>();x["category"]=r["category"].as<std::string>();x["price"]=r["price"].as<double>();x["currency"]=r["currency"].as<std::string>();x["logo_uri"]=r["logo_uri"].as<std::string>();x["merchant_name"]=r["merchant_name"].as<std::string>();float s=q.empty()?0.1f:(r["title"].as<std::string>().find(q)!=std::string::npos?1.f:0.5f);x["relevance_score"]=s;x["ranking_score"]=s;x["matched_tokens"]=Json::Value(Json::arrayValue);o["results"].append(x);}o["total_results"]=static_cast<int>(o["results"].size());std::string nextCursor; if(hasMore&&!o["results"].empty()){auto last=rows[static_cast<size_t>(size)-1]; nextCursor=::utils::JwtUtil::base64UrlEncode(std::to_string(last["date_added"].as<long long>())+":"+last["id"].as<std::string>());}o["suggestions"]=Json::Value(Json::arrayValue);o["related_searches"]=Json::Value(Json::arrayValue);o["search_duration_ms"]=0;auto resp=HttpResponse::newHttpJsonResponse(o); if(!nextCursor.empty()) resp->addHeader("X-Next-Cursor",nextCursor); return resp;}catch(...){return err(k503ServiceUnavailable,"search_failed");}},std::move(cb));
 }
 
 void AiController::autocomplete(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){if(userId(req).empty()){cb(err(k401Unauthorized,"unauthorized"));return;}std::string q=req->getParameter("q");int limit=std::clamp(req->getParameter("limit").empty()?5:std::atoi(req->getParameter("limit").c_str()),1,10);::utils::offloadResponse(::utils::WorkerPools::criticalPool(),[q,limit](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{auto r=db->execSqlSync("SELECT title,COUNT(*) AS c FROM products WHERE is_deleted=false AND title ILIKE $1 ESCAPE '\\' GROUP BY title ORDER BY c DESC LIMIT "+std::to_string(limit),"%"+escapeLike(q)+"%");Json::Value a(Json::arrayValue);for(auto&x:r){Json::Value s;s["text"]=x["title"].as<std::string>();s["type"]="AUTOCOMPLETE";s["score"]=0.8f;s["product_count"]=x["c"].as<int>();a.append(s);}return HttpResponse::newHttpJsonResponse(a);}catch(...){return err(k503ServiceUnavailable,"autocomplete_failed");}},std::move(cb));}
@@ -155,7 +156,6 @@ Json::Value out;out["user_id"]=uid;out["generated_at"]=Json::Int64(nowMs());out[
 if(!interests.empty()){
   Json::Value collected(Json::arrayValue);
   {
-      // P0 FIX: was one query per interest category (≤10 sequential round-trips).
       std::string catsJoined;
       for (auto &c : interests) { if (!catsJoined.empty()) catsJoined.push_back(','); catsJoined += c; }
       try {
@@ -224,3 +224,125 @@ if(e.get("event_type","").asString().size()>64||e.get("product_id","").asString(
     }catch(...){return err(k503ServiceUnavailable,"analytics_failed");}},std::move(cb));}
 
 void AiController::priceRange(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){if(userId(req).empty()){cb(err(k401Unauthorized,"unauthorized"));return;}auto j=req->getJsonObject();if(!j){cb(err(k400BadRequest,"invalid_json"));return;}std::string cat=(*j).get("category","").asString();::utils::offloadResponse(::utils::WorkerPools::criticalPool(),[cat](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{auto r=db->execSqlSync("SELECT MIN(price) AS min_price,MAX(price) AS max_price,AVG(price) AS avg_price FROM products WHERE is_deleted=false AND category=$1 AND price>0",cat);double mn=0,mx=0,av=0;if(!r.empty()){if(!r[0]["min_price"].isNull())mn=r[0]["min_price"].as<double>();if(!r[0]["max_price"].isNull())mx=r[0]["max_price"].as<double>();if(!r[0]["avg_price"].isNull())av=r[0]["avg_price"].as<double>();}if(av<=0){mn=0;mx=0;av=0;}Json::Value o;o["price_range"]=mn>0?(std::to_string(static_cast<int>(mn))+" - "+std::to_string(static_cast<int>(mx))+" MAD"):"غير متوفر";o["advice"]=av>0?("متوسط السوق حوالي "+std::to_string(static_cast<int>(av))+" MAD"):"أدخل منتجات مشابهة أولاً للحصول على تقدير أدق";return HttpResponse::newHttpJsonResponse(o);}catch(...){return err(k503ServiceUnavailable,"price_range_failed");}},std::move(cb));}
+
+void AiController::salesCoachChat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    const auto uid = userId(req);
+    if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
+    auto j = req->getJsonObject();
+    if (!j) { cb(err(k400BadRequest, "invalid_json")); return; }
+    const auto body = *j;
+
+    const std::string merchant_name  = body.get("merchant_name", "التاجر").asString();
+    const std::string message        = body.get("message", "").asString();
+    const std::string language       = body.get("language", "العربية").asString();
+    const int products_count         = body.get("products_count", 0).asInt();
+    const int reels_count            = body.get("reels_count", 0).asInt();
+    const int followers_count        = body.get("followers_count", 0).asInt();
+    const int total_views            = body.get("total_views", 0).asInt();
+    const int total_likes            = body.get("total_likes", 0).asInt();
+
+    if (message.empty() || message.size() > 2000) { cb(err(k400BadRequest, "message_invalid")); return; }
+
+    ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [=](auto&& done) {
+        try {
+            if (g_gemini) {
+                std::string systemPrompt =
+                    "أنت مساعد مبيعات ذكي متخصص في التجارة الإلكترونية المغربية لمنصة GhassanStore. "
+                    "اسمك 'مساعد غسان'. تتحدث بالعربية الفصحى البسيطة أو الدارجة المغربية حسب المستخدم. "
+                    "أنت تساعد التجار على تحسين مبيعاتهم وريلزاتهم ومنتجاتهم وجذب العملاء. "
+                    "معلومات عن التاجر: الاسم=" + merchant_name +
+                    "، عدد المنتجات=" + std::to_string(products_count) +
+                    "، عدد الريلزات=" + std::to_string(reels_count) +
+                    "، المتابعين=" + std::to_string(followers_count) +
+                    "، إجمالي المشاهدات=" + std::to_string(total_views) +
+                    "، إجمالي الإعجابات=" + std::to_string(total_likes) + ". "
+                    "كن محترفاً وعملياً ومحدداً. أعطِ نصائح قابلة للتطبيق فوراً.";
+
+                const std::string enrichedMsg =
+                    message + "\n[context: followers=" + std::to_string(followers_count) +
+                    " views=" + std::to_string(total_views) +
+                    " likes=" + std::to_string(total_likes) + "]";
+                const std::string replyText = g_gemini->chatSalesCoach(
+                    merchant_name, products_count, reels_count, enrichedMsg, "{}");
+                static const std::string kFallbackSentinel = "\u0639\u0630\u0631\u0627\u064b";
+                const bool geminiOk = !replyText.empty() &&
+                    replyText.find(kFallbackSentinel) == std::string::npos;
+                if (geminiOk) {
+                    Json::Value out;
+                    out["reply"]           = replyText;
+                    out["is_business_plan"] = (message.find("\u062e\u0637\u0629") != std::string::npos ||
+                                              message.find("plan") != std::string::npos ||
+                                              message.find("\u0627\u0633\u062a\u0631\u0627\u062a\u064a\u062c\u064a\u0629") != std::string::npos);
+                    done(HttpResponse::newHttpJsonResponse(out));
+                    return;
+                }
+            }
+
+            std::string reply;
+            bool is_plan = false;
+
+            const std::string msg_lower = [&]{ std::string s=message; for(auto& c:s) c=tolower(c); return s; }();
+
+            if (msg_lower.find("مبيعات") != std::string::npos || msg_lower.find("بيع") != std::string::npos) {
+                reply = "مرحباً " + merchant_name + "! 🎯\n\n**نصائح لزيادة مبيعاتك:**\n\n"
+                        "1️⃣ **صور احترافية**: المنتجات ذات الصور العالية الجودة تُباع بنسبة 40% أكثر\n"
+                        "2️⃣ **أسعار تنافسية**: قارن بأسعار السوق واعرض عروض ترويجية أسبوعية\n"
+                        "3️⃣ **ريلزات جذابة**: " + std::to_string(reels_count) + " ريلز عندك — حاول تنشر 3 في الأسبوع\n"
+                        "4️⃣ **وصف تفصيلي**: أضف مواصفات المنتج، الحجم، الألوان المتاحة\n"
+                        "5️⃣ **تفاعل مع العملاء**: رد على التعليقات خلال ساعة لبناء الثقة\n\n"
+                        "💡 **نصيحة الأسبوع**: استخدم الهاشتاقات المغربية مثل #المغرب #تسوق_اون_لاين";
+            } else if (msg_lower.find("ريل") != std::string::npos || msg_lower.find("فيديو") != std::string::npos) {
+                reply = "مرحباً " + merchant_name + "! 🎬\n\n**نصائح لريلزات ناجحة:**\n\n"
+                        "📌 **المدة المثالية**: 15-30 ثانية = أعلى معدل مشاهدة\n"
+                        "🎵 **الموسيقى**: استخدم موسيقى رائجة لتضاعف الانتشار\n"
+                        "📝 **الوصف**: أول 3 كلمات مهمة جداً — اجعلها تشد الانتباه\n"
+                        "🏷️ **الهاشتاقات**: #GhassanStore #المغرب #منتجات_مغربية\n"
+                        "⏰ **أفضل وقت للنشر**: 19:00-22:00 و 12:00-14:00\n\n"
+                        "لديك " + std::to_string(total_views) + " مشاهدة — أنت على المسار الصحيح! 🚀";
+            } else if (msg_lower.find("خطة") != std::string::npos || msg_lower.find("استراتيجية") != std::string::npos || msg_lower.find("plan") != std::string::npos) {
+                is_plan = true;
+                reply = "# خطة مبيعات غسان ستور - " + merchant_name + " 📋\n\n"
+                        "## 📊 الوضع الحالي\n"
+                        "- **المنتجات**: " + std::to_string(products_count) + " منتج\n"
+                        "- **الريلزات**: " + std::to_string(reels_count) + " ريلز\n"
+                        "- **المتابعين**: " + std::to_string(followers_count) + " متابع\n\n"
+                        "## 🎯 الأهداف (30 يوماً)\n"
+                        "1. **الأسبوع 1**: أضف 5 منتجات جديدة مع صور احترافية\n"
+                        "2. **الأسبوع 2**: انشر 3 ريلزات أسبوعياً في أوقات الذروة\n"
+                        "3. **الأسبوع 3**: أطلق عرضاً ترويجياً خاصاً بمناسبة عيد\n"
+                        "4. **الأسبوع 4**: حلل الإحصاءات وحسّن المنتجات الأقل مبيعاً\n\n"
+                        "## 💡 نصائح سريعة\n"
+                        "- رُد على العملاء خلال ساعة لبناء الثقة\n"
+                        "- استخدم QR Code لتسهيل الوصول لمنتجاتك\n"
+                        "- شارك آراء العملاء الراضين في ريلزاتك";
+            } else if (msg_lower.find("منتج") != std::string::npos || msg_lower.find("سعر") != std::string::npos) {
+                reply = "مرحباً " + merchant_name + "! 🛍️\n\n"
+                        "لتحسين منتجاتك البالغة " + std::to_string(products_count) + " منتج:\n\n"
+                        "✅ **تسعير ذكي**: ابحث عن متوسط السوق في نفس الفئة\n"
+                        "✅ **صور متعددة**: 3-5 صور من زوايا مختلفة تزيد الثقة\n"
+                        "✅ **وصف محسّن للبحث**: أضف كلمات مفتاحية يبحث عنها المستخدمون\n"
+                        "✅ **الكميات والمقاسات**: وضح المتوفر لتجنب الشكاوى\n\n"
+                        "💬 هل تريد نصيحة لمنتج بعينه؟";
+            } else {
+                reply = "أهلاً " + merchant_name + "! أنا مساعدك الذكي في GhassanStore 🤖\n\n"
+                        "يمكنني مساعدتك في:\n"
+                        "📦 **تحسين منتجاتك** (" + std::to_string(products_count) + " منتج حالياً)\n"
+                        "🎬 **استراتيجية الريلزات** (" + std::to_string(reels_count) + " ريلز)\n"
+                        "💰 **زيادة المبيعات والأرباح**\n"
+                        "📈 **بناء خطة تسويقية**\n\n"
+                        "ما الذي تريد تحسينه اليوم؟";
+            }
+
+            Json::Value out;
+            out["reply"]            = reply;
+            out["is_business_plan"] = is_plan;
+            done(HttpResponse::newHttpJsonResponse(out));
+        } catch (...) {
+            Json::Value out;
+            out["reply"]            = "عذراً، حدث خطأ مؤقت. يرجى المحاولة مرة أخرى.";
+            out["is_business_plan"] = false;
+            done(HttpResponse::newHttpJsonResponse(out));
+        }
+    }, std::move(cb));
+}
+

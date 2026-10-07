@@ -140,8 +140,6 @@ fun ReelEditorScreen(
                         Manifest.permission.READ_MEDIA_AUDIO
                     )
                 )
-
-                onGranted()
             }
         } else {
             onGranted()
@@ -179,9 +177,6 @@ fun ReelEditorScreen(
                 val hashtagsSuffix = reelHashtags
                 viewModel.updateReelUploadProgress(reelId, 0.05f)
 
-                // Phase 1 — REAL compression at publish time (0.05 → 0.45).
-                // forceNormalize: every reel leaves here as 720p/faststart,
-                // always within the server upload cap.
                 isCompressing = true
                 processingMessage = "جارٍ ضغط الفيديو..."
                 var lastProgressEmit = 0L
@@ -203,11 +198,34 @@ fun ReelEditorScreen(
                 if (prepareResult.isFailure) {
                     throw IllegalStateException("فشل ضغط الفيديو: ${prepareResult.exceptionOrNull()?.message}")
                 }
-                val prep = prepareResult.getOrThrow()
+                var prep = prepareResult.getOrThrow()
+                if (prep.sizeAfter > 8L * 1024L * 1024L) {
+                    processingMessage = "الفيديو كبير — ضغط إضافي 480p..."
+                    val compactResult = FFmpegEngine.prepareReelVideoCompact(
+                        context = context,
+                        inputUri = prep.outputUri,
+                        onProgress = { p ->
+                            compressProgress = p
+                            viewModel.updateReelUploadProgress(reelId, 0.40f + p * 0.05f)
+                        }
+                    )
+                    val compact = compactResult.getOrNull()
+                    if (compact != null && compact.sizeAfter in 1 until prep.sizeAfter) {
+                        runCatching {
+                            val old = prep.outputUri
+                            if (old.scheme == "file") {
+                                val f = old.path?.let { java.io.File(it) }
+                                if (f != null && f.exists()) f.delete()
+                            }
+                        }
+                        prep = compact
+                        Log.i("ReelEditorScreen", "Tier-2 compact applied: saved ${"%.0f".format(prep.compressionRatio)}%")
+                    }
+                }
                 wasReencoded = prep.wasReencoded
                 savedPercent = prep.compressionRatio
                 processingMessage = "تم الضغط ✓ — جارٍ الحفظ..."
-                Log.i("ReelEditorScreen", "Publish compress: ${prep.originalWidth}x${prep.originalHeight} → 720p, saved ${"%.0f".format(prep.compressionRatio)}%")
+                Log.i("ReelEditorScreen", "Publish compress: ${prep.originalWidth}x${prep.originalHeight} → ${if (prep.sizeAfter > 0 && prep.sizeAfter <= 8L * 1024L * 1024L) "480p/720p" else "720p"}, saved ${"%.0f".format(prep.compressionRatio)}%")
                 viewModel.updateReelUploadProgress(reelId, 0.5f)
 
                 val (persistentVideo, persistentThumb, persistentAudio) = withContext(Dispatchers.IO) {
@@ -216,7 +234,16 @@ fun ReelEditorScreen(
                     val pThumb = if (thumbSource != null) {
                         MediaStorage.copyUriToPersistent(context, thumbSource, "reel_thumb")
                     } else {
-                        thumbnailUri?.takeIf { it.isNotBlank() && !it.startsWith("content://") } ?: pVideo
+                        val small = FFmpegEngine.generateThumbnailSmall(context, prep.outputUri).getOrNull()
+                        if (small != null && small.exists() && small.length() > 0) {
+                            val persisted = MediaStorage.copyUriToPersistent(
+                                context, Uri.fromFile(small), "reel_thumb"
+                            )
+                            runCatching { if (small.exists()) small.delete() }
+                            persisted.ifBlank { pVideo }
+                        } else {
+                            thumbnailUri?.takeIf { it.isNotBlank() && !it.startsWith("content://") } ?: pVideo
+                        }
                     }
                     val audioSource = customAudioUri
                     val pAudio = if (audioSource != null) {
@@ -242,7 +269,6 @@ fun ReelEditorScreen(
 
                 var remoteVideoForError = ""
                 if (online) {
-                    // Phase 2 — upload with progress (0.5 → 0.95).
                     val serverOk = withContext(Dispatchers.IO) {
                         val rv = viewModel.repository.uploadToCdn(persistentVideo) { p ->
                             viewModel.updateReelUploadProgress(reelId, 0.5f + p * 0.3f)
@@ -279,8 +305,6 @@ fun ReelEditorScreen(
                     Toast.makeText(context, "تم نشر الريلز بنجاح! ✓", Toast.LENGTH_SHORT).show()
                     onPublishSuccess()
                 } else {
-                    // Offline: compressed + stored locally (visible in balance/Reels
-                    // immediately); SyncWorker uploads it when connection returns.
                     viewModel.updateReelUploadProgress(reelId, 1f)
                     viewModel.finishReelUpload()
                     viewModel.setDraftVideoUri(null)
@@ -319,7 +343,6 @@ fun ReelEditorScreen(
                 probedInfo = null
                 wasReencoded = false
 
-                // Fast probe only — the REAL compression runs at publish time.
                 val probe = FFmpegEngine.probeVideo(context, it)
                 if (probe.isFailure) {
                     processingMessage = "تعذر قراءة الفيديو"
@@ -392,15 +415,12 @@ fun ReelEditorScreen(
                 isLoading = isPublishing,
                 onPublish = {
 
-                    if (processingStep != 3) {
-                        val msg = when (processingStep) {
-                            0, 1 -> "انتظر حتى يكتمل فحص المحتوى بالذكاء الاصطناعي"
-                            2 -> "جارٍ الفحص... يرجى الانتظار"
-                            4 -> "المحتوى مرفوض — يرجى التعديل أولاً"
-                            else -> "يرجى الانتظار"
-                        }
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    if (processingStep == 4) {
+                        Toast.makeText(context, "المحتوى مرفوض — يرجى تعديل العنوان أو الوصف", Toast.LENGTH_SHORT).show()
                         return@ReelPublishBar
+                    }
+                    if (processingStep in 1..2) {
+                        Toast.makeText(context, "⚠️ الفحص لا يزال جارياً — سيُنشر الريلز ويُراجع تلقائياً", Toast.LENGTH_SHORT).show()
                     }
                     if (isPublishing) return@ReelPublishBar
                     launchReelPublish()

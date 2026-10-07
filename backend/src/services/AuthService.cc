@@ -690,34 +690,137 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             }
         }
         std::string email = res[0]["email"].as<std::string>();
+        std::string jti = j.get("jti", "").asString();
 
-        auto rt = db_->execSqlSync(
-            "DELETE FROM refresh_tokens WHERE token_hash=$1 AND expires_at > NOW() RETURNING user_id",
-            hash
-        );
-        if (rt.empty()) {
+        try {
+            auto trx = db_->newTransaction();
+            if (!trx) return out;
+            try { trx->execSqlSync("SET LOCAL statement_timeout='10s'"); } catch (...) {}
 
+            drogon::orm::Result locked{nullptr};
             try {
-                auto any = db_->execSqlSync("SELECT 1 FROM refresh_tokens WHERE user_id=$1 LIMIT 1", userId);
-                if (!any.empty()) {
-                    db_->execSqlSync("DELETE FROM refresh_tokens WHERE user_id=$1", userId);
-                    LOG_WARN << "Refresh replay detected for user " << userId << " — family invalidated";
+                locked = trx->execSqlSync(
+                    "SELECT user_id, expires_at FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE",
+                    hash);
+            } catch (...) {
+                try { trx->rollback(); } catch (...) {}
+                return out;
+            }
+            if (locked.empty()) {
+                bool wasConsumed = false;
+                try {
+                    trx->execSqlSync("SAVEPOINT tomb_sp");
+                    try {
+                        auto tomb = trx->execSqlSync(
+                            "SELECT 1 FROM refresh_token_reuse WHERE token_hash=$1 LIMIT 1", hash);
+                        wasConsumed = !tomb.empty();
+                        trx->execSqlSync("RELEASE SAVEPOINT tomb_sp");
+                    } catch (...) {
+                        try { trx->execSqlSync("ROLLBACK TO SAVEPOINT tomb_sp"); } catch (...) {}
+                        try { trx->execSqlSync("RELEASE SAVEPOINT tomb_sp"); } catch (...) {}
+                        wasConsumed = false;
+                    }
+                } catch (...) {
+                    wasConsumed = false;
+                }
+                try { trx->rollback(); } catch (...) {}
+                if (wasConsumed) {
+                    LOG_WARN << "Refresh replay detected (tombstone hit) for user " << userId;
+                    try {
+                        auto fam = db_->execSqlSync(
+                            "SELECT family_id FROM refresh_tokens WHERE user_id=$1 LIMIT 1", userId);
+                        if (!fam.empty() && !fam[0][0].isNull()) {
+                            const std::string famId = fam[0][0].as<std::string>();
+                            if (!famId.empty()) {
+                                db_->execSqlSync(
+                                    "DELETE FROM refresh_tokens WHERE user_id=$1 AND family_id=$2",
+                                    userId, famId);
+                                LOG_WARN << "Invalidated refresh family " << famId
+                                         << " for user " << userId;
+                            }
+                        }
+                    } catch (...) {
+                        LOG_WARN << "Family invalidation failed (schema missing?) for user " << userId;
+                    }
+                } else {
+                    LOG_WARN << "Refresh token not found (race or expired) for user " << userId;
+                }
+                return out;
+            }
+            try {
+                auto expRow = trx->execSqlSync(
+                    "SELECT 1 WHERE EXISTS (SELECT 1 FROM refresh_tokens WHERE token_hash=$1 AND expires_at > NOW())",
+                    hash);
+                if (expRow.empty()) {
+                    try { trx->rollback(); } catch (...) {}
+                    return out;
+                }
+            } catch (...) {
+                try { trx->rollback(); } catch (...) {}
+                return out;
+            }
+
+            std::string newRefresh = jwt_->generateRefreshToken(userId);
+            if (newRefresh.empty()) {
+                try { trx->rollback(); } catch (...) {}
+                return out;
+            }
+            const std::string newHash = sha256Hex(newRefresh);
+            trx->execSqlSync("DELETE FROM refresh_tokens WHERE token_hash=$1", hash);
+            try {
+                trx->execSqlSync("SAVEPOINT reuse_sp");
+                try {
+                    trx->execSqlSync(
+                        "INSERT INTO refresh_token_reuse(token_hash, user_id, consumed_at) VALUES ($1,$2,NOW()) ON CONFLICT DO NOTHING",
+                        hash, userId);
+                    trx->execSqlSync("RELEASE SAVEPOINT reuse_sp");
+                } catch (...) {
+                    try { trx->execSqlSync("ROLLBACK TO SAVEPOINT reuse_sp"); } catch (...) {}
+                    try { trx->execSqlSync("RELEASE SAVEPOINT reuse_sp"); } catch (...) {}
                 }
             } catch (...) {}
-            return out;
-        }
+            bool inserted = false;
+            try {
+                std::string familyId = jti.empty() ? newHash.substr(0, 32) : jti;
+                try {
+                    trx->execSqlSync("SAVEPOINT family_sp");
+                    try {
+                        trx->execSqlSync(
+                            "INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,family_id) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days',$4)",
+                            drogon::utils::getUuid(), userId, newHash, familyId);
+                        trx->execSqlSync("RELEASE SAVEPOINT family_sp");
+                        inserted = true;
+                    } catch (...) {
+                        try { trx->execSqlSync("ROLLBACK TO SAVEPOINT family_sp"); } catch (...) {}
+                        try { trx->execSqlSync("RELEASE SAVEPOINT family_sp"); } catch (...) {}
+                        throw;
+                    }
+                } catch (...) {
+                    trx->execSqlSync(
+                        "INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days')",
+                        drogon::utils::getUuid(), userId, newHash);
+                    inserted = true;
+                }
+            } catch (...) { inserted = false; }
+            if (!inserted) {
+                try { trx->rollback(); } catch (...) {}
+                return out;
+            }
+            trx.reset();
 
-        std::string newRefresh = jwt_->generateRefreshToken(userId);
-        if (newRefresh.empty() || !storeRefreshToken(userId, newRefresh)) {
-            try { db_->execSqlSync("DELETE FROM refresh_tokens WHERE user_id=$1", userId); } catch (...) {}
+            std::string newAccess = jwt_->generateAccessToken(userId, email);
+            if (newAccess.empty()) {
+                out.refreshToken = newRefresh;
+                out.ok = false;
+                return out;
+            }
+            out.accessToken = newAccess;
+            out.refreshToken = newRefresh;
+            out.ok = true;
+            return out;
+        } catch (...) {
             return out;
         }
-        std::string newAccess = jwt_->generateAccessToken(userId, email);
-        if (newAccess.empty()) return out;
-        out.accessToken = newAccess;
-        out.refreshToken = newRefresh;
-        out.ok = true;
-        return out;
     } catch (...) { return out; }
 }
 
@@ -746,8 +849,11 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
         outSubject = j.get("sub","").asString();
         if (outEmail.empty() || outSubject.empty()) { LOG_WARN << "google-verify: missing email/sub"; return false; }
         long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        if (!j.isMember("exp") || !j["exp"].isNumeric()) { LOG_WARN << "google-verify: missing exp"; return false; }
         long exp = j.get("exp", 0).asInt64();
-        if (exp != 0 && exp < now) { LOG_WARN << "google-verify: expired (skew=" << (now-exp) << "s)"; return false; }
+        if (exp <= 0 || exp < now) { LOG_WARN << "google-verify: expired/missing exp"; return false; }
+        long iat = j.get("iat", 0).asInt64();
+        if (iat > 0 && iat > now + 60) { LOG_WARN << "google-verify: iat in future"; return false; }
 
         std::string aud = j.get("aud","").asString();
         if (aud.empty()) return false;

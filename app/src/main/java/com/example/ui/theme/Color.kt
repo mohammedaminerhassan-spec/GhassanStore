@@ -52,8 +52,6 @@ val LightOnSurfaceMuted = Color(0xFF6A6A7A)
 
 val GradientBrand = listOf(Color(0xFF7C3AED), Color(0xFF6366F1))
 val GradientBrandSoft = listOf(Color(0xFF8B5CF6), Color(0xFF6366F1), Color(0xFF4F46E5))
-// P1 DesignSystem: consolidated — prefer GradientBrand/Soft below.
-// Deprecated aliases kept for compilation, migrate gradually.
 @Deprecated("Use GradientBrandSoft", ReplaceWith("GradientBrandSoft"))
 val GradientBrandExtended = listOf(Color(0xFF9333EA), Color(0xFF7C3AED), Color(0xFF6366F1))
 @Deprecated("Use GradientBrand", ReplaceWith("GradientBrand"))
@@ -68,18 +66,7 @@ val GradientGold = listOf(Color(0xFFB45309), Color(0xFFD97706), Color(0xFFFBBF24
 val GradientCool = listOf(Color(0xFF1E3A5F), Color(0xFF0F2A44))
 @Deprecated("Use GradientBrandSoft", ReplaceWith("GradientBrandSoft"))
 val GradientReels = listOf(Color(0xFFF59E0B), Color(0xFFEC4899), Color(0xFF8B5CF6))
-// Light-mode card: solid LightSurface, no dark gradient (was invisible white-on-white)
 val LightCardBorder = Color(0xFFE4E4EF)
-
-val NeonPurple = Color(0xFFBF5FFF)
-val NeonBlue = Color(0xFF38BDF8)
-val NeonGreen = Color(0xFF22D3EE)
-val NeonPink = Color(0xFFEC4899)
-
-val GlassSurface = Color(0x1AFFFFFF)
-val GlassBorder = Color(0x33FFFFFF)
-val GlassSurfaceDark = Color(0x14000000)
-val GlassBorderDark = Color(0x1AFFFFFF)
 
 val CallBgDeep = Color(0xFF040412)
 val CallAccentPurple = Color(0xFF1A0050)

@@ -198,6 +198,12 @@ interface AiApiService {
         @Path("id") productId: String
     ): Response<com.example.data.ai.dto.ProductSyncDto>
 
+    @PUT("api/v1/products/{id}")
+    suspend fun updateProductOnServer(
+        @Path("id") productId: String,
+        @Body request: com.example.data.ai.dto.UpdateProductRequest
+    ): Response<OkResponseDto>
+
     @DELETE("api/v1/products/{id}")
     suspend fun deleteProductOnServer(
         @Path("id") productId: String

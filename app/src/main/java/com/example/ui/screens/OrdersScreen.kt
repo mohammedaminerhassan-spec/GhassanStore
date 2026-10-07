@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +27,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import java.text.SimpleDateFormat
 import java.util.*
 
+import com.example.ui.components.*
+
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -40,7 +42,7 @@ fun OrdersScreen(
         containerColor = LocalAppColors.current.background,
         topBar = {
             TopAppBar(
-                title = { Text("طلباتي", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = LocalAppColors.current.onSurface) },
+                title = { Text("طلباتي", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, color = LocalAppColors.current.onSurface) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = LocalAppColors.current.onSurface)
@@ -58,27 +60,25 @@ fun OrdersScreen(
                 !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
             }
             com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { offlineTick++ })
-        if (orders.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(modifier = Modifier.size(80.dp).clip(RoundedCornerShape(20.dp)).background(BrandLight.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.ShoppingBag, contentDescription = null, tint = BrandLight, modifier = Modifier.size(40.dp))
+            if (orders.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    EmptyState(
+                        icon = Icons.Default.ShoppingBag,
+                        title = "لا توجد طلبات بعد",
+                        subtitle = "طلباتك ستظهر هنا بعد تأكيد الشراء"
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(orders, key = { it.id }) { order ->
+                        OrderCard(order = order, onProductClick = onProductClick, onRemove = { ordersViewModel.removeOrder(order.id) })
                     }
-                    Text("لا توجد طلبات بعد", color = LocalAppColors.current.onSurface, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text("طلباتك ستظهر هنا بعد الشراء", color = LocalAppColors.current.onSurface.copy(alpha = 0.6f), fontSize = 13.sp)
                 }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(orders, key = { it.id }) { order ->
-                    OrderCard(order = order, onProductClick = onProductClick, onRemove = { ordersViewModel.removeOrder(order.id) })
-                }
-            }
-        }
         }
     }
 }
@@ -89,40 +89,68 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
         SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(order.createdAt))
     }
     val statusColor = when (order.status) {
-        "shipped" -> Color(0xFF3B82F6)
-        "delivered" -> Color(0xFF10B981)
-        else -> Color(0xFFF59E0B)
+        "shipped" -> Accent
+        "delivered" -> Success
+        else -> Warning
     }
     val statusText = when (order.status) {
         "shipped" -> "قيد التوصيل"
         "delivered" -> "تم التوصيل"
         else -> "قيد المعالجة"
     }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(LocalAppColors.current.surface)
-            .border(1.dp, LocalAppColors.current.onSurface.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
-            .padding(12.dp)
+    Surface(
+        shape = RoundedCornerShape(AppRadius.md),
+        color = LocalAppColors.current.surfaceVariant,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             AsyncImage(
                 model = order.product.logoUri.ifBlank { order.product.barcodeImageUri },
                 contentDescription = order.product.title,
-                modifier = Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(Color.White),
+                modifier = Modifier
+                    .size(60.dp)
+                    .clip(RoundedCornerShape(AppRadius.sm))
+                    .background(Color.White),
                 contentScale = ContentScale.Crop
             )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(order.product.title, color = LocalAppColors.current.onSurface, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
-                Text("${order.product.price} ${order.product.currency} × ${order.quantity}", color = BrandLight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text(date, color = LocalAppColors.current.onSurface.copy(alpha = 0.5f), fontSize = 11.sp)
-                Box(modifier = Modifier.background(statusColor.copy(alpha = 0.15f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text(statusText, color = statusColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = order.product.title,
+                    color = LocalAppColors.current.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1
+                )
+                Text(
+                    text = "${order.product.price} ${order.product.currency} × ${order.quantity}",
+                    color = Brand,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(date, color = LocalAppColors.current.onSurfaceMuted, style = MaterialTheme.typography.labelSmall)
+                Surface(
+                    shape = RoundedCornerShape(AppRadius.xs),
+                    color = statusColor.copy(alpha = 0.12f),
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    Text(
+                        text = statusText,
+                        color = statusColor,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
                 }
             }
-            TextButton(onClick = onRemove) {
-                Text("حذف", color = Color(0xFFEF4444), fontSize = 12.sp)
+            TextButton(
+                onClick = onRemove,
+                colors = ButtonDefaults.textButtonColors(contentColor = Error)
+            ) {
+                Text("حذف", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }
         }
     }

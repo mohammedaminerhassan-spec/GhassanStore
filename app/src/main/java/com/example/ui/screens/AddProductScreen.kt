@@ -193,8 +193,6 @@ fun AddProductScreen(
             Spacer(Modifier.height(4.dp))
 
             EditorSectionCard(number = "1", title = "صور المنتج", subtitle = "أول صورة هي الغلاف — حتى 6 صور") {
-                // Snapshot once: branch + cover stay consistent even if the list
-                // mutates mid-composition (first() would throw on empty).
                 val coverImage = productImages.firstOrNull()
                 if (coverImage == null) {
                     Box(

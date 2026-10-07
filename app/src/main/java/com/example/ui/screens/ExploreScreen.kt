@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
@@ -54,6 +54,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import androidx.compose.ui.res.painterResource
+import com.example.ui.components.AppRadius
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.ShopViewModel
 import androidx.compose.ui.graphics.StrokeCap
@@ -437,8 +438,16 @@ fun ReelFullScreenItem(
 
     DisposableEffect(reel.videoUri) {
         var player: androidx.media3.exoplayer.ExoPlayer? = null
+        var holdsBudget = false
         if (hasValidVideo && !videoError) {
+            holdsBudget = com.example.data.media.ReelPlayerBudget.tryAcquire()
+            if (!holdsBudget) {
+                videoError = false
+            }
+        }
+        if (hasValidVideo && !videoError && holdsBudget) {
             try {
+                val resolvedVideoUrl = com.example.core.util.MediaUtils.resolveMediaUrl(reel.videoUri)
                 val cache = com.example.data.media.ExoPlayerCache.shared(context)
                 val cacheFactory = androidx.media3.datasource.cache.CacheDataSource.Factory()
                     .setCache(cache)
@@ -451,7 +460,7 @@ fun ReelFullScreenItem(
                     .setMediaSourceFactory(sourceFactory)
                     .build()
                     .apply {
-                        setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.parse(reel.videoUri)))
+                        setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.parse(resolvedVideoUrl)))
                         repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
                         volume = if (isMuted) 0f else 1f
                         addListener(object : androidx.media3.common.Player.Listener {
@@ -470,14 +479,25 @@ fun ReelFullScreenItem(
                         prepare()
                         playWhenReady = isActive
                     }
-            } catch (_: Exception) { videoError = true; player = null }
+            } catch (_: Exception) {
+                videoError = true
+                player = null
+                if (holdsBudget) {
+                    try { com.example.data.media.ReelPlayerBudget.release() } catch (_: Exception) {}
+                    holdsBudget = false
+                }
+            }
         }
         exoPlayer = player
         onDispose {
             try { player?.release() } catch (_: Exception) {}
+            if (holdsBudget) {
+                try { com.example.data.media.ReelPlayerBudget.release() } catch (_: Exception) {}
+            }
             if (exoPlayer === player) exoPlayer = null
         }
     }
+
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -556,10 +576,10 @@ fun ReelFullScreenItem(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(reel.thumbnailUri)
                         .crossfade(true)
-                        .size(800, 800)
+                        .size(480, 480)
                         .build(),
-                    placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                    error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                    placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                    error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                     contentDescription = "Reel",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -654,8 +674,8 @@ fun ReelFullScreenItem(
                         .crossfade(true)
                         .size(128, 128)
                         .build(),
-                    placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                    error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                    placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                    error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                     contentDescription = "Avatar",
                     modifier = Modifier
                         .size(44.dp)
@@ -729,8 +749,8 @@ fun ReelFullScreenItem(
                             .crossfade(true)
                             .size(200, 200)
                             .build(),
-                        placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                        error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                        placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                        error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                         contentDescription = "Product image",
                         modifier = Modifier
                             .size(44.dp)
@@ -754,19 +774,18 @@ fun ReelFullScreenItem(
                         )
                     }
 
-                    Box(
+                    Surface(
+                        onClick = { onProductClick?.invoke(associatedProduct.id) },
+                        shape = RoundedCornerShape(AppRadius.sm),
+                        color = Brand,
                         modifier = Modifier
-                            .background(
-                                Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFF4F46E5))),
-                                RoundedCornerShape(20.dp)
-                            )
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
                         Text(
                             text = "تسوق الآن",
                             color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
                 }
@@ -1046,10 +1065,10 @@ fun InstagramCommentsSheet(
                                 model = ImageRequest.Builder(LocalContext.current)
                                     .data(comment.merchantAvatar.ifEmpty { "" })
                                     .crossfade(true)
-                                    .size(800, 800)
+                                    .size(128, 128)
                                     .build(),
-                                placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                                error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                                placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                                error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                                 contentDescription = "Avatar",
                                 modifier = Modifier
                                     .size(38.dp)
@@ -1097,10 +1116,10 @@ fun InstagramCommentsSheet(
                                         model = ImageRequest.Builder(LocalContext.current)
                                             .data(com.example.core.util.MediaUtils.resolveMediaUrl(comment.imageUrl))
                                             .crossfade(true)
-                                            .size(800, 800)
+                                            .size(480, 480)
                                             .build(),
-                                        placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                                        error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                                        placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                                        error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                                         contentDescription = "صورة التعليق",
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1208,8 +1227,8 @@ fun InstagramCommentsSheet(
                         .crossfade(true)
                         .size(128, 128)
                         .build(),
-                    placeholder = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
-                    error = painterResource(id = com.example.R.drawable.ic_launcher_foreground),
+                    placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                    error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                     contentDescription = "أنا",
                     modifier = Modifier
                         .size(36.dp)
@@ -1353,51 +1372,6 @@ fun AudioEqualizerSimulator(isPlaying: Boolean) {
             )
         }
     }
-}
-
-@Composable
-fun CommentCountText(reelId: String, viewModel: ShopViewModel) {
-    val comments by viewModel.getCommentsForReel(reelId).collectAsStateWithLifecycle(initialValue = emptyList())
-    Text(
-        text = comments.size.toString(),
-        color = Color.White,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Bold
-    )
-}
-
-@Composable
-fun ReelFullScreenPlayer(
-    reel: com.example.data.database.ReelEntity,
-    allProducts: List<com.example.data.database.ProductEntity>,
-    isActive: Boolean,
-    isLiked: Boolean,
-    onLikeToggle: () -> Unit,
-    activeReaction: String?,
-    onReactionSelected: (String?) -> Unit,
-    lang: com.example.core.localization.AppLanguage,
-    onNavigateToProfile: ((String) -> Unit)? = null,
-    viewModel: ShopViewModel,
-    onCommentsClick: (String) -> Unit,
-    onProductClick: ((String) -> Unit)? = null
-) {
-    ReelFullScreenItem(
-        reel = reel,
-        allProducts = allProducts,
-        isActive = isActive,
-        isLiked = isLiked,
-        onLikeToggle = onLikeToggle,
-        lang = lang,
-        onNavigateToProfile = onNavigateToProfile,
-        viewModel = viewModel,
-        onCommentsClick = onCommentsClick,
-        onProductClick = onProductClick
-    )
-}
-
-@Composable
-fun SkeletonVideoFeed() {
-    ReelSkeletonLoader()
 }
 
 @Composable

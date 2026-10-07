@@ -1,4 +1,4 @@
-﻿#include "FcmService.h"
+#include "FcmService.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/Globals.h"
 #include <drogon/drogon.h>
@@ -188,7 +188,7 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
 
         if (!isRetriable(resp.code)) return false;
         if (attempt == 2) break;
-
+        std::this_thread::sleep_for(std::chrono::milliseconds(200 * (attempt + 1)));
     }
 
     return false;

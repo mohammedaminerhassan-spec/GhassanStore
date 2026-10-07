@@ -26,7 +26,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ./database/02_hardening.sql:/docker-entrypoint-initdb.d/02-hardening.sql:ro
-      - ./database/03_audit_hardening.sql:/docker-entrypoint-initdb.d/03-hardening.sql:ro
+      - ./database/03_audit_hardening.sql:/docker-entrypoint-initdb.d/03-audit-hardening.sql:ro
       - ./database/04_repair.sql:/docker-entrypoint-initdb.d/04-repair.sql:ro
       - ./database/05_orders.sql:/docker-entrypoint-initdb.d/05-orders.sql:ro
       - ./database/06_cleanup.sql:/docker-entrypoint-initdb.d/06-cleanup.sql:ro
@@ -36,12 +36,15 @@ services:
       - ./database/10_architecture_fixes.sql:/docker-entrypoint-initdb.d/10-architecture-fixes.sql:ro
       - ./database/11_analytics_dashboard.sql:/docker-entrypoint-initdb.d/11-analytics-dashboard.sql:ro
       - ./database/12_backend_p0_indexes.sql:/docker-entrypoint-initdb.d/12-backend-p0-indexes.sql:ro
+      - ./database/13_refresh_family.sql:/docker-entrypoint-initdb.d/13-refresh-family.sql:ro
+      - ./database/14_fts_backfill.sql:/docker-entrypoint-initdb.d/14-fts-backfill.sql:ro
+      - ./database/15_reels_feed.sql:/docker-entrypoint-initdb.d/15-reels-feed.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
       timeout: 5s
       retries: 15
-    command: ["postgres", "-c", "max_connections=30", "-c", "shared_buffers=128MB", "-c", "effective_cache_size=512MB", "-c", "work_mem=2MB", "-c", "maintenance_work_mem=64MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=100", "-c", "checkpoint_completion_target=0.9", "-c", "autovacuum=on", "-c", "autovacuum_vacuum_scale_factor=0.05", "-c", "autovacuum_analyze_scale_factor=0.02", "-c", "log_min_duration_statement=500", "-c", "idle_in_transaction_session_timeout=30000", "-c", "statement_timeout=30000"]
+    command: ["postgres", "-c", "max_connections=60", "-c", "shared_buffers=256MB", "-c", "effective_cache_size=1GB", "-c", "work_mem=4MB", "-c", "maintenance_work_mem=128MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200", "-c", "checkpoint_completion_target=0.9", "-c", "autovacuum=on", "-c", "autovacuum_vacuum_scale_factor=0.05", "-c", "autovacuum_analyze_scale_factor=0.02", "-c", "log_min_duration_statement=500", "-c", "idle_in_transaction_session_timeout=30000", "-c", "statement_timeout=30000"]
 
   redis:
     image: redis:7.2-alpine
@@ -70,14 +73,53 @@ services:
         reservations:
           memory: 128M
 
+  pgbouncer:
+    image: edoburu/pgbouncer:1.22.1
+    container_name: ghassanstore_pgbouncer
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      DB_HOST: "${DB_HOST:-db}"
+      DB_PORT: "${DB_PORT:-5432}"
+      DB_USER: "ghassan"
+      DB_PASSWORD: "${POSTGRES_PASSWORD:-dev_only_change_me}"
+      DB_NAME: "ghassanstore"
+      POOL_MODE: "transaction"
+      MAX_CLIENT_CONN: "200"
+      DEFAULT_POOL_SIZE: "20"
+      MIN_POOL_SIZE: "5"
+      RESERVE_POOL_SIZE: "5"
+      RESERVE_POOL_TIMEOUT: "3"
+      SERVER_IDLE_TIMEOUT: "30"
+      SERVER_LIFETIME: "3600"
+      QUERY_TIMEOUT: "10"
+      QUERY_WAIT_TIMEOUT: "10"
+      CLIENT_IDLE_TIMEOUT: "60"
+    expose:
+      - "6432"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.25"
+        reservations:
+          memory: 32M
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U ghassan || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
   backend:
     build:
       context: .
       dockerfile: Dockerfile
       args:
-        # Oracle A1 ARM: docker compose build --build-arg USE_MIMALLOC=ON
-        # mimalloc reduces fragmentation under chat/media churn on 2 OCPU.
-        USE_MIMALLOC: "${USE_MIMALLOC:-OFF}"
+        USE_MIMALLOC: "${USE_MIMALLOC:-ON}"
     container_name: ghassanstore_backend
     logging:
       driver: json-file
@@ -87,8 +129,6 @@ services:
     deploy:
       resources:
         limits:
-          # P0 Oracle A1 Free (2 OCPU/12GB): backend 2G + db 1G + redis 600M
-          # fits in 12GB with OS overhead, avoids OOM on WS/media bursts.
           memory: 2G
           cpus: "2.0"
         reservations:
@@ -97,8 +137,7 @@ services:
       redis:
         condition: service_healthy
     environment:
-      ENV: ${ENV:-dev}
-      # ORACLE_CLOUD=1 enforces prod JWT/DATABASE_URL checks in main.cc
+      ENV: ${ENV:-prod}
       ORACLE_CLOUD: "${ORACLE_CLOUD:-}"
       DATABASE_URL: "${DATABASE_URL:-postgresql://ghassan:${POSTGRES_PASSWORD:-dev_only_change_me}@db:5432/ghassanstore}"
       REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
@@ -119,24 +158,44 @@ services:
       FACEBOOK_APP_SECRET: "${FACEBOOK_APP_SECRET:-}"
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
       BASE_URL: "${BASE_URL:-https://uniformed-porous-idly.ngrok-free.dev/}"
-      # P0 Oracle 2 OCPU tuning: 2 IO + 2 cpu + 4 critical = 8 hot threads,
-      # rest 2/2/2/1 = 15 total (was 17). Less context-switch on ARM.
+      CDN_BASE_URL: "${CDN_BASE_URL:-}"
+      STORAGE_BACKEND: "${STORAGE_BACKEND:-local}"
+      STORAGE_PUBLIC_HOSTS: "${STORAGE_PUBLIC_HOSTS:-}"
+      OCI_S3_ENDPOINT: "${OCI_S3_ENDPOINT:-}"
+      OCI_BUCKET: "${OCI_BUCKET:-ghassanstore-reels}"
+      OCI_ACCESS_KEY: "${OCI_ACCESS_KEY:-}"
+      OCI_SECRET_KEY: "${OCI_SECRET_KEY:-}"
+      FIREBASE_STORAGE_BUCKET: "${FIREBASE_STORAGE_BUCKET:-}"
+      R2_ENDPOINT: "${R2_ENDPOINT:-}"
+      R2_BUCKET: "${R2_BUCKET:-ghassanstore}"
+      R2_ACCESS_KEY: "${R2_ACCESS_KEY:-}"
+      R2_SECRET_KEY: "${R2_SECRET_KEY:-}"
+      SUPABASE_URL: "${SUPABASE_URL:-}"
+      SUPABASE_BUCKET: "${SUPABASE_BUCKET:-reels}"
+      REDIS_POOL_SIZE: "${REDIS_POOL_SIZE:-16}"
       DROGON_THREADS: "${DROGON_THREADS:-2}"
       CPU_THREADS: "${CPU_THREADS:-2}"
-      CRITICAL_THREADS: "${CRITICAL_THREADS:-4}"
-      NOTIF_THREADS: "${NOTIF_THREADS:-2}"
-      MEDIA_THREADS: "${MEDIA_THREADS:-2}"
-      WEBHOOK_THREADS: "${WEBHOOK_THREADS:-2}"
-      AI_THREADS: "${AI_THREADS:-2}"
+      CRITICAL_THREADS: "${CRITICAL_THREADS:-2}"
+      READ_THREADS: "${READ_THREADS:-3}"
+      CHAT_THREADS: "${CHAT_THREADS:-2}"
+      NOTIF_THREADS: "${NOTIF_THREADS:-32}"
+      MEDIA_THREADS: "${MEDIA_THREADS:-1}"
+      WEBHOOK_THREADS: "${WEBHOOK_THREADS:-32}"
+      AI_THREADS: "${AI_THREADS:-32}"
       ANALYTICS_THREADS: "${ANALYTICS_THREADS:-1}"
-      DB_CONNS: "${DB_CONNS:-10}"
+      DB_CONNS: "${DB_CONNS:-15}"
       CPU_QUEUE_CAPACITY: "500"
       CRITICAL_QUEUE_CAPACITY: "1024"
+      READ_QUEUE_CAPACITY: "2048"
+      CHAT_QUEUE_CAPACITY: "2048"
       NOTIF_QUEUE_CAPACITY: "2048"
       MEDIA_QUEUE_CAPACITY: "256"
       WEBHOOK_QUEUE_CAPACITY: "1024"
       AI_QUEUE_CAPACITY: "128"
       ANALYTICS_QUEUE_CAPACITY: "1000"
+      MIMALLOC_ARENA_LIMIT: "2"
+      MIMALLOC_LARGE_OS_PAGES: "1"
+      LD_PRELOAD: "/usr/lib/libmimalloc.so.2"
     expose:
       - "8080"
     volumes:

@@ -108,12 +108,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-
-        try {
-            applicationContext.getSharedPreferences("ghassanstore_fcm", android.content.Context.MODE_PRIVATE)
-                .edit().putString(StorageKeys.PENDING_FCM_TOKEN, token).apply()
-        } catch (_: Exception) {}
-
         try {
             SecureStorage(applicationContext).putString(StorageKeys.PENDING_FCM_TOKEN, token)
         } catch (_: Exception) {}
@@ -185,7 +179,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_FOLLOWS)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(actorName)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -236,7 +230,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val builder = NotificationCompat.Builder(this, CHANNEL_SOCIAL)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("$actorName: $title")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -270,7 +264,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val builder = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(senderName)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -312,7 +306,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val builder = NotificationCompat.Builder(this, CHANNEL_SOCIAL)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("$merchantName نشر ${if (isReel) "ريلز" else "منتجاً"}")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -412,7 +406,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         )
 
         val builder = NotificationCompat.Builder(this, CHANNEL_CALLS)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(peerName.ifBlank { "Caller" })
             .setContentText(callLabel)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -446,8 +440,8 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     }
 
     private suspend fun fetchAvatar(url: String): Bitmap? = withContext(Dispatchers.IO) {
-
         if (url.isBlank() || url.length > 2048) return@withContext null
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return@withContext null
         var conn: HttpURLConnection? = null
         try {
             conn = URL(url).openConnection() as HttpURLConnection
@@ -458,21 +452,38 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
 
             val len = conn.contentLength
             if (len > 1_048_576) return@withContext null
-            if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
+
+            val tmp = java.io.File.createTempFile("avatar_", ".img", cacheDir)
+            try {
+                var total = 0L
                 conn.inputStream.use { input ->
-
-                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-
-                    val bytes = input.readBytes()
-                    if (bytes.size > 1_048_576) return@withContext null
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                    val maxDim = maxOf(opts.outWidth, opts.outHeight)
-                    var sample = 1
-                    while (maxDim / sample > 256) sample *= 2
-                    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                    tmp.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > 1_048_576) return@withContext null
+                            out.write(buf, 0, n)
+                        }
+                    }
                 }
-            } else null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(tmp.absolutePath, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+                if (bounds.outWidth > 2048 || bounds.outHeight > 2048) return@withContext null
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (maxDim / sample > 256) sample *= 2
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                BitmapFactory.decodeFile(tmp.absolutePath, decodeOpts)
+            } finally {
+                try { tmp.delete() } catch (_: Exception) {}
+            }
         } catch (_: Exception) {
             null
         } finally {

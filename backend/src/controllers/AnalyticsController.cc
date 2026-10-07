@@ -29,14 +29,12 @@ long long nowMs() {
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-// Every field is a compile-time constant — period is one of four fixed values,
-// never user-controlled text, so nothing is concatenated from raw input.
 struct PeriodCfg {
-    const char* unit;   // date_trunc unit / bucket granularity
-    const char* step;   // generate_series step
-    const char* fmt;    // to_char label format
-    const char* since;  // series + current-window start expression
-    const char* span;   // previous-window length (growth baseline)
+    const char* unit;
+    const char* step;
+    const char* fmt;
+    const char* since;
+    const char* span;
 };
 
 const PeriodCfg& cfgFor(const std::string& p) {
@@ -54,7 +52,7 @@ double growthPct(double cur, double prev) {
     if (prev <= 0.0) return cur > 0.0 ? 100.0 : 0.0;
     return (cur - prev) / prev * 100.0;
 }
-}  // namespace
+}
 
 void AnalyticsController::overview(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ::utils::offloadCallback(::utils::WorkerPools::analyticsPool(),
@@ -73,13 +71,25 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
     const PeriodCfg& cfg = cfgFor(period);
 
     const std::string cacheKey = "analytics:overview:" + uid + ":" + period;
-    if (auto c = ::utils::LruCache::instance().get(cacheKey)) {
+    if (auto c = ::utils::LruCache::instance().getShared(cacheKey)) {
         auto r = HttpResponse::newHttpResponse();
         r->setBody(*c);
         r->addHeader("Content-Type", "application/json");
         r->addHeader("X-Cache", "HIT");
         cb(r);
         return;
+    }
+    {
+        std::string rv;
+        if (::utils::RedisCache::instance().get(cacheKey, rv) && !rv.empty()) {
+            ::utils::LruCache::instance().put(cacheKey, rv, 60);
+            auto r = HttpResponse::newHttpResponse();
+            r->setBody(rv);
+            r->addHeader("Content-Type", "application/json");
+            r->addHeader("X-Cache", "HIT-REDIS");
+            cb(r);
+            return;
+        }
     }
 
     try {
@@ -89,7 +99,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
         const std::string since = cfg.since;
         const std::string span = cfg.span;
 
-        // 1) Zero-filled time series + current totals in one pass.
         const std::string seriesSql =
             std::string("WITH b AS (SELECT generate_series((") + since + "), date_trunc('" + cfg.unit + "', now()), interval '" + cfg.step + "') AS bucket), "
             "ev AS (SELECT date_trunc('" + cfg.unit + "', e.event_at) AS bucket, "
@@ -108,7 +117,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             "ORDER BY b.bucket";
         auto rows = db->execSqlSync(seriesSql, uid);
 
-        // 2) Previous equal-length window → growth baseline.
         const std::string prevSql =
             std::string("WITH bounds AS (SELECT (" + since + ") AS s) "
             "SELECT "
@@ -127,7 +135,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
               "AND o.created_at >= (SELECT s FROM bounds) - interval '" + span + "' AND o.created_at < (SELECT s FROM bounds)) AS revenue");
         auto prev = db->execSqlSync(prevSql, uid);
 
-        // 3) Top products by views in the window.
         const std::string topSql =
             std::string("SELECT p.id AS id, p.title AS title, COALESCE(p.logo_uri, '') AS logo_uri, "
                    "count(*) FILTER (WHERE lower(e.event_type)='view') AS views, "
@@ -141,7 +148,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
                 "ORDER BY views DESC, clicks DESC, p.title ASC LIMIT 5");
         auto top = db->execSqlSync(topSql, uid);
 
-        // 4) Catalog counts + store currency.
         const std::string catSql =
             std::string("SELECT count(*) AS total, "
                    "count(*) FILTER (WHERE is_deleted = false) AS active, "
@@ -237,8 +243,11 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
 
         auto resp = HttpResponse::newHttpJsonResponse(out);
         resp->addHeader("X-Cache", "MISS");
-        std::string body = Json::writeString(Json::StreamWriterBuilder(), out);
+        thread_local Json::StreamWriterBuilder wb;
+        wb["indentation"] = "";
+        std::string body = Json::writeString(wb, out);
         ::utils::LruCache::instance().put(cacheKey, body, 60);
+        ::utils::RedisCache::instance().set(cacheKey, body, 300);
         cb(resp);
     } catch (const std::exception&) {
         cb(err(k503ServiceUnavailable, "analytics_failed"));

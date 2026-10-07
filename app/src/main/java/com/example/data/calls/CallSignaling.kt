@@ -15,9 +15,6 @@ import org.json.JSONObject
 
 object CallSignaling {
 
-    // F-12 fix: no longer a detached CoroutineScope(SupervisorJob()). The scope
-    // is provided by the caller (injected ApplicationScope) so it is properly
-    // cancelled on logout/process death.
     private var scope: CoroutineScope? = null
 
     private var webSocket: WebSocket? = null
@@ -55,7 +52,6 @@ object CallSignaling {
         webSocket = null
     }
 
-    // P0 FIX: logout leak — statics held across logout kept old token/client.
     fun logout() {
         stop()
         secureStorage = null
@@ -119,7 +115,6 @@ object CallSignaling {
     private fun handleMessage(text: String) {
         val event = try { JSONObject(text) } catch (e: Exception) { return }
         when (event.optString("type")) {
-            // Integration fix: answer server heartbeat so the connection stays alive.
             "ping" -> {
                 webSocket?.send("{\"type\":\"pong\"}")
             }

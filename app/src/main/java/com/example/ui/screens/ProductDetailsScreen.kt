@@ -163,8 +163,8 @@ fun ProductDetailsScreen(
                         isOrdering = false
                     },
                     modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandLight),
+                    shape = RoundedCornerShape(AppRadius.md),
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand),
                     enabled = !isOrdering
                 ) {
                     if (isOrdering) {
@@ -172,7 +172,7 @@ fun ProductDetailsScreen(
                     } else {
                         Icon(Icons.Default.ShoppingBag, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("طلب +", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("طلب +", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     }
                 }
 
@@ -182,14 +182,12 @@ fun ProductDetailsScreen(
                         isChatting = true
                         scope.launch {
                             try {
-
                                 val convId = shopRepo.getOrCreateConversation(
                                     product.merchantId, product.merchantName, product.logoUri
                                 )
                                 if (convId != null && onNavigateToChat != null) {
                                     onNavigateToChat(convId, product.merchantId, product.merchantName, product.logoUri)
                                 } else if (onNavigateToChat == null) {
-
                                     android.widget.Toast.makeText(context, "جاري فتح المحادثة...", android.widget.Toast.LENGTH_SHORT).show()
                                 } else {
                                     android.widget.Toast.makeText(context, "تعذر إنشاء المحادثة — حاول مرة أخرى", android.widget.Toast.LENGTH_SHORT).show()
@@ -202,9 +200,9 @@ fun ProductDetailsScreen(
                         }
                     },
                     modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, BrandLight),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BrandLight),
+                    shape = RoundedCornerShape(AppRadius.md),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Brand),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Brand),
                     enabled = !isChatting
                 ) {
                     if (isChatting) {
@@ -289,8 +287,8 @@ fun ProductDetailsScreen(
                     )
                     Text(
                         text = "${product.price} ${product.currency}",
-                        color = Color(0xFFC5A862),
-                        fontSize = 20.sp,
+                        color = Brand,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -386,9 +384,9 @@ fun ProductDetailsScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Brush.linearGradient(listOf(BrandLight.copy(alpha=0.15f), LocalAppColors.current.surface)))
-                                .border(1.dp, BrandLight.copy(alpha=0.4f), RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(AppRadius.md))
+                                .background(LocalAppColors.current.surfaceVariant)
+                                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
                                 .clickable { showQrSheet = true }
                                 .padding(12.dp),
                             contentAlignment = Alignment.Center
@@ -508,7 +506,7 @@ fun ProductDetailsScreen(
 
                 if (hasSocial) {
                     Spacer(modifier = Modifier.height(24.dp))
-                    Text("تواصل مع البائع", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("تواصل مع البائع", color = LocalAppColors.current.onBackground, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (whatsappNumber.isNotBlank()) {

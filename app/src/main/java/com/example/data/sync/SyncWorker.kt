@@ -45,13 +45,11 @@ class SyncWorker @AssistedInject constructor(
 
     private suspend fun flushPendingPushToken() {
         try {
-
-            val securePending = try {
+            val pending = try {
                 secureStorage.getString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, null)
-            } catch (_: Exception) { null }
-            val prefs = applicationContext.getSharedPreferences("ghassanstore_fcm", Context.MODE_PRIVATE)
-            val pending = securePending?.takeIf { it.isNotBlank() }
-                ?: prefs.getString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, null)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: migrateLegacyFcmToken()
+            } catch (_: Exception) { migrateLegacyFcmToken() }
             if (pending.isNullOrBlank()) return
             val resp = try {
                 authApiService.registerPush(
@@ -60,12 +58,22 @@ class SyncWorker @AssistedInject constructor(
             } catch (_: Exception) { null }
             if (resp?.isSuccessful == true) {
                 try { secureStorage.remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
-                prefs.edit().remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN).apply()
             } else {
-
                 try { com.example.data.calls.CallRepository.registerPushToken(pending) } catch (_: Exception) {}
             }
         } catch (_: Exception) {}
+    }
+
+    private fun migrateLegacyFcmToken(): String? {
+        return try {
+            val prefs = applicationContext.getSharedPreferences("ghassanstore_fcm", Context.MODE_PRIVATE)
+            val legacy = prefs.getString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, null)
+            if (!legacy.isNullOrBlank()) {
+                try { secureStorage.putString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, legacy) } catch (_: Exception) {}
+                try { prefs.edit().remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN).apply() } catch (_: Exception) {}
+            }
+            legacy?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) { null }
     }
 
     private suspend fun syncProducts() {

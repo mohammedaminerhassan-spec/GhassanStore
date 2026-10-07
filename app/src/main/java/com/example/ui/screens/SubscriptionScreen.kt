@@ -30,9 +30,6 @@ import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ShopViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-// Intentional dark premium aesthetic in BOTH modes (paywall style like
-// Netflix/Spotify premium screens). Fully self-consistent: never mixes with
-// LocalAppColors, so it stays readable in light and dark mode.
 private val BgPrimary = Color(0xFF0A0E1A)
 private val BgCard = Color(0xFF141A2A)
 private val BgCardElevated = Color(0xFF1A2340)

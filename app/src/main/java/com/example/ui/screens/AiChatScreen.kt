@@ -425,7 +425,6 @@ private fun ChatBubble(role: String, content: String) {
                 bottomEnd = if (isUser) 4.dp else 16.dp
             ),
             colors = CardDefaults.cardColors(
-                // P1: was hardcoded slate/purple — now theme brand + surface.
                 containerColor = if (isUser) MaterialTheme.colorScheme.primary else appColors.surfaceHigh
             )
         ) {
@@ -479,7 +478,6 @@ private fun TypingIndicator() {
         Spacer(modifier = Modifier.width(6.dp))
         Card(
             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 4.dp),
-            // P1: was hardcoded slate 0xFF1E293B — now theme surface.
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceHigh)
         ) {
             Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -521,7 +519,6 @@ private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             suggestions.take(2).forEachIndexed { i, label ->
-                // P1: was custom Box slate — now M3 AssistChip (ripple + theme).
                 AssistChip(
                     onClick = { onSuggestion(fullTexts[i]) },
                     label = {
@@ -559,7 +556,6 @@ private fun ChatInputBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            // P1: was hardcoded slate 0xFF0F172A — now theme background.
             .background(LocalAppColors.current.background)
             .navigationBarsPadding()
             .imePadding()

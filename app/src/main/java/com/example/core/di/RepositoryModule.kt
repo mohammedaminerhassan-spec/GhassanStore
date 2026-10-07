@@ -59,7 +59,6 @@ object RepositoryModule {
         authApiService: AuthApiService,
         moderationService: AiContentModerationService,
         payPalService: PayPalApiService,
-        // F-14 fix: was `null` — wire the real WS client so realtime chat actually works.
         chatWsClient: com.example.data.websocket.ChatWebSocketClient,
         draftRepository: com.example.data.repository.DraftRepository,
         engagementRepository: com.example.data.repository.EngagementRepository,

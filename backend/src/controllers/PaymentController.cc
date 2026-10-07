@@ -79,10 +79,23 @@ std::string paypalAccessToken(::utils::HttpClient& http) {
                     std::istringstream is(r.body);
                     if (Json::parseFromStream(rb, is, &j, &errs)) {
                         const std::string token = j.get("access_token", "").asString();
+                        long expiresIn = 0;
+                        try {
+                            if (j.isMember("expires_in")) {
+                                if (j["expires_in"].isInt() || j["expires_in"].isUInt() || j["expires_in"].isInt64())
+                                    expiresIn = static_cast<long>(j["expires_in"].asInt64());
+                                else
+                                    expiresIn = std::stol(j["expires_in"].asString());
+                            }
+                        } catch (...) { expiresIn = 0; }
+                        if (expiresIn <= 0) expiresIn = 8 * 3600;
+                        if (expiresIn < 120) expiresIn = 120;
+                        if (expiresIn > 24 * 3600) expiresIn = 24 * 3600;
+                        const long effectiveTtl = expiresIn - 60;
                         if (!token.empty()) {
                             std::lock_guard<std::mutex> wlk(tokenMtx);
                             cachedToken = token;
-                            tokenExpiry = std::chrono::steady_clock::now() + std::chrono::hours(8);
+                            tokenExpiry = std::chrono::steady_clock::now() + std::chrono::seconds(effectiveTtl);
                             result = token;
                         }
                     }
@@ -102,14 +115,19 @@ std::string paypalAccessToken(::utils::HttpClient& http) {
     }
     {
         std::lock_guard<std::mutex> lk(tokenMtx);
-        if (!cachedToken.empty()) return cachedToken;
+        if (!cachedToken.empty() &&
+            tokenExpiry > std::chrono::steady_clock::now() + std::chrono::seconds(60))
+            return cachedToken;
     }
     return {};
 }
 
 bool paypalTransmissionFresh(const std::string& isoUtc, long toleranceSec = 300) {
+    if (isoUtc.empty() || isoUtc.size() > 64) return false;
     int Y = 0, M = 0, D = 0, h = 0, m = 0, s = 0;
-    if (std::sscanf(isoUtc.c_str(), "%4d-%2d-%2dT%2d:%2d:%2dZ", &Y, &M, &D, &h, &m, &s) != 6) return true;
+    if (std::sscanf(isoUtc.c_str(), "%4d-%2d-%2dT%2d:%2d:%2dZ", &Y, &M, &D, &h, &m, &s) != 6) return false;
+    if (M < 1 || M > 12 || D < 1 || D > 31 || h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 60) return false;
+    if (Y < 2020 || Y > 2100) return false;
     std::tm tm{};
     tm.tm_year = Y - 1900; tm.tm_mon = M - 1; tm.tm_mday = D;
     tm.tm_hour = h; tm.tm_min = m; tm.tm_sec = s;
@@ -118,8 +136,10 @@ bool paypalTransmissionFresh(const std::string& isoUtc, long toleranceSec = 300)
 #else
     const std::time_t t = timegm(&tm);
 #endif
-    if (t == static_cast<std::time_t>(-1)) return true;
-    const long long diff = std::llabs(static_cast<long long>(std::time(nullptr)) - static_cast<long long>(t));
+    if (t == static_cast<std::time_t>(-1)) return false;
+    const std::time_t now = std::time(nullptr);
+    if (now == static_cast<std::time_t>(-1)) return false;
+    const long long diff = std::llabs(static_cast<long long>(now) - static_cast<long long>(t));
     return diff <= toleranceSec;
 }
 
@@ -152,10 +172,14 @@ void PaymentController::plans(const drogon::HttpRequestPtr&, std::function<void(
     Json::Value plans(Json::arrayValue);
     auto add = [&](const char* id, const char* name, const std::string& price, const char* interval) {
         Json::Value p;
-
-        double amount = 0.0;
-        try { amount = std::stod(price); } catch (...) { LOG_ERROR << "Invalid PayPal amount for plan " << id << ": '" << price << "'"; return; }
-        p["id"] = id; p["name"] = name; p["price"] = amount; p["currency"] = env("PAYPAL_CURRENCY", "USD"); p["interval"] = interval;
+        bool valid = !price.empty() && price.size() <= 16;
+        size_t dots = 0;
+        for (char c : price) {
+            if (c == '.') { if (++dots > 1) { valid = false; break; } }
+            else if (c < '0' || c > '9') { valid = false; break; }
+        }
+        if (!valid) { LOG_ERROR << "Invalid PayPal amount for plan " << id; return; }
+        p["id"] = id; p["name"] = name; p["price"] = price; p["currency"] = env("PAYPAL_CURRENCY", "USD"); p["interval"] = interval;
         p["features"] = Json::Value(Json::arrayValue);
         plans.append(p);
     };
@@ -382,27 +406,42 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                 eventType == "PAYMENT.CAPTURE.DENIED" || eventType == "CHECKOUT.ORDER.CANCELLED") {
                 trx->execSqlSync("UPDATE subscriptions SET status='cancelled' WHERE paypal_order_id=$1 AND status='active'", orderId);
                 trx->execSqlSync("UPDATE subscriptions SET status='cancelled' WHERE user_id=$1 AND status='active'", userId);
+                trx.reset();
                 Json::Value ack; ack["ok"]=true;
                 return HttpResponse::newHttpJsonResponse(ack);
             }
-            double amountVal = 0; std::string currencyVal = env("PAYPAL_CURRENCY", "USD");
+            auto toCents = [](const std::string& v) -> long long {
+                if (v.empty() || v.size() > 32) return -1;
+                size_t dot = v.find('.');
+                try {
+                    if (dot == std::string::npos) return std::stoll(v) * 100;
+                    std::string whole = v.substr(0, dot);
+                    std::string frac = v.substr(dot + 1);
+                    if (frac.size() > 2) return -1;
+                    while (frac.size() < 2) frac.push_back('0');
+                    long long w = whole.empty() ? 0 : std::stoll(whole);
+                    long long f = std::stoll(frac);
+                    if (w < 0 || f < 0 || f > 99) return -1;
+                    return w * 100 + f;
+                } catch (...) { return -1; }
+            };
+            long long amountCents = -1; std::string currencyVal = env("PAYPAL_CURRENCY", "USD");
             try {
                 if (resource.isMember("amount") && resource["amount"].isObject()) {
-                    amountVal = std::stod(resource["amount"].get("value","0").asString());
+                    amountCents = toCents(resource["amount"].get("value","").asString());
                     currencyVal = resource["amount"].get("currency_code", currencyVal).asString();
                 } else if (resource.isMember("purchase_units") && resource["purchase_units"].isArray() && resource["purchase_units"].size()>0) {
                     auto pu = resource["purchase_units"][0];
                     if (pu.isMember("amount")) {
-                        amountVal = std::stod(pu["amount"].get("value","0").asString());
+                        amountCents = toCents(pu["amount"].get("value","").asString());
                         currencyVal = pu["amount"].get("currency_code", currencyVal).asString();
                     }
                 }
-            } catch(...) { amountVal = 0; }
-            std::string expectedAmt = planAmount(planId);
-            double expectedVal = 0; try{ expectedVal = std::stod(expectedAmt);}catch(...){}
+            } catch(...) { amountCents = -1; }
+            const long long expectedCents = toCents(planAmount(planId));
 
-            if (amountVal <= 0 || expectedVal <= 0 || std::abs(amountVal - expectedVal) > 0.01) {
-                LOG_WARN << "PayPal amount invalid or mismatch (rejected): got " << amountVal << " expected " << expectedVal << " plan " << planId;
+            if (amountCents <= 0 || expectedCents <= 0 || amountCents != expectedCents) {
+                LOG_WARN << "PayPal amount invalid or mismatch (rejected): plan " << planId;
                 trx->rollback(); return drogon::HttpResponse::newHttpResponse();
             }
 
@@ -421,8 +460,10 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                 }
             }
 
+            const std::string amountStr = std::to_string(amountCents / 100) + "." +
+                (amountCents % 100 < 10 ? "0" : "") + std::to_string(amountCents % 100);
             trx->execSqlSync("INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_event_id,paypal_order_id) VALUES ($1,$2,$3,$4,'paypal',$5,$6,$7) ON CONFLICT DO NOTHING",
-                             drogon::utils::getUuid(), userId, amountVal, currencyVal, status, eventId, orderId);
+                             drogon::utils::getUuid(), userId, amountStr, currencyVal, status, eventId, orderId);
             if (status == "completed") {
                 trx->execSqlSync("UPDATE subscriptions SET status='cancelled' WHERE user_id=$1 AND status='active'", userId);
                 trx->execSqlSync("INSERT INTO subscriptions (id,user_id,plan_id,paypal_order_id,status,started_at,expires_at) VALUES ($1,$2,$3,$4,'active',NOW(),NOW()+make_interval(days=>$5))",

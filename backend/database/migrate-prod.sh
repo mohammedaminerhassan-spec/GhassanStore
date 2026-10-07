@@ -66,7 +66,10 @@ apply "8/12" "08_money_type.sql"    "SELECT count(*) FROM information_schema.col
 apply "9/12" "09_comment_images.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='comments' AND column_name='image_url'" "1"
 apply "10/12" "10_architecture_fixes.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_merchants_active_created'" "1"
 apply "11/12" "11_analytics_dashboard.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_analytics_events_time'" "1"
-apply "12/12" "12_backend_p0_indexes.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_push_tokens_last_seen'" "1"
+apply "12/15" "12_backend_p0_indexes.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_push_tokens_last_seen'" "1"
+apply "13/15" "13_refresh_family.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='refresh_tokens' AND column_name='family_id'" "1"
+apply "14/15" "14_fts_backfill.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_title_trgm'" "1"
+apply "15/15" "15_reels_feed.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_reels_feed_cover'" "1"
 
-echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup + money type + architecture fixes + analytics + backend P0 indexes verified."
+echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup + money type + architecture fixes + analytics + backend P0 indexes + refresh family + FTS backfill + reels feed cover verified."
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"
