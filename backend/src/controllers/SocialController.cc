@@ -55,7 +55,7 @@ private:
 
 static bool socialActionAllowed(const std::string& uid, const char* action, int cap, int windowSec) {
     static ActionLimiter limiter;
-    return limiter.allow(action + ":" + uid, cap, std::chrono::seconds(windowSec));
+    return limiter.allow(std::string(action) + ":" + uid, cap, std::chrono::seconds(windowSec));
 }
 
 static bool requireDb(const drogon::orm::DbClientPtr& db,
@@ -246,7 +246,7 @@ void SocialController::followingBlocking(const HttpRequestPtr& req, std::functio
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "followingBlocking")) return;
-        auto res = db->execSqlSync("SELECT following_id FROM followers WHERE follower_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", me, limit, offset);
+        auto res = db->execSqlSync("SELECT following_id FROM followers WHERE follower_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", me, static_cast<long long>(limit), static_cast<long long>(offset));
         Json::Value arr(Json::arrayValue);
         for (auto &row : res) arr.append(row["following_id"].as<std::string>());
         Json::Value out; out["following"] = arr;
@@ -285,7 +285,7 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
         auto db = resolveDb();
         if (!requireDb(db, cb, "listNotificationsFor")) return;
         auto res = db->execSqlSync(
-            "SELECT id,title,body,type,is_read,created_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", me, limit + 1, offset);
+            "SELECT id,title,body,type,is_read,created_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", me, static_cast<long long>(limit + 1), static_cast<long long>(offset));
         const bool hasMore = res.size() > static_cast<size_t>(limit);
         Json::Value arr(Json::arrayValue);
         for (size_t i = 0; i < res.size() && i < static_cast<size_t>(limit); ++i) {
@@ -414,7 +414,7 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
             "SELECT c.id,c.reel_id,c.merchant_id,c.merchant_name,c.merchant_avatar,c.comment_text,c.image_url,c.timestamp FROM comments c "
             "JOIN reels r ON r.id=c.reel_id WHERE c.reel_id=$1 AND r.is_visible=true AND r.is_deleted=false "
             "ORDER BY c.timestamp ASC LIMIT $2 OFFSET $3",
-            reelId, limit + 1, offset);
+            reelId, static_cast<long long>(limit + 1), static_cast<long long>(offset));
         const bool hasMore = res.size() > static_cast<size_t>(limit);
         Json::Value arr(Json::arrayValue);
         for (size_t i = 0; i < res.size() && i < static_cast<size_t>(limit); ++i) {
@@ -699,7 +699,7 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
             "SELECT id,name,email,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
             " COALESCE(cover_uri,'') AS cover_uri,followers_count,products_count,reels_count,"
             " is_verified,is_banned,has_subscription,created_at"
-            " FROM merchants WHERE is_banned=FALSE ORDER BY created_at DESC LIMIT $1 OFFSET $2", limit, static_cast<int>(offset));
+             " FROM merchants WHERE is_banned=FALSE ORDER BY created_at DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit), offset);
         Json::Value arr(Json::arrayValue);
         for (auto &row : res) {
             Json::Value m;

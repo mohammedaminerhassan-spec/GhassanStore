@@ -288,7 +288,7 @@ void CallController::historyBlocking(const HttpRequestPtr& req, std::function<vo
         auto res = db->execSqlSync("SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM (SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM calls WHERE caller_id=$1 UNION ALL SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM calls WHERE callee_id=$1) q ORDER BY created_at DESC LIMIT 50", userId);
         Json::Value arr(Json::arrayValue);
         for (auto &r: res) {
-            Json::Value j; j["id"]=r["id"].as<long long>(); j["channel"]=r["channel"].as<std::string>();
+            Json::Value j; j["id"]=Json::Int64(r["id"].as<long long>()); j["channel"]=r["channel"].as<std::string>();
             j["call_type"]=r["call_type"].as<std::string>(); j["status"]=r["status"].as<std::string>();
             try{j["caller_id"]=r["caller_id"].as<std::string>();}catch(...){}
             try{j["callee_id"]=r["callee_id"].as<std::string>();}catch(...){}

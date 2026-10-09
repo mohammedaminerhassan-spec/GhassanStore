@@ -247,19 +247,19 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                         base +
                         " AND (m.conversation_seq, m.id) > ($2::bigint, $3) "
                         "ORDER BY m.conversation_seq ASC, m.id ASC LIMIT $4",
-                        id, std::to_string(cursorSeq), cursorMsgId, limit + 1);
+                        id, std::to_string(cursorSeq), cursorMsgId, static_cast<long long>(limit + 1));
                 } else if (legacyOffset) {
                     descRows = true;
                     rows = db->execSqlSync(
                         base +
                         " ORDER BY m.conversation_seq DESC, m.id DESC LIMIT $2 OFFSET $3",
-                        id, limit + 1, offset);
+                        id, static_cast<long long>(limit + 1), static_cast<long long>(offset));
                 } else {
                     descRows = true;
                     rows = db->execSqlSync(
                         base +
                         " ORDER BY m.conversation_seq DESC, m.id DESC LIMIT $2",
-                        id, limit + 1);
+                        id, static_cast<long long>(limit + 1));
                 }
 
                 const bool hasMore = rows.size() > static_cast<size_t>(limit);
@@ -398,7 +398,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                     auto sr = trx->execSqlSync(
                         "UPDATE conversations SET last_seq=last_seq+1,last_message=$1,"
                         "last_message_at=$2::bigint,updated_at=NOW() WHERE id=$3 RETURNING last_seq",
-                        text.empty() ? std::string("attached") : text, std::to_string(ts), id);
+                        std::string(text.empty() ? "attached" : text), std::to_string(ts), id);
                     if (sr.empty()) {
                         try { trx->rollback(); } catch (...) {}
                         done(errorResp(k409Conflict, "conversation_update_failed"));

@@ -348,11 +348,11 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
                 res = db->execSqlSync(
                     base + " AND (o.created_at, o.id) < ($2::timestamptz, $3) "
                            "ORDER BY o.created_at DESC, o.id DESC LIMIT $4",
-                    uid, cTime, cId, limit + 1);
+                    uid, cTime, cId, static_cast<long long>(limit + 1));
             } else {
                 res = db->execSqlSync(
                     base + " ORDER BY o.created_at DESC, o.id DESC LIMIT $2 OFFSET $3",
-                    uid, limit + 1, offset);
+                    uid, static_cast<long long>(limit + 1), static_cast<long long>(offset));
             }
 
             const bool hasMore = res.size() > static_cast<size_t>(limit);
@@ -466,7 +466,9 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
         if (res2.empty()) return err(k500InternalServerError, "internal");
         Json::Value out;
         out["order"] = rowToOrder(res2[0]);
-        notifyStatusChange(db, buyer == uid ? merchant : buyer, id, to);
+        const std::string buyer2 = res2[0]["buyer_id"].as<std::string>();
+        const std::string merchant2 = res2[0]["merchant_id"].as<std::string>();
+        notifyStatusChange(db, buyer2 == uid ? merchant2 : buyer2, id, to);
         return HttpResponse::newHttpJsonResponse(out);
     } catch (...) { return err(k500InternalServerError, "internal"); }
 }

@@ -149,7 +149,6 @@ CREATE INDEX IF NOT EXISTS idx_reels_merchant ON reels(merchant_id);
 CREATE INDEX IF NOT EXISTS idx_reels_product ON reels(product_id);
 CREATE INDEX IF NOT EXISTS idx_reels_visible ON reels(is_deleted, is_visible, date_added DESC);
 CREATE INDEX IF NOT EXISTS idx_reels_active_cursor ON reels(date_added DESC, id DESC) WHERE is_deleted=false AND is_visible=true;
-CREATE INDEX IF NOT EXISTS idx_reels_media_metadata ON reels(media_type, duration_seconds) WHERE is_deleted=false AND is_visible=true;
 
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS comments_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT '';
@@ -161,6 +160,7 @@ ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS file_size BIGINT NOT NULL D
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS duration_seconds INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS width INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS height INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_reels_media_metadata ON reels(media_type, duration_seconds) WHERE is_deleted=false AND is_visible=true;
 
 CREATE TABLE IF NOT EXISTS followers (
     id TEXT PRIMARY KEY,
@@ -425,6 +425,7 @@ CREATE TRIGGER trg_products_updated BEFORE UPDATE ON products FOR EACH ROW EXECU
 DROP TRIGGER IF EXISTS trg_conversations_updated ON conversations;
 CREATE TRIGGER trg_conversations_updated BEFORE UPDATE ON conversations FOR EACH ROW EXECUTE FUNCTION update_updated_at();
 
+DROP VIEW IF EXISTS v_products_full;
 CREATE OR REPLACE VIEW v_products_full AS
 SELECT p.*, m.name AS merchant_verified_name, m.is_verified, m.has_subscription
 FROM products p JOIN merchants m ON m.id = p.merchant_id
