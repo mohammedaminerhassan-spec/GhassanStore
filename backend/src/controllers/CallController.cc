@@ -72,7 +72,7 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
 
     std::string auth = req->getHeader("Authorization");
     std::string callerId;
-    if (auth.rfind("Bearer ",0)==0) {
+    if (auth.rfind("Bearer ",0)==0 && g_jwt) {
         callerId = g_jwt->verifyAccessToken(auth.substr(7));
     }
     if (callerId.empty()) {
@@ -102,7 +102,7 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
         if (callerChk.empty()) { Json::Value err; err["error"]="forbidden"; auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k403Forbidden); cb(r); return; }
         std::string channel = "call_" + drogon::utils::getUuid();
         auto res = db->execSqlSync("INSERT INTO calls (channel,caller_id,callee_id,call_type,status) VALUES ($1,$2,$3,$4,'ringing') RETURNING id", channel, callerId, calleeId, callType);
-        long callId = res[0]["id"].as<long>();
+        long long callId = res[0]["id"].as<long long>();
 
         std::vector<std::string> tokens;
         try {
@@ -122,7 +122,7 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
                     try { avatar = uRes[0]["avatar_uri"].as<std::string>(); } catch (...) {}
                 }
             } catch (...) {}
-            long cid = callId;
+            long long cid = callId;
             std::string ch = channel, ct = callType, cn = callerName, av = avatar, crid = callerId;
             for (const auto& tok : tokens) {
                 ::utils::WorkerPools::notificationPool().enqueue([tok, cid, ch, ct, cn, av, crid] {
@@ -180,12 +180,12 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
     }
     std::string auth = req->getHeader("Authorization");
     std::string userId;
-    if (auth.rfind("Bearer ",0)==0) userId = g_jwt->verifyAccessToken(auth.substr(7));
+    if (auth.rfind("Bearer ",0)==0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
     if (userId.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
 
-    long callId = 0;
+    long long callId = 0;
     try {
-        callId = std::stol(id);
+        callId = std::stoll(id);
     } catch (...) {
         Json::Value e; e["error"]="invalid_call_id"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
@@ -238,11 +238,11 @@ void CallController::end(const HttpRequestPtr& req, std::function<void(const Htt
 void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string auth = req->getHeader("Authorization");
     std::string userId;
-    if (auth.rfind("Bearer ",0)==0) userId = g_jwt->verifyAccessToken(auth.substr(7));
+    if (auth.rfind("Bearer ",0)==0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
     if (userId.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        long cid = 0; try { cid = std::stol(id); } catch(...) { Json::Value e; e["error"]="invalid id"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        long long cid = 0; try { cid = std::stoll(id); } catch(...) { Json::Value e; e["error"]="invalid id"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
         auto chk = db->execSqlSync("SELECT caller_id, callee_id, status FROM calls WHERE id=$1::bigint", std::to_string(cid));
         if (chk.empty()) { Json::Value e; e["error"]="not found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         if (chk[0]["caller_id"].as<std::string>() != userId && chk[0]["callee_id"].as<std::string>() != userId) { Json::Value e; e["error"]="forbidden"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
@@ -280,7 +280,7 @@ void CallController::history(const HttpRequestPtr& req, std::function<void(const
 void CallController::historyBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string auth = req->getHeader("Authorization");
     std::string userId;
-    if (auth.rfind("Bearer ",0)==0) userId = g_jwt->verifyAccessToken(auth.substr(7));
+    if (auth.rfind("Bearer ",0)==0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
     if (userId.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -288,7 +288,7 @@ void CallController::historyBlocking(const HttpRequestPtr& req, std::function<vo
         auto res = db->execSqlSync("SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM (SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM calls WHERE caller_id=$1 UNION ALL SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM calls WHERE callee_id=$1) q ORDER BY created_at DESC LIMIT 50", userId);
         Json::Value arr(Json::arrayValue);
         for (auto &r: res) {
-            Json::Value j; j["id"]=r["id"].as<long>(); j["channel"]=r["channel"].as<std::string>();
+            Json::Value j; j["id"]=r["id"].as<long long>(); j["channel"]=r["channel"].as<std::string>();
             j["call_type"]=r["call_type"].as<std::string>(); j["status"]=r["status"].as<std::string>();
             try{j["caller_id"]=r["caller_id"].as<std::string>();}catch(...){}
             try{j["callee_id"]=r["callee_id"].as<std::string>();}catch(...){}

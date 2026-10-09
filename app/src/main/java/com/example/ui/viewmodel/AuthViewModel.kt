@@ -48,7 +48,7 @@ class AuthViewModel @Inject constructor(
     val isDarkTheme: StateFlow<Boolean> = _isDarkTheme.asStateFlow()
 
     private val _appLanguage = MutableStateFlow(
-        AppLanguage.values().find { it.code == secureStorage.getString(StorageKeys.LANG_CODE, null) } ?: AppLanguage.ARABIC
+        AppLanguage.entries.find { it.code == secureStorage.getString(StorageKeys.LANG_CODE, null) } ?: AppLanguage.ARABIC
     )
     val appLanguage: StateFlow<AppLanguage> = _appLanguage.asStateFlow()
 

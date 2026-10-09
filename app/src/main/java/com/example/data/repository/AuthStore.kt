@@ -167,19 +167,26 @@ class AuthStore(
         val canonicalId = user?.id?.takeIf { it.isNotBlank() } ?: email.ifBlank { phone }
         if (canonicalId.isEmpty()) return
 
-        if (token.isNotEmpty()) {
-            secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, token)
-            com.example.data.ai.remote.TokenStore.setToken(token)
-            if (!refreshToken.isNullOrEmpty()) {
-                secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, refreshToken)
+        try {
+            if (token.isNotEmpty()) {
+                secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, token)
+                com.example.data.ai.remote.TokenStore.setToken(token)
+                if (!refreshToken.isNullOrEmpty()) {
+                    secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, refreshToken)
+                }
+                secureStorage.putString(SecureStorage.KEY_USER_ID, canonicalId)
             }
-            secureStorage.putString(SecureStorage.KEY_USER_ID, canonicalId)
-        }
 
-        secureStorage.putString(StorageKeys.LOGGED_IN_EMAIL, email)
-        secureStorage.putString(StorageKeys.LOGGED_IN_NAME, user?.name ?: "")
-        secureStorage.putString(StorageKeys.LOGGED_IN_PHONE, phone)
-        secureStorage.putString(StorageKeys.LOGGED_IN_AVATAR, user?.resolvedAvatar ?: "")
+            secureStorage.putString(StorageKeys.LOGGED_IN_EMAIL, email)
+            secureStorage.putString(StorageKeys.LOGGED_IN_NAME, user?.name ?: "")
+            secureStorage.putString(StorageKeys.LOGGED_IN_PHONE, phone)
+            secureStorage.putString(StorageKeys.LOGGED_IN_AVATAR, user?.resolvedAvatar ?: "")
+        } catch (e: Exception) {
+            android.util.Log.e("AuthStore", "Failed to persist session in secureStorage (keystore error)", e)
+            if (token.isNotEmpty()) {
+                com.example.data.ai.remote.TokenStore.setToken(token)
+            }
+        }
 
         val isGoogle = user?.authProvider == "google" || user?.isGoogleAccount == true
         val existing = shopDao.getMerchantById(canonicalId)

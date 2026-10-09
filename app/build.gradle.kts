@@ -26,6 +26,19 @@ android {
     namespace = "com.example"
     compileSdk = 36
 
+    fun isReleaseBuild(): Boolean =
+        gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+
+    // AGP refuses to build an App Bundle while ABI splits are enabled, because a
+    // bundle already does per-device ABI splitting (better than we can do by
+    // hand). So: splits ON for assembleRelease, OFF for bundleRelease.
+    fun isBundleBuild(): Boolean =
+        gradle.startParameter.taskNames.any {
+            it.contains("Bundle", ignoreCase = true) || it.contains("bundle", ignoreCase = true)
+        }
+
+    val useAbiSplits = !isBundleBuild()
+
     val versionProps = Properties().apply {
         val versionPropsFile = rootProject.file("version.properties")
         if (versionPropsFile.exists()) {
@@ -64,9 +77,11 @@ android {
         versionName = computedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-        }
+        // ndk.abiFilters must NOT be set: AGP rejects it whenever splits.abi is
+        // configured. The ABI list lives in splits.abi below instead.
+        // Note ML Kit ships a bundled barcode model, so the
+        // "barcode-scanning" (non play-services) variant is required for
+        // offline scanning to work at all.
 
         buildConfigField("String", "CLOUDINARY_CLOUD_NAME", "\"$cloudinaryCloudName\"")
         buildConfigField("String", "CLOUDINARY_UPLOAD_PRESET", "\"$cloudinaryPreset\"")
@@ -119,16 +134,34 @@ android {
         }
         debug {
 
+            // Never bake a live remote tunnel into the build. Debug defaults to
+            // the emulator host loopback so a missing DEBUG_BASE_URL can only
+            // ever reach a local docker-compose stack, never production.
+            // Point it at a device with: -PDEBUG_BASE_URL=http://<lan-ip>:8088/
             val debugUrl = System.getenv("DEBUG_BASE_URL")
                 ?: project.findProperty("DEBUG_BASE_URL")?.toString()
-                ?: "https://uniformed-porous-idly.ngrok-free.dev/"
+                ?: "http://10.0.2.2:8080/"
             buildConfigField("String", "BASE_URL", "\"$debugUrl\"")
         }
     }
 
     splits {
         abi {
-            isEnable = false
+            // Native code (Agora RTC, FFmpegKit, ML Kit barcode) was ~214 MB of
+            // a universal APK because it is duplicated per ABI. Per-ABI APKs keep
+            // every feature identical while cutting the download to roughly a
+            // third. No universal APK: it would only re-add the bloat. For Play,
+            // prefer the AAB from bundleRelease — Play splits per device itself.
+            isEnable = useAbiSplits
+            reset()
+            // x86_64 is emulator-only. Shipping it in release triples the native
+            // payload for zero real devices, so release gets the two ARM ABIs.
+            include(*(if (isReleaseBuild()) {
+                arrayOf("arm64-v8a", "armeabi-v7a")
+            } else {
+                arrayOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            }))
+            isUniversalApk = false
         }
     }
 
@@ -142,12 +175,61 @@ android {
         buildConfig = true
     }
 
+    // Agora's optional extensions are a large slice of the APK and this app
+    // never touches them: there is no ExtensionManager / AgoraExtension usage
+    // anywhere in the source. Agora extensions are strictly opt-in, so the
+    // shared objects for features the app never enables cannot affect calling.
+    //
+    // DELIBERATELY KEPT even though they are large, because removing them
+    // would break real functionality:
+    //   libagora_ai_echo_cancellation*  — AEC is on by default for every call
+    //   libagora_ai_noise_suppression*  — NS is on by default for every call
+    //   libagora_video_decoder/encoder  — software codec fallback on old devices
+    //   libagora_video_av1_*            — AV1 support where hardware lacks it
+    //   libagora-ffmpeg, libagora-fdkaac, libagora-soundtouch — audio codecs
+    //
+    // Removed here (~27 MB per ABI): spatial audio, lip sync, clear vision,
+    // segmentation, audio beautify, content inspect, face capture, face
+    // detection, screen capture, video quality analyzer.
+    // If a feature ever needs one, delete its entry rather than discovering
+    // the failure at runtime.
+    packaging {
+        jniLibs {
+            excludes += setOf(
+                // video/AI effects the app never enables
+                "**/libagora_spatial_audio_extension.so",
+                "**/libagora_lip_sync_extension.so",
+                "**/libagora_clear_vision_extension.so",
+                "**/libagora_segmentation_extension.so",
+                "**/libagora_audio_beauty_extension.so",
+                "**/libagora_content_inspect_extension.so",
+                "**/libagora_face_capture_extension.so",
+                "**/libagora_face_detection_extension.so",
+                "**/libagora_screen_capture_extension.so",
+                "**/libagora_video_quality_analyzer_extension.so"
+            )
+        }
+        resources {
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/DEPENDENCY*",
+                "/META-INF/*.kotlin_module",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json"
+            )
+        }
+    }
+
     lint {
         abortOnError = true
         warningsAsErrors = false
         disable += "RemoveWorkManagerInitializer"
         disable += "UnsafeOptInUsageError"
         disable += "ObsoleteSdkInt"
+        // local.properties is machine-local and holds only sdk.dir; it must
+        // never be rewritten to escape the drive-letter colon. Gradle and AGP
+        // both parse the unescaped form correctly.
+        disable += "PropertyEscape"
         checkReleaseBuilds = true
     }
 
@@ -159,9 +241,13 @@ android {
 }
 
 secrets {
-
+  // Reads app/secrets.properties ONLY, and generates a BuildConfig String for
+  // every key in it — so that file must contain nothing but public-by-design
+  // values. Server-side credentials live in backend/.env and are read by the
+  // Drogon backend at runtime.
+  // No defaultPropertiesFileName: there is deliberately no .env file anywhere
+  // in the Android module.
   propertiesFileName = "secrets.properties"
-  defaultPropertiesFileName = ".env.example"
 }
 
 
@@ -206,11 +292,28 @@ tasks.configureEach {
             check(!baseUrl.isNullOrBlank()) {
                 "RELEASE_BASE_URL must be set for release builds"
             }
-            check(!baseUrl.contains("ngrok", ignoreCase = true)
-                && !baseUrl.contains("localhost", ignoreCase = true)
-                && !baseUrl.contains("10.0.2.2")
-                && !baseUrl.contains("192.168.")) {
-                "Refusing release build with non-production BASE_URL: $baseUrl (expected https://api.ghassanstore.ma/)"
+            // Escape hatch for deliberately testing a signed release build against the
+            // ngrok tunnel while the Cloudflare domain does not exist yet.
+            // Off by default, so an accidental release build can never ship
+            // pointing at a tunnel. Requires BOTH the flag and an explicit URL.
+            val allowTunnel = project.findProperty("ALLOW_TUNNEL_RELEASE")?.toString()?.toBoolean() == true ||
+                System.getenv("ALLOW_TUNNEL_RELEASE") == "true"
+            val isTunnelUrl = baseUrl.contains("ngrok", ignoreCase = true) ||
+                baseUrl.contains("trycloudflare", ignoreCase = true)
+            if (isTunnelUrl) {
+                check(allowTunnel) {
+                    "Refusing release build with tunnel URL: $baseUrl. " +
+                        "This is only allowed for on-device testing. Pass " +
+                        "-PALLOW_TUNNEL_RELEASE=true if that is really what you want, " +
+                        "and never publish the resulting APK."
+                }
+                logger.warn("WARNING: building a RELEASE APK against the TUNNEL $baseUrl. This build is for local device testing only.")
+            } else {
+                check(!baseUrl.contains("localhost", ignoreCase = true)
+                    && !baseUrl.contains("10.0.2.2")
+                    && !baseUrl.contains("192.168.")) {
+                    "Refusing release build with non-production BASE_URL: $baseUrl (expected https://api.ghassanstore.ma/)"
+                }
             }
         }
     }
@@ -290,11 +393,6 @@ dependencies {
   testImplementation(libs.mockito.core)
   testImplementation(libs.mockito.kotlin)
   testImplementation(libs.truth)
-  androidTestImplementation(platform(libs.androidx.compose.bom))
-  androidTestImplementation(libs.androidx.compose.ui.test.junit4)
-  androidTestImplementation(libs.androidx.espresso.core)
-  androidTestImplementation(libs.androidx.junit)
-  androidTestImplementation(libs.androidx.runner)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
@@ -302,11 +400,10 @@ dependencies {
   "ksp"(libs.hilt.android.compiler)
   implementation(libs.hilt.android)
   implementation(libs.androidx.hilt.navigation.compose)
-  implementation("androidx.hilt:hilt-work:1.3.0")
-  "ksp"("androidx.hilt:hilt-compiler:1.3.0")
+  implementation(libs.androidx.hilt.work)
+  "ksp"(libs.androidx.hilt.compiler)
   implementation(libs.androidx.security.crypto)
-  implementation(libs.androidx.browser)
-  implementation("com.github.jeziellago:compose-markdown:0.5.2")
+  implementation(libs.compose.markdown)
 
   debugImplementation(libs.leakcanary)
   implementation(libs.profileinstaller)

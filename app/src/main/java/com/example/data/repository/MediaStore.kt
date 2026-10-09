@@ -16,6 +16,10 @@ class MediaStore(
     private val session: SessionState
 ) {
 
+    private companion object {
+        const val TAG = "MediaStore"
+    }
+
     suspend fun uploadMedia(
         fileUri: String,
         mimeType: String,
@@ -50,13 +54,12 @@ class MediaStore(
     }
 
     suspend fun uploadToCdn(localUri: String, onProgress: ((Float) -> Unit)? = null): String {
-        if (localUri.isBlank() || isRemoteUri(localUri)) return localUri
-        val mime = when {
-            localUri.endsWith(".mp4") || localUri.endsWith(".webm") -> "video/mp4"
-            localUri.endsWith(".png") -> "image/png"
-            localUri.endsWith(".webp") -> "image/webp"
-            localUri.endsWith(".mp3") || localUri.endsWith(".aac") || localUri.endsWith(".m4a") -> "audio/mpeg"
-            else -> "image/jpeg"
+        if (localUri.isBlank()) return ""
+        if (isRemoteUri(localUri)) return localUri
+        val mime = detectMimeType(localUri)
+        if (mime.isBlank()) {
+            android.util.Log.w(TAG, "unsupported media, refusing to upload: $localUri")
+            return ""
         }
         val direct = runCatching {
             CloudinaryUploader.uploadPublicFile(
@@ -64,7 +67,38 @@ class MediaStore(
             )
         }.getOrNull()?.takeIf { it.startsWith("https://res.cloudinary.com/") }
         if (direct != null) return direct
-        return uploadMedia(localUri, mime, privateMedia = false, onProgress = onProgress) ?: localUri
+        return uploadMedia(localUri, mime, privateMedia = false, onProgress = onProgress)
+            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("/uploads/") }
+            ?: ""
+    }
+
+    private fun detectMimeType(uri: String): String {
+        val lower = uri.lowercase()
+        val byExtension = when {
+            lower.endsWith(".mp4") || lower.endsWith(".m4v") -> "video/mp4"
+            lower.endsWith(".webm") -> "video/webm"
+            lower.endsWith(".mov") -> "video/quicktime"
+            lower.endsWith(".mkv") -> "video/x-matroska"
+            lower.endsWith(".3gp") -> "video/3gpp"
+            lower.endsWith(".3g2") -> "video/3gpp2"
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".webp") -> "image/webp"
+            lower.endsWith(".gif") -> "image/gif"
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+            lower.endsWith(".mp3") -> "audio/mpeg"
+            lower.endsWith(".aac") -> "audio/aac"
+            lower.endsWith(".m4a") -> "audio/mp4"
+            lower.endsWith(".ogg") || lower.endsWith(".oga") -> "audio/ogg"
+            lower.endsWith(".opus") -> "audio/opus"
+            lower.endsWith(".wav") -> "audio/wav"
+            else -> ""
+        }
+        if (byExtension.isNotEmpty()) return byExtension
+        if (!uri.startsWith("content://")) return ""
+        val resolved = runCatching {
+            context.contentResolver.getType(Uri.parse(uri))
+        }.getOrNull().orEmpty()
+        return if (resolved.isBlank() || resolved == "application/octet-stream") "" else resolved
     }
 
     suspend fun createReelOnServer(
@@ -83,6 +117,8 @@ class MediaStore(
                     id = reelId,
                     productId = productId,
                     videoUri = videoUrl,
+                    thumbnailUri = thumbnailUrl,
+                    audioUri = audioUrl,
                     description = description,
                     merchantId = user?.id ?: "",
                     merchantName = user?.name ?: ""

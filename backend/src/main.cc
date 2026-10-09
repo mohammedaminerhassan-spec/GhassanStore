@@ -10,19 +10,19 @@
 #include "utils/AsyncWorker.h"
 #include "utils/WorkerPools.h"
 #include "utils/Cache.h"
-
-class ChatWsController {
-public:
-    static void periodicCleanup();
-};
-class AuthController {
-public:
-    static void periodicCleanup();
-};
+#include "controllers/AuthController.h"
+#include "controllers/ChatWsController.h"
+#include "controllers/MediaController.h"
 #include <memory>
 #include <cstdlib>
 #include <chrono>
 #include <filesystem>
+#include <thread>
+
+static bool envFlag(const char* name) {
+    const char* v = std::getenv(name);
+    return v != nullptr && *v != '\0';
+}
 
 static void sweepStaleUploadTmp() {
     const char* dirs[] = {"./uploads/tmp", "/app/uploads/tmp"};
@@ -104,7 +104,7 @@ int main() {
         return true;
     };
     const char* envVal0 = std::getenv("ENV");
-    const bool isProdEnv = (envVal0 && std::string(envVal0) == "prod") || std::getenv("RENDER") || std::getenv("ORACLE_CLOUD");
+    const bool isProdEnv = (envVal0 && std::string(envVal0) == "prod") || envFlag("RENDER") || envFlag("ORACLE_CLOUD");
     if (jwtEnv && isHex64(jwtEnv)) jwtSecret = jwtEnv;
     else if (jwtEnv && std::string(jwtEnv).size() >= 64) {
         LOG_WARN << "JWT_SECRET is 64+ chars but not hex — weak, rotate to 64 hex (openssl rand -hex 32)";
@@ -117,28 +117,52 @@ int main() {
     else if (jwtEnv && std::string(jwtEnv).size() >= 32) {
         LOG_WARN << "JWT_SECRET is 32-63 chars — weak, please rotate to 64 hex (openssl rand -hex 32)";
         jwtSecret = jwtEnv;
-        const char* envVal = std::getenv("ENV");
-        bool isProd = envVal && std::string(envVal)=="prod";
-        if (isProd || std::getenv("RENDER") || std::getenv("ORACLE_CLOUD")) {
+        if (isProdEnv) {
             LOG_FATAL << "JWT_SECRET must be >=64 hex in prod — aborting (openssl rand -hex 32)";
             return 1;
         }
     } else {
-        const char* envVal = std::getenv("ENV");
-        bool isProd = envVal && std::string(envVal)=="prod";
-        if (isProd || std::getenv("RENDER") || std::getenv("ORACLE_CLOUD")) {
-            LOG_FATAL << "JWT_SECRET missing or <32 chars — aborting (set 64 hex)";
-            return 1;
-        }
-        jwtSecret = jwtEnv ? std::string(jwtEnv) : "dev_jwt_secret_change_in_prod_must_be_64_hex_0123456789abcdef0123456789ab";
-        LOG_WARN << "Using dev JWT_SECRET — generate 64 hex for prod: openssl rand -hex 32";
+        // No usable JWT_SECRET. There is deliberately no built-in fallback
+        // secret here: any string compiled into this binary is public to
+        // anyone with the source, so a default would let them mint valid
+        // tokens for any user whenever the variable is unset. Fail closed
+        // in every environment, not just prod.
+        LOG_FATAL << "JWT_SECRET missing or <32 chars — aborting (set 64 hex: openssl rand -hex 32)";
+        return 1;
     }
     const char* eGemini = std::getenv("GEMINI_API_KEY"); std::string geminiKey = eGemini ? eGemini : "";
     const char* eGroq = std::getenv("GROQ_API_KEY"); std::string groqKey = eGroq ? eGroq : "";
     const char* eAgora = std::getenv("AGORA_APP_ID"); std::string agoraId = eAgora ? eAgora : "";
     const char* eAgoraCert = std::getenv("AGORA_APP_CERTIFICATE"); std::string agoraCert = eAgoraCert ? eAgoraCert : "";
-    const char* eFcmProj = std::getenv("FCM_PROJECT_ID"); std::string fcmProject = eFcmProj ? eFcmProj : "ghassanstore-real";
+// No built-in project id: it must match the Firebase project the Android app
+    // is actually registered against (see app/google-services.json project_id) and
+    // the service account below. A wrong value makes AuthService reject valid
+    // Firebase ID tokens and makes FCM sends target the wrong project.
+    const char* eFcmProj = std::getenv("FCM_PROJECT_ID"); std::string fcmProject = eFcmProj ? eFcmProj : "";
     const char* eFcmJson = std::getenv("FCM_SERVICE_ACCOUNT_JSON"); std::string fcmJson = eFcmJson ? eFcmJson : "";
+    if (fcmProject.empty()) {
+        LOG_WARN << "FCM_PROJECT_ID not set — push notifications and Firebase login will be disabled";
+    } else if (!fcmJson.empty()) {
+        // Catch the mismatch that actually happened here: a service account
+        // from one project with a project id from another.
+        const std::string svcProjectField = "\"project_id\":\"";
+        const size_t at = fcmJson.find(svcProjectField);
+        if (at == std::string::npos) {
+            const std::string spaced = "\"project_id\": \"";
+            const size_t at2 = fcmJson.find(spaced);
+            if (at2 != std::string::npos) {
+                const std::string svcProject = fcmJson.substr(
+                    at2 + spaced.size(),
+                    fcmJson.find('"', at2 + spaced.size()) - (at2 + spaced.size()));
+                if (!svcProject.empty() && svcProject != fcmProject) {
+                    LOG_FATAL << "FCM_PROJECT_ID (" << fcmProject << ") does not match FCM_SERVICE_ACCOUNT_JSON project_id ("
+                              << svcProject << ") — push and Firebase login would target the wrong project. Fix backend/.env.";
+                    return 1;
+                }
+                LOG_INFO << "FCM project verified: " << fcmProject;
+            }
+        }
+    }
     const char* ePayId = std::getenv("PAYPAL_CLIENT_ID"); std::string paypalId = ePayId ? ePayId : "";
     const char* ePaySecret = std::getenv("PAYPAL_SECRET"); std::string paypalSecret = ePaySecret ? ePaySecret : "";
     const char* ePayMode = std::getenv("PAYPAL_MODE"); std::string paypalMode = ePayMode ? ePayMode : "sandbox";
@@ -156,6 +180,10 @@ int main() {
     g_fcm = std::make_shared<services::FcmService>(fcmProject, fcmJson);
 
     try {
+        try {
+            std::error_code logEc;
+            std::filesystem::create_directories("./logs", logEc);
+        } catch (...) {}
         if (std::filesystem::exists("./config.json")) {
             drogon::app().loadConfigFile("./config.json");
             LOG_INFO << "Loaded ./config.json";
@@ -211,14 +239,18 @@ int main() {
             if (!isPooled) connInfo += " options='-c statement_timeout=30000 -c idle_in_transaction_session_timeout=30000'";
             LOG_INFO << "Creating DB client from DATABASE_URL host=" << host << " db=" << dbname << (isNeon ? " (Neon pooled, 30s timeout)" : "");
         } else {
+            // No DATABASE_URL. Never fall back to a compiled-in credential.
+            // Read the password from the environment so local docker-compose
+            // runs work, but fail closed if even that is missing.
             const char* env = std::getenv("ENV");
             const bool isProd = env && std::string(env) == "prod";
-            if (isProd) {
-                LOG_FATAL << "DATABASE_URL is required in production; refusing to start with source-controlled credentials";
+            const char* pw = std::getenv("POSTGRES_PASSWORD");
+            if (isProd || !pw || std::string(pw).size() < 8) {
+                LOG_FATAL << "DATABASE_URL is required (and POSTGRES_PASSWORD >=8 chars when falling back); refusing to start with baked-in credentials";
                 return 1;
             }
-            connInfo = "host=db port=5432 dbname=ghassanstore user=ghassan password=dev_only_change_me";
-            LOG_WARN << "DATABASE_URL missing: using development-only local database credentials";
+            connInfo = "host=db port=5432 dbname=ghassanstore user=ghassan password=" + std::string(pw);
+            LOG_WARN << "DATABASE_URL missing: using development-only local database credentials from POSTGRES_PASSWORD";
         }
         try {
 
@@ -246,7 +278,7 @@ int main() {
         else drogon::app().setThreadNum(2);
     }
     try {
-        drogon::app().setClientMaxBodySize(16u * 1024u * 1024u);
+        drogon::app().setClientMaxBodySize(17u * 1024u * 1024u);
         drogon::app().setClientMaxMemoryBodySize(1u * 1024u * 1024u);
     } catch (...) {}
 
@@ -267,10 +299,16 @@ int main() {
                     });
                 } catch (...) {}
             });
+            drogon::app().getLoop()->runEvery(600, [] {
+                try {
+                    ::utils::WorkerPools::mediaPool().enqueue([] { sweepStaleUploadTmp(); });
+                } catch (...) {}
+                try {
+                    ::utils::WorkerPools::mediaPool().enqueue([] { MediaController::periodicCleanup(); });
+                } catch (...) {}
+            });
         } catch (...) {}
     });
-
-    sweepStaleUploadTmp();
 
     LOG_INFO << "WorkerPools effective capacity cpu=" << ::utils::WorkerPools::cpuPool().capacity()
              << " critical=" << ::utils::WorkerPools::criticalPool().capacity()

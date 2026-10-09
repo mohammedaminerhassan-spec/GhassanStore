@@ -19,7 +19,8 @@ if not exist "%NGROK_BIN%" set NGROK_BIN=ngrok.exe
 echo.
 echo  ===============================================
 echo   GhassanStore Server - START
-echo   URL: https://uniformed-porous-idly.ngrok-free.dev
+echo   PRIMARY  : https://api.ghassanstore.ma        (Cloudflare tunnel)
+echo   FALLBACK : https://uniformed-porous-idly.ngrok-free.dev  (ngrok)
 echo  ===============================================
 echo.
 
@@ -65,21 +66,33 @@ goto waitloop
 :healthy
 echo [OK] backend healthy
 
-echo [3/3] Starting ngrok tunnel ...
+echo [3/3] Starting ngrok FALLBACK tunnel on its own reserved domain ...
 tasklist /FI "IMAGENAME eq ngrok.exe" 2>NUL | find /I "ngrok.exe" >NUL
 if %errorlevel%==0 (
-    echo [OK] ngrok already running - showing existing tunnel window
+    echo [OK] ngrok already running - existing tunnel kept
     echo      (Web Interface: http://127.0.0.1:4040)
 ) else (
-    start "GhassanStore Tunnel" "%NGROK_BIN%" http --authtoken=3Iuxs8pR628QVxAXqDwVCEAC3UK_5bAN6uFYDAqxH5UZH17Zy --url=uniformed-porous-idly.ngrok-free.dev 8088
-    timeout /t 12 /nobreak >nul
+    rem Credentials never live in this file. Use the NGROK_AUTHTOKEN env var or
+    rem %USERPROFILE%\ngrok\ngrok.yml (ngrok config add-authtoken ^<token^>).
+    if defined NGROK_AUTHTOKEN (
+        start "GhassanStore Tunnel" "%NGROK_BIN%" http --authtoken=%NGROK_AUTHTOKEN% --url=uniformed-porous-idly.ngrok-free.dev --log="%COMPOSE_DIR%logs\ngrok.log" --log-level=info 8088
+        timeout /t 12 /nobreak >nul
+    ) else if exist "%USERPROFILE%\ngrok\ngrok.yml" (
+        start "GhassanStore Tunnel" "%NGROK_BIN%" http --url=uniformed-porous-idly.ngrok-free.dev --log="%COMPOSE_DIR%logs\ngrok.log" --log-level=info 8088
+        timeout /t 12 /nobreak >nul
+    ) else (
+        echo [SKIP] No ngrok credentials. Either: ngrok config add-authtoken ^<token^>
+        echo        or set NGROK_AUTHTOKEN in the environment.
+        echo        Cloudflare is the primary tunnel, so this is optional.
+    )
 )
 
-curl.exe -s -o NUL -w "public:%%{http_code}" --max-time 60 https://uniformed-porous-idly.ngrok-free.dev/api/v1/health/live
+curl.exe -s -o NUL -w "fallback:%%{http_code}" --max-time 60 https://uniformed-porous-idly.ngrok-free.dev/api/v1/health/live
 echo.
 echo.
 echo  ===============================================
-echo   SERVER READY: https://uniformed-porous-idly.ngrok-free.dev
+echo   FALLBACK : https://uniformed-porous-idly.ngrok-free.dev
+echo   PRIMARY  : https://api.ghassanstore.ma  (needs TUNNEL_TOKEN in backend\.env)
 echo  ===============================================
 echo.
 pause

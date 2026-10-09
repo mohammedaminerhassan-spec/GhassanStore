@@ -1,7 +1,10 @@
 package com.example.core.util
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.location.Location
+import androidx.core.content.ContextCompat
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationServices
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -104,16 +107,30 @@ object GeoUtils {
         }
     }
 
-    suspend fun getCurrentLocation(context: Context): Location? = suspendCancellableCoroutine { cont ->
-        try {
-            val client: FusedLocationProviderClient = LocationServices.getFusedLocationProviderClient(context)
-            client.lastLocation.addOnSuccessListener { location: Location? ->
-                cont.resume(location)
-            }.addOnFailureListener {
+    fun hasLocationPermission(context: Context): Boolean {
+        val fine = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
+    suspend fun getCurrentLocation(context: Context): Location? {
+        if (!hasLocationPermission(context)) return null
+        return suspendCancellableCoroutine { cont ->
+            try {
+                val client: FusedLocationProviderClient =
+                    LocationServices.getFusedLocationProviderClient(context)
+                client.lastLocation
+                    .addOnSuccessListener { location: Location? -> cont.resume(location) }
+                    .addOnFailureListener { cont.resume(null) }
+            } catch (_: SecurityException) {
+                cont.resume(null)
+            } catch (_: Exception) {
                 cont.resume(null)
             }
-        } catch (e: Exception) {
-            cont.resume(null)
         }
     }
 

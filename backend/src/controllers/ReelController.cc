@@ -9,9 +9,143 @@
 #include "../utils/Globals.h"
 #include "../utils/Cache.h"
 #include "../utils/AsyncWorker.h"
+#include "../utils/MediaCleanup.h"
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
 using namespace drogon;
+
+namespace {
+
+const char* const kReelSelect =
+    "SELECT r.id,COALESCE(r.product_id::text,'') AS product_id,r.video_uri,r.thumbnail_uri,"
+    "COALESCE(r.audio_uri,'') AS audio_uri,COALESCE(r.description,'') AS description,"
+    "COALESCE(r.title,'') AS title,COALESCE(r.category,'') AS category,COALESCE(r.language,'') AS language,"
+    "COALESCE(r.media_type,'') AS media_type,COALESCE(r.mime_type,'') AS mime_type,"
+    "COALESCE(r.file_size,0) AS file_size,COALESCE(r.duration_seconds,0) AS duration_seconds,"
+    "COALESCE(r.width,0) AS width,COALESCE(r.height,0) AS height,"
+    "r.views_count,r.likes_count,r.comments_count,r.merchant_id,r.merchant_name,"
+    "COALESCE(NULLIF(r.merchant_avatar,''),COALESCE(m.avatar_uri,'')) AS merchant_avatar,"
+    "r.date_added,r.created_at "
+    "FROM reels r LEFT JOIN merchants m ON m.id = r.merchant_id ";
+
+const char* const kReelDetailCols =
+    "SELECT id,COALESCE(product_id::text,'') AS product_id,video_uri,thumbnail_uri,"
+    "COALESCE(audio_uri,'') AS audio_uri,COALESCE(description,'') AS description,"
+    "COALESCE(title,'') AS title,COALESCE(category,'') AS category,COALESCE(language,'') AS language,"
+    "COALESCE(media_type,'') AS media_type,COALESCE(mime_type,'') AS mime_type,"
+    "COALESCE(file_size,0) AS file_size,COALESCE(duration_seconds,0) AS duration_seconds,"
+    "COALESCE(width,0) AS width,COALESCE(height,0) AS height,"
+    "views_count,likes_count,comments_count,merchant_id,merchant_name,"
+    "COALESCE(NULLIF(merchant_avatar,''),COALESCE((SELECT avatar_uri FROM merchants WHERE id = reels.merchant_id),'')) AS merchant_avatar,"
+    "date_added,created_at FROM reels ";
+
+void buildReelJson(const drogon::orm::Row& r, Json::Value& j) {
+    j["id"] = r["id"].as<std::string>();
+    j["video_uri"] = r["video_uri"].isNull() ? "" : r["video_uri"].as<std::string>();
+    j["thumbnail_uri"] = r["thumbnail_uri"].isNull() ? "" : r["thumbnail_uri"].as<std::string>();
+    j["audio_uri"] = r["audio_uri"].isNull() ? "" : r["audio_uri"].as<std::string>();
+    j["description"] = r["description"].isNull() ? "" : r["description"].as<std::string>();
+    j["product_id"] = r["product_id"].isNull() ? "" : r["product_id"].as<std::string>();
+    if (!r["title"].isNull()) j["title"] = r["title"].as<std::string>();
+    if (!r["category"].isNull()) j["category"] = r["category"].as<std::string>();
+    if (!r["language"].isNull()) j["language"] = r["language"].as<std::string>();
+    j["media_type"] = r["media_type"].isNull() ? "" : r["media_type"].as<std::string>();
+    j["mime_type"] = r["mime_type"].isNull() ? "" : r["mime_type"].as<std::string>();
+    try { j["file_size"] = Json::Int64(r["file_size"].as<long long>()); } catch (...) { j["file_size"] = Json::Int64(0); }
+    try { j["duration_seconds"] = r["duration_seconds"].as<int>(); } catch (...) { j["duration_seconds"] = 0; }
+    try { j["width"] = r["width"].as<int>(); } catch (...) { j["width"] = 0; }
+    try { j["height"] = r["height"].as<int>(); } catch (...) { j["height"] = 0; }
+    j["is_visible"] = true;
+    try { j["created_at"] = r["created_at"].isNull() ? "" : r["created_at"].as<std::string>(); } catch (...) { j["created_at"] = ""; }
+    if (!r["merchant_id"].isNull()) j["merchant_id"] = r["merchant_id"].as<std::string>();
+    if (!r["merchant_name"].isNull()) j["merchant_name"] = r["merchant_name"].as<std::string>();
+    j["merchant_avatar"] = r["merchant_avatar"].isNull() ? "" : r["merchant_avatar"].as<std::string>();
+    try { j["views_count"] = r["views_count"].as<int>(); } catch (...) { j["views_count"] = 0; }
+    try { j["likes_count"] = r["likes_count"].as<int>(); } catch (...) { j["likes_count"] = 0; }
+    try { j["comments_count"] = r["comments_count"].as<int>(); } catch (...) { j["comments_count"] = 0; }
+    try { j["date_added"] = Json::Int64(r["date_added"].as<long long>()); } catch (...) {}
+}
+
+bool hostAllowed(const std::string& host) {
+    if (host.empty() || host.size() > 253) return false;
+    std::string h = host;
+    for (auto& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto colon = h.find(':');
+    if (colon != std::string::npos) h = h.substr(0, colon);
+    auto endsWith = [&](const std::string& suffix) {
+        if (h.size() < suffix.size()) return false;
+        if (h.compare(h.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
+        return h.size() == suffix.size() || h[h.size() - suffix.size() - 1] == '.';
+    };
+    if (h == "firebasestorage.googleapis.com") return true;
+    if (endsWith("oraclecloud.com")) return true;
+    if (endsWith("supabase.co") || endsWith("supabase.in")) return true;
+    if (endsWith("r2.cloudflarestorage.com")) return true;
+    if (endsWith("cloudinary.com")) return true;
+    if (h == "res.cloudinary.com") return true;
+    const std::string cdn = ::utils::MediaCleanup::publicBaseUrl();
+    if (!cdn.empty()) {
+        std::string hh = cdn;
+        const auto p = hh.find("://");
+        hh = (p == std::string::npos) ? hh : hh.substr(p + 3);
+        const auto slash = hh.find('/');
+        if (slash != std::string::npos) hh = hh.substr(0, slash);
+        const auto cp = hh.find(':');
+        if (cp != std::string::npos) hh = hh.substr(0, cp);
+        for (auto& c : hh) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (!hh.empty() && (h == hh || endsWith("." + hh))) return true;
+    }
+    if (const char* extra = std::getenv("STORAGE_PUBLIC_HOSTS")) {
+        std::string list = extra;
+        size_t i = 0;
+        while (i < list.size()) {
+            size_t j = list.find(',', i);
+            std::string one = list.substr(i, j == std::string::npos ? std::string::npos : j - i);
+            size_t a = one.find_first_not_of(" \t\r\n");
+            size_t b2 = one.find_last_not_of(" \t\r\n");
+            if (a != std::string::npos) {
+                one = one.substr(a, b2 - a + 1);
+                for (auto& c : one) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (!one.empty() && (h == one || endsWith("." + one))) return true;
+            }
+            if (j == std::string::npos) break;
+            i = j + 1;
+        }
+    }
+    return false;
+}
+
+bool mediaUrlOk(const std::string& u, bool allowEmpty) {
+    if (u.empty()) return allowEmpty;
+    if (u.size() > 2048) return false;
+    for (char c : u) {
+        if (c == ' ' || c == '\r' || c == '\n' || c == '\t') return false;
+        if (static_cast<unsigned char>(c) < 0x20) return false;
+    }
+    if (u.rfind("/uploads/", 0) == 0) return true;
+    if (u.rfind("/api/v1/media/private/", 0) == 0) return true;
+    if (u.rfind("https://", 0) != 0) return false;
+    const std::string after = u.substr(8);
+    const auto slash = after.find('/');
+    std::string host = (slash == std::string::npos) ? after : after.substr(0, slash);
+    if (host.empty()) return false;
+    return hostAllowed(host);
+}
+
+int readBoundedInt(const Json::Value& j, const char* key, int lo, int hi, int def) {
+    if (!j.isMember(key)) return def;
+    const Json::Value& v = j[key];
+    if (!v.isNumeric()) return def;
+    double d = 0;
+    try { d = v.asDouble(); } catch (...) { return def; }
+    if (!(d == d)) return def;
+    const long long asInt = static_cast<long long>(d);
+    if (static_cast<double>(asInt) != d) return def;
+    if (asInt < lo || asInt > hi) return -1;
+    return static_cast<int>(asInt);
+}
+
+} 
 
 void ReelController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
@@ -50,6 +184,10 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         }
         try { cursorDate = std::stoll(decoded.substr(0, sep)); cursorId = decoded.substr(sep + 1); hasCursor = !cursorId.empty(); }
         catch (...) { Json::Value e; e["error"] = "invalid_cursor"; auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (cursorId.size() > 128) {
+            Json::Value e; e["error"] = "invalid_cursor";
+            auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        }
     }
 
     const int fetchLimit = std::min(limit + 1, 101);
@@ -89,6 +227,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
 
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto buildReels = [&](const drogon::orm::Result &res) {
             Json::Value arr(Json::arrayValue);
             const std::size_t count = std::min<std::size_t>(res.size(), static_cast<std::size_t>(limit));
@@ -96,40 +235,23 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
                 auto r = res[i];
                 if (r["id"].isNull()) continue;
                 Json::Value j;
-                j["id"] = r["id"].as<std::string>();
-                j["description"] = r["description"].isNull() ? "" : r["description"].as<std::string>();
-                if (!r["video_uri"].isNull()) j["video_uri"] = r["video_uri"].as<std::string>();
-                if (!r["thumbnail_uri"].isNull()) j["thumbnail_uri"] = r["thumbnail_uri"].as<std::string>();
-
-                if (!r["product_id"].isNull()) j["product_id"] = r["product_id"].as<std::string>(); else j["product_id"] = "";
-                j["audio_uri"] = "";
-                j["is_visible"] = true;
-                if (!r["created_at"].isNull()) { try { j["created_at"] = r["created_at"].as<std::string>(); } catch (...) { j["created_at"] = ""; } } else j["created_at"] = "";
-                if (!r["merchant_id"].isNull()) j["merchant_id"] = r["merchant_id"].as<std::string>();
-                if (!r["merchant_name"].isNull()) j["merchant_name"] = r["merchant_name"].as<std::string>();
-                if (!r["merchant_avatar"].isNull()) j["merchant_avatar"] = r["merchant_avatar"].as<std::string>();
-                j["views_count"] = r["views_count"].isNull() ? 0 : r["views_count"].as<int>();
-                j["likes_count"] = r["likes_count"].isNull() ? 0 : r["likes_count"].as<int>();
-                try { j["comments_count"] = r["comments_count"].isNull() ? 0 : r["comments_count"].as<int>(); } catch (...) { j["comments_count"] = 0; }
-                if (!r["date_added"].isNull()) j["date_added"] = Json::Int64(r["date_added"].as<long long>());
+                buildReelJson(r, j);
                 arr.append(std::move(j));
             }
             return arr;
         };
 
-        const std::string boundary = " AND ($1::boolean = false OR date_added < $2 OR (date_added = $2 AND id < $3))";
+        const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND ($1::boolean = false OR r.date_added < $2 OR (r.date_added = $2 AND r.id < $3))";
         drogon::orm::Result res{nullptr};
         if (!merchantId.empty()) {
             res = db->execSqlSync(
-                "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,comments_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at "
-                "FROM reels WHERE is_deleted=false AND is_visible=true AND merchant_id=$4" + boundary +
-                " ORDER BY date_added DESC,id DESC LIMIT " + std::to_string(fetchLimit),
+                std::string(kReelSelect) + boundary + " AND r.merchant_id=$4" +
+                " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit),
                 hasCursor, cursorDate, cursorId, merchantId);
         } else {
             res = db->execSqlSync(
-                "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,comments_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at "
-                "FROM reels WHERE is_deleted=false AND is_visible=true" + boundary +
-                " ORDER BY date_added DESC,id DESC LIMIT " + std::to_string(fetchLimit),
+                std::string(kReelSelect) + boundary +
+                " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit),
                 hasCursor, cursorDate, cursorId);
         }
 
@@ -177,140 +299,145 @@ void ReelController::create(const HttpRequestPtr& req, std::function<void(const 
 
 void ReelController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
-    auto hostAllowed = [](const std::string& host) -> bool {
-        if (host.empty() || host.size() > 253) return false;
-        std::string h = host;
-        for (auto& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        const auto colon = h.find(':');
-        if (colon != std::string::npos) h = h.substr(0, colon);
-        auto endsWith = [&](const std::string& suffix) {
-            if (h.size() < suffix.size()) return false;
-            if (h.compare(h.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
-            return h.size() == suffix.size() || h[h.size() - suffix.size() - 1] == '.';
-        };
-        if (h == "firebasestorage.googleapis.com") return true;
-        if (endsWith("oraclecloud.com")) return true;
-        if (endsWith("supabase.co") || endsWith("supabase.in")) return true;
-        if (endsWith("r2.cloudflarestorage.com")) return true;
-        if (endsWith("cloudinary.com")) return true;
-        if (h == "res.cloudinary.com") return true;
-        const char* cdn = std::getenv("CDN_BASE_URL");
-        if (cdn && *cdn) {
-            std::string b = cdn;
-            const auto p = b.find("://");
-            std::string hh = (p == std::string::npos) ? b : b.substr(p + 3);
-            const auto slash = hh.find('/');
-            if (slash != std::string::npos) hh = hh.substr(0, slash);
-            const auto cp = hh.find(':');
-            if (cp != std::string::npos) hh = hh.substr(0, cp);
-            for (auto& c : hh) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (!hh.empty() && (h == hh || endsWith("." + hh) || hh == h)) return true;
-        }
-        if (const char* extra = std::getenv("STORAGE_PUBLIC_HOSTS")) {
-            std::string list = extra;
-            size_t i = 0;
-            while (i < list.size()) {
-                size_t j = list.find(',', i);
-                std::string one = list.substr(i, j == std::string::npos ? std::string::npos : j - i);
-                size_t a = one.find_first_not_of(" \t\r\n");
-                size_t b2 = one.find_last_not_of(" \t\r\n");
-                if (a != std::string::npos) {
-                    one = one.substr(a, b2 - a + 1);
-                    for (auto& c : one) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                    if (!one.empty() && (h == one || endsWith("." + one))) return true;
-                }
-                if (j == std::string::npos) break;
-                i = j + 1;
-            }
-        }
-        return false;
-    };
-    auto mediaUrlOk = [&](const std::string& u, bool allowEmpty) -> bool {
-        if (u.empty()) return allowEmpty;
-        if (u.size() > 2048) return false;
-        for (char c : u) {
-            if (c == ' ' || c == '\r' || c == '\n' || c == '\t') return false;
-            if (static_cast<unsigned char>(c) < 0x20) return false;
-        }
-        if (u.rfind("/uploads/", 0) == 0) return true;
-        if (u.rfind("/api/v1/media/private/", 0) == 0) return true;
-        if (u.rfind("https://", 0) != 0) return false;
-        const std::string after = u.substr(8);
-        const auto slash = after.find('/');
-        std::string host = (slash == std::string::npos) ? after : after.substr(0, slash);
-        if (host.empty()) return false;
-        return hostAllowed(host);
-    };
-
     std::string auth = req->getHeader("Authorization");
     std::string uid;
-    if (auth.rfind("Bearer ",0)==0) { extern std::shared_ptr<::utils::JwtUtil> g_jwt; uid = g_jwt->verifyAccessToken(auth.substr(7)); }
+    if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     auto j = req->getJsonObject();
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-    std::string merchant_id_tmp = (*j).get("merchant_id","").asString();
-    if (merchant_id_tmp.empty()) merchant_id_tmp = (*j).get("merchantId","").asString();
-    if (!merchant_id_tmp.empty() && merchant_id_tmp != uid) { Json::Value e; e["error"]="forbidden: merchant mismatch"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
-    std::string title = (*j).get("title","").asString();
-    std::string desc = (*j).get("description","").asString();
-    if (desc.empty()) desc = (*j).get("caption","").asString();
-    if (desc.size() > 2000) desc = desc.substr(0,2000);
-    std::string cat = (*j).get("category","").asString();
-    std::string lang = (*j).get("language","ar").asString();
 
     try {
         std::string id = (*j).get("id","").asString();
         if (id.empty()) id = drogon::utils::getUuid();
-
         if (id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+
         std::string merchant_id = (*j).get("merchant_id","").asString();
         if (merchant_id.empty()) merchant_id = (*j).get("merchantId","").asString();
         if (merchant_id.empty()) merchant_id = uid;
+        if (merchant_id != uid) { Json::Value e; e["error"]="forbidden: merchant mismatch"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
+
+        std::string title = (*j).get("title","").asString();
+        if (title.size() > 200) title.resize(200);
+        std::string desc = (*j).get("description","").asString();
+        if (desc.empty()) desc = (*j).get("caption","").asString();
+        if (desc.size() > 2000) desc = desc.substr(0,2000);
+        std::string cat = (*j).get("category","").asString();
+        if (cat.size() > 100) cat.resize(100);
+        std::string lang = (*j).get("language","ar").asString();
+        if (lang.size() > 16) lang.resize(16);
+
         std::string merchant_name = (*j).get("merchant_name","").asString();
         if (merchant_name.empty()) merchant_name = (*j).get("merchantName","").asString();
-        if (merchant_name.empty()) merchant_name = merchant_id;
         if (merchant_name.size() > 200) merchant_name.resize(200);
+
         std::string video_uri = (*j).get("video_uri","").asString();
         if (video_uri.empty()) video_uri = (*j).get("videoUri","").asString();
         if (video_uri.empty()) video_uri = (*j).get("video_url","").asString();
         if (!mediaUrlOk(video_uri, false)) { Json::Value e; e["error"]="invalid video"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+
         std::string thumb = (*j).get("thumbnail_uri","").asString();
         if (thumb.empty()) thumb = (*j).get("thumbnailUri","").asString();
         if (!mediaUrlOk(thumb, true)) { Json::Value e; e["error"]="invalid thumbnail"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+
+        std::string audio = (*j).get("audio_uri","").asString();
+        if (audio.empty()) audio = (*j).get("audioUri","").asString();
+        if (!mediaUrlOk(audio, true)) { Json::Value e; e["error"]="invalid audio"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+
         std::string product_id = (*j).get("product_id","").asString();
         if (product_id.empty()) product_id = (*j).get("productId","").asString();
-        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (product_id.size() > 128) { Json::Value e; e["error"]="invalid product_id"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
 
-        try {
+        int duration = readBoundedInt(*j, "duration_seconds", 0, 180, 0);
+        if (duration < 0) { Json::Value e; e["error"]="invalid duration_seconds"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        int width = readBoundedInt(*j, "width", 0, 8192, 0);
+        if (width < 0) { Json::Value e; e["error"]="invalid width"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        int height = readBoundedInt(*j, "height", 0, 8192, 0);
+        if (height < 0) { Json::Value e; e["error"]="invalid height"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+
+        const std::string mediaType = (*j).get("media_type","video").asString() == "audio" ? "audio" : "video";
+        const std::string mimeType = ::utils::MediaCleanup::mimeForExtension(::utils::MediaCleanup::extensionOf(video_uri));
+        const long long fileSize = ::utils::MediaCleanup::fileSizeOf(video_uri);
+
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+
+        auto merchant = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", merchant_id);
+        if (merchant.empty()) { Json::Value e; e["error"]="merchant not found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (merchant_name.empty()) merchant_name = merchant[0]["name"].as<std::string>();
+        if (merchant_name.size() > 200) merchant_name.resize(200);
+        const std::string merchant_avatar = merchant[0]["avatar_uri"].as<std::string>();
+
+        {
             auto dup = db->execSqlSync("SELECT id FROM reels WHERE id=$1", id);
             if (!dup.empty()) { Json::Value e; e["error"]="reel_exists"; e["id"]=id; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
-        } catch (const drogon::orm::DrogonDbException&) { throw; } catch (...) {  }
+        }
 
         if (!product_id.empty()) {
-            auto prow = db->execSqlSync("SELECT 1 FROM products WHERE id=$1", product_id);
-            if (prow.empty()) { Json::Value e; e["error"]="product_not_found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
-            try {
-                db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,description,merchant_id,merchant_name,is_visible) VALUES ($1,$2,$3,$4,$5,$6,$7,true)",
-                                id, product_id, video_uri, thumb, desc, merchant_id, merchant_name);
-            } catch (...) {
-                try {
-                    auto recheck = db->execSqlSync("SELECT 1 FROM products WHERE id=$1", product_id);
-                    if (recheck.empty()) { Json::Value e; e["error"]="product_not_found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
-                } catch (...) {}
-                throw;
+            auto prow = db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND is_deleted=false", product_id);
+            if (prow.empty()) {
+                Json::Value e; e["error"]="product_not_found";
+                auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
             }
-        } else {
-            db->execSqlSync("INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,description,merchant_id,merchant_name,is_visible) VALUES ($1,NULL,$2,$3,$4,$5,$6,true)",
-                            id, video_uri, thumb, desc, merchant_id, merchant_name);
         }
+
+        const std::string sqlWithProduct =
+            "INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
+            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,is_visible) "
+            "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,true) RETURNING id";
+        const std::string sqlWithoutProduct =
+            "INSERT INTO reels (id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
+            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,is_visible) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,true) RETURNING id";
+
+        auto trx = db->newTransaction();
+        drogon::orm::Result ins{nullptr};
+        if (product_id.empty()) {
+            ins = trx->execSqlSync(sqlWithoutProduct,
+                                   id, video_uri, thumb, audio, desc, title, cat, lang,
+                                   mediaType, mimeType, std::to_string(fileSize),
+                                   std::to_string(duration), std::to_string(width), std::to_string(height),
+                                   merchant_id, merchant_name, merchant_avatar);
+        } else {
+            ins = trx->execSqlSync(sqlWithProduct,
+                                   id, product_id, video_uri, thumb, audio, desc, title, cat, lang,
+                                   mediaType, mimeType, std::to_string(fileSize),
+                                   std::to_string(duration), std::to_string(width), std::to_string(height),
+                                   merchant_id, merchant_name, merchant_avatar);
+        }
+        if (ins.empty()) { trx->rollback(); Json::Value e; e["error"]="reel not created"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return; }
+
+        const std::string kindRef = "reels";
+        ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Reel, uid, kindRef, id, video_uri);
+        ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Reel, uid, kindRef, id, thumb);
+        ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Reel, uid, kindRef, id, audio);
+        trx.reset();
+
         ::utils::LruCache::incrementReelVersion();
-        Json::Value out; out["id"]=id; out["message"]="published"; out["status"]="published"; out["is_visible"]=true;
+
+        Json::Value out;
+        out["id"] = id;
+        out["message"] = "published";
+        out["status"] = "published";
+        out["is_visible"] = true;
+        out["video_uri"] = video_uri;
+        out["thumbnail_uri"] = thumb;
+        out["audio_uri"] = audio;
+        out["product_id"] = product_id;
+        out["merchant_id"] = merchant_id;
+        out["merchant_name"] = merchant_name;
+        out["merchant_avatar"] = merchant_avatar;
+        out["file_size"] = Json::Int64(fileSize);
+        out["mime_type"] = mimeType;
+        out["media_type"] = mediaType;
+        out["duration_seconds"] = duration;
+        out["width"] = width;
+        out["height"] = height;
         cb(HttpResponse::newHttpJsonResponse(out));
 
         std::string ctitle=title, ccat=cat, cdesc=desc, clang=lang, cid=id;
         ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid]{
             try {
-                if (!g_gemini) return;
+                if (!g_gemini || !g_db) return;
                 auto mod = g_gemini->moderate(ctitle, ccat, cdesc, clang);
                 if (!mod.isSafe && mod.reason != "moderation service unavailable — try later" && mod.reason != "moderation unavailable — manual review required") {
                     try { g_db->execSqlSync("UPDATE reels SET is_visible=false WHERE id=$1", cid); } catch(...){}
@@ -327,43 +454,9 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         });
         return;
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]="internal";
+        Json::Value err; err["error"] = "internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
-}
-
-void ReelController::moderate(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
-    {
-        std::string auth = req->getHeader("Authorization");
-        extern std::shared_ptr<::utils::JwtUtil> g_jwt;
-        std::string uid;
-        if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
-        if (uid.empty()) {
-            Json::Value e; e["error"] = "unauthorized";
-            auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
-        }
-    }
-
-    ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
-        [this, req](auto&& workerCb) {
-            this->moderateBlocking(req, std::move(workerCb));
-        },
-        std::move(cb));
-}
-
-void ReelController::moderateBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    auto j = req->getJsonObject();
-    std::string title = j?(*j).get("title","").asString():"";
-    std::string cat = j?(*j).get("category","").asString():"";
-    std::string desc = j?(*j).get("description","").asString():"";
-    if (desc.empty() && j) desc = (*j).get("caption","").asString();
-    std::string lang = j?(*j).get("language","ar").asString():"ar";
-    auto mod = g_gemini->moderate(title, cat, desc, lang);
-    Json::Value out; out["is_safe"]=mod.isSafe; out["reason"]=mod.reason; out["generated_description"]=mod.generatedDescription;
-    out["violations"]=Json::Value(Json::arrayValue);
-    out["confidence_score"]=mod.isSafe ? 0.85 : 0.9;
-    cb(HttpResponse::newHttpJsonResponse(out));
 }
 
 void ReelController::getOne(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
@@ -380,8 +473,7 @@ void ReelController::getOneBlocking(const HttpRequestPtr&, std::function<void(co
         auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
-
-        std::string cacheKey = "reel:" + id;
+        const std::string cacheKey = "reel:" + id;
         auto serveDetail = [&](const std::string& body, const char* hitVal) {
             auto r = HttpResponse::newHttpResponse();
             r->setBody(body);
@@ -389,47 +481,34 @@ void ReelController::getOneBlocking(const HttpRequestPtr&, std::function<void(co
             r->addHeader("X-Cache", hitVal);
             cb(r);
         };
+        auto serve404 = [&]() {
+            Json::Value e; e["error"]="not_found";
+            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r);
+        };
         if (auto c = ::utils::LruCache::instance().getShared(cacheKey)) {
-            if (*c == "__404__") {
-                Json::Value e; e["error"]="not_found";
-                auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
-            }
+            if (*c == "__404__") { serve404(); return; }
             serveDetail(*c, "HIT");
             return;
         }
         std::string redisBody;
         if (::utils::RedisCache::instance().get(cacheKey, redisBody)) {
             ::utils::LruCache::instance().put(cacheKey, redisBody, 10);
+            if (redisBody == "__404__") { serve404(); return; }
             serveDetail(redisBody, "HIT-REDIS");
             return;
         }
         auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto res = db->execSqlSync(
-            "SELECT id,product_id,video_uri,thumbnail_uri,description,views_count,likes_count,comments_count,merchant_id,merchant_name,merchant_avatar,date_added,created_at "
-            "FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true", id);
+            std::string(kReelDetailCols) + "WHERE id=$1 AND is_deleted=false AND is_visible=true", id);
         if (res.empty()) {
             ::utils::LruCache::instance().put(cacheKey, "__404__", 5);
-            Json::Value e; e["error"]="not_found";
-            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+            ::utils::RedisCache::instance().set(cacheKey, "__404__", 5);
+            serve404();
+            return;
         }
-        auto r0 = res[0];
         Json::Value j;
-        j["id"]=r0["id"].as<std::string>();
-        if (!r0["description"].isNull()) j["description"]=r0["description"].as<std::string>();
-        if (!r0["video_uri"].isNull()) j["video_uri"]=r0["video_uri"].as<std::string>();
-        if (!r0["thumbnail_uri"].isNull()) j["thumbnail_uri"]=r0["thumbnail_uri"].as<std::string>();
-
-        try { if (!r0["product_id"].isNull()) j["product_id"]=r0["product_id"].as<std::string>(); else j["product_id"]=""; } catch (...) { j["product_id"]=""; }
-        j["audio_uri"]="";
-        j["is_visible"]=true;
-        try { if (!r0["created_at"].isNull()) j["created_at"]=r0["created_at"].as<std::string>(); else j["created_at"]=""; } catch (...) { j["created_at"]=""; }
-        if (!r0["merchant_id"].isNull()) j["merchant_id"]=r0["merchant_id"].as<std::string>();
-        if (!r0["merchant_name"].isNull()) j["merchant_name"]=r0["merchant_name"].as<std::string>();
-        if (!r0["merchant_avatar"].isNull()) j["merchant_avatar"]=r0["merchant_avatar"].as<std::string>();
-        j["views_count"]=r0["views_count"].isNull()?0:r0["views_count"].as<int>();
-        j["likes_count"]=r0["likes_count"].isNull()?0:r0["likes_count"].as<int>();
-        try { j["comments_count"]=r0["comments_count"].isNull()?0:r0["comments_count"].as<int>(); } catch (...) { j["comments_count"]=0; }
-        if (!r0["date_added"].isNull()) j["date_added"]=Json::Int64(r0["date_added"].as<long long>());
+        buildReelJson(res[0], j);
         thread_local Json::StreamWriterBuilder wbOnce;
         wbOnce["indentation"] = "";
         const std::string body = Json::writeString(wbOnce, j);
@@ -455,7 +534,6 @@ void ReelController::remove(const HttpRequestPtr& req, std::function<void(const 
 }
 
 void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    extern std::shared_ptr<::utils::JwtUtil> g_jwt;
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
@@ -469,6 +547,7 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
     }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto chk = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1 AND is_deleted=false", id);
         if (chk.empty()) {
             Json::Value e; e["error"]="not_found";
@@ -479,13 +558,133 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
             auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
         }
         db->execSqlSync("UPDATE reels SET is_deleted=true WHERE id=$1", id);
+        ::utils::MediaCleanup::markDeletedByRef(db, "reels", id);
 
         ::utils::LruCache::instance().del("reel:" + id);
         ::utils::RedisCache::instance().del("reel:" + id);
         ::utils::LruCache::incrementReelVersion();
         Json::Value out; out["message"]="deleted";
+        out["id"]=id;
+        out["media_purge"]="scheduled";
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (...) {
+        Json::Value err; err["error"]="internal";
+        auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+    }
+}
+
+void ReelController::update(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [this, req, id](auto&& workerCb) {
+            this->updateBlocking(req, std::move(workerCb), id);
+        },
+        std::move(cb));
+}
+
+void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    std::string auth = req->getHeader("Authorization");
+    std::string uid;
+    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    if (uid.empty()) {
+        Json::Value e; e["error"] = "unauthorized";
+        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+    }
+    if (id.empty() || id.size() > 128) {
+        Json::Value e; e["error"] = "invalid_id";
+        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    auto j = req->getJsonObject();
+    if (!j) {
+        Json::Value e; e["error"] = "invalid json";
+        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    try {
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        auto chk = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1 AND is_deleted=false", id);
+        if (chk.empty()) {
+            Json::Value e; e["error"]="not_found";
+            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+        }
+        if (chk[0]["merchant_id"].as<std::string>() != uid) {
+            Json::Value e; e["error"]="forbidden";
+            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+        }
+
+        std::vector<std::string> sets;
+        std::vector<std::string> vals;
+        auto pushSet = [&](const std::string& col, const std::string& v, const char* cast = nullptr) {
+            std::string ph = "$" + std::to_string(vals.size() + 1);
+            if (cast != nullptr && cast[0] != '\0') ph += cast;
+            sets.push_back(col + "=" + ph);
+            vals.push_back(v);
+        };
+
+        if (j->isMember("description") || j->isMember("caption")) {
+            std::string desc = j->get("description","").asString();
+            if (desc.empty()) desc = j->get("caption","").asString();
+            if (desc.size() > 2000) desc.resize(2000);
+            pushSet("description", desc);
+        }
+        if (j->isMember("title")) {
+            std::string t = j->get("title","").asString();
+            if (t.size() > 200) t.resize(200);
+            pushSet("title", t);
+        }
+        if (j->isMember("category")) {
+            std::string c = j->get("category","").asString();
+            if (c.size() > 100) c.resize(100);
+            pushSet("category", c);
+        }
+        if (j->isMember("is_visible") || j->isMember("isVisible")) {
+            const bool vis = j->get("is_visible", j->get("isVisible", true)).asBool();
+            pushSet("is_visible", vis ? "true" : "false", "::boolean");
+        }
+
+        if (sets.empty()) {
+            Json::Value out; out["id"]=id; out["message"]="updated";
+            cb(HttpResponse::newHttpJsonResponse(out));
+            return;
+        }
+
+        std::string setSql;
+        for (std::size_t i = 0; i < sets.size(); ++i) {
+            if (i) setSql += ",";
+            setSql += sets[i];
+        }
+        const std::size_t n = vals.size();
+        const std::string idPh = "$" + std::to_string(n + 1);
+        const std::string uidPh = "$" + std::to_string(n + 2);
+        const std::string sql = "UPDATE reels SET " + setSql + " WHERE id=" + idPh + " AND merchant_id=" + uidPh + " AND is_deleted=false RETURNING id";
+        drogon::orm::Result upd{nullptr};
+        const std::string p0 = vals.size() > 0 ? vals[0] : id;
+        const std::string p1 = vals.size() > 1 ? vals[1] : id;
+        const std::string p2 = vals.size() > 2 ? vals[2] : id;
+        const std::string p3 = vals.size() > 3 ? vals[3] : id;
+        switch (n) {
+            case 1: upd = db->execSqlSync(sql, p0, id, uid); break;
+            case 2: upd = db->execSqlSync(sql, p0, p1, id, uid); break;
+            case 3: upd = db->execSqlSync(sql, p0, p1, p2, id, uid); break;
+            case 4: upd = db->execSqlSync(sql, p0, p1, p2, p3, id, uid); break;
+            default: break;
+        }
+        if (n > 4) {
+            Json::Value e; e["error"]="too many fields";
+            auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        }
+        if (upd.empty()) {
+            Json::Value e; e["error"]="not_found";
+            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+        }
+
+        ::utils::LruCache::instance().del("reel:" + id);
+        ::utils::RedisCache::instance().del("reel:" + id);
+        ::utils::LruCache::incrementReelVersion();
+        Json::Value out;
+        out["id"]=id;
+        out["message"]="updated";
+        cb(HttpResponse::newHttpJsonResponse(out));
+    } catch (const std::exception& e) {
         Json::Value err; err["error"]="internal";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
@@ -512,10 +711,29 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
         auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
-
         const std::string debounceKey = "view:" + uid + ":" + id;
-        if (::utils::LruCache::viewInstance().get(debounceKey)) {
-            auto db = g_db ? g_db : drogon::app().getDbClient();
+        bool redisAvailable = false;
+        bool deduped = false;
+        {
+            std::string probe;
+            if (::utils::RedisCache::instance().get(debounceKey, probe)) {
+                redisAvailable = true;
+                deduped = true;
+            }
+        }
+        if (!redisAvailable) {
+            long long n = 0;
+            if (::utils::RedisCache::instance().incrWithTtl(debounceKey, 86400, n)) {
+                redisAvailable = true;
+                deduped = (n > 1);
+            }
+        }
+        if (!redisAvailable) deduped = ::utils::LruCache::viewInstance().get(debounceKey).has_value();
+
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+
+        if (deduped) {
             auto cur = db->execSqlSync("SELECT views_count FROM reels WHERE id=$1 AND is_deleted=false", id);
             Json::Value out;
             out["views_count"] = cur.empty() ? 0 : cur[0]["views_count"].as<int>();
@@ -523,7 +741,6 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             cb(HttpResponse::newHttpJsonResponse(out));
             return;
         }
-        auto db = g_db ? g_db : drogon::app().getDbClient();
         auto res = db->execSqlSync(
             "UPDATE reels SET views_count=views_count+1 WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
         if (res.empty()) {

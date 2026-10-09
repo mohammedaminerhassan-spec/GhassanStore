@@ -9,8 +9,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Email
@@ -21,7 +23,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -33,7 +34,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.util.ConnectivityUtil
+import com.example.core.util.isValidNormalizedPhone
+import com.example.core.util.normalizeMoroccanPhone
 import com.example.data.repository.LoginResult
+import com.example.ui.components.PrimaryButton
 import com.example.ui.viewmodel.AuthViewModel
 import com.google.firebase.FirebaseException
 import com.google.firebase.auth.FirebaseAuth
@@ -48,6 +52,41 @@ private val FpPurple = Color(0xFF8B5CF6)
 private val FpPurpleDeep = Color(0xFF7C3AED)
 private val FpFieldBg = Color(0x35000000)
 private val FpStroke = Color.White.copy(alpha = 0.28f)
+
+@Composable
+fun ForgotPasswordScreen(
+    email: String = "",
+    authViewModel: AuthViewModel,
+    onBack: () -> Unit = {},
+    onResetComplete: () -> Unit = {}
+) {
+    var step by remember { mutableIntStateOf(1) }
+    var currentEmail by remember(email) { mutableStateOf(email) }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0D0A20))
+            .systemBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            ForgotPasswordFlow(
+                step = step,
+                email = currentEmail,
+                onEmailChange = { currentEmail = it },
+                onStepChange = { step = it },
+                authViewModel = authViewModel,
+                onBackToLogin = onBack,
+                onResetComplete = onResetComplete
+            )
+        }
+    }
+}
 
 @Composable
 fun ForgotPasswordFlow(
@@ -77,6 +116,7 @@ fun ForgotPasswordFlow(
     var otpErrorTrigger by remember { mutableStateOf(0) }
     var resendSeconds by remember { mutableIntStateOf(0) }
     var awaitingAutoLogin by remember { mutableStateOf(false) }
+    val backButtonInteractionSource = remember { MutableInteractionSource() }
 
     val busy = isLoading || firebaseLoading
     val identifier = email.trim()
@@ -374,7 +414,7 @@ fun ForgotPasswordFlow(
             Box(
                 modifier = Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF1A1730))
                     .border(1.dp, FpStroke, CircleShape)
-                    .clickable(MutableInteractionSource(), null) {
+                    .clickable(interactionSource = backButtonInteractionSource, indication = null) {
                         if (busy) return@clickable
                         if (step > 1) onStepChange(step - 1) else onBackToLogin()
                     },
@@ -434,7 +474,7 @@ fun ForgotPasswordFlow(
 @Composable private fun FpStepEmailPhone(identifier: String, onIdentifierChange: (String) -> Unit, isLoading: Boolean, onSend: () -> Unit) {
     FpStepShell(Icons.Default.Email, "نسيت كلمة السر؟", "أدخل بريدك الإلكتروني أو رقم هاتفك — سنرسل لك رمزاً مؤقتاً") {
         FpOutlinedField(identifier, onIdentifierChange, "البريد الإلكتروني أو رقم الهاتف", { Icon(Icons.Default.Email, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) })
-        Spacer(Modifier.height(6.dp)); FpPrimaryButton("إرسال", isLoading, onSend)
+        Spacer(Modifier.height(6.dp)); PrimaryButton(text = "إرسال", isLoading = isLoading, modifier = Modifier.fillMaxWidth(), onClick = onSend)
     }
 }
 
@@ -467,7 +507,7 @@ fun ForgotPasswordFlow(
             errorTrigger = otpErrorTrigger
         )
         Spacer(Modifier.height(6.dp))
-        FpPrimaryButton("تأكيد", busy, onConfirm)
+        PrimaryButton(text = "تأكيد", isLoading = busy, modifier = Modifier.fillMaxWidth(), onClick = onConfirm)
         Spacer(Modifier.height(10.dp))
         OtpResendRow(secondsLeft = resendSeconds, isLoading = busy, onResend = onResend)
     }
@@ -485,7 +525,7 @@ fun ForgotPasswordFlow(
     FpStepShell(Icons.Default.Lock, "كلمة مرور جديدة", "اختر كلمة مرور قوية لا تقل عن 8 أحرف — لن تدخل التطبيق بالكلمة القديمة") {
         FpOutlinedField(password, onPassword, "كلمة المرور الجديدة", { Icon(Icons.Default.Lock, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) }, visualTransformation = PasswordVisualTransformation())
         FpOutlinedField(confirm, onConfirm, "تأكيد كلمة المرور", { Icon(Icons.Default.Lock, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) }, visualTransformation = PasswordVisualTransformation())
-        Spacer(Modifier.height(6.dp)); FpPrimaryButton(if (awaitingAutoLogin) "جاري تسجيل الدخول..." else "استعادة", isLoading, onSave)
+        Spacer(Modifier.height(6.dp)); PrimaryButton(text = if (awaitingAutoLogin) "جاري تسجيل الدخول..." else "استعادة", isLoading = isLoading, modifier = Modifier.fillMaxWidth(), onClick = onSave)
     }
 }
 
@@ -502,8 +542,4 @@ fun ForgotPasswordFlow(
 
 @Composable private fun FpOutlinedField(value: String, onValueChange: (String) -> Unit, placeholder: String, leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null, visualTransformation: VisualTransformation = VisualTransformation.None) {
     OutlinedTextField(value, onValueChange, modifier = Modifier.fillMaxWidth().height(58.dp), placeholder = { Text(placeholder, color = Color.White.copy(.65f), fontSize = 14.sp) }, leadingIcon = leadingIcon, trailingIcon = trailingIcon, visualTransformation = visualTransformation, singleLine = true, shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = FpPurple.copy(.65f), unfocusedBorderColor = FpStroke, focusedContainerColor = FpFieldBg, unfocusedContainerColor = FpFieldBg, focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = FpPurple))
-}
-
-@Composable private fun FpPrimaryButton(text: String, isLoading: Boolean, onClick: () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(54.dp).shadow(16.dp, RoundedCornerShape(18.dp), ambientColor = FpPurple.copy(.45f), spotColor = FpPurpleDeep.copy(.35f)).clip(RoundedCornerShape(18.dp)).background(Brush.horizontalGradient(if(isLoading) listOf(Color(0xFF4C3A7A),Color(0xFF3D2D6B)) else listOf(Color(0xFFAB3CF7),FpPurpleDeep,Color(0xFF6366F1)))).clickable(MutableInteractionSource(), null, enabled=!isLoading){onClick()}, contentAlignment=Alignment.Center){ if(isLoading) CircularProgressIndicator(color=Color.White.copy(.8f),strokeWidth=2.5.dp,modifier=Modifier.size(24.dp)) else Text(text,color=Color.White,fontWeight=FontWeight.Bold,fontSize=15.sp) }
 }

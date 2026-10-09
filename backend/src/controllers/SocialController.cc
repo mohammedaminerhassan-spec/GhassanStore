@@ -8,18 +8,23 @@
 #include <json/json.h>
 #include <algorithm>
 #include <chrono>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
 using namespace drogon;
 
 std::string SocialController::extractUserId(const HttpRequestPtr& req) {
     if (!g_jwt) return "";
-    std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ", 0) == 0) return g_jwt->verifyAccessToken(auth.substr(7));
-    return "";
+    const std::string auth = req->getHeader("Authorization");
+    if (auth.rfind("Bearer ", 0) != 0) return "";
+    const std::string token = auth.substr(7);
+    if (token.empty() || token.size() > 8192) return "";
+    return g_jwt->verifyAccessToken(token);
 }
 
-static long nowMs() {
+static long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
@@ -28,6 +33,29 @@ static drogon::orm::DbClientPtr resolveDb() {
     auto db = g_db;
     if (db) return db;
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
+}
+
+class ActionLimiter {
+public:
+    bool allow(const std::string& key, int cap, std::chrono::seconds window) {
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (hits_.size() > 50000) hits_.clear();
+        auto& v = hits_[key];
+        v.erase(std::remove_if(v.begin(), v.end(),
+            [&](const auto& t) { return now - t > window; }), v.end());
+        if (static_cast<int>(v.size()) >= cap) return false;
+        v.push_back(now);
+        return true;
+    }
+private:
+    std::mutex mtx_;
+    std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> hits_;
+};
+
+static bool socialActionAllowed(const std::string& uid, const char* action, int cap, int windowSec) {
+    static ActionLimiter limiter;
+    return limiter.allow(action + ":" + uid, cap, std::chrono::seconds(windowSec));
 }
 
 static bool requireDb(const drogon::orm::DbClientPtr& db,
@@ -63,24 +91,20 @@ static void pushNotification(const std::string& userId, const std::string& title
 
             std::vector<std::string> tokens;
             try {
-
                 auto db = g_db; if (!db) return;
-                auto r1 = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1", uid);
+                auto r1 = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 10", uid);
                 for (auto &row : r1) {
                     std::string tok = row["token"].as<std::string>();
                     if (!tok.empty()) tokens.push_back(tok);
                 }
             } catch (...) {
-
             }
             if (g_fcm) {
                 for (const auto& tok : tokens) {
-                    bool ok = false;
-                    try { ok = g_fcm->sendToToken(tok, t, b, ty, ex); }
+                    try { g_fcm->sendToToken(tok, t, b, ty, ex); }
                     catch (const std::exception& e) {
                         LOG_WARN << "pushNotification FCM threw for user=" << uid << ": " << e.what();
                     } catch (...) {}
-                    if (!ok) LOG_WARN << "pushNotification FCM failed for user=" << uid << " type=" << ty;
                 }
             }
         } catch (...) {}
@@ -110,24 +134,28 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
     auto j = req->getJsonObject();
     std::string target = j ? (*j).get("following_id","").asString() : "";
     if (target.empty()) target = j ? (*j).get("user_id","").asString() : "";
-    if (target.empty() || target == me) {
+    if (target.empty() || target == me || target.size() > 128) {
         Json::Value e; e["error"]="invalid following_id";
         auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    if (!socialActionAllowed(me, "follow", 30, 60)) {
+        Json::Value e; e["error"]="rate_limited";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "followBlocking")) return;
 
-        auto exists = db->execSqlSync("SELECT 1 FROM merchants WHERE id=$1", target);
+        auto exists = db->execSqlSync("SELECT 1 FROM merchants WHERE id=$1 AND is_banned=false", target);
         if (exists.empty()) {
             Json::Value e; e["error"]="user not found";
-            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
         }
-        std::string fid = me + "_" + target;
+        const std::string fid = me + "_" + target;
         db->execSqlSync(
             "WITH ins AS ("
             " INSERT INTO followers (id,follower_id,following_id,created_at) VALUES ($1,$2,$3,$4::bigint)"
-            " ON CONFLICT (id) DO NOTHING RETURNING id"
+            " ON CONFLICT (follower_id,following_id) DO NOTHING RETURNING id"
             ")"
             " UPDATE merchants SET followers_count = followers_count + 1"
             " WHERE id = $3 AND EXISTS (SELECT 1 FROM ins)",
@@ -162,6 +190,10 @@ void SocialController::unfollow(const HttpRequestPtr& req, std::function<void(co
 void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (id.empty() || id.size() > 128) {
+        Json::Value e; e["error"]="invalid_id";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "unfollowBlocking")) return;
@@ -214,7 +246,7 @@ void SocialController::followingBlocking(const HttpRequestPtr& req, std::functio
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "followingBlocking")) return;
-        auto res = db->execSqlSync("SELECT following_id FROM followers WHERE follower_id=$1 LIMIT " + std::to_string(limit) + " OFFSET " + std::to_string(offset), me);
+        auto res = db->execSqlSync("SELECT following_id FROM followers WHERE follower_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", me, limit, offset);
         Json::Value arr(Json::arrayValue);
         for (auto &row : res) arr.append(row["following_id"].as<std::string>());
         Json::Value out; out["following"] = arr;
@@ -253,7 +285,7 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
         auto db = resolveDb();
         if (!requireDb(db, cb, "listNotificationsFor")) return;
         auto res = db->execSqlSync(
-            "SELECT id,title,body,type,is_read,created_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT " + std::to_string(limit + 1) + " OFFSET " + std::to_string(offset), me);
+            "SELECT id,title,body,type,is_read,created_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", me, limit + 1, offset);
         const bool hasMore = res.size() > static_cast<size_t>(limit);
         Json::Value arr(Json::arrayValue);
         for (size_t i = 0; i < res.size() && i < static_cast<size_t>(limit); ++i) {
@@ -381,8 +413,8 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
         auto res = db->execSqlSync(
             "SELECT c.id,c.reel_id,c.merchant_id,c.merchant_name,c.merchant_avatar,c.comment_text,c.image_url,c.timestamp FROM comments c "
             "JOIN reels r ON r.id=c.reel_id WHERE c.reel_id=$1 AND r.is_visible=true AND r.is_deleted=false "
-            "ORDER BY c.timestamp ASC LIMIT " + std::to_string(limit + 1) + " OFFSET " + std::to_string(offset),
-            reelId);
+            "ORDER BY c.timestamp ASC LIMIT $2 OFFSET $3",
+            reelId, limit + 1, offset);
         const bool hasMore = res.size() > static_cast<size_t>(limit);
         Json::Value arr(Json::arrayValue);
         for (size_t i = 0; i < res.size() && i < static_cast<size_t>(limit); ++i) {
@@ -419,6 +451,10 @@ void SocialController::addComment(const HttpRequestPtr& req, std::function<void(
 void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (reelId.empty() || reelId.size() > 128) {
+        Json::Value e; e["error"]="invalid_request";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
     auto j = req->getJsonObject();
     std::string text = j ? (*j).get("text","").asString() : "";
     if (text.empty()) text = j ? (*j).get("comment","").asString() : "";
@@ -433,17 +469,21 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         Json::Value e; e["error"]="invalid: provide text or image";
         auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
+    if (!socialActionAllowed(me, "comment", 10, 60)) {
+        Json::Value e; e["error"]="rate_limited";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+    }
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "addCommentBlocking")) return;
 
-        auto rex = db->execSqlSync("SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false", reelId);
+        auto rex = db->execSqlSync("SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true", reelId);
         if (rex.empty()) { Json::Value e; e["error"]="reel_not_found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         std::string myName = me, avatar = "";
         auto mres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') as avatar_uri FROM merchants WHERE id=$1", me);
         if (!mres.empty()) { myName = mres[0]["name"].as<std::string>(); avatar = mres[0]["avatar_uri"].as<std::string>(); }
         std::string cid = drogon::utils::getUuid();
-        long ts = nowMs();
+        long long ts = nowMs();
         db->execSqlSync(
             "INSERT INTO comments (id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,image_url,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::bigint)",
             cid, reelId, me, myName, avatar, text, imageUrl, std::to_string(ts));
@@ -545,7 +585,7 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
         auto db = resolveDb();
         if (!requireDb(db, cb, "likeReelBlocking")) return;
 
-        auto rex = db->execSqlSync("SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false", reelId);
+        auto rex = db->execSqlSync("SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true", reelId);
         if (rex.empty()) { Json::Value e; e["error"]="reel_not_found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         int count = 0;
         bool stateChanged = false;
@@ -659,7 +699,7 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
             "SELECT id,name,email,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
             " COALESCE(cover_uri,'') AS cover_uri,followers_count,products_count,reels_count,"
             " is_verified,is_banned,has_subscription,created_at"
-            " FROM merchants WHERE is_banned=FALSE ORDER BY created_at DESC LIMIT " + std::to_string(limit) + " OFFSET " + std::to_string(offset));
+            " FROM merchants WHERE is_banned=FALSE ORDER BY created_at DESC LIMIT $1 OFFSET $2", limit, static_cast<int>(offset));
         Json::Value arr(Json::arrayValue);
         for (auto &row : res) {
             Json::Value m;

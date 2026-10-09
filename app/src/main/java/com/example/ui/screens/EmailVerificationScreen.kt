@@ -3,13 +3,11 @@ package com.example.ui.screens
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -19,12 +17,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,7 +49,12 @@ fun EmailVerificationScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var resendTimer by remember { mutableIntStateOf(60) }
     var canResend by remember { mutableStateOf(false) }
+    var verifying by remember { mutableStateOf(false) }
+    var otpErrorTrigger by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    val backInteractionSource = remember { MutableInteractionSource() }
+    val resendInteractionSource = remember { MutableInteractionSource() }
+    val backToLoginInteractionSource = remember { MutableInteractionSource() }
 
     LaunchedEffect(resendTimer, canResend) {
         if (!canResend && resendTimer > 0) {
@@ -103,7 +108,11 @@ fun EmailVerificationScreen(
                         .size(42.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.06f))
-                        .clickable(MutableInteractionSource(), null) { onBack() },
+                        .clickable(interactionSource = backInteractionSource, indication = null) { onBack() }
+                        .semantics {
+                            contentDescription = Localization.getString("back_to_login", lang)
+                            role = Role.Button
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(22.dp))
@@ -156,75 +165,35 @@ fun EmailVerificationScreen(
 
             Spacer(Modifier.height(32.dp))
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                for (index in 0 until 6) {
-                    val isFilled = index < enteredCode.length
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(56.dp)
-                            .shadow(3.dp, RoundedCornerShape(14.dp))
-                            .background(
-                                if (isFilled) Color(0xFF7C3AED).copy(alpha = 0.15f)
-                                else Color.White.copy(alpha = 0.04f),
-                                RoundedCornerShape(14.dp)
-                            )
-                            .border(
-                                width = if (isFilled) 1.5.dp else 0.7.dp,
-                                color = if (isFilled) BrandLight else Color.White.copy(alpha = 0.1f),
-                                shape = RoundedCornerShape(14.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (isFilled) enteredCode[index].toString() else "",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
+            OtpBoxes(
+                otp = enteredCode,
+                onOtpChange = { digits ->
+                    if (digits.length <= 6 && digits.all { it.isDigit() }) {
+                        enteredCode = digits
+                        error = null
+                    }
+                },
+                enabled = !verifying,
+                errorTrigger = otpErrorTrigger
+            )
+
+            LaunchedEffect(enteredCode) {
+                if (enteredCode.length == 6 && !verifying) {
+                    verifying = true
+                    val ok = try {
+                        viewModel.verifyEmail(email, enteredCode)
+                    } catch (_: Exception) {
+                        false
+                    }
+                    verifying = false
+                    if (ok) {
+                        onVerificationSuccess()
+                    } else {
+                        otpErrorTrigger++
+                        error = Localization.getString("verification_failed", lang)
                     }
                 }
             }
-
-            TextField(
-                value = enteredCode,
-                onValueChange = { newValue ->
-                    if (newValue.length <= 6 && newValue.all { it.isDigit() }) {
-                        enteredCode = newValue
-                        error = null
-                        if (newValue.length == 6) {
-                            scope.launch {
-                                val ok = viewModel.verifyEmail(email, newValue)
-                                if (ok) onVerificationSuccess()
-                                else error = Localization.getString("verification_failed", lang)
-                            }
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.dp)
-                    .padding(0.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedTextColor = Color.Transparent,
-                    unfocusedTextColor = Color.Transparent,
-                    cursorColor = Color.Transparent
-                ),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
-                    .offset(y = (-56).dp)
-                    .clickable(MutableInteractionSource(), null) { }
-            )
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -249,7 +218,10 @@ fun EmailVerificationScreen(
                     color = if (canResend) BrandLight else Color(0xFF8E8EA8),
                     fontSize = 13.sp,
                     fontWeight = if (canResend) FontWeight.Bold else FontWeight.Normal,
-                    modifier = if (canResend) Modifier.clickable(MutableInteractionSource(), null) {
+                    modifier = if (canResend) Modifier.clickable(
+                        interactionSource = resendInteractionSource,
+                        indication = null
+                    ) {
                         canResend = false
                         resendTimer = 60
 
@@ -272,7 +244,10 @@ fun EmailVerificationScreen(
                 text = Localization.getString("back_to_login", lang),
                 color = Color(0xFF8E8EA8),
                 fontSize = 13.sp,
-                modifier = Modifier.clickable(MutableInteractionSource(), null) { onBack() }
+                modifier = Modifier.clickable(
+                    interactionSource = backToLoginInteractionSource,
+                    indication = null
+                ) { onBack() }
             )
         }
     }

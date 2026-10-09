@@ -69,7 +69,7 @@ fun MerchantProfileScreen(
     val merchant by profileViewModel.visitingProfile.collectAsStateWithLifecycle()
     val isPremium by profileViewModel.isPremium.collectAsStateWithLifecycle()
     val subscriptionTier by profileViewModel.subscriptionTier.collectAsStateWithLifecycle()
-    val profileLoading = profileViewModel.isProfileLoading.value
+    val profileLoading by profileViewModel.isProfileLoading.collectAsStateWithLifecycle()
     var isCreatingChat by remember { mutableStateOf(false) }
 
     LaunchedEffect(merchantId) {

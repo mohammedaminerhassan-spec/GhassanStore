@@ -34,6 +34,11 @@ class ReelStore(
         }
     }
 
+    suspend fun refreshReelRemoteUrls(reelId: String, videoUri: String, thumbnailUri: String, audioUri: String) {
+        val existing = try { shopDao.getReelById(reelId) } catch (_: Exception) { null } ?: return
+        shopDao.insertReel(existing.copy(videoUri = videoUri, thumbnailUri = thumbnailUri, audioUri = audioUri))
+    }
+
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>> =
         shopDao.getReelsByMerchant(merchantId)
 
@@ -58,11 +63,13 @@ class ReelStore(
                 val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                 if (token.isNullOrEmpty()) return@launch
                 val remoteVideo = media.uploadToCdn(videoUri)
+                if (remoteVideo.isBlank()) return@launch
                 aiApiService.createReelOnServer(
                     com.example.data.ai.dto.CreateReelRequest(
                         id = reelId,
                         productId = productId,
                         videoUri = remoteVideo,
+                        thumbnailUri = remoteVideo,
                         description = description,
                         merchantId = user.id,
                         merchantName = user.name
@@ -84,6 +91,18 @@ class ReelStore(
         if (!deletedOnServer) return
         shopDao.softDeleteReel(reelId)
     }
+
+    suspend fun updateReelDescription(reelId: String, newDescription: String) {
+        val existing = try { shopDao.getReelById(reelId) } catch (_: Exception) { null } ?: return
+        shopDao.insertReel(existing.copy(description = newDescription))
+        // Best-effort server sync
+        appScope.launch(Dispatchers.IO) {
+            try {
+                aiApiService.updateReelDescription(reelId, mapOf("description" to newDescription))
+            } catch (_: Exception) { }
+        }
+    }
+
 
     suspend fun reportReelView(reelId: String): Boolean = withContext(Dispatchers.IO) {
         if (reelId.isBlank()) return@withContext false

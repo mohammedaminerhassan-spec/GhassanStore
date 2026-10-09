@@ -1,0 +1,376 @@
+﻿package com.example.ui.screens
+
+import android.widget.Toast
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import com.example.ui.components.*
+import com.example.ui.theme.*
+import com.example.ui.viewmodel.ReelViewModel
+import com.example.ui.viewmodel.ShopViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReelTrackingScreen(
+    reelId: String,
+    viewModel: ShopViewModel,
+    reelViewModel: ReelViewModel,
+    onDone: () -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
+    val reels by reelViewModel.reels.collectAsStateWithLifecycle()
+    val reel = remember(reels, reelId) { reels.find { it.id == reelId } }
+
+    var editTitle by remember { mutableStateOf("") }
+    var editDesc by remember { mutableStateOf("") }
+    var editHashtags by remember { mutableStateOf("") }
+    var isSaving by remember { mutableStateOf(false) }
+    var savedOnce by remember { mutableStateOf(false) }
+
+    LaunchedEffect(reel) {
+        reel?.let {
+            val parts = it.description.split("\n")
+            if (parts.size >= 2 && parts.last().trimStart().startsWith("#")) {
+                editHashtags = parts.last().trim()
+                editTitle = parts.dropLast(1).joinToString("\n").trim()
+            } else {
+                editTitle = it.description.trim()
+            }
+            editDesc = editTitle
+        }
+    }
+
+    val progress = reelUploadState?.progress?.coerceIn(0f, 1f) ?: 1f
+    val isDone = reelUploadState?.isDone ?: (progress >= 1f)
+    val hasFailed = reelUploadState?.hasFailed == true
+
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(80); visible = true }
+
+    Scaffold(
+        containerColor = LocalAppColors.current.background,
+        topBar = {
+            ReelTrackingTopBar(onBack = onBack, isDone = isDone, hasFailed = hasFailed)
+        },
+        bottomBar = {
+            ReelTrackingSaveBar(
+                isSaving = isSaving,
+                savedOnce = savedOnce,
+                onSave = {
+                    if (editTitle.isBlank()) {
+                        Toast.makeText(context, "اكتب عنواناً أولاً", Toast.LENGTH_SHORT).show()
+                        return@ReelTrackingSaveBar
+                    }
+                    scope.launch {
+                        isSaving = true
+                        try {
+                            reel?.let { r ->
+                                val newDesc = buildString {
+                                    append(editTitle.trim())
+                                    if (editDesc.isNotBlank() && editDesc.trim() != editTitle.trim()) {
+                                        append("\n").append(editDesc.trim())
+                                    }
+                                    if (editHashtags.isNotBlank()) {
+                                        append("\n").append(editHashtags.trim())
+                                    }
+                                }
+                                reelViewModel.updateReelDescription(r.id, newDesc)
+                                delay(400)
+                                savedOnce = true
+                                Toast.makeText(context, "تم حفظ التعديلات ✓", Toast.LENGTH_SHORT).show()
+                            }
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "خطأ: ${e.message}", Toast.LENGTH_SHORT).show()
+                        } finally {
+                            isSaving = false
+                        }
+                    }
+                },
+                onDone = onDone
+            )
+        }
+    ) { padding ->
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(350)) + slideInVertically(tween(350)) { it / 8 }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Spacer(Modifier.height(4.dp))
+                UploadProgressCard(progress = progress, isDone = isDone, hasFailed = hasFailed)
+                reel?.let { r -> ReelPreviewInfoCard(reel = r) }
+                TrackingEditorCard(
+                    editTitle = editTitle,
+                    onTitleChange = { editTitle = it },
+                    editDesc = editDesc,
+                    onDescChange = { editDesc = it },
+                    editHashtags = editHashtags,
+                    onHashtagsChange = { editHashtags = it },
+                    savedOnce = savedOnce
+                )
+                Spacer(Modifier.height(100.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReelTrackingTopBar(onBack: () -> Unit, isDone: Boolean, hasFailed: Boolean) {
+    val pulse by rememberInfiniteTransition(label = "pulse").animateFloat(
+        initialValue = 0.5f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulsed"
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color(0xFF0D0A1F), Color(0xFF0D0A1F).copy(alpha = 0.6f), Color.Transparent)))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(42.dp).background(Color.White.copy(alpha = 0.07f), CircleShape).border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+            ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", tint = Color.White) }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("متابعة الريلز", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White)
+                    if (!isDone && !hasFailed) {
+                        Box(modifier = Modifier.size(8.dp).background(Color(0xFF22D3EE).copy(alpha = pulse), CircleShape))
+                    }
+                }
+                Text(
+                    text = when { hasFailed -> "فشل الرفع — تحقق من الاتصال"; isDone -> "تم الرفع — عدّل التفاصيل وانتهِ"; else -> "جاري الرفع — يمكنك التعديل الآن" },
+                    fontSize = 12.sp,
+                    color = when { hasFailed -> Color(0xFFEF4444); isDone -> Color(0xFF22C55E); else -> Color(0xFF9CA3AF) },
+                    maxLines = 1
+                )
+            }
+            Box(
+                modifier = Modifier.size(42.dp).background(
+                    when { hasFailed -> Brush.linearGradient(listOf(Color(0xFFEF4444), Color(0xFFDC2626))); isDone -> Brush.linearGradient(listOf(Color(0xFF22C55E), Color(0xFF16A34A))); else -> Brush.linearGradient(GradientBrand) },
+                    CircleShape
+                ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = when { hasFailed -> Icons.Default.ErrorOutline; isDone -> Icons.Default.CheckCircle; else -> Icons.Default.Upload },
+                    contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UploadProgressCard(progress: Float, isDone: Boolean, hasFailed: Boolean) {
+    val animatedProgress by animateFloatAsState(targetValue = progress, animationSpec = tween(600, easing = FastOutSlowInEasing), label = "progress")
+    Column(
+        modifier = Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp))
+            .background(LocalAppColors.current.surface).border(1.dp, LocalAppColors.current.border.copy(alpha = 0.5f), RoundedCornerShape(20.dp)).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(
+                modifier = Modifier.size(46.dp).background(
+                    when { hasFailed -> Color(0xFFEF4444).copy(alpha = 0.15f); isDone -> Color(0xFF22C55E).copy(alpha = 0.12f); else -> BrandLight.copy(alpha = 0.12f) },
+                    CircleShape
+                ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!isDone && !hasFailed) {
+                    CircularProgressIndicator(progress = { animatedProgress }, modifier = Modifier.size(30.dp), color = BrandLight, trackColor = BrandLight.copy(alpha = 0.15f), strokeWidth = 3.dp)
+                } else {
+                    Icon(imageVector = if (isDone) Icons.Default.CloudDone else Icons.Default.CloudOff, contentDescription = null, tint = if (isDone) Color(0xFF22C55E) else Color(0xFFEF4444), modifier = Modifier.size(26.dp))
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = when { hasFailed -> "فشل الرفع"; isDone -> "تم الرفع إلى Cloudflare ✓"; else -> "جاري الرفع إلى السحابة..." },
+                    fontWeight = FontWeight.Bold, fontSize = 15.sp, color = LocalAppColors.current.onBackground
+                )
+                Text(
+                    text = when { hasFailed -> "تحقق من الاتصال والمحاولة مجدداً"; isDone -> "الريلز متاح الآن بسرعة عالية"; else -> "${(animatedProgress * 100).toInt()}% مكتمل" },
+                    fontSize = 12.sp, color = LocalAppColors.current.onSurfaceMuted
+                )
+            }
+        }
+        if (!isDone && !hasFailed) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LinearProgressIndicator(
+                    progress = { animatedProgress },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                    color = BrandLight, trackColor = LocalAppColors.current.border
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    listOf("ضغط" to 0.45f, "رفع" to 0.85f, "تأكيد" to 1f).forEach { (label, threshold) ->
+                        val reached = progress >= threshold
+                        Text(text = if (reached) "✓ $label" else label, fontSize = 10.sp,
+                            color = if (reached) Color(0xFF22C55E) else LocalAppColors.current.onSurfaceMuted,
+                            fontWeight = if (reached) FontWeight.Bold else FontWeight.Normal)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReelPreviewInfoCard(reel: com.example.data.database.ReelEntity) {
+    Row(
+        modifier = Modifier.fillMaxWidth().shadow(4.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
+            .background(LocalAppColors.current.surface).border(1.dp, LocalAppColors.current.border.copy(alpha = 0.5f), RoundedCornerShape(18.dp)).padding(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(modifier = Modifier.size(72.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1A1A2E)), contentAlignment = Alignment.Center) {
+            if (reel.thumbnailUri.isNotBlank()) {
+                AsyncImage(model = reel.thumbnailUri, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                Icon(Icons.Default.VideoLibrary, null, tint = BrandLight, modifier = Modifier.size(30.dp))
+            }
+            Box(modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).size(22.dp).background(BrandLight.copy(alpha = 0.9f), CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(14.dp))
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("معرّف الريلز", fontSize = 10.sp, color = LocalAppColors.current.onSurfaceMuted)
+            Text(reel.id.takeLast(16), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BrandLight)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Icon(Icons.Default.Visibility, null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(12.dp))
+                    Text("${reel.viewsCount}", fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Icon(Icons.Default.Favorite, null, tint = Color(0xFFEF4444), modifier = Modifier.size(12.dp))
+                    Text("${reel.likesCount}", fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted)
+                }
+                if (reel.productId.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(Icons.Default.Link, null, tint = Color(0xFF22C55E), modifier = Modifier.size(12.dp))
+                        Text("منتج مربوط", fontSize = 11.sp, color = Color(0xFF22C55E))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackingEditorCard(
+    editTitle: String, onTitleChange: (String) -> Unit,
+    editDesc: String, onDescChange: (String) -> Unit,
+    editHashtags: String, onHashtagsChange: (String) -> Unit,
+    savedOnce: Boolean
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().shadow(4.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp))
+            .background(LocalAppColors.current.surface).border(1.dp, LocalAppColors.current.border.copy(alpha = 0.5f), RoundedCornerShape(20.dp)).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(modifier = Modifier.size(32.dp).background(Brush.linearGradient(GradientBrand), CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Edit, null, tint = Color.White, modifier = Modifier.size(16.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("تعديل التفاصيل", fontWeight = FontWeight.Black, fontSize = 16.sp, color = LocalAppColors.current.onBackground)
+                Text("العنوان والوصف والهاشتاقات", fontSize = 12.sp, color = LocalAppColors.current.onSurfaceMuted)
+            }
+            if (savedOnce) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF22C55E), modifier = Modifier.size(14.dp))
+                    Text("محفوظ", fontSize = 11.sp, color = Color(0xFF22C55E))
+                }
+            }
+        }
+        HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.4f), thickness = 0.5.dp)
+        GsTextField(value = editTitle, onValueChange = onTitleChange, label = "عنوان الريلز", placeholder = "مثال: أجمل قفطان لموسم 2026", leadingIcon = Icons.Default.Title)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("الوصف", fontSize = 12.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Medium)
+            OutlinedTextField(
+                value = editDesc, onValueChange = onDescChange,
+                placeholder = { Text("اكتب وصفاً جذاباً...", color = LocalAppColors.current.onSurfaceMuted) },
+                modifier = Modifier.fillMaxWidth().height(110.dp),
+                shape = RoundedCornerShape(AppRadius.md),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = BrandLight, unfocusedBorderColor = LocalAppColors.current.border, focusedTextColor = LocalAppColors.current.onBackground, unfocusedTextColor = LocalAppColors.current.onBackground, cursorColor = BrandLight, focusedContainerColor = LocalAppColors.current.surface, unfocusedContainerColor = LocalAppColors.current.surface),
+                maxLines = 5
+            )
+        }
+        GsTextField(value = editHashtags, onValueChange = onHashtagsChange, label = "الهاشتاقات", placeholder = "#GhassanStore #المغرب", leadingIcon = Icons.Default.Tag)
+    }
+}
+
+@Composable
+private fun ReelTrackingSaveBar(isSaving: Boolean, savedOnce: Boolean, onSave: () -> Unit, onDone: () -> Unit) {
+    Surface(color = LocalAppColors.current.background.copy(alpha = 0.97f), tonalElevation = 8.dp, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Button(
+                onClick = onSave,
+                modifier = Modifier.weight(1f).height(54.dp).shadow(6.dp, RoundedCornerShape(16.dp), spotColor = BrandLight.copy(alpha = 0.4f)),
+                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
+                contentPadding = PaddingValues(), shape = RoundedCornerShape(16.dp), enabled = !isSaving
+            ) {
+                Box(modifier = Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color(0xFF7C3AED), BrandLight)), RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
+                    if (isSaving) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), color = Color.White, strokeWidth = 2.5.dp)
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.Save, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Text(if (savedOnce) "تحديث" else "حفظ التعديلات", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+            Button(
+                onClick = onDone,
+                modifier = Modifier.weight(1f).height(54.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = if (savedOnce) Color(0xFF22C55E).copy(alpha = 0.15f) else LocalAppColors.current.surfaceVariant),
+                shape = RoundedCornerShape(16.dp),
+                border = androidx.compose.foundation.BorderStroke(1.5.dp, if (savedOnce) Color(0xFF22C55E) else LocalAppColors.current.border)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.Done, null, tint = if (savedOnce) Color(0xFF22C55E) else LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(18.dp))
+                    Text("انتهاء", color = if (savedOnce) Color(0xFF22C55E) else LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}

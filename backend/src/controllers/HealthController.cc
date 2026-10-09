@@ -2,15 +2,13 @@
 #include <drogon/drogon.h>
 #include "../utils/Globals.h"
 #include "../utils/Cache.h"
-#include "../utils/WorkerPools.h"
-#include "../utils/AsyncWorker.h"
 #include "../utils/RequestOffload.h"
 #include <json/json.h>
 using namespace drogon;
 
 void HealthController::live(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
-
-    Json::Value out; out["status"] = "ok"; out["service"] = "ghassanstore-backend";
+    Json::Value out;
+    out["status"] = "ok";
     cb(drogon::HttpResponse::newHttpJsonResponse(out));
 }
 
@@ -19,37 +17,37 @@ void HealthController::ready(const drogon::HttpRequestPtr&, std::function<void(c
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), []() {
         Json::Value out;
         out["status"] = "ready";
-        out["workers"] = static_cast<Json::Int64>(::utils::WorkerPools::cpuPool().queueSize() +
-                                                     ::utils::WorkerPools::criticalPool().queueSize() +
-                                                     ::utils::WorkerPools::notificationPool().queueSize() +
-                                                     ::utils::WorkerPools::mediaPool().queueSize() +
-                                                     ::utils::WorkerPools::webhookPool().queueSize() +
-                                                     ::utils::WorkerPools::aiPool().queueSize() +
-                                                     ::utils::WorkerPools::analyticsPool().queueSize());
+        out["db"] = "down";
+        out["redis"] = false;
 
-        bool redisUp = ::utils::RedisCache::instance().isAvailable();
-        if (!redisUp) redisUp = ::utils::RedisCache::instance().probe();
-        out["redis"] = redisUp;
-        if (!g_db) {
-            out["status"] = "not_ready";
-            auto r = drogon::HttpResponse::newHttpJsonResponse(out); r->setStatusCode(drogon::k503ServiceUnavailable); return r;
-        }
         try {
+            out["redis"] = ::utils::RedisCache::instance().isAvailable() ||
+                           ::utils::RedisCache::instance().probe();
+        } catch (...) {}
 
-            auto ping = g_db->execSqlSync("SELECT 1");
-            if (ping.empty()) throw std::runtime_error("empty ping");
-            out["db"] = "up";
-        } catch (...) {
+        auto db = g_db;
+        if (!db) {
+            try { db = drogon::app().getDbClient(); } catch (...) { db = nullptr; }
+        }
+        if (db) {
+            try {
+                auto ping = db->execSqlSync("SELECT 1");
+                out["db"] = ping.empty() ? "down" : "up";
+            } catch (...) {
+                out["db"] = "down";
+            }
+        }
+
+        if (out["db"].asString() != "up") {
             out["status"] = "not_ready";
-            out["db"] = "down";
-            auto resp = drogon::HttpResponse::newHttpJsonResponse(out); resp->setStatusCode(drogon::k503ServiceUnavailable); return resp;
+            auto r = drogon::HttpResponse::newHttpJsonResponse(out);
+            r->setStatusCode(drogon::k503ServiceUnavailable);
+            return r;
         }
         return drogon::HttpResponse::newHttpJsonResponse(out);
     }, std::move(cb));
 }
 
 void HealthController::health(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
-
-    if (req->path().find("/live") != std::string::npos) { live(req, std::move(cb)); return; }
     ready(req, std::move(cb));
 }

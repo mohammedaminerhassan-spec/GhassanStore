@@ -131,12 +131,11 @@ fun ExploreScreen(
 
         when {
             reels.isEmpty() && reelsLoading && !skeletonTimeout -> {
-
                 ReelSkeletonLoader()
             }
 
-            reels.isEmpty() && skeletonTimeout -> {
-                ReelsEmptyState()
+            reels.isEmpty() -> {
+                ReelsEmptyState(onRefresh = { viewModel.refreshReels() })
             }
 
             else -> {
@@ -233,6 +232,13 @@ fun ExploreScreen(
         val currentUpload = uploadState
         if (currentUpload != null) {
             val progress = currentUpload.progress
+            val hasFailed = currentUpload.hasFailed
+            val isDone = currentUpload.isDone
+            val statusColor = when {
+                hasFailed -> Color(0xFFEF4444)
+                isDone -> Color(0xFF10B981)
+                else -> Color(0xFF10B981)
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -244,7 +250,7 @@ fun ExploreScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp),
-                    color = Color(0xFF10B981),
+                    color = statusColor,
                     trackColor = Color.White.copy(alpha = 0.2f),
                     strokeCap = StrokeCap.Round
                 )
@@ -264,14 +270,14 @@ fun ExploreScreen(
                 CircularProgressIndicator(
                     progress = { progress },
                     modifier = Modifier.fillMaxSize().padding(2.dp),
-                    color = Color(0xFF10B981),
+                    color = statusColor,
                     trackColor = Color.White.copy(alpha = 0.2f),
                     strokeWidth = 3.dp
                 )
                 Icon(
-                    imageVector = Icons.Default.CloudUpload,
-                    contentDescription = "جارٍ التحميل",
-                    tint = Color.White,
+                    imageVector = if (hasFailed) Icons.Default.CloudOff else Icons.Default.CloudUpload,
+                    contentDescription = if (hasFailed) "فشل التحميل" else "جارٍ التحميل",
+                    tint = if (hasFailed) Color(0xFFEF4444) else Color.White,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -281,15 +287,15 @@ fun ExploreScreen(
                     onDismissRequest = { showUploadAlert = false },
                     icon = {
                         Icon(
-                            Icons.Default.CloudUpload,
-                            contentDescription = "جارٍ التحميل",
-                            tint = Success,
+                            imageVector = if (hasFailed) Icons.Default.CloudOff else Icons.Default.CloudUpload,
+                            contentDescription = null,
+                            tint = if (hasFailed) Color(0xFFEF4444) else Success,
                             modifier = Modifier.size(36.dp)
                         )
                     },
                     title = {
                         Text(
-                            text = "جارٍ التحميل والنشر",
+                            text = if (hasFailed) "فشل نشر الريلز" else if (isDone) "تم النشر بنجاح!" else "جارٍ التحميل والنشر",
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp,
                             color = Color.White
@@ -297,7 +303,13 @@ fun ExploreScreen(
                     },
                     text = {
                         Text(
-                            text = "يتم الآن معالجة وضغط الريلز ونشره على غسان ستور...\nيرجى عدم إغلاق الشاشة لضمان اكتمال التحميل.",
+                            text = if (hasFailed) {
+                                "تعذر رفع ملف الفيديو أو استجابة الخادم بخطأ.\nيرجى التأكد من جودة الاتصال وتنسيق الفيديو (MP4 أقصى حد 16MB) والمحاولة مجدداً."
+                            } else if (isDone) {
+                                "تم اكتمال نشر الريلز بنجاح على غسان ستور! ✓"
+                            } else {
+                                "يتم الآن معالجة وضغط الريلز ونشره على غسان ستور...\nيرجى عدم إغلاق التطبيق لضمان اكتمال التحميل."
+                            },
                             fontSize = 14.sp,
                             color = Color(0xFFD1D5DB),
                             textAlign = TextAlign.Center
@@ -305,7 +317,7 @@ fun ExploreScreen(
                     },
                     confirmButton = {
                         TextButton(onClick = { showUploadAlert = false }) {
-                            Text("موافق", color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+                            Text("موافق", color = statusColor, fontWeight = FontWeight.Bold)
                         }
                     },
                     containerColor = Color(0xFF1F2937)
@@ -325,7 +337,7 @@ fun ExploreScreen(
 }
 
 @Composable
-private fun ReelsEmptyState() {
+private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -383,6 +395,17 @@ private fun ReelsEmptyState() {
                 textAlign = TextAlign.Center,
                 lineHeight = 22.sp
             )
+            if (onRefresh != null) {
+                Button(
+                    onClick = onRefresh,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("تحديث الريلز", color = Color.White)
+                }
+            }
         }
     }
 }
@@ -696,14 +719,20 @@ fun ReelFullScreenItem(
                     )
                 }
 
+                val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
+                val isFollowingReel = followingIds.contains(reel.merchantId)
                 Box(
                     modifier = Modifier
-                        .background(Color.Transparent, RoundedCornerShape(6.dp))
+                        .background(if (isFollowingReel) Color.White.copy(alpha = 0.2f) else Color.Transparent, RoundedCornerShape(6.dp))
                         .border(1.5.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { viewModel.toggleFollow(reel.merchantId) }
                         .padding(horizontal = 14.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = "متابعة",
+                        text = if (isFollowingReel) "متابَع ✓" else "متابعة",
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -944,6 +973,7 @@ fun InstagramCommentsSheet(
 ) {
 
     val comments by viewModel.getCommentsForReel(reelId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val sessionUser by viewModel.currentUser.collectAsStateWithLifecycle()
     var commentText by remember { mutableStateOf("") }
     var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
     val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -1088,7 +1118,7 @@ fun InstagramCommentsSheet(
                                         color = Color.White
                                     )
 
-                                    val isMine = comment.merchantId == viewModel.currentUser.value?.id
+                                    val isMine = comment.merchantId == sessionUser?.id
                                     if (isMine) {
                                         Icon(
                                             imageVector = Icons.Default.Delete,
@@ -1223,7 +1253,7 @@ fun InstagramCommentsSheet(
 
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
-                        .data(viewModel.currentUser.value?.avatarUri?.takeIf { it.isNotBlank() } ?: "")
+                        .data(sessionUser?.avatarUri?.takeIf { it.isNotBlank() } ?: "")
                         .crossfade(true)
                         .size(128, 128)
                         .build(),
@@ -1274,7 +1304,7 @@ fun InstagramCommentsSheet(
                         textStyle = androidx.compose.ui.text.TextStyle(
                             color = Color.White,
                             fontSize = 14.sp,
-                            textAlign = TextAlign.Right
+                            textAlign = TextAlign.Start
                         ),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(

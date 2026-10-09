@@ -111,8 +111,8 @@ bool isWsBannedCached(const std::string& userId, bool& known) {
     return false;
 }
 
-void verifyWsBanAsync(std::string userId, drogon::WebSocketConnectionPtr wsConn) {
-    const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId = std::move(userId), wsConn]() mutable {
+void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnectionPtr& wsConn) {
+    const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId, wsConn]() {
         bool banned = false;
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -121,7 +121,7 @@ void verifyWsBanAsync(std::string userId, drogon::WebSocketConnectionPtr wsConn)
                 if (!r.empty()) {
                     try { banned = !r[0]["is_banned"].isNull() && r[0]["is_banned"].as<bool>(); }
                     catch (...) {
-                        try { std::string s = r[0]["is_banned"].as<std::string>(); banned = (s=="t"||s=="true"||s=="1"); }
+                        try { const std::string s = r[0]["is_banned"].as<std::string>(); banned = (s == "t" || s == "true" || s == "1"); }
                         catch (...) {}
                     }
                 }
@@ -130,7 +130,17 @@ void verifyWsBanAsync(std::string userId, drogon::WebSocketConnectionPtr wsConn)
         try { ::utils::LruCache::instance().put("ban:" + userId, banned ? "1" : "0", 60); } catch (...) {}
         if (banned) {
             LOG_WARN << "WS async-rejected banned user " << userId;
-            try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
+            try {
+                if (wsConn && wsConn->connected()) {
+                    if (auto* loop = drogon::app().getLoop()) {
+                        loop->queueInLoop([wsConn]() {
+                            try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
+                        });
+                    } else {
+                        wsConn->shutdown();
+                    }
+                }
+            } catch (...) {}
         }
     });
     (void)accepted;
@@ -325,6 +335,17 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     const std::string senderId = ctx ? ctx->userId : std::string{};
     if (senderId.empty()) { wsConn->shutdown(); return; }
     if (!checkRateLimit(senderId)) return;
+
+    {
+        bool banKnown = false;
+        const bool banned = isWsBannedCached(senderId, banKnown);
+        if (banKnown && banned) {
+            LOG_WARN << "WS frame rejected for banned user " << senderId;
+            try { wsConn->shutdown(); } catch (...) {}
+            return;
+        }
+        if (!banKnown) verifyWsBanAsync(senderId, wsConn);
+    }
 
     auto queueSafe = [](auto&& fn) {
         try {
@@ -553,19 +574,19 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 if (!db) return;
 
                 auto trx = db->newTransaction();
-
-                try { if (trx) trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
+                if (!trx) return;
+                try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
 
                 auto existing = trx->execSqlSync(
                     "SELECT id,conversation_id,sender_id,conversation_seq,timestamp "
-                    "FROM messages WHERE idempotency_key=$1 LIMIT 1", idempotencyKey);
+                    "FROM messages WHERE idempotency_key=$1 LIMIT 1 FOR UPDATE", idempotencyKey);
 
                 if (!existing.empty()) {
                     const std::string existingConversation = existing[0]["conversation_id"].as<std::string>();
                     const std::string existingSender = existing[0]["sender_id"].as<std::string>();
                     if (existingConversation != convId || existingSender != senderId) {
                         LOG_WARN << "Idempotency key collision detected for chat message";
-
+                        try { trx->rollback(); } catch (...) {}
                         try {
                             Json::Value colErr;
                             colErr["type"] = "error";
@@ -579,48 +600,64 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     auto members = trx->execSqlSync(
                         "SELECT user1_id,user2_id FROM conversations WHERE id=$1", convId);
                     ConversationMembers m;
-                    if (!parseMembers(members, m)) return;
+                    if (!parseMembers(members, m)) { try { trx->rollback(); } catch (...) {} return; }
                     result.ok = true;
                     result.duplicate = true;
                     result.serverId = existing[0]["id"].as<std::string>();
                     result.sequence = existing[0]["conversation_seq"].as<long long>();
                     result.timestamp = existing[0]["timestamp"].as<long long>();
-                    result.targetId = senderId == m.user1 ? m.user2 : m.user1;
+                    result.targetId = (senderId == m.user1) ? m.user2 : m.user1;
+                    trx.reset();
                 } else {
 
                     auto members = trx->execSqlSync(
-                        "SELECT user1_id,user2_id FROM conversations WHERE id=$1 FOR SHARE", convId);
+                        "SELECT user1_id,user2_id FROM conversations WHERE id=$1 FOR UPDATE", convId);
                     ConversationMembers m;
-                    if (!parseMembers(members, m)) return;
-                    if (senderId != m.user1 && senderId != m.user2) return;
+                    if (!parseMembers(members, m)) { try { trx->rollback(); } catch (...) {} return; }
+                    if (senderId != m.user1 && senderId != m.user2) { try { trx->rollback(); } catch (...) {} return; }
 
-                    std::string lastMessageText = text.empty() ? std::string("attached") : text;
+                    const std::string lastMessageText = text.empty() ? std::string("attached") : text;
                     auto seqRow = trx->execSqlSync(
                         "UPDATE conversations SET last_seq=last_seq+1, "
                         "last_message=$1, last_message_at=$2::bigint, updated_at=NOW() "
                         "WHERE id=$3 RETURNING last_seq",
                         lastMessageText, std::to_string(nowMs), convId);
-                    if (seqRow.empty()) return;
+                    if (seqRow.empty()) { try { trx->rollback(); } catch (...) {} return; }
                     const int64_t seq = seqRow[0]["last_seq"].as<long long>();
 
-                    trx->execSqlSync(
+                    auto insRow = trx->execSqlSync(
                         "INSERT INTO messages "
                         "(id,conversation_id,sender_id,message_text,message_type,media_url,timestamp,idempotency_key,status,conversation_seq,"
                         "duration_seconds,file_name,file_size,mime_type,thumbnail_url,product_json) "
-                        "VALUES ($1,$2,$3,$4,$5,$6,$7::bigint,$8,'SENT',$9::bigint,$10,$11,$12::bigint,$13,$14,$15)",
+                        "VALUES ($1,$2,$3,$4,$5,$6,$7::bigint,$8,'SENT',$9::bigint,$10,$11,$12::bigint,$13,$14,$15) "
+                        "ON CONFLICT (idempotency_key) WHERE idempotency_key <> '' DO NOTHING RETURNING id",
                         msgId, convId, senderId, text, mType, mediaUrl, std::to_string(nowMs), idempotencyKey, std::to_string(seq),
                         durationSeconds, fileName, std::to_string(fileSize), mimeType, thumbnailUrl, productJson);
-
-                    result.ok = true;
-                    result.serverId = msgId;
-                    result.targetId = senderId == m.user1 ? m.user2 : m.user1;
-                    result.sequence = seq;
-                    result.timestamp = nowMs;
+                    if (insRow.empty()) {
+                        auto winner = trx->execSqlSync(
+                            "SELECT id,conversation_seq,timestamp FROM messages WHERE idempotency_key=$1 LIMIT 1",
+                            idempotencyKey);
+                        if (winner.empty()) { try { trx->rollback(); } catch (...) {} return; }
+                        result.ok = true;
+                        result.duplicate = true;
+                        result.serverId = winner[0]["id"].as<std::string>();
+                        result.sequence = winner[0]["conversation_seq"].as<long long>();
+                        result.timestamp = winner[0]["timestamp"].as<long long>();
+                        result.targetId = (senderId == m.user1) ? m.user2 : m.user1;
+                        trx.reset();
+                    } else {
+                        result.ok = true;
+                        result.serverId = msgId;
+                        result.targetId = (senderId == m.user1) ? m.user2 : m.user1;
+                        result.sequence = seq;
+                        result.timestamp = nowMs;
+                        trx.reset();
+                    }
                 }
-
-                trx.reset();
             } catch (const std::exception& e) {
                 LOG_ERROR << "Chat persistence transaction failed: " << e.what();
+                return;
+            } catch (...) {
                 return;
             }
 
@@ -633,6 +670,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 ack["server_id"] = result.serverId;
                 ack["conversation_seq"] = Json::Int64(result.sequence);
                 ack["timestamp"] = Json::Int64(result.timestamp);
+                ack["duplicate"] = result.duplicate;
                 ChatWsController::sendToUser(senderId, ack);
 
                 Json::Value out;

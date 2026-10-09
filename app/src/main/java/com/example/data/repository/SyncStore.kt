@@ -71,12 +71,23 @@ class SyncStore(
                     val thumbUrl = if (r.thumbnailUri.isNotBlank() && r.thumbnailUri != r.videoUri) {
                         media.uploadToCdn(r.thumbnailUri).ifBlank { videoUrl }
                     } else videoUrl
+                    val audioUrl = if (r.audioUri.isNotBlank() && !isRemoteUri(r.audioUri)) {
+                        media.uploadToCdn(r.audioUri)
+                    } else r.audioUri
                     val created = media.createReelOnServer(
                         reelId = r.id, productId = r.productId, videoUrl = videoUrl,
-                        description = r.description, thumbnailUrl = thumbUrl, audioUrl = r.audioUri
+                        description = r.description, thumbnailUrl = thumbUrl, audioUrl = audioUrl
                     )
                     if (!created) { ok = false; continue }
-                    try { shopDao.insertReel(r.copy(videoUri = videoUrl, thumbnailUri = thumbUrl)) } catch (_: Exception) { }
+                    try {
+                        shopDao.insertReel(
+                            r.copy(
+                                videoUri = videoUrl,
+                                thumbnailUri = thumbUrl,
+                                audioUri = audioUrl
+                            )
+                        )
+                    } catch (_: Exception) { }
                 } catch (_: Exception) { ok = false }
             }
         } catch (_: Exception) { ok = false }

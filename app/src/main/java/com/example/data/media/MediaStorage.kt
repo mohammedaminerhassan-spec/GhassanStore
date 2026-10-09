@@ -56,7 +56,35 @@ object MediaStorage {
     }
 
     private fun getExtensionFromUri(context: Context, uri: Uri): String {
-        val mimeType = context.contentResolver.getType(uri)
+        try {
+            if (uri.scheme == "content") {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (nameIndex != -1) {
+                            val name = cursor.getString(nameIndex)
+                            val ext = name?.substringAfterLast('.', "")
+                            if (!ext.isNullOrBlank() && ext.length in 2..5 && !ext.contains("/")) {
+                                return ext.lowercase()
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        val pathExt = uri.lastPathSegment?.substringAfterLast('.', "")
+        if (!pathExt.isNullOrBlank() && pathExt.length in 2..5 && !pathExt.contains("/")) {
+            return pathExt.lowercase()
+        }
+
+        val mimeType = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
         return when {
             mimeType?.startsWith("video/") == true -> {
                 when (mimeType) {
@@ -78,10 +106,15 @@ object MediaStorage {
                 when (mimeType) {
                     "audio/mpeg" -> "mp3"
                     "audio/aac" -> "aac"
+                    "audio/mp4", "audio/m4a" -> "m4a"
                     else -> "mp3"
                 }
             }
-            else -> "bin"
+            else -> {
+                if (!mimeType.isNullOrBlank()) {
+                    android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)?.lowercase() ?: "jpg"
+                } else "jpg"
+            }
         }
     }
 

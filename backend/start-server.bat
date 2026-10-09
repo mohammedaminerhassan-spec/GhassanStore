@@ -3,12 +3,32 @@ title GhassanStore - START ALL
 color 0A
 cd /d "%~dp0"
 
+rem ============================================================================
+rem  Public URLs:
+rem    PRIMARY  - Cloudflare named tunnel, bound to your own domain
+rem                (needs TUNNEL_TOKEN in backend\.env; set the tunnel's
+rem                 Public Hostname to  api.<domain>  ->  http://nginx:80)
+rem    FALLBACK - ngrok reserved domain, a separate hostname, never the same one
+rem
+rem  No credentials live in this file. The ngrok authtoken belongs in
+rem  %USERPROFILE%\ngrok\ngrok.yml  (create it with:  ngrok config add-authtoken <token>)
+rem  or in the NGROK_AUTHTOKEN environment variable.
+rem ============================================================================
+
+set "PRIMARY_DOMAIN=api.ghassanstore.ma"
+set "FALLBACK_DOMAIN=uniformed-porous-idly.ngrok-free.dev"
+set "HEALTH_PATH=/api/v1/health/live"
+
+set "NGROK_BIN=%~dp0tools\ngrok.exe"
+if not exist "%NGROK_BIN%" set "NGROK_BIN=%~dp0..\tools\ngrok.exe"
+if not exist "%NGROK_BIN%" set "NGROK_BIN=ngrok.exe"
+
 echo.
 echo  ===============================================
-echo   GhassanStore - START ALL (1 file)
-echo   1) Docker: redis -^> backend -^> nginx -^> cloudflare
-echo   2) ngrok reserved domain -^> localhost:8088
-echo   URL: https://uniformed-porous-idly.ngrok-free.dev
+echo   GhassanStore - START ALL
+echo   docker : redis -^> backend -^> nginx -^> cloudflare
+echo   cloudflare (PRIMARY) : https://%PRIMARY_DOMAIN%
+echo   ngrok     (FALLBACK) : https://%FALLBACK_DOMAIN%
 echo  ===============================================
 echo.
 
@@ -27,6 +47,7 @@ if %errorlevel% neq 0 (
     pause
     exit /b 1
 )
+
 echo [2/3] Waiting backend healthy (Neon)...
 set TRIES=0
 :waitloop
@@ -43,23 +64,48 @@ goto waitloop
 :healthy
 echo [OK] backend healthy
 
-echo [3/3] Starting ngrok tunnel ...
-tasklist /FI "IMAGENAME eq ngrok.exe" 2>NUL | find /I "ngrok.exe" >NUL
-if %errorlevel%==0 (
-    echo [OK] ngrok deja khdam - same URL stays active
-) else (
-    set "NGROK_BIN=ngrok.exe"
-    if exist "%~dp0..\tools\ngrok.exe" set "NGROK_BIN=%~dp0..\tools\ngrok.exe"
-    start "GhassanStore Tunnel" /MIN "%NGROK_BIN%" http --authtoken=3Iuxs8pR628QVxAXqDwVCEAC3UK_5bAN6uFYDAqxH5UZH17Zy --url=uniformed-porous-idly.ngrok-free.dev 8088
-    timeout /t 12 /nobreak >nul
+rem --- report which tunnels are actually up -------------------------------
+set "UP_PRIMARY=down"
+set "UP_FALLBACK=down"
+for /f %%c in ('curl.exe -s -o NUL -w "%%{http_code}" --max-time 20 https://%PRIMARY_DOMAIN%%HEALTH_PATH%') do set C1=%%c
+if "%C1%"=="200" set "UP_PRIMARY=UP"
+for /f %%c in ('curl.exe -s -o NUL -w "%%{http_code}" --max-time 20 https://%FALLBACK_DOMAIN%%HEALTH_PATH%') do set C2=%%c
+if "%C2%"=="200" set "UP_FALLBACK=UP"
+
+echo [3/3] Tunnels: cloudflare=%UP_PRIMARY%  ngrok=%UP_FALLBACK%
+
+if "%UP_FALLBACK%"=="down" (
+    echo.
+    echo   ngrok fallback is down. Starting it on its own reserved domain...
+    tasklist /FI "IMAGENAME eq ngrok.exe" 2>NUL | find /I "ngrok.exe" >NUL
+    if %errorlevel%==0 (
+        echo   [OK] ngrok deja khdam
+    ) else (
+        if defined NGROK_AUTHTOKEN (
+            start "GhassanStore ngrok FALLBACK" /MIN "%NGROK_BIN%" http --authtoken=%NGROK_AUTHTOKEN% --url=%FALLBACK_DOMAIN% --log="%~dp0logs\ngrok.log" --log-level=info 8088
+        ) else if exist "%USERPROFILE%\ngrok\ngrok.yml" (
+            start "GhassanStore ngrok FALLBACK" /MIN "%NGROK_BIN%" http --url=%FALLBACK_DOMAIN% --log="%~dp0logs\ngrok.log" --log-level=info 8088
+        ) else (
+            echo   [SKIP] No ngrok credentials found. Either:
+            echo          ngrok config add-authtoken ^<token^>   (writes %%USERPROFILE%%\ngrok\ngrok.yml)
+            echo          or set NGROK_AUTHTOKEN in the environment.
+            echo          Cloudflare is the primary tunnel, so this is optional.
+        )
+    )
 )
 
-curl.exe -s -o NUL -w "public:%{http_code}" --max-time 60 https://uniformed-porous-idly.ngrok-free.dev/api/v1/health/live
-echo.
 echo.
 echo  ===============================================
-echo   SERVER READY: https://uniformed-porous-idly.ngrok-free.dev
-echo   App (release APK) مربوطة بنفس الدومين.
+if "%UP_PRIMARY%"=="UP" (
+    echo   PRIMARY  : https://%PRIMARY_DOMAIN%
+) else (
+    echo   PRIMARY  : https://%PRIMARY_DOMAIN%  ^(NOT UP - tunnel token missing or domain has no DNS yet^)
+)
+echo   FALLBACK : https://%FALLBACK_DOMAIN%
+echo.
+echo   Build the app against whichever is UP:
+echo     primary : -PRELEASE_BASE_URL=https://%PRIMARY_DOMAIN%/
+echo     fallback: -PRELEASE_BASE_URL=https://%FALLBACK_DOMAIN%/
 echo  ===============================================
 echo.
 pause

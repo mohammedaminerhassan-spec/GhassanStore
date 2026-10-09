@@ -286,4 +286,10 @@ interface AiApiService {
     suspend fun deleteReelOnServer(
         @Path("id") reelId: String
     ): Response<OkResponseDto>
+
+    @retrofit2.http.PATCH("api/v1/reels/{id}")
+    suspend fun updateReelDescription(
+        @Path("id") reelId: String,
+        @retrofit2.http.Body body: Map<String, String>
+    ): Response<OkResponseDto>
 }

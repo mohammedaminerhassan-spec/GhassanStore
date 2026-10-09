@@ -77,10 +77,7 @@ fun AddProductScreen(
     var isLocating by remember { mutableStateOf(false) }
     var selectedCompanies by remember { mutableStateOf(setOf<String>()) }
     var hasLocationPermission by remember {
-        mutableStateOf(
-            android.content.pm.PackageManager.PERMISSION_GRANTED ==
-                androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
-        )
+        mutableStateOf(com.example.core.util.GeoUtils.hasLocationPermission(context))
     }
 
     val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->

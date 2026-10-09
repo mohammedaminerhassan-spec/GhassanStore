@@ -72,6 +72,10 @@ public:
     bool get(const std::string& key, std::string& out);
     bool set(const std::string& key, const std::string& val, int ttlSec);
     bool del(const std::string& key);
+    // Atomic INCR + EXPIRE in one round trip. Returns false when Redis is
+    // unavailable or hiredis was not compiled in, so callers must have a
+    // local fallback. `out` receives the post-increment value.
+    bool incrWithTtl(const std::string& key, int ttlSec, long long& out);
     bool isAvailable() const { return available_.load(); }
 
     bool probe();

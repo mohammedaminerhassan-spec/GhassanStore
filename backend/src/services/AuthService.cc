@@ -116,6 +116,12 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
         if (email.empty() || email.size() > 200 || password.empty() || password.size() > 256) {
             return {false,"","","","Invalid credentials",{}};
         }
+        if (name.size() > 200) {
+            return {false,"","","","Name too long",{}};
+        }
+        if (phone.size() > 32) {
+            return {false,"","","","Invalid phone",{}};
+        }
 
         if (password.size() < 8) {
             return {false,"","","","Password too short",{}};
@@ -172,7 +178,7 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
     }
 }
 
-AuthResult AuthService::loginGoogle(const std::string& idToken, const std::string& email, const std::string& name, const std::string& avatar) {
+AuthResult AuthService::loginGoogle(const std::string& idToken, const std::string&, const std::string& name, const std::string& avatar) {
     std::string verifiedEmail;
     std::string verifiedSub;
 
@@ -183,10 +189,16 @@ AuthResult AuthService::loginGoogle(const std::string& idToken, const std::strin
     verifiedEmail.erase(0, verifiedEmail.find_first_not_of(" \t\n\r"));
     verifiedEmail.erase(verifiedEmail.find_last_not_of(" \t\n\r") + 1);
     for (auto &c : verifiedEmail) c = std::tolower((unsigned char)c);
-
-    if (!email.empty() && !verifiedEmail.empty() && email != verifiedEmail) {
-
+    if (verifiedEmail.empty() || verifiedEmail.size() > 200) {
+        return {false,"","","","Invalid Google token: email claim",{}};
     }
+    if (name.size() > 200) {
+        return {false,"","","","Invalid profile name",{}};
+    }
+    if (avatar.size() > 2048) {
+        return {false,"","","","Invalid profile avatar",{}};
+    }
+
     try {
 
         std::string id;
@@ -339,6 +351,9 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
         email.erase(0, email.find_first_not_of(" \t\n\r"));
         email.erase(email.find_last_not_of(" \t\n\r") + 1);
         for (auto &c : email) c = std::tolower((unsigned char)c);
+        if (email.empty() || email.size() > 200) return {false,"","","","Invalid Facebook token",{}};
+        if (fbName.size() > 200) return {false,"","","","Invalid Facebook profile",{}};
+        if (fbAvatar.size() > 2048) return {false,"","","","Invalid Facebook profile",{}};
         std::string name = fbName.empty() ? email.substr(0, email.find('@')) : fbName;
 
         std::string id;
@@ -469,7 +484,15 @@ bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string&
         if (jh.get("alg","").asString() != "RS256") { LOG_WARN << "firebase-verify: alg=" << jh.get("alg","").asString(); return false; }
         const char* pidEnv = std::getenv("FCM_PROJECT_ID");
 
-        const std::string projectId = (pidEnv && *pidEnv) ? pidEnv : "ghassanstore-real";
+        // No hardcoded fallback: the project id must come from the environment and
+        // must match the app's google-services.json project_id. A wrong or empty
+        // value rejects every valid Firebase ID token, so fail loudly instead of
+        // silently falling back to a stale project name.
+        const std::string projectId = (pidEnv && *pidEnv) ? pidEnv : "";
+        if (projectId.empty()) {
+            LOG_ERROR << "firebase-verify: FCM_PROJECT_ID is not set — cannot verify Firebase ID tokens";
+            return false;
+        }
         if (j.get("aud","").asString() != projectId) { LOG_WARN << "firebase-verify: aud mismatch"; return false; }
         if (j.get("iss","").asString() != ("https://securetoken.google.com/" + projectId)) { LOG_WARN << "firebase-verify: iss=" << j.get("iss","").asString(); return false; }
         std::string sub = j.get("sub","").asString();
@@ -532,6 +555,7 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
     if (idToken.empty() || idToken.size() > 8192) return {false,"","","","Invalid Firebase token",{}};
     std::string email, name, avatar;
     if (!verifyFirebaseIdToken(idToken, email, name, avatar)) return {false,"","","","Invalid Firebase token",{}};
+    if (name.size() > 200 || avatar.size() > 2048 || email.size() > 200) return {false,"","","","Invalid Firebase token",{}};
     try {
 
         std::string sub;
@@ -625,11 +649,46 @@ bool AuthService::storeRefreshToken(const std::string& userId, const std::string
 
         std::string id = drogon::utils::getUuid();
         std::string hash = sha256Hex(token);
+        // Root this session's token family at the jti of the token we just
+        // minted. Without this the first token of every session had
+        // family_id = NULL, so a replay of it could not be used to invalidate
+        // the family (the replay handler looks the family up by column).
+        const std::string family = jtiOf(token);
 
-        db_->execSqlSync("INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days')",
-                         id, userId, hash);
+        db_->execSqlSync("INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,family_id) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days',$4)",
+                         id, userId, hash, family);
         return true;
-    } catch (...) { return false; }
+    } catch (...) {
+        // Older database without the family_id column: retry without it so
+        // login still works rather than failing outright.
+        try {
+            std::string id = drogon::utils::getUuid();
+            std::string hash = sha256Hex(token);
+            db_->execSqlSync("INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days')",
+                             id, userId, hash);
+            return true;
+        } catch (...) { return false; }
+    }
+}
+
+std::string AuthService::jtiOf(const std::string& token) {
+    try {
+        const size_t firstDot = token.find('.');
+        if (firstDot == std::string::npos) return "";
+        const size_t secondDot = token.find('.', firstDot + 1);
+        if (secondDot == std::string::npos) return "";
+        const std::string decoded = ::utils::JwtUtil::base64UrlDecode(token.substr(firstDot + 1, secondDot - firstDot - 1));
+        Json::Value j;
+        Json::CharReaderBuilder rb;
+        std::unique_ptr<Json::CharReader> r(rb.newCharReader());
+        std::string errs;
+        if (!r->parse(decoded.data(), decoded.data() + decoded.size(), &j, &errs)) return "";
+        std::string jti = j.get("jti", "").asString();
+        if (jti.size() > 128) return "";
+        return jti;
+    } catch (...) {
+        return "";
+    }
 }
 
 bool AuthService::revokeRefreshToken(const std::string& token) {
@@ -653,7 +712,10 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
         std::string expected = ::utils::JwtUtil::base64UrlEncode(::utils::JwtUtil::hmacSha256(jwt_->getSecret(), signing));
         if (expected.size()!=sig.size() || CRYPTO_memcmp(expected.data(), sig.data(), expected.size())!=0) return out;
         std::string hJson = ::utils::JwtUtil::base64UrlDecode(encH);
-        if (!hJson.empty()) { Json::Value h; std::string e; std::istringstream hs(hJson); Json::parseFromStream(Json::CharReaderBuilder(), hs, &h, &e); if (h.get("alg","").asString()!="HS256") return out; }
+        if (hJson.empty()) return out;
+        Json::Value h; std::string e; std::istringstream hs(hJson);
+        if (!Json::parseFromStream(Json::CharReaderBuilder(), hs, &h, &e)) return out;
+        if (h.get("alg","").asString()!="HS256" || h.get("typ","").asString()!="JWT") return out;
         std::string payload = ::utils::JwtUtil::base64UrlDecode(encP);
         Json::Value j; std::string errs; std::istringstream iss(payload);
         if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) return out;
@@ -661,6 +723,8 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
         long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         if (exp < now) return out;
         if (j.get("type","").asString()!="refresh") return out;
+        if (j.isMember("iss") && j.get("iss","").asString()!=::utils::JwtUtil::kIssuer) return out;
+        if (j.isMember("aud") && j.get("aud","").asString()!=::utils::JwtUtil::kAudience) return out;
         std::string userId = j.get("sub","").asString();
         if (userId.empty()) return out;
         std::string hash = sha256Hex(refreshToken);
@@ -700,7 +764,7 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             drogon::orm::Result locked{nullptr};
             try {
                 locked = trx->execSqlSync(
-                    "SELECT user_id, expires_at FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE",
+                    "SELECT user_id, expires_at, family_id FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE",
                     hash);
             } catch (...) {
                 try { trx->rollback(); } catch (...) {}
@@ -781,7 +845,15 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             } catch (...) {}
             bool inserted = false;
             try {
-                std::string familyId = jti.empty() ? newHash.substr(0, 32) : jti;
+                // Carry the *stored* family forward, not the presented token's
+                // jti. After one rotation the successor's own jti differs from
+                // its family_id, so using jti here would re-root the family on
+                // every rotation and defeat "invalidate the whole family".
+                std::string carriedFamily;
+                try { carriedFamily = locked[0]["family_id"].as<std::string>(); } catch (...) {}
+                if (carriedFamily.size() > 128) carriedFamily.clear();
+                std::string familyId = !carriedFamily.empty() ? carriedFamily
+                                                             : (jti.empty() ? newHash.substr(0, 32) : jti);
                 try {
                     trx->execSqlSync("SAVEPOINT family_sp");
                     try {
@@ -859,7 +931,10 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
         if (aud.empty()) return false;
         const char* expectedAud = std::getenv("GOOGLE_CLIENT_ID");
         const char* envVal = std::getenv("ENV");
-        bool isProd = (envVal && std::string(envVal)=="prod") || std::getenv("RENDER") || std::getenv("ORACLE_CLOUD");
+        const char* renderFlag = std::getenv("RENDER");
+        const char* ociFlag = std::getenv("ORACLE_CLOUD");
+        bool isProd = (envVal && std::string(envVal)=="prod") ||
+                      (renderFlag && *renderFlag) || (ociFlag && *ociFlag);
         if (isProd && (!expectedAud || std::string(expectedAud).size() < 5)) {
             LOG_FATAL << "GOOGLE_CLIENT_ID must be configured in production — fail-closed (P1.5)";
             return false;
@@ -873,7 +948,12 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
         std::string issStr = j.get("iss","").asString();
         if (issStr != "https://accounts.google.com" && issStr != "accounts.google.com") { LOG_WARN << "google-verify: iss=" << issStr; return false; }
 
-        if (!j.isMember("email_verified") || !j["email_verified"].asBool()) { LOG_WARN << "google-verify: email_verified missing/false"; return false; }
+        bool emailVerified = false;
+        if (j.isMember("email_verified")) {
+            if (j["email_verified"].isBool()) emailVerified = j["email_verified"].asBool();
+            else if (j["email_verified"].isString()) emailVerified = (j["email_verified"].asString() == "true");
+        }
+        if (!emailVerified) { LOG_WARN << "google-verify: email_verified missing/false"; return false; }
 
         static std::string cachedCertsJson; static long cachedAt=0; static std::mutex certMtx;
         static ::utils::CircuitBreaker googleCertsBreaker(5, std::chrono::seconds(60));

@@ -29,6 +29,9 @@ public:
     AuthResult loginFirebase(const std::string& idToken);
     bool verifyFirebaseIdToken(const std::string& idToken, std::string& outEmail, std::string& outName, std::string& outAvatar);
     bool storeRefreshToken(const std::string& userId, const std::string& token);
+    // Extracts the "jti" claim from a refresh JWT without verifying it. Used
+    // only to seed the token family when persisting a freshly minted token.
+    static std::string jtiOf(const std::string& token);
     bool revokeRefreshToken(const std::string& token);
 
     struct RefreshResult { std::string accessToken; std::string refreshToken; bool ok=false; };

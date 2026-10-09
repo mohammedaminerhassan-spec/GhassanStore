@@ -10,4 +10,5 @@ public:
     void upload(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void downloadPrivate(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string filename);
     static void uploadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
+    static void periodicCleanup();
 };

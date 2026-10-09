@@ -50,6 +50,7 @@ import com.example.data.websocket.ChatMessageDto
 import com.example.data.websocket.ProductShareDto
 import com.example.ui.viewmodel.ChatViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -99,14 +100,28 @@ fun ChatScreen(
     var isRecording by remember { mutableStateOf(false) }
     var recorderDuration by remember { mutableIntStateOf(0) }
 
-    val allProductsState = productViewModel?.allProducts?.collectAsStateWithLifecycle()?.value ?: emptyList()
-    val allProducts = remember(allProductsState) { allProductsState }
+    val emptyProductsFlow = remember { MutableStateFlow(emptyList<com.example.data.database.ProductEntity>()) }
+    val allProductsState = productViewModel?.allProducts ?: emptyProductsFlow
+    val allProducts by allProductsState.collectAsStateWithLifecycle()
 
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             isRecording = true
+            recorderDuration = 0
             voiceRecorder.startRecording()
+        } else {
+            android.widget.Toast.makeText(context, "يرجى السماح بالميكروفون لتسجيل الصوت", android.widget.Toast.LENGTH_SHORT).show()
         }
+    }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val uri = pendingCameraUri
+        if (success && uri != null) {
+            uploadAndSendFile(conversationId, uri, context, chatViewModel)
+        } else if (!success) {
+            android.widget.Toast.makeText(context, "تعذر التقاط الصورة", android.widget.Toast.LENGTH_SHORT).show()
+        }
+        pendingCameraUri = null
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -271,7 +286,14 @@ fun ChatScreen(
                         bgColor = Color(0xFFD3396D),
                         onClick = {
                             showAttachmentSheet = false
-                            imagePickerLauncher.launch("image/*")
+                            try {
+                                val file = File(context.cacheDir, "chat_cam_${System.currentTimeMillis()}.jpg")
+                                val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+                                pendingCameraUri = uri
+                                takePictureLauncher.launch(uri)
+                            } catch (_: Exception) {
+                                imagePickerLauncher.launch("image/*")
+                            }
                         }
                     )
                     WaAttachmentItem(
@@ -313,6 +335,7 @@ fun ChatScreen(
                         bgColor = Color(0xFF1FA855),
                         onClick = {
                             showAttachmentSheet = false
+                            android.widget.Toast.makeText(context, "مشاركة الموقع ستتوفر قريبا", android.widget.Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
@@ -418,7 +441,7 @@ fun ChatScreen(
             }
             com.example.ui.components.OfflineBanner(
                 isOffline = isChatOffline,
-                onRetry = { }
+                onRetry = { chatViewModel.fetchMessages(conversationId) }
             )
 
             LaunchedEffect(messages.firstOrNull()?.id) {
@@ -521,9 +544,14 @@ fun ChatScreen(
                                 .clip(CircleShape)
                                 .background(WaActionGreen)
                                 .clickable {
+                                    val dur = recorderDuration.coerceAtLeast(1)
                                     val file = voiceRecorder.stopRecording()
                                     isRecording = false
-                                    file?.let { uploadVoice(it, conversationId, recorderDuration, context, chatViewModel) }
+                                    if (file != null && dur > 0) {
+                                        uploadVoice(file, conversationId, dur, context, chatViewModel)
+                                    } else {
+                                        android.widget.Toast.makeText(context, "التسجيل قصير جدا", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -574,7 +602,16 @@ fun ChatScreen(
                             )
 
                             IconButton(
-                                onClick = { imagePickerLauncher.launch("image/*") },
+                                onClick = {
+                                    try {
+                                        val file = File(context.cacheDir, "chat_cam_${System.currentTimeMillis()}.jpg")
+                                        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+                                        pendingCameraUri = uri
+                                        takePictureLauncher.launch(uri)
+                                    } catch (_: Exception) {
+                                        imagePickerLauncher.launch("image/*")
+                                    }
+                                },
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(Icons.Default.CameraAlt, contentDescription = "الكاميرا", tint = WaTextSecondary, modifier = Modifier.size(22.dp))
@@ -597,8 +634,13 @@ fun ChatScreen(
                                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                                             recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                         } else {
-                                            isRecording = true
-                                            voiceRecorder.startRecording()
+                                            val started = try { voiceRecorder.startRecording(); true } catch (_: Exception) { false }
+                                            if (started) {
+                                                isRecording = true
+                                                recorderDuration = 0
+                                            } else {
+                                                android.widget.Toast.makeText(context, "تعذر بدء التسجيل", android.widget.Toast.LENGTH_SHORT).show()
+                                            }
                                         }
                                     }
                                 },
@@ -624,7 +666,7 @@ private fun WhatsAppMessageBubble(
     otherUserId: String,
     onProductClick: ((String) -> Unit)? = null
 ) {
-    val isMine = message.senderId != otherUserId && message.senderId.isNotBlank()
+    val isMine = message.senderName == "أنا" || message.senderId == "me" || (message.senderId.isNotBlank() && otherUserId.isNotBlank() && message.senderId != otherUserId)
     val bubbleColor = if (isMine) WaOutgoingDark else WaIncomingDark
     val shape = if (isMine) RoundedCornerShape(14.dp, 4.dp, 14.dp, 14.dp)
     else RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp)
@@ -795,6 +837,13 @@ private fun WaVoiceBubble(
                     val uri = Uri.parse(msg.mediaUrl)
                     if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
                         mp.setDataSource(context, uri)
+                    } else if (msg.mediaUrl.startsWith("http")) {
+                        val token = try { com.example.data.ai.remote.TokenStore.getToken() } catch (_: Exception) { null }
+                        if (!token.isNullOrBlank()) {
+                            mp.setDataSource(context, uri, mapOf("Authorization" to "Bearer $token"))
+                        } else {
+                            mp.setDataSource(msg.mediaUrl)
+                        }
                     } else {
                         mp.setDataSource(msg.mediaUrl)
                     }
@@ -893,6 +942,7 @@ private fun WaFileBubble(
     shape: RoundedCornerShape,
     isMine: Boolean
 ) {
+    val context = LocalContext.current
     val isImage = msg.mimeType.startsWith("image") ||
             msg.fileName.lowercase().endsWith(".jpg") ||
             msg.fileName.lowercase().endsWith(".png") ||
@@ -984,6 +1034,19 @@ private fun WaFileBubble(
                         Text(msg.fileName.ifBlank { "ملف" }, fontSize = 14.sp, color = WaTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(formatFileSize(msg.fileSize), fontSize = 11.sp, color = WaTextSecondary)
                     }
+                    if (msg.mediaUrl.isNotBlank()) {
+                        IconButton(onClick = {
+                            try {
+                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(msg.mediaUrl))
+                                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                                android.widget.Toast.makeText(context, "تعذر فتح الملف", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }) {
+                            Icon(Icons.Default.OpenInNew, contentDescription = "فتح", tint = WaActionGreen, modifier = Modifier.size(22.dp))
+                        }
+                    }
                 }
                 Row(
                     modifier = Modifier.align(Alignment.End).padding(top = 4.dp),
@@ -1044,9 +1107,30 @@ private fun formatFileSize(bytes: Long): String {
     }
 }
 
+private fun resolveChatFileName(context: android.content.Context, uri: Uri): String {
+    try {
+        if (uri.scheme == "content") {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (i != -1) {
+                        val n = c.getString(i)
+                        if (!n.isNullOrBlank()) return n.take(255)
+                    }
+                }
+            }
+        }
+    } catch (_: Exception) {}
+    val seg = uri.lastPathSegment?.substringAfterLast("/")?.takeIf { it.isNotBlank() } ?: ""
+    if (seg.isNotBlank() && !seg.startsWith("image:") && !seg.startsWith("video:") && !seg.startsWith("audio:")) return seg.take(255)
+    return "file_${System.currentTimeMillis()}"
+}
+
 private fun uploadAndSendFile(conversationId: String, uri: Uri, context: android.content.Context, chatViewModel: ChatViewModel) {
-    val fileName = uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "file_${System.currentTimeMillis()}"
-    val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
+    val fileName = resolveChatFileName(context, uri)
+    val mimeType = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
+        ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
+        ?: "application/octet-stream"
     chatViewModel.uploadMedia(uri.toString(), mimeType, privateMedia = true) { cdnUrl ->
         if (cdnUrl.isNullOrBlank()) {
             android.widget.Toast.makeText(context, "فشل رفع الملف", android.widget.Toast.LENGTH_SHORT).show()
@@ -1054,16 +1138,21 @@ private fun uploadAndSendFile(conversationId: String, uri: Uri, context: android
         }
         var size = 0L
         try { context.contentResolver.openFileDescriptor(uri, "r")?.use { size = it.statSize } } catch (_: Exception) {}
-        chatViewModel.sendFileMessage(conversationId, cdnUrl, fileName, size, mimeType)
+        chatViewModel.sendFileMessage(conversationId, cdnUrl, fileName, size.coerceIn(0L, 16L * 1024L * 1024L), mimeType.take(128))
     }
 }
 
 private fun uploadVoice(file: File, conversationId: String, duration: Int, context: android.content.Context, chatViewModel: ChatViewModel) {
-    chatViewModel.uploadMedia(Uri.fromFile(file).toString(), "audio/mp4", privateMedia = true) { cdnUrl ->
+    val uri = try {
+        androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+    } catch (_: Exception) {
+        try { Uri.fromFile(file) } catch (_: Exception) { return }
+    }
+    chatViewModel.uploadMedia(uri.toString(), "audio/mp4", privateMedia = true) { cdnUrl ->
         if (cdnUrl.isNullOrBlank()) {
             android.widget.Toast.makeText(context, "فشل رفع الرسالة الصوتية", android.widget.Toast.LENGTH_SHORT).show()
             return@uploadMedia
         }
-        chatViewModel.sendVoiceMessage(conversationId, cdnUrl, duration)
+        chatViewModel.sendVoiceMessage(conversationId, cdnUrl, duration.coerceIn(1, 86400))
     }
 }

@@ -33,11 +33,11 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 if [ "$DO_BACKUP" = "1" ]; then
   command -v pg_dump >/dev/null 2>&1 || { echo "[migrate] FATAL: pg_dump not found (needed for pre-migration backup)." >&2; exit 1; }
   BACKUP_FILE="$SCRIPT_DIR/backup-pre-migrate-$STAMP.sql"
-  echo "[migrate] 0/10 backup → $BACKUP_FILE"
+  echo "[migrate] 0/18 backup → $BACKUP_FILE"
   pg_dump "$DATABASE_URL" -F p -f "$BACKUP_FILE"
   echo "[migrate] backup OK ($(wc -c < "$BACKUP_FILE" 2>/dev/null || echo ?) bytes)"
 else
-  echo "[migrate] 0/10 backup SKIPPED (--no-backup)"
+  echo "[migrate] 0/18 backup SKIPPED (--no-backup)"
 fi
 
 apply() {
@@ -55,21 +55,24 @@ apply() {
   fi
 }
 
-apply "1/12" "schema.sql"            "SELECT count(*) FROM information_schema.tables WHERE table_name='merchants'" "1"
-apply "2/12" "02_hardening.sql"      "SELECT count(*) FROM pg_indexes WHERE indexname='ux_conversations_pair'" "1"
-apply "3/12" "03_audit_hardening.sql" "SELECT count(*) FROM information_schema.tables WHERE table_name='refresh_tokens'" "1"
-apply "4/12" "04_repair.sql"         "SELECT count(*) FROM pg_indexes WHERE indexname='ux_one_active_subscription_per_user'" "1"
-apply "5/12" "05_orders.sql"         "SELECT count(*) FROM information_schema.tables WHERE table_name='orders'" "1"
-apply "6/12" "06_cleanup.sql"        "SELECT count(*) FROM information_schema.tables WHERE table_name='push_devices'" "0"
-apply "7/12" "07_media_quota.sql"    "SELECT count(*) FROM information_schema.tables WHERE table_name='user_upload_bytes'" "1"
-apply "8/12" "08_money_type.sql"    "SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND column_name='total_price' AND data_type='numeric'" "1"
-apply "9/12" "09_comment_images.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='comments' AND column_name='image_url'" "1"
-apply "10/12" "10_architecture_fixes.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_merchants_active_created'" "1"
-apply "11/12" "11_analytics_dashboard.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_analytics_events_time'" "1"
-apply "12/15" "12_backend_p0_indexes.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_push_tokens_last_seen'" "1"
-apply "13/15" "13_refresh_family.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='refresh_tokens' AND column_name='family_id'" "1"
-apply "14/15" "14_fts_backfill.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_title_trgm'" "1"
-apply "15/15" "15_reels_feed.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_reels_feed_cover'" "1"
+apply "1/18" "schema.sql"            "SELECT count(*) FROM information_schema.tables WHERE table_name='merchants'" "1"
+apply "2/18" "02_hardening.sql"      "SELECT count(*) FROM pg_indexes WHERE indexname='ux_conversations_pair'" "1"
+apply "3/18" "03_audit_hardening.sql" "SELECT count(*) FROM information_schema.tables WHERE table_name='refresh_tokens'" "1"
+apply "4/18" "04_repair.sql"         "SELECT count(*) FROM pg_indexes WHERE indexname='ux_one_active_subscription_per_user'" "1"
+apply "5/18" "05_orders.sql"         "SELECT count(*) FROM information_schema.tables WHERE table_name='orders'" "1"
+apply "6/18" "06_cleanup.sql"        "SELECT count(*) FROM information_schema.tables WHERE table_name='push_devices'" "0"
+apply "7/18" "07_media_quota.sql"    "SELECT count(*) FROM information_schema.tables WHERE table_name='user_upload_bytes'" "1"
+apply "8/18" "08_money_type.sql"    "SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND column_name='total_price' AND data_type='numeric'" "1"
+apply "9/18" "09_comment_images.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='comments' AND column_name='image_url'" "1"
+apply "10/18" "10_architecture_fixes.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_merchants_active_created'" "1"
+apply "11/18" "11_analytics_dashboard.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_analytics_events_time'" "1"
+apply "12/18" "12_backend_p0_indexes.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_push_tokens_last_seen'" "1"
+apply "13/18" "13_refresh_family.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='refresh_tokens' AND column_name='family_id'" "1"
+apply "14/18" "14_fts_backfill.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_title_trgm'" "1"
+apply "15/18" "15_reels_feed.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_reels_feed_cover'" "1"
+apply "16/18" "16_denormalized_counters.sql" "SELECT count(*) FROM pg_trigger WHERE tgname='trg_sync_reel_comments_count'" "1"
+apply "17/18" "17_chat_order_payment_hardening.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_orders_merchant_cursor'" "1"
+apply "18/18" "17_media_assets.sql" "SELECT count(*) FROM information_schema.tables WHERE table_name='media_assets'" "1"
 
-echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup + money type + architecture fixes + analytics + backend P0 indexes + refresh family + FTS backfill + reels feed cover verified."
+echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup + money type + architecture fixes + analytics + backend P0 indexes + refresh family + FTS backfill + reels feed cover + chat/order/payment hardening + media_assets verified."
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"

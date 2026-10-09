@@ -72,6 +72,7 @@ fun AiChatScreen(
     val allProductsState by productViewModel.allProducts.collectAsStateWithLifecycle()
     val allReelsState by reelViewModel.reels.collectAsStateWithLifecycle()
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
+    val appLanguage by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val userProducts = remember(allProductsState, currentUser) {
@@ -221,11 +222,11 @@ fun AiChatScreen(
                     QuickSuggestionsRow { suggestion ->
                         aiViewModel.sendCoachMessage(
                             suggestion,
-                            authViewModel.currentUser.value?.name ?: "تاجر",
+                            currentUser?.name ?: "تاجر",
                             userProducts.size,
                             userReels.size,
-                            authViewModel.currentUser.value?.followersCount ?: 0,
-                            authViewModel.appLanguage.value.displayName,
+                            currentUser?.followersCount ?: 0,
+                            appLanguage.displayName,
                             userProducts,
                             userReels,
                             totalViews,
@@ -244,11 +245,11 @@ fun AiChatScreen(
                             inputText = ""
                             aiViewModel.sendCoachMessage(
                                 msg,
-                                authViewModel.currentUser.value?.name ?: "تاجر",
+                                currentUser?.name ?: "تاجر",
                                 userProducts.size,
                                 userReels.size,
-                                authViewModel.currentUser.value?.followersCount ?: 0,
-                                authViewModel.appLanguage.value.displayName,
+                                currentUser?.followersCount ?: 0,
+                                appLanguage.displayName,
                                 userProducts,
                                 userReels,
                                 totalViews,

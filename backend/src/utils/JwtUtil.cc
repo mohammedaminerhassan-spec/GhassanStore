@@ -10,6 +10,9 @@
 
 namespace utils {
 
+const std::string JwtUtil::kIssuer = "ghassanstore";
+const std::string JwtUtil::kAudience = "ghassanstore-api";
+
 JwtUtil::JwtUtil(std::string secret) : secret_(std::move(secret)) {}
 
 JwtUtil::~JwtUtil() {
@@ -74,6 +77,7 @@ std::string JwtUtil::generateAccessToken(const std::string& userId, const std::s
     long iatSec = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
     Json::Value payload;
     payload["sub"]=userId; payload["email"]=email; payload["iat"]=Json::Int64(iatSec); payload["exp"]=Json::Int64(expSec); payload["type"]="access";
+    payload["iss"]=kIssuer; payload["aud"]=kAudience;
     std::string h = Json::writeString(w, header);
     std::string p = Json::writeString(w, payload);
     std::string encH = base64UrlEncode(h);
@@ -105,6 +109,7 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
     }
     OPENSSL_cleanse(jbuf, sizeof(jbuf));
     payload["sub"]=userId; payload["jti"]=jti; payload["iat"]=Json::Int64(iatSec); payload["exp"]=Json::Int64(expSec); payload["type"]="refresh";
+    payload["iss"]=kIssuer; payload["aud"]=kAudience;
     std::string h = Json::writeString(w, header);
     std::string p = Json::writeString(w, payload);
     std::string encH = base64UrlEncode(h);
@@ -143,12 +148,11 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     std::string sig = token.substr(p2+1);
 
     std::string headerJson = base64UrlDecode(encH);
-    if (!headerJson.empty()) {
-        Json::Value h; std::string e; std::istringstream hs(headerJson);
-        if (Json::parseFromStream(Json::CharReaderBuilder(), hs, &h, &e)) {
-            if (h.get("alg","").asString() != "HS256") return "";
-        }
-    }
+    if (headerJson.empty()) return "";
+    Json::Value h; std::string e; std::istringstream hs(headerJson);
+    if (!Json::parseFromStream(Json::CharReaderBuilder(), hs, &h, &e)) return "";
+    if (h.get("alg","").asString() != "HS256") return "";
+    if (h.get("typ","").asString() != "JWT") return "";
     std::string signing = encH + "." + encP;
     std::string expected = base64UrlEncode(hmacSha256(secret_, signing));
     if (expected.size() != sig.size() || CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return "";
@@ -166,6 +170,8 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     long iat = payload.get("iat", 0).asInt64();
     if (iat > now + 60) return "";
     if (payload.get("type","").asString() != "access") return "";
+    if (payload.isMember("iss") && payload.get("iss","").asString() != kIssuer) return "";
+    if (payload.isMember("aud") && payload.get("aud","").asString() != kAudience) return "";
     std::string sub = payload.get("sub","").asString();
     if (sub.empty()) return "";
     {

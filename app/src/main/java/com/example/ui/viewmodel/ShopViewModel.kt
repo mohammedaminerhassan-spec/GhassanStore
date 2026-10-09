@@ -140,21 +140,27 @@ class ShopViewModel @Inject constructor(
         val now = System.currentTimeMillis()
 
         val source = if (input.reels.size > 2000) input.reels.take(2000) else input.reels
-        source.map { reel ->
+        val ranked = source.map { reel ->
             val category = categoryByReel[reel.productId] ?: ""
             val catBoost = input.likedCats[category] ?: 0
             val freshness = 1.0 - ((now - reel.dateAdded) / 86400000.0 / 30.0).coerceIn(0.0, 1.0)
             val popularity = (reel.likesCount * 3 + reel.viewsCount).toDouble() / 1000.0
             val score = (catBoost * 10.0) + (popularity * 2.0) + (freshness * 5.0)
             reel to score
-        }.sortedByDescending { it.second }.take(200).map { it.first }
+        }.sortedByDescending { it.second }.map { it.first }
+        val top = ranked.take(200).toMutableList()
+        val fresh = ranked.drop(200).filter { now - it.dateAdded < 86400000L }.take(20)
+        if (fresh.isNotEmpty()) {
+            fresh.reversed().forEach { if (!top.contains(it)) top.add(0, it) }
+        }
+        top.take(220)
     }.flowOn(kotlinx.coroutines.Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(3000), emptyList())
 
     init {
 
         val langCode = secureStorage.getString(StorageKeys.LANG_CODE, AppLanguage.ARABIC.code)
-        val matchedLang = AppLanguage.values().find { it.code == langCode } ?: AppLanguage.ARABIC
+        val matchedLang = AppLanguage.entries.find { it.code == langCode } ?: AppLanguage.ARABIC
         _appLanguage.value = matchedLang
 
         viewModelScope.launch {
@@ -165,16 +171,23 @@ class ShopViewModel @Inject constructor(
 
         viewModelScope.launch {
             try {
-                kotlinx.coroutines.withTimeout(2000) {
+                kotlinx.coroutines.withTimeout(3000) {
                     allReels.firstOrNull { it.isNotEmpty() }
                 }
-            } catch (_: Exception) {  }
+            } catch (_: Exception) { }
             _reelsLoading.value = false
         }
+    }
 
+    fun refreshReels() {
+        _reelsLoading.value = true
         viewModelScope.launch {
-            kotlinx.coroutines.delay(500)
-            if (_reelsLoading.value) _reelsLoading.value = false
+            try {
+                repository.syncReelsFromServer()
+            } catch (_: Exception) {
+            } finally {
+                _reelsLoading.value = false
+            }
         }
     }
 

@@ -63,6 +63,7 @@ fun AppNavigation() {
     val navController = rememberNavController()
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
+    val isDarkTheme by authViewModel.isDarkTheme.collectAsStateWithLifecycle()
     var showSplash by remember { mutableStateOf(true) }
     val notifications by notificationViewModel.notifications.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -125,7 +126,7 @@ fun AppNavigation() {
                     Screen.Profile.route
                 )
             }
-            val showBar = currentRoute in bottomBarRoutes
+            val showBar = user != null && currentRoute in bottomBarRoutes
 
             Scaffold(
                 containerColor = LocalAppColors.current.background,
@@ -145,41 +146,28 @@ fun AppNavigation() {
                     AddProductBottomSheet(navController = navController, onDismiss = { showAddDialog = false })
                 }
 
-                val startDestination = remember { if (user == null) Screen.Login.route else Screen.Home.route }
+                val startDestination = remember(user) { if (user == null) Screen.Login.route else Screen.Home.route }
 
                 fun isPublicRoute(route: String?): Boolean {
                     if (route == null) return true
                     if (route == Screen.Login.route) return true
+                    if (route.startsWith("forgot_password")) return true
                     if (route.startsWith("privacy_policy")) return true
                     if (route.startsWith("email_verification")) return true
                     return false
                 }
 
-                LaunchedEffect(user) {
-                    if (user == null) {
-                        authViewModel.clearResults()
-                        val cur = navController.currentBackStackEntry?.destination?.route
-                        if (cur != null && !isPublicRoute(cur)) {
-                            try {
-                                navController.navigate(Screen.Login.route) {
-                                    popUpTo(0) { inclusive = true }
-                                    launchSingleTop = true
-                                }
-                            } catch (_: Exception) {}
-                        }
-                    }
-                }
-
-                LaunchedEffect(currentRoute, user) {
+                LaunchedEffect(user, currentRoute) {
                     try {
-                        if (user == null && currentRoute != null && !isPublicRoute(currentRoute)) {
-                            if (currentRoute != Screen.Login.route) {
+                        if (user == null) {
+                            authViewModel.clearResults()
+                            if (currentRoute != null && !isPublicRoute(currentRoute) && currentRoute != Screen.Login.route) {
                                 navController.navigate(Screen.Login.route) {
                                     popUpTo(0) { inclusive = true }
                                     launchSingleTop = true
                                 }
                             }
-                        } else if (user != null && currentRoute == Screen.Login.route) {
+                        } else if (currentRoute == Screen.Login.route) {
                             navController.navigate(Screen.Home.route) {
                                 popUpTo(Screen.Login.route) { inclusive = true }
                                 launchSingleTop = true
@@ -225,19 +213,23 @@ fun AppNavigation() {
 
                     enterTransition = {
                         slideInHorizontally(initialOffsetX = { it / 5 }, animationSpec = tween(180)) +
-                        fadeIn(animationSpec = tween(150))
+                        fadeIn(animationSpec = tween(150)) +
+                        scaleIn(initialScale = 0.98f, animationSpec = tween(180))
                     },
                     exitTransition = {
                         slideOutHorizontally(targetOffsetX = { -it / 5 }, animationSpec = tween(150)) +
-                        fadeOut(animationSpec = tween(120))
+                        fadeOut(animationSpec = tween(120)) +
+                        scaleOut(targetScale = 0.98f, animationSpec = tween(150))
                     },
                     popEnterTransition = {
                         slideInHorizontally(initialOffsetX = { -it / 5 }, animationSpec = tween(180)) +
-                        fadeIn(animationSpec = tween(150))
+                        fadeIn(animationSpec = tween(150)) +
+                        scaleIn(initialScale = 0.98f, animationSpec = tween(180))
                     },
                     popExitTransition = {
                         slideOutHorizontally(targetOffsetX = { it / 5 }, animationSpec = tween(150)) +
-                        fadeOut(animationSpec = tween(120))
+                        fadeOut(animationSpec = tween(120)) +
+                        scaleOut(targetScale = 0.98f, animationSpec = tween(150))
                     }
                 ) {
                     composable(Screen.Home.route) {
@@ -281,8 +273,40 @@ fun AppNavigation() {
                                     launchSingleTop = true
                                 }
                             },
+                            onNavigateToForgotPassword = { email ->
+                                navController.navigate(Screen.ForgotPassword.createRoute(email)) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onOpenPrivacy = {
                                 navController.navigate(Screen.PrivacyPolicy.route)
+                            }
+                        )
+                    }
+                    composable(
+                        route = Screen.ForgotPassword.route,
+                        arguments = listOf(
+                            androidx.navigation.navArgument("email") {
+                                type = androidx.navigation.NavType.StringType
+                                defaultValue = ""
+                            }
+                        )
+                    ) { backStackEntry ->
+                        val rawEmail = backStackEntry.arguments?.getString("email") ?: ""
+                        val email = try {
+                            if (rawEmail.isBlank()) "" else java.net.URLDecoder.decode(rawEmail, "UTF-8")
+                        } catch (_: Exception) {
+                            rawEmail
+                        }
+                        ForgotPasswordScreen(
+                            email = email,
+                            authViewModel = authViewModel,
+                            onBack = { navController.popBackStack() },
+                            onResetComplete = {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(Screen.Login.route) { inclusive = true }
+                                    launchSingleTop = true
+                                }
                             }
                         )
                     }
@@ -292,7 +316,7 @@ fun AppNavigation() {
 
                             lang = lang,
                             onNavigateToProfile = { merchantId ->
-                                if (merchantId == authViewModel.currentUser.value?.id) {
+                                if (merchantId == user?.id) {
                                     navController.navigate(Screen.Profile.route) {
                                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                         launchSingleTop = true
@@ -379,7 +403,7 @@ fun AppNavigation() {
                             viewModel = shopViewModel,
                             authViewModel = authViewModel,
                             onMerchantClick = { merchantId ->
-                                if (merchantId == authViewModel.currentUser.value?.id) {
+                                if (merchantId == user?.id) {
                                     navController.navigate(Screen.Profile.route) {
                                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                         launchSingleTop = true
@@ -437,7 +461,7 @@ fun AppNavigation() {
                             lang = lang,
                             onBack = { navController.popBackStack() },
                             onNavigateToProfile = { merchantId ->
-                                if (merchantId == authViewModel.currentUser.value?.id) {
+                                if (merchantId == user?.id) {
                                     navController.navigate(Screen.Profile.route) {
                                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                         launchSingleTop = true
@@ -455,9 +479,9 @@ fun AppNavigation() {
                     composable(Screen.ReelEditor.route) {
                         ReelEditorScreen(
                             viewModel = shopViewModel,
-                            onPublishSuccess = {
-                                navController.navigate(Screen.Home.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true; inclusive = false }
+                            onPublishSuccess = { reelId ->
+                                navController.navigate(Screen.ReelTracking.createRoute(reelId)) {
+                                    popUpTo(Screen.ReelEditor.route) { inclusive = true }
                                     launchSingleTop = true
                                 }
                             },
@@ -499,7 +523,8 @@ fun AppNavigation() {
                         val rawAvatar = backStackEntry.arguments?.getString("otherUserAvatar") ?: ""
                         val argUserAvatar = try { java.net.URLDecoder.decode(rawAvatar, "UTF-8") } catch (e: Exception) { rawAvatar }
 
-                        val currentConv = chatViewModel.conversations.value.find { it.id == convId }
+                        val conversationList by chatViewModel.conversations.collectAsStateWithLifecycle()
+                        val currentConv = conversationList.firstOrNull { it.id == convId }
                         val resolvedOtherUserId = if (currentConv?.otherUserId?.isNotBlank() == true) currentConv.otherUserId else argUserId
                         val resolvedOtherUserName = if (currentConv?.name?.isNotBlank() == true) currentConv.name else if (argUserName.isNotBlank()) argUserName else "تاجر غسان ستور"
                         val resolvedOtherAvatar = if (currentConv?.otherUserAvatar?.isNotBlank() == true) currentConv.otherUserAvatar else argUserAvatar
@@ -597,7 +622,7 @@ fun AppNavigation() {
                             productId = productId,
                             onBack = { navController.popBackStack() },
                             onNavigateToProfile = { merchantId ->
-                                if (merchantId == authViewModel.currentUser.value?.id) {
+                                if (merchantId == user?.id) {
                                     navController.navigate(Screen.Profile.route) {
                                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                         launchSingleTop = true; restoreState = true
@@ -676,8 +701,8 @@ fun AppNavigation() {
                     composable(Screen.DeliveryCompanies.route) {
                         DeliveryCompaniesScreen(
                             lang = lang,
-                            isDarkTheme = authViewModel.isDarkTheme.collectAsStateWithLifecycle().value,
-                            onToggleTheme = { authViewModel.toggleDarkTheme(!authViewModel.isDarkTheme.value) },
+                            isDarkTheme = isDarkTheme,
+                            onToggleTheme = { authViewModel.toggleDarkTheme(!isDarkTheme) },
                             onLanguageChange = { authViewModel.setLanguage(it) },
                             onBack = { navController.popBackStack() }
                         )
@@ -690,6 +715,26 @@ fun AppNavigation() {
                     }
                     composable(Screen.EditProfile.route) {
                         EditProfileScreen(
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(
+                        route = Screen.ReelTracking.route,
+                        arguments = listOf(
+                            androidx.navigation.navArgument("reelId") { type = androidx.navigation.NavType.StringType }
+                        )
+                    ) { backStackEntry ->
+                        val reelId = backStackEntry.arguments?.getString("reelId") ?: return@composable
+                        ReelTrackingScreen(
+                            reelId = reelId,
+                            viewModel = shopViewModel,
+                            reelViewModel = reelViewModel,
+                            onDone = {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true; inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            },
                             onBack = { navController.popBackStack() }
                         )
                     }

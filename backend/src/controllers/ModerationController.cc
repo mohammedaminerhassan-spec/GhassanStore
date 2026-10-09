@@ -5,6 +5,7 @@
 #include "../utils/WorkerPools.h"
 #include "../utils/RequestOffload.h"
 #include "../utils/Globals.h"
+#include "../utils/MediaCleanup.h"
 #include "../utils/JwtUtil.h"
 #include <json/json.h>
 #include <unordered_map>
@@ -88,12 +89,17 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     if (title.size() > 500) title.resize(500);
     if (cat.size() > 200) cat.resize(200);
     if (desc.size() > 4000) desc.resize(4000);
+    if (!g_gemini) {
+        Json::Value e; e["error"] = "moderation_unavailable";
+        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
+        cb(r); return;
+    }
     auto r = g_gemini->moderate(title, cat, desc, lang);
     Json::Value out;
-    out["is_safe"]=r.isSafe; out["reason"]=r.reason; out["generated_description"]=r.generatedDescription;
-
-    out["violations"]=Json::Value(Json::arrayValue);
-    out["confidence_score"]=r.isSafe ? 0.85 : 0.9;
+    out["is_safe"]=r.isSafe;
+    out["reason"]=r.reason;
+    out["generated_description"]=r.generatedDescription;
+    out["evaluated"]=true;
     cb(HttpResponse::newHttpJsonResponse(out));
 }
 
@@ -223,7 +229,26 @@ void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std:
 void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [req](auto&& done) {
-
-        auto j=req->getJsonObject(); Json::Value out; out["is_safe"]=false; out["reason"]="image vision unavailable; manual review required"; out["violations"]=Json::Value(Json::arrayValue); out["generated_description"]=j?(*j).get("description","").asString():""; out["confidence_score"]=0.5; done(HttpResponse::newHttpJsonResponse(out));
+        auto j = req->getJsonObject();
+        Json::Value urls(Json::arrayValue);
+        int count = 0;
+        if (j && (*j).isMember("image_urls") && (*j)["image_urls"].isArray()) {
+            for (Json::ArrayIndex i = 0; i < (*j)["image_urls"].size() && i < 12; ++i) {
+                const Json::Value& u = (*j)["image_urls"][i];
+                if (!u.isString()) continue;
+                const std::string s = u.asString();
+                if (!::utils::MediaCleanup::isAllowedMediaUrl(s, false)) continue;
+                urls.append(s);
+                ++count;
+            }
+        }
+        Json::Value out;
+        out["is_safe"] = false;
+        out["reason"] = "image vision unavailable; manual review required";
+        out["generated_description"] = j ? (*j).get("description","").asString() : "";
+        out["evaluated"] = false;
+        out["image_count"] = count;
+        out["image_urls"] = urls;
+        done(HttpResponse::newHttpJsonResponse(out));
     }, std::move(cb));
 }

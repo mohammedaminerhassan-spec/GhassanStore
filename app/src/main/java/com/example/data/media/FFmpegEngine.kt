@@ -20,6 +20,12 @@ object FFmpegEngine {
     private const val ENCODE_THREADS = 2
     private const val MAX_INPUT_BYTES = 256L * 1024L * 1024L
 
+    const val REEL_MAX_SHORT_EDGE = 480
+    const val REEL_MAX_LONG_EDGE = 854
+    const val REEL_MAX_FPS = 30
+
+    private const val REEL_UPLOAD_SOFT_CEILING = 12L * 1024L * 1024L
+
     data class ReelPrepareResult(
         val outputUri: Uri,
         val wasReencoded: Boolean,
@@ -154,11 +160,17 @@ object FFmpegEngine {
                 }
             } catch (_: Exception) {}
 
-            val needsCompression =
-                forceNormalize || origHeight > 720 || origWidth > 1280 || (origFps != null && origFps > 30) || srcFile > 12 * 1024 * 1024
+            val withinSpec =
+                origHeight <= REEL_MAX_SHORT_EDGE &&
+                    origWidth <= REEL_MAX_LONG_EDGE &&
+                    (origFps == null || origFps <= REEL_MAX_FPS)
+
+            val needsDownscale = !withinSpec
+            val needsSizeReduction = withinSpec && srcFile > REEL_UPLOAD_SOFT_CEILING
+            val needsCompression = forceNormalize || needsDownscale || needsSizeReduction
 
             if (!needsCompression) {
-                Log.i(TAG, "Reel passthrough (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps ≤ 720p/30fps & ≤12MB) — original kept")
+                Log.i(TAG, "Reel passthrough (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps — already ≤${REEL_MAX_SHORT_EDGE}p/${REEL_MAX_FPS}fps & ≤${REEL_UPLOAD_SOFT_CEILING / 1024 / 1024}MB): original kept")
                 if (onProgress != null) onProgress(1f)
                 return@withContext Result.success(
                     ReelPrepareResult(
@@ -175,19 +187,22 @@ object FFmpegEngine {
                 )
             }
 
-            val targetFps = if (origFps != null && origFps > 30f) 30 else origFps?.toInt()?.coerceAtLeast(1) ?: 30
+            val targetFps = if (origFps != null && origFps > REEL_MAX_FPS) REEL_MAX_FPS else origFps?.toInt()?.coerceAtLeast(1) ?: REEL_MAX_FPS
 
             outputFile = File(
                 MediaStorage.getExportsDir(context),
                 "reel_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
 
-            val scaleArg = if (origHeight > 720 || origWidth > 1280) "-vf \"${fitTier(720)}\" " else ""
-            val fpsArg = if (targetFps > 0 && (origFps == null || origFps > 30f)) "-r $targetFps " else ""
+            val scaleArg = if (needsDownscale) "-vf \"${fitTier(REEL_MAX_SHORT_EDGE)}\" " else ""
+            val fpsArg = if (targetFps > 0 && (origFps == null || origFps > REEL_MAX_FPS)) "-r $targetFps " else ""
+            val crf = if (needsDownscale) 28 else 30
+            val maxrate = if (needsDownscale) "1200k" else "1500k"
+            val bufsize = if (needsDownscale) "2400k" else "3000k"
 
             val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} " +
-                    "-c:v libx264 -preset veryfast -crf 28 " +
-                    "-maxrate 1800k -bufsize 3600k " +
+                    "-c:v libx264 -preset veryfast -crf $crf " +
+                    "-maxrate $maxrate -bufsize $bufsize " +
                     "-pix_fmt yuv420p -profile:v high -level 4.0 " +
                     "-tune fastdecode " +
                     "-g 60 -keyint_min 30 " +
@@ -198,7 +213,7 @@ object FFmpegEngine {
                     "-movflags +faststart " +
                     escapePath(outputFile.absolutePath)
 
-            Log.i(TAG, "Reel re-encode (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps → 720p${if (targetFps > 0) " @ ${targetFps}fps" else ""}): $command")
+            Log.i(TAG, "Reel re-encode (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps → ${if (needsDownscale) "${REEL_MAX_SHORT_EDGE}p" else "${origWidth}x$origHeight kept"} @ ${targetFps}fps, crf $crf, mode=${if (needsDownscale) "downscale" else "size-only"})")
 
             val durationUs = durationMs * 1000L
             encodeSemaphore.acquire()

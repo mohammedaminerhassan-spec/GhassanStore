@@ -1,0 +1,508 @@
+#include "MediaCleanup.h"
+#include "Globals.h"
+#include <drogon/drogon.h>
+#include <trantor/utils/Logger.h>
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+
+namespace utils {
+
+namespace {
+
+const char* const kProductsPrefix = "/uploads/products/";
+const char* const kPrivatePrefix = "/api/v1/media/private/";
+
+struct ExtMime { const char* ext; const char* mime; };
+
+const ExtMime kMimeTable[] = {
+    {".jpg", "image/jpeg"}, {".jpeg", "image/jpeg"}, {".png", "image/png"},
+    {".webp", "image/webp"}, {".pdf", "application/pdf"}, {".mp4", "video/mp4"},
+    {".m4v", "video/mp4"}, {".3gp", "video/3gpp"}, {".3g2", "video/3g2"},
+    {".mp3", "audio/mpeg"}, {".aac", "audio/aac"}, {".m4a", "audio/mp4"},
+    {".ogg", "audio/ogg"}, {".oga", "audio/ogg"}, {".opus", "audio/opus"},
+    {".wav", "audio/wav"}, {".webm", "video/webm"}, {".mov", "video/quicktime"},
+    {".mkv", "video/x-matroska"},
+};
+
+std::string lowerAscii(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string trimSlashRight(std::string s) {
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    return s;
+}
+
+bool startsWith(const std::string& s, const char* p) {
+    const std::size_t n = std::strlen(p);
+    return s.size() >= n && s.compare(0, n, p) == 0;
+}
+
+bool isSafeSegment(const std::string& s) {
+    if (s.empty() || s.size() > 128) return false;
+    if (s == "." || s == "..") return false;
+    for (unsigned char c : s) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool readHeader(const std::string& path, std::vector<unsigned char>& out, std::size_t want) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    out.resize(want);
+    in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(want));
+    const std::streamsize got = in.gcount();
+    if (got <= 0) return false;
+    out.resize(static_cast<std::size_t>(got));
+    return out.size() >= 4;
+}
+
+bool hasFtyp(const std::vector<unsigned char>& h) {
+    if (h.size() >= 8 &&
+        h[4] == 'f' && h[5] == 't' && h[6] == 'y' && h[7] == 'p') return true;
+    for (std::size_t i = 0; i + 4 <= h.size(); ++i) {
+        if (h[i] == 'f' && h[i + 1] == 't' && h[i + 2] == 'y' && h[i + 3] == 'p') return true;
+    }
+    return false;
+}
+
+bool fileSizeOfPath(const std::string& p, long long& out) {
+    try {
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(p, ec);
+        if (ec) return false;
+        out = static_cast<long long>(sz);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+} 
+
+std::string MediaCleanup::uploadBase() {
+    try {
+        std::error_code ec;
+        if (std::filesystem::is_directory("/app/uploads", ec) && !ec) return "/app/uploads";
+    } catch (...) {}
+    return "./uploads";
+}
+
+std::string MediaCleanup::publicBaseUrl() {
+    const char* cdn = std::getenv("CDN_BASE_URL");
+    if (cdn && *cdn) {
+        const std::string b = trimSlashRight(cdn);
+        if (!b.empty() && b != "http://" && b != "https://") return b;
+    }
+    const char* base = std::getenv("BASE_URL");
+    if (base && *base) {
+        const std::string b = trimSlashRight(base);
+        if (!b.empty() && b != "http://" && b != "https://") return b;
+    }
+    return "";
+}
+
+std::string MediaCleanup::publicUrlFor(const std::string& filename) {
+    const std::string local = std::string(kProductsPrefix) + filename;
+    const std::string base = publicBaseUrl();
+    if (base.empty()) return local;
+    return base + local;
+}
+
+std::string MediaCleanup::privateUrlFor(const std::string& filename) {
+    return std::string(kPrivatePrefix) + filename;
+}
+
+const char* MediaCleanup::assetKindName(AssetKind k) {
+    switch (k) {
+        case AssetKind::Product: return "product";
+        case AssetKind::Reel: return "reel";
+        case AssetKind::Private: return "private";
+        case AssetKind::Comment: return "comment";
+        case AssetKind::Avatar: return "avatar";
+        case AssetKind::Chat: return "chat";
+    }
+    return "private";
+}
+
+const char* MediaCleanup::storageKindName(StorageKind k) {
+    switch (k) {
+        case StorageKind::Local: return "local";
+        case StorageKind::Cloudinary: return "cloudinary";
+    }
+    return "local";
+}
+
+std::string MediaCleanup::mimeForExtension(const std::string& ext) {
+    const std::string e = lowerAscii(ext);
+    for (const auto& row : kMimeTable) if (e == row.ext) return row.mime;
+    return "application/octet-stream";
+}
+
+std::string MediaCleanup::extensionOf(const std::string& url) {
+    std::string path = url;
+    const auto q = path.find_first_of("?#");
+    if (q != std::string::npos) path = path.substr(0, q);
+    const auto slash = path.rfind('/');
+    if (slash != std::string::npos) path = path.substr(slash + 1);
+    const auto dot = path.rfind('.');
+    if (dot == std::string::npos || dot + 1 >= path.size()) return "";
+    const std::string ext = lowerAscii(path.substr(dot));
+    if (ext.size() < 2 || ext.size() > 6) return "";
+    if (ext[0] != '.') return "";
+    for (std::size_t i = 1; i < ext.size(); ++i) {
+        const char c = ext[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return "";
+    }
+    return ext;
+}
+
+std::string MediaCleanup::localRelativePath(const std::string& url) {
+    if (url.empty() || url.size() > 2048) return {};
+    std::string leaf;
+    if (url.find('/') == std::string::npos) {
+        leaf = url;
+    } else if (startsWith(url, kProductsPrefix)) {
+        leaf = url.substr(std::strlen(kProductsPrefix));
+    } else if (startsWith(url, kPrivatePrefix)) {
+        leaf = url.substr(std::strlen(kPrivatePrefix));
+    } else {
+        const std::string base = publicBaseUrl();
+        if (base.empty()) return {};
+        const std::string pubP = base + kProductsPrefix;
+        const std::string pubQ = base + kPrivatePrefix;
+        if (startsWith(url, pubP.c_str())) leaf = url.substr(pubP.size());
+        else if (startsWith(url, pubQ.c_str())) leaf = url.substr(pubQ.size());
+        else return {};
+    }
+    if (!isSafeSegment(leaf)) return {};
+    return leaf;
+}
+
+bool MediaCleanup::isLocalUrl(const std::string& url) {
+    return !localRelativePath(url).empty();
+}
+
+long long MediaCleanup::fileSizeOf(const std::string& url) {
+    const std::string leaf = localRelativePath(url);
+    if (leaf.empty()) return 0;
+    const std::string base = uploadBase();
+    long long sz = 0;
+    if (fileSizeOfPath(base + "/products/" + leaf, sz)) return sz;
+    if (fileSizeOfPath(base + "/private/" + leaf, sz)) return sz;
+    return 0;
+}
+
+bool MediaCleanup::deleteLocalFile(const std::string& urlOrPath) {
+    if (urlOrPath.empty() || urlOrPath.size() > 2048) return false;
+    std::string full;
+    const std::string leaf = localRelativePath(urlOrPath);
+    if (!leaf.empty()) {
+        const std::string base = uploadBase();
+        const std::string p = base + "/products/" + leaf;
+        const std::string q = base + "/private/" + leaf;
+        std::error_code ec1, ec2;
+        const bool hasP = std::filesystem::exists(p, ec1) && !ec1;
+        const bool hasQ = std::filesystem::exists(q, ec2) && !ec2;
+        if (hasP) full = p;
+        else if (hasQ) full = q;
+        else return true;
+    } else {
+        std::error_code ec;
+        const std::string canon = std::filesystem::weakly_canonical(urlOrPath, ec);
+        if (ec || canon.empty()) return false;
+        const std::string base = std::filesystem::weakly_canonical(uploadBase(), ec);
+        if (ec || base.empty()) return false;
+        if (canon.size() <= base.size() + 1) return false;
+        if (canon.compare(0, base.size(), base) != 0) return false;
+        if (canon[base.size()] != '/') return false;
+        if (canon.find("..") != std::string::npos) return false;
+        full = canon;
+    }
+    if (full.empty()) return false;
+    try {
+        std::error_code ec;
+        if (!std::filesystem::exists(full, ec) || ec) return true;
+        std::filesystem::remove(full, ec);
+        return !ec;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::string MediaCleanup::cloudinaryPublicId(const std::string& url) {
+    const std::string marker = "res.cloudinary.com";
+    const auto m = url.find(marker);
+    if (m == std::string::npos) return {};
+    std::string rest = url.substr(m + marker.size());
+    const auto slash = rest.find('/');
+    if (slash == std::string::npos) return {};
+    rest = rest.substr(slash + 1);
+    const auto up = rest.find("/upload/");
+    if (up == std::string::npos) return {};
+    rest = rest.substr(up + 8);
+    if (rest.empty() || rest.size() > 512) return {};
+    if (rest[0] == '/') return {};
+    if (rest.find("..") != std::string::npos) return {};
+    std::string pub = rest;
+    if (!pub.empty() && pub[0] == 'v') {
+        bool digits = pub.size() > 1;
+        for (std::size_t i = 1; i < pub.size() && digits; ++i) {
+            if (pub[i] < '0' || pub[i] > '9') digits = false;
+        }
+        const auto sl = pub.find('/');
+        if (digits && sl != std::string::npos && sl < 24) pub = pub.substr(sl + 1);
+    }
+    const auto dot = pub.rfind('.');
+    if (dot != std::string::npos && pub.find('/', dot) == std::string::npos) pub = pub.substr(0, dot);
+    if (pub.empty() || pub.size() > 255) return {};
+    for (unsigned char c : pub) {
+        if (c <= 0x20 || c == 0x7f) return {};
+    }
+    return pub;
+}
+
+bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
+    if (u.empty()) return allowEmpty;
+    if (u.size() > 2048) return false;
+    for (char c : u) {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        if (uc < 0x20 || c == 0x7f) return false;
+        if (c == ' ' || c == '"' || c == '\\' || c == '<') return false;
+    }
+    if (u.rfind(kProductsPrefix, 0) == 0) return true;
+    if (u.rfind(kPrivatePrefix, 0) == 0) return true;
+    if (u.rfind("https://", 0) != 0) return false;
+    std::string host = u.substr(8);
+    const auto slash = host.find('/');
+    if (slash != std::string::npos) host = host.substr(0, slash);
+    if (host.empty() || host.size() > 253) return false;
+    for (auto& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto colon = host.find(':');
+    if (colon != std::string::npos) host = host.substr(0, colon);
+    auto endsWith = [&](const std::string& suffix) {
+        if (host.size() < suffix.size()) return false;
+        if (host.compare(host.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
+        return host.size() == suffix.size() || host[host.size() - suffix.size() - 1] == '.';
+    };
+    if (host == "firebasestorage.googleapis.com") return true;
+    if (endsWith("oraclecloud.com")) return true;
+    if (endsWith("supabase.co") || endsWith("supabase.in")) return true;
+    if (endsWith("r2.cloudflarestorage.com")) return true;
+    if (endsWith("cloudinary.com")) return true;
+    if (host == "res.cloudinary.com") return true;
+    const std::string base = publicBaseUrl();
+    if (!base.empty()) {
+        std::string hh = base;
+        const auto p = hh.find("://");
+        hh = (p == std::string::npos) ? hh : hh.substr(p + 3);
+        const auto s2 = hh.find('/');
+        if (s2 != std::string::npos) hh = hh.substr(0, s2);
+        const auto cp = hh.find(':');
+        if (cp != std::string::npos) hh = hh.substr(0, cp);
+        for (auto& c : hh) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (!hh.empty() && (host == hh || endsWith("." + hh))) return true;
+    }
+    if (const char* extra = std::getenv("STORAGE_PUBLIC_HOSTS")) {
+        const std::string list = extra;
+        size_t i = 0;
+        while (i < list.size()) {
+            size_t j = list.find(',', i);
+            std::string one = list.substr(i, j == std::string::npos ? std::string::npos : j - i);
+            const size_t a = one.find_first_not_of(" \t\r\n");
+            const size_t b2 = one.find_last_not_of(" \t\r\n");
+            if (a != std::string::npos) {
+                one = one.substr(a, b2 - a + 1);
+                for (auto& c : one) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (!one.empty() && (host == one || endsWith("." + one))) return true;
+            }
+            if (j == std::string::npos) break;
+            i = j + 1;
+        }
+    }
+    return false;
+}
+
+bool MediaCleanup::validateFileSignature(const std::string& path, const std::string& ext, long long fileSize) {
+    if (fileSize <= 0) return false;
+    const std::string e = lowerAscii(ext);
+    const bool isAudio = (e == ".mp3" || e == ".aac" || e == ".m4a" || e == ".ogg" ||
+                          e == ".oga" || e == ".opus" || e == ".wav");
+    const bool isVideo = (e == ".mp4" || e == ".3gp" || e == ".3g2");
+    if (isAudio && fileSize < 1024) return false;
+    if (isVideo && fileSize < 4096) return false;
+
+    std::vector<unsigned char> h;
+    if (!readHeader(path, h, 128)) return false;
+    if (h.size() < 4) return false;
+
+    if (e == ".jpg" || e == ".jpeg") {
+        if (!(h[0] == 0xFF && h[1] == 0xD8 && h[2] == 0xFF)) return false;
+        std::ifstream tail(path, std::ios::binary | std::ios::ate);
+        if (!tail) return false;
+        const std::streamoff end = tail.tellg();
+        if (end < 4) return false;
+        tail.seekg(end - 2);
+        unsigned char last[2] = {0, 0};
+        tail.read(reinterpret_cast<char*>(last), 2);
+        if (tail.gcount() != 2) return false;
+        return last[0] == 0xFF && last[1] == 0xD9;
+    }
+    if (e == ".png") {
+        static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+        if (h.size() < 8) return false;
+        for (int i = 0; i < 8; ++i) if (h[i] != sig[i]) return false;
+        return h.size() >= 12 && h[8] == 'I' && h[9] == 'H' && h[10] == 'D' && h[11] == 'R';
+    }
+    if (e == ".webp") {
+        return h.size() >= 12 && h[0] == 'R' && h[1] == 'I' && h[2] == 'F' && h[3] == 'F' &&
+               h[8] == 'W' && h[9] == 'E' && h[10] == 'B' && h[11] == 'P';
+    }
+    if (e == ".pdf") {
+        if (!(h[0] == '%' && h[1] == 'P' && h[2] == 'D' && h[3] == 'F' && h[4] == '-')) return false;
+        std::ifstream in(path, std::ios::binary);
+        if (!in) return false;
+        std::string content;
+        std::vector<char> buf(8192);
+        std::size_t total = 0;
+        while (total < 2u * 1024u * 1024u) {
+            in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+            const std::streamsize got = in.gcount();
+            if (got <= 0) break;
+            content.append(buf.data(), static_cast<std::size_t>(got));
+            total += static_cast<std::size_t>(got);
+        }
+        return content.find("%%EOF") != std::string::npos;
+    }
+    if (isVideo) return hasFtyp(h);
+    if (e == ".mp3") {
+        const bool id3 = (h[0] == 'I' && h[1] == 'D' && h[2] == '3');
+        const bool sync = (h[0] == 0xFF && (h[1] & 0xE0) == 0xE0);
+        return id3 || sync;
+    }
+    if (e == ".aac") return h[0] == 0xFF && (h[1] & 0xF6) == 0xF0;
+    if (e == ".m4a") return hasFtyp(h);
+    if (e == ".ogg" || e == ".oga" || e == ".opus") {
+        return h[0] == 'O' && h[1] == 'g' && h[2] == 'g' && h[3] == 'S';
+    }
+    if (e == ".wav") {
+        return h.size() >= 12 && h[0] == 'R' && h[1] == 'I' && h[2] == 'F' && h[3] == 'F' &&
+               h[8] == 'W' && h[9] == 'A' && h[10] == 'V' && h[11] == 'E';
+    }
+    return false;
+}
+
+void MediaCleanup::registerUpload(const drogon::orm::DbClientPtr& db,
+                                  StorageKind storage,
+                                  AssetKind kind,
+                                  const std::string& ownerId,
+                                  const std::string& localPath,
+                                  const std::string& remotePublicId,
+                                  long long byteSize,
+                                  const std::string& mimeType) {
+    if (!db) return;
+    if (storage == StorageKind::Local && localPath.empty()) return;
+    if (storage == StorageKind::Cloudinary && remotePublicId.empty()) return;
+    if (ownerId.empty() || ownerId.size() > 128) return;
+    try {
+        db->execSqlSync(
+            "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
+            "VALUES ($1,$2,$3,$4,$5,'','',$6::bigint,$7)",
+            std::string(storageKindName(storage)), localPath, remotePublicId, ownerId,
+            std::string(assetKindName(kind)), std::to_string(byteSize < 0 ? 0 : byteSize), mimeType);
+    } catch (...) {}
+}
+
+void MediaCleanup::markDeletedByRef(const drogon::orm::DbClientPtr& db,
+                                    const std::string& refTable,
+                                    const std::string& refId) {
+    if (!db || refTable.empty() || refId.empty()) return;
+    if (refTable.size() > 64 || refId.size() > 128) return;
+    try {
+        db->execSqlSync(
+            "UPDATE media_assets SET deleted_at = NOW(), purged_at = NULL "
+            "WHERE ref_table=$1 AND ref_id=$2 AND deleted_at IS NULL",
+            refTable, refId);
+    } catch (...) {}
+}
+
+void MediaCleanup::markDeletedByOwner(const drogon::orm::DbClientPtr& db, const std::string& ownerId) {
+    if (!db || ownerId.empty()) return;
+    try {
+        db->execSqlSync(
+            "UPDATE media_assets SET deleted_at = NOW(), purged_at = NULL "
+            "WHERE owner_id=$1 AND deleted_at IS NULL",
+            ownerId);
+    } catch (...) {}
+}
+
+void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t batch) {
+    const drogon::orm::DbClientPtr db = g_db ? g_db : drogon::app().getDbClient();
+    if (!db) return;
+    retainDays = std::clamp(retainDays, 1, 3650);
+    orphanGraceDays = std::clamp(orphanGraceDays, 1, 3650);
+    if (batch == 0) batch = 200;
+    if (batch > 5000) batch = 5000;
+    const std::string retain = std::to_string(retainDays);
+    const std::string grace = std::to_string(orphanGraceDays);
+
+    try {
+        db->execSqlSync(
+            "UPDATE media_assets SET deleted_at = created_at + make_interval(days => $1::int) "
+            "WHERE deleted_at IS NULL AND purged_at IS NULL AND ref_table = '' AND ref_id = '' "
+            "AND created_at < NOW() - make_interval(days => $2::int)",
+            retain, grace);
+    } catch (...) {}
+
+    drogon::orm::Result rows{nullptr};
+    try {
+        rows = db->execSqlSync(
+            "SELECT id, storage_kind, local_path, remote_public_id FROM media_assets "
+            "WHERE deleted_at IS NOT NULL AND purged_at IS NULL "
+            "AND deleted_at < NOW() - make_interval(days => $1::int) "
+            "ORDER BY deleted_at LIMIT " + std::to_string(batch),
+            retain);
+    } catch (...) {
+        return;
+    }
+    if (rows.empty()) return;
+
+    int localRemoved = 0, remotePending = 0, failed = 0;
+    for (const auto& row : rows) {
+        const std::string id = row["id"].as<std::string>();
+        const std::string storage = row["storage_kind"].isNull() ? "" : row["storage_kind"].as<std::string>();
+        const std::string localPath = row["local_path"].isNull() ? "" : row["local_path"].as<std::string>();
+        const std::string publicId = row["remote_public_id"].isNull() ? "" : row["remote_public_id"].as<std::string>();
+
+        bool done = false;
+        if (storage == "cloudinary") {
+            if (publicId.empty()) done = true;
+            else ++remotePending;
+        } else if (!localPath.empty()) {
+            done = deleteLocalFile(localPath);
+            if (done) ++localRemoved;
+        } else {
+            done = true;
+        }
+        if (!done) { ++failed; continue; }
+        try {
+            db->execSqlSync("UPDATE media_assets SET purged_at = NOW() WHERE id=$1", id);
+        } catch (...) { ++failed; }
+    }
+    if (localRemoved > 0 || remotePending > 0 || failed > 0) {
+        LOG_INFO << "MediaCleanup sweep: local_removed=" << localRemoved
+                 << " cloudinary_pending=" << remotePending
+                 << " failed=" << failed;
+    }
+}
+
+}

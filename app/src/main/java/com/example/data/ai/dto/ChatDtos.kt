@@ -88,7 +88,8 @@ data class SendMessageRequestDto(
     val fileName: String = "",
     val fileSize: Long = 0,
     val mimeType: String = "",
-    val product: ApiProductShareDto? = null
+    val product: ApiProductShareDto? = null,
+    @Json(name = "thumbnailUrl") val thumbnailUrl: String = ""
 )
 
 @JsonClass(generateAdapter = true)

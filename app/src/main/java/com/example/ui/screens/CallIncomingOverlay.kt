@@ -28,11 +28,16 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.example.core.localization.AppLanguage
@@ -43,7 +48,6 @@ import com.example.ui.navigation.Screen
 import com.example.ui.theme.BrandLight
 import kotlinx.coroutines.launch
 
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 fun dismissCallNotification(context: Context, callId: Long?) {
     if (callId != null && callId > 0) {
         try {
@@ -74,7 +78,7 @@ fun CallIncomingOverlay(
         state == CallSessionManager.State.RINGING && !isOnCallScreen
 
     LaunchedEffect(session) {
-        val s = CallSessionManager.session.value
+        val s = session
         if (s != null && s.autoAccept) {
             dismissCallNotification(context, s.callId)
             scope.launch { CallRepository.respond(s.callId, accept = true) }
@@ -113,7 +117,7 @@ fun CallIncomingOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xEE060618))
-                .clickable(MutableInteractionSource(), null) { },
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { },
             contentAlignment = Alignment.Center
         ) {
             Box(
@@ -233,6 +237,7 @@ private fun IncomingActionButton(
     onClick: () -> Unit
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        val interactionSource = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .size(68.dp)
@@ -240,7 +245,15 @@ private fun IncomingActionButton(
                 .background(
                     Brush.radialGradient(listOf(color, color.copy(alpha = 0.7f)))
                 )
-                .clickable(MutableInteractionSource(), null, onClick = onClick),
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick
+                )
+                .semantics {
+                    contentDescription = label
+                    role = Role.Button
+                },
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, null, tint = Color.White, modifier = Modifier.size(30.dp))

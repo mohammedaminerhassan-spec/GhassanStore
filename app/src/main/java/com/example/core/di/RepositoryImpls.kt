@@ -67,6 +67,10 @@ class ReelRepositoryImpl(
     override suspend fun softDeleteReel(reelId: String) {
         shopRepository.softDeleteReel(reelId)
     }
+
+    override suspend fun updateReelDescription(reelId: String, newDescription: String) {
+        shopRepository.updateReelDescription(reelId, newDescription)
+    }
 }
 
 class MessageRepositoryImpl(

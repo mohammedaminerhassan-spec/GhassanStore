@@ -247,7 +247,7 @@ class ChatViewModel @Inject constructor(
 
                     val pending = _messages.value.filter { tmp ->
                         tmp.id.startsWith("temp_") && fresh.none { f ->
-                            f.text == tmp.text && f.senderId == tmp.senderId && f.messageType == tmp.messageType
+                            f.text == tmp.text && f.senderId == tmp.senderId && f.messageType == tmp.messageType && f.mediaUrl == tmp.mediaUrl
                         }
                     }
                     _messages.value = pending + fresh
@@ -303,7 +303,7 @@ class ChatViewModel @Inject constructor(
     fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int) {
         val nowTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(System.currentTimeMillis())
         val optimisticMsg = ChatMessageDto(
-            id = "temp_${System.currentTimeMillis()}",
+            id = "temp_${java.util.UUID.randomUUID()}",
             senderId = myId,
             senderName = "أنا",
             senderAvatar = "",
@@ -343,7 +343,7 @@ class ChatViewModel @Inject constructor(
     fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String) {
         val nowTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(System.currentTimeMillis())
         val optimisticMsg = ChatMessageDto(
-            id = "temp_${System.currentTimeMillis()}",
+            id = "temp_${java.util.UUID.randomUUID()}",
             senderId = myId,
             senderName = "أنا",
             senderAvatar = "",

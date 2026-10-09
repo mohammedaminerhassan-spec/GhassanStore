@@ -19,11 +19,19 @@ using namespace drogon;
 std::string uidFrom(const HttpRequestPtr& req) {
     const auto auth = req->getHeader("Authorization");
     if (!g_jwt || auth.rfind("Bearer ", 0) != 0) return {};
-    return g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string token = auth.substr(7);
+    if (token.empty() || token.size() > 8192) return {};
+    return g_jwt->verifyAccessToken(token);
+}
+
+drogon::orm::DbClientPtr dbClient() {
+    if (g_db) return g_db;
+    try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
 }
 
 HttpResponsePtr errorResp(HttpStatusCode code, const std::string& value) {
-    Json::Value e; e["error"] = value;
+    Json::Value e;
+    e["error"] = value;
     auto r = HttpResponse::newHttpJsonResponse(e);
     r->setStatusCode(code);
     return r;
@@ -31,22 +39,95 @@ HttpResponsePtr errorResp(HttpStatusCode code, const std::string& value) {
 
 bool validId(const std::string& s) { return !s.empty() && s.size() <= 128; }
 
+bool validMessageType(const std::string& t) {
+    return t == "text" || t == "voice" || t == "file" || t == "product" || t == "image";
+}
+
 long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
 std::string compactJson(const Json::Value& value) {
-    Json::StreamWriterBuilder wb; wb["indentation"] = "";
+    Json::StreamWriterBuilder wb;
+    wb["indentation"] = "";
     return Json::writeString(wb, value);
 }
 
 Json::Value parseProductJson(const std::string& raw) {
     Json::Value value;
-    if (raw.empty()) return value;
-    std::istringstream iss(raw); std::string errs;
+    if (raw.empty() || raw.size() > 65536) return value;
+    std::istringstream iss(raw);
+    std::string errs;
     if (Json::parseFromStream(Json::CharReaderBuilder(), iss, &value, &errs) && value.isObject()) return value;
     return Json::Value();
+}
+
+std::string truncateUtf8(const std::string& s, size_t maxChars) {
+    if (s.size() <= maxChars * 4) return s;
+    size_t count = 0, cut = s.size();
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        const size_t len = (c < 0x80) ? 1 : ((c >> 5) == 0x6) ? 2 : ((c >> 4) == 0xE) ? 3 : 4;
+        if (count >= maxChars) { cut = i; break; }
+        i += len;
+        ++count;
+    }
+    return s.substr(0, cut);
+}
+
+void pushChatNotification(const std::string& senderId, const std::string& targetId,
+                          const std::string& conversationId, const std::string& preview) {
+    if (targetId.empty()) return;
+    const bool accepted = ::utils::WorkerPools::notificationPool().enqueue(
+        [senderId, targetId, conversationId, preview]() {
+            try {
+                auto db = g_db;
+                if (!db || !g_fcm) return;
+
+                std::string senderName = senderId;
+                std::string senderAvatar;
+                try {
+                    auto sr = db->execSqlSync(
+                        "SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", senderId);
+                    if (!sr.empty()) {
+                        senderName = sr[0]["name"].as<std::string>();
+                        senderAvatar = sr[0]["avatar_uri"].as<std::string>();
+                    }
+                } catch (...) {}
+
+                Json::Value ex;
+                ex["conversation_id"] = conversationId;
+                ex["sender_id"] = senderId;
+                ex["actor_id"] = senderId;
+                ex["actor_name"] = senderName;
+                ex["actor_avatar"] = senderAvatar;
+                Json::StreamWriterBuilder wb;
+                wb["indentation"] = "";
+                const std::string extra = Json::writeString(wb, ex);
+
+                const std::string body = truncateUtf8(preview, 120);
+                try {
+                    Json::Value meta;
+                    meta["type"] = "message";
+                    meta["conversation_id"] = conversationId;
+                    meta["sender_id"] = senderId;
+                    db->execSqlSync(
+                        "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
+                        drogon::utils::getUuid(), targetId, senderName, body, "message",
+                        Json::writeString(wb, meta));
+                } catch (...) {}
+
+                auto toks = db->execSqlSync(
+                    "SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 10", targetId);
+                for (auto& row : toks) {
+                    try {
+                        g_fcm->sendToToken(row["token"].as<std::string>(), senderName, body, "message", extra);
+                    } catch (...) {}
+                }
+            } catch (...) {}
+        });
+    (void)accepted;
 }
 
 }
@@ -58,7 +139,7 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [uid](auto&& done) {
             try {
-                auto db = g_db ? g_db : drogon::app().getDbClient();
+                auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
 
                 const auto rows = db->execSqlSync(
@@ -68,10 +149,12 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                     "COALESCE(u.uc,0) AS unread_count "
                     "FROM conversations c "
                     "JOIN merchants o ON o.id = CASE WHEN c.user1_id=$1 THEN c.user2_id ELSE c.user1_id END "
-                    "LEFT JOIN (SELECT m.conversation_id AS cid, COUNT(*) AS uc FROM messages m "
-                    " LEFT JOIN conversation_reads cr ON cr.conversation_id=m.conversation_id AND cr.user_id=$1 "
-                    " WHERE m.sender_id<>$1 "
-                    " AND m.conversation_seq>COALESCE(cr.last_read_seq,0) GROUP BY m.conversation_id) u ON u.cid=c.id "
+                    "LEFT JOIN conversation_reads cr ON cr.conversation_id=c.id AND cr.user_id=$1 "
+                    "LEFT JOIN LATERAL ("
+                    "  SELECT COUNT(*) AS uc FROM messages m"
+                    "  WHERE m.conversation_id=c.id AND m.sender_id<>$1"
+                    "    AND m.conversation_seq>COALESCE(cr.last_read_seq,0)"
+                    ") u ON TRUE "
                     "WHERE c.user1_id=$1 OR c.user2_id=$1 "
                     "ORDER BY c.last_message_at DESC LIMIT 100", uid);
                 Json::Value out(Json::arrayValue);
@@ -79,12 +162,15 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                     Json::Value v;
                     v["id"] = r["id"].as<std::string>();
                     v["name"] = r["other_name"].as<std::string>();
-                    v["otherUserId"] = uid == r["user1_id"].as<std::string>() ? r["user2_id"].as<std::string>() : r["user1_id"].as<std::string>();
+                    v["otherUserId"] = (uid == r["user1_id"].as<std::string>())
+                        ? r["user2_id"].as<std::string>() : r["user1_id"].as<std::string>();
                     v["otherUserAvatar"] = r["other_avatar"].as<std::string>();
                     v["otherUserOnline"] = r["is_online"].as<bool>();
                     v["lastMessage"] = r["last_message"].as<std::string>();
                     v["time"] = std::to_string(r["last_message_at"].as<long long>());
-                    v["unreadCount"] = Json::Int64(r["unread_count"].as<long long>());
+                    long long unread = 0;
+                    try { unread = r["unread_count"].as<long long>(); } catch (...) {}
+                    v["unreadCount"] = Json::Int64(unread < 0 ? 0 : unread);
                     out.append(std::move(v));
                 }
                 done(HttpResponse::newHttpJsonResponse(out));
@@ -98,14 +184,11 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
     if (!validId(id)) { cb(errorResp(k400BadRequest, "invalid_conversation")); return; }
 
-    int limit = 50, offset = 0;
+    int limit = 50;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
-        if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
-    } catch (...) {}
+    } catch (...) { limit = 50; }
     limit = std::clamp(limit, 1, 100);
-
-    offset = std::clamp(offset, 0, 1000);
 
     const std::string cursorParam = req->getParameter("cursor");
     bool hasCursor = false;
@@ -119,45 +202,80 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
         try {
             cursorSeq = std::stoll(decoded.substr(0, sep));
             cursorMsgId = decoded.substr(sep + 1);
-            if (cursorMsgId.empty() || cursorMsgId.size() > 128 || cursorSeq < 0) { cb(errorResp(k400BadRequest, "invalid_cursor")); return; }
+            if (cursorMsgId.empty() || cursorMsgId.size() > 128 || cursorSeq < 0) {
+                cb(errorResp(k400BadRequest, "invalid_cursor"));
+                return;
+            }
             hasCursor = true;
         } catch (...) { cb(errorResp(k400BadRequest, "invalid_cursor")); return; }
     }
+
+    const bool legacyOffset = !hasCursor && !req->getParameter("offset").empty();
+    int offset = 0;
+    if (legacyOffset) {
+        try { offset = std::stoi(req->getParameter("offset")); } catch (...) { offset = 0; }
+        offset = std::clamp(offset, 0, 1000);
+    }
+
+    const std::string messageCols =
+        "m.id,m.sender_id,COALESCE(u.name,'') AS sender_name,COALESCE(u.avatar_uri,'') AS sender_avatar,"
+        "COALESCE(m.message_text,'') AS message_text,COALESCE(m.message_type,'text') AS message_type,"
+        "COALESCE(m.media_url,'') AS media_url,m.is_read,m.timestamp,m.conversation_seq,"
+        "COALESCE(m.duration_seconds,0) AS duration_seconds,COALESCE(m.file_name,'') AS file_name,"
+        "COALESCE(m.file_size,0) AS file_size,COALESCE(m.mime_type,'') AS mime_type,"
+        "COALESCE(m.thumbnail_url,'') AS thumbnail_url,COALESCE(m.product_json,'') AS product_json";
+
+    const std::string base =
+        "SELECT " + messageCols +
+        " FROM messages m JOIN merchants u ON u.id=m.sender_id WHERE m.conversation_id=$1";
+
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
-        [uid,id,limit,offset,hasCursor,cursorSeq,cursorMsgId](auto&& done) {
+        [uid, id, limit, hasCursor, cursorSeq, cursorMsgId, legacyOffset, offset, base](auto&& done) {
             try {
-                auto db = g_db ? g_db : drogon::app().getDbClient();
+                auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
-                auto access = db->execSqlSync("SELECT 1 FROM conversations WHERE id=$1 AND (user1_id=$2 OR user2_id=$2)", id, uid);
+
+                auto access = db->execSqlSync(
+                    "SELECT 1 FROM conversations WHERE id=$1 AND (user1_id=$2 OR user2_id=$2)", id, uid);
                 if (access.empty()) { done(errorResp(k403Forbidden, "forbidden")); return; }
+
                 drogon::orm::Result rows{nullptr};
+                bool descRows = false;
+
                 if (hasCursor) {
                     rows = db->execSqlSync(
-                        "SELECT m.id,m.sender_id,COALESCE(u.name,'') AS sender_name,COALESCE(u.avatar_uri,'') AS sender_avatar,"
-                        "COALESCE(m.message_text,'') AS message_text,COALESCE(m.message_type,'text') AS message_type,COALESCE(m.media_url,'') AS media_url,m.is_read,m.timestamp,m.conversation_seq,"
-                        "m.duration_seconds,COALESCE(m.file_name,'') AS file_name,m.file_size,COALESCE(m.mime_type,'') AS mime_type,COALESCE(m.thumbnail_url,'') AS thumbnail_url,COALESCE(m.product_json,'') AS product_json "
-                        "FROM messages m JOIN merchants u ON u.id=m.sender_id "
-                        "WHERE m.conversation_id=$1 AND (m.conversation_seq > $2::bigint OR (m.conversation_seq=$2::bigint AND m.id > $3)) "
-                        "ORDER BY m.conversation_seq ASC, m.id ASC LIMIT " + std::to_string(limit + 1), id, std::to_string(cursorSeq), cursorMsgId);
-                } else {
-
+                        base +
+                        " AND (m.conversation_seq, m.id) > ($2::bigint, $3) "
+                        "ORDER BY m.conversation_seq ASC, m.id ASC LIMIT $4",
+                        id, std::to_string(cursorSeq), cursorMsgId, limit + 1);
+                } else if (legacyOffset) {
+                    descRows = true;
                     rows = db->execSqlSync(
-                        "SELECT m.id,m.sender_id,COALESCE(u.name,'') AS sender_name,COALESCE(u.avatar_uri,'') AS sender_avatar,"
-                        "COALESCE(m.message_text,'') AS message_text,COALESCE(m.message_type,'text') AS message_type,COALESCE(m.media_url,'') AS media_url,m.is_read,m.timestamp,m.conversation_seq,"
-                        "m.duration_seconds,COALESCE(m.file_name,'') AS file_name,m.file_size,COALESCE(m.mime_type,'') AS mime_type,COALESCE(m.thumbnail_url,'') AS thumbnail_url,COALESCE(m.product_json,'') AS product_json "
-                        "FROM messages m JOIN merchants u ON u.id=m.sender_id "
-                        "WHERE m.conversation_id=$1 ORDER BY m.conversation_seq DESC, m.id DESC LIMIT " + std::to_string(limit + 1) + " OFFSET " + std::to_string(offset), id);
+                        base +
+                        " ORDER BY m.conversation_seq DESC, m.id DESC LIMIT $2 OFFSET $3",
+                        id, limit + 1, offset);
+                } else {
+                    descRows = true;
+                    rows = db->execSqlSync(
+                        base +
+                        " ORDER BY m.conversation_seq DESC, m.id DESC LIMIT $2",
+                        id, limit + 1);
                 }
+
                 const bool hasMore = rows.size() > static_cast<size_t>(limit);
-                Json::Value out; out["hasMore"] = hasMore; out["messages"] = Json::Value(Json::arrayValue);
+                Json::Value out;
+                out["hasMore"] = hasMore;
+                out["messages"] = Json::Value(Json::arrayValue);
 
-                long long lastSeq = 0;
-                std::string lastId;
                 const size_t n = std::min<size_t>(rows.size(), static_cast<size_t>(limit));
+                long long oldestSeq = 0;
+                std::string oldestId;
+                long long newestSeq = 0;
+                std::string newestId;
 
-                const bool descRows = !hasCursor;
                 for (size_t k = 0; k < n; ++k) {
-                    const auto& r = descRows ? rows[n - 1 - k] : rows[k]; Json::Value m;
+                    const auto& r = descRows ? rows[n - 1 - k] : rows[k];
+                    Json::Value m;
                     m["id"] = r["id"].as<std::string>();
                     m["senderId"] = r["sender_id"].as<std::string>();
                     m["senderName"] = r["sender_name"].as<std::string>();
@@ -172,19 +290,29 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                     m["thumbnailUrl"] = r["thumbnail_url"].as<std::string>();
                     const auto product = parseProductJson(r["product_json"].as<std::string>());
                     if (!product.isNull() && product.isObject()) m["product"] = product;
-                    m["conversation_seq"] = Json::Int64(r["conversation_seq"].as<long long>());
-                    m["conversationSeq"] = Json::Int64(r["conversation_seq"].as<long long>());
+                    const long long seq = r["conversation_seq"].as<long long>();
+                    m["conversation_seq"] = Json::Int64(seq);
+                    m["conversationSeq"] = Json::Int64(seq);
                     m["isRead"] = r["is_read"].as<bool>();
                     m["createdAt"] = Json::Int64(r["timestamp"].as<long long>());
-                    try { lastSeq = r["conversation_seq"].as<long long>(); lastId = r["id"].as<std::string>(); } catch (...) {}
+                    oldestSeq = seq;
+                    oldestId = r["id"].as<std::string>();
+                    newestSeq = seq;
+                    newestId = r["id"].as<std::string>();
                     out["messages"].append(std::move(m));
                 }
-                if (hasCursor && hasMore && !lastId.empty()) {
-                    out["next_cursor"] = ::utils::JwtUtil::base64UrlEncode(std::to_string(lastSeq) + ":" + lastId);
-                }
-                auto resp = HttpResponse::newHttpJsonResponse(out);
 
-                if (!hasCursor) resp->addHeader("Deprecation", "true");
+                if (hasMore && !oldestId.empty()) {
+                    out["next_cursor"] =
+                        ::utils::JwtUtil::base64UrlEncode(std::to_string(oldestSeq) + ":" + oldestId);
+                }
+                if (!descRows && !newestId.empty()) {
+                    out["prev_cursor"] =
+                        ::utils::JwtUtil::base64UrlEncode(std::to_string(newestSeq) + ":" + newestId);
+                }
+
+                auto resp = HttpResponse::newHttpJsonResponse(out);
+                if (legacyOffset) resp->addHeader("Deprecation", "true");
                 done(resp);
             } catch (...) { done(errorResp(k503ServiceUnavailable, "messages_failed")); }
         }, std::move(cb));
@@ -204,98 +332,149 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     const std::string media = json.get("mediaUrl", json.get("media_url", "")).asString();
     const int durationSeconds = std::clamp(json.get("durationSeconds", json.get("duration_seconds", 0)).asInt(), 0, 86400);
     const std::string fileName = json.get("fileName", json.get("file_name", "")).asString();
+    const std::string mimeType = json.get("mimeType", json.get("mime_type", "")).asString();
+    const std::string thumbnailUrl = json.get("thumbnailUrl", json.get("thumbnail_url", "")).asString();
 
     const long long fileSizeRaw = json.get("fileSize", json.get("file_size", 0)).asInt64();
     if (fileSizeRaw < 0 || fileSizeRaw > 16777216) { cb(errorResp(k400BadRequest, "file_too_large")); return; }
     const long long fileSize = fileSizeRaw;
-    const std::string mimeType = json.get("mimeType", json.get("mime_type", "")).asString();
-    const std::string thumbnailUrl = json.get("thumbnailUrl", json.get("thumbnail_url", "")).asString();
-    const std::string productJson = json.isMember("product") && json["product"].isObject() ? compactJson(json["product"]) : std::string{};
-    if (!validId(id) || text.size() > 2000 || media.size() > 4096 || idem.size() > 128 ||
-        !(type == "text" || type == "voice" || type == "file" || type == "product" || type == "image")) {
-        cb(errorResp(k400BadRequest, "invalid_message")); return;
+
+    const std::string productJson =
+        (json.isMember("product") && json["product"].isObject()) ? compactJson(json["product"]) : std::string{};
+    if (text.size() > 2000 || media.size() > 4096 || idem.size() > 128 ||
+        fileName.size() > 255 || mimeType.size() > 128 || thumbnailUrl.size() > 4096 ||
+        productJson.size() > 65536 || !validMessageType(type)) {
+        cb(errorResp(k400BadRequest, "invalid_message"));
+        return;
     }
-    const std::string idempotency = idem.empty() ? drogon::utils::getUuid() : idem;
 
     auto* replyLoop = ::utils::reactorLoop();
     ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
-        [uid,id,idempotency,text,type,media,durationSeconds,fileName,fileSize,mimeType,thumbnailUrl,productJson,replyLoop](auto&& done) {
+        [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
+         thumbnailUrl, productJson, replyLoop](auto&& done) {
             try {
-                auto db = g_db ? g_db : drogon::app().getDbClient();
+                auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
-                auto trx = db->newTransaction();
 
-                try { if (trx) trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
-                auto memberRows = trx->execSqlSync("SELECT user1_id,user2_id FROM conversations WHERE id=$1 FOR SHARE", id);
-                if (memberRows.empty()) { done(errorResp(k404NotFound, "conversation_not_found")); return; }
+                auto trx = db->newTransaction();
+                if (!trx) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
+                try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
+
+                auto memberRows = trx->execSqlSync(
+                    "SELECT user1_id,user2_id FROM conversations WHERE id=$1 FOR UPDATE", id);
+                if (memberRows.empty()) {
+                    try { trx->rollback(); } catch (...) {}
+                    done(errorResp(k404NotFound, "conversation_not_found"));
+                    return;
+                }
                 const auto u1 = memberRows[0]["user1_id"].as<std::string>();
                 const auto u2 = memberRows[0]["user2_id"].as<std::string>();
-                if (uid != u1 && uid != u2) { done(errorResp(k403Forbidden, "forbidden")); return; }
-                auto old = trx->execSqlSync("SELECT id FROM messages WHERE idempotency_key=$1 AND sender_id=$2 AND conversation_id=$3 LIMIT 1", idempotency, uid, id);
+                if (uid != u1 && uid != u2) {
+                    try { trx->rollback(); } catch (...) {}
+                    done(errorResp(k403Forbidden, "forbidden"));
+                    return;
+                }
+
                 std::string msgId;
-                long long ts = nowMs(); long long seq = 0; bool duplicate=false;
-                if (!old.empty()) {
-                    msgId = old[0]["id"].as<std::string>(); duplicate=true;
-                    auto sr = trx->execSqlSync("SELECT conversation_seq,timestamp FROM messages WHERE id=$1", msgId);
-                    if (!sr.empty()) { seq=sr[0]["conversation_seq"].as<long long>(); ts=sr[0]["timestamp"].as<long long>(); }
-                } else {
-                    msgId=drogon::utils::getUuid();
-                    auto sr=trx->execSqlSync("UPDATE conversations SET last_seq=last_seq+1,last_message=$1,last_message_at=$2::bigint,updated_at=NOW() WHERE id=$3 RETURNING last_seq", std::string(text.empty()?"attached":text), std::to_string(ts), id);
-                    if (sr.empty()) { done(errorResp(k409Conflict, "conversation_update_failed")); return; }
-                    seq=sr[0]["last_seq"].as<long long>();
-                    trx->execSqlSync("INSERT INTO messages(id,conversation_id,sender_id,message_text,message_type,media_url,timestamp,idempotency_key,status,conversation_seq,duration_seconds,file_name,file_size,mime_type,thumbnail_url,product_json) VALUES($1,$2,$3,$4,$5,$6,$7::bigint,$8,'SENT',$9::bigint,$10,$11,$12::bigint,$13,$14,$15)", msgId,id,uid,text,type,media,std::to_string(ts),idempotency,std::to_string(seq),durationSeconds,fileName,std::to_string(fileSize),mimeType,thumbnailUrl,productJson);
+                long long ts = nowMs();
+                long long seq = 0;
+                bool duplicate = false;
+
+                if (!idem.empty()) {
+                    auto old = trx->execSqlSync(
+                        "SELECT id,conversation_seq,timestamp FROM messages "
+                        "WHERE idempotency_key=$1 AND sender_id=$2 AND conversation_id=$3 LIMIT 1",
+                        idem, uid, id);
+                    if (!old.empty()) {
+                        duplicate = true;
+                        msgId = old[0]["id"].as<std::string>();
+                        try { seq = old[0]["conversation_seq"].as<long long>(); } catch (...) {}
+                        try { ts = old[0]["timestamp"].as<long long>(); } catch (...) {}
+                    }
+                }
+
+                if (!duplicate) {
+                    msgId = drogon::utils::getUuid();
+                    auto sr = trx->execSqlSync(
+                        "UPDATE conversations SET last_seq=last_seq+1,last_message=$1,"
+                        "last_message_at=$2::bigint,updated_at=NOW() WHERE id=$3 RETURNING last_seq",
+                        text.empty() ? std::string("attached") : text, std::to_string(ts), id);
+                    if (sr.empty()) {
+                        try { trx->rollback(); } catch (...) {}
+                        done(errorResp(k409Conflict, "conversation_update_failed"));
+                        return;
+                    }
+                    seq = sr[0]["last_seq"].as<long long>();
+
+                    auto insRow = trx->execSqlSync(
+                        "INSERT INTO messages(id,conversation_id,sender_id,message_text,message_type,"
+                        "media_url,timestamp,idempotency_key,status,conversation_seq,duration_seconds,"
+                        "file_name,file_size,mime_type,thumbnail_url,product_json) "
+                        "VALUES($1,$2,$3,$4,$5,$6,$7::bigint,$8,'SENT',$9::bigint,$10,$11,$12::bigint,$13,$14,$15) "
+                        "ON CONFLICT (idempotency_key) WHERE idempotency_key <> '' DO NOTHING RETURNING id",
+                        msgId, id, uid, text, type, media, std::to_string(ts), idem,
+                        std::to_string(seq), durationSeconds, fileName, std::to_string(fileSize),
+                        mimeType, thumbnailUrl, productJson);
+                    if (insRow.empty() && !idem.empty()) {
+                        auto winner = trx->execSqlSync(
+                            "SELECT id,conversation_seq,timestamp FROM messages "
+                            "WHERE idempotency_key=$1 AND sender_id=$2 AND conversation_id=$3 LIMIT 1",
+                            idem, uid, id);
+                        if (winner.empty()) {
+                            try { trx->rollback(); } catch (...) {}
+                            done(errorResp(k409Conflict, "message_send_failed"));
+                            return;
+                        }
+                        duplicate = true;
+                        msgId = winner[0]["id"].as<std::string>();
+                        try { seq = winner[0]["conversation_seq"].as<long long>(); } catch (...) {}
+                        try { ts = winner[0]["timestamp"].as<long long>(); } catch (...) {}
+                    }
                 }
                 trx.reset();
-                const std::string target = uid == u1 ? u2 : u1;
-                Json::Value out; out["type"]="new_message"; out["conversation_id"]=id; out["conversationId"]=id;
-                out["message"]["id"]=msgId; out["message"]["sender_id"]=uid; out["message"]["senderId"]=uid;
-                out["message"]["text"]=text; out["message"]["message_type"]=type; out["message"]["messageType"]=type;
-                out["message"]["media_url"]=media; out["message"]["mediaUrl"]=media;
-                out["message"]["durationSeconds"]=durationSeconds;
-                out["message"]["fileName"]=fileName;
-                out["message"]["fileSize"]=Json::Int64(fileSize);
-                out["message"]["mimeType"]=mimeType;
-                out["message"]["thumbnailUrl"]=thumbnailUrl;
+
+                const std::string target = (uid == u1) ? u2 : u1;
+
+                Json::Value out;
+                out["type"] = "new_message";
+                out["conversation_id"] = id;
+                out["conversationId"] = id;
+                out["message"]["id"] = msgId;
+                out["message"]["sender_id"] = uid;
+                out["message"]["senderId"] = uid;
+                out["message"]["text"] = text;
+                out["message"]["message_type"] = type;
+                out["message"]["messageType"] = type;
+                out["message"]["media_url"] = media;
+                out["message"]["mediaUrl"] = media;
+                out["message"]["durationSeconds"] = durationSeconds;
+                out["message"]["fileName"] = fileName;
+                out["message"]["fileSize"] = Json::Int64(fileSize);
+                out["message"]["mimeType"] = mimeType;
+                out["message"]["thumbnailUrl"] = thumbnailUrl;
                 const auto product = parseProductJson(productJson);
                 if (!product.isNull() && product.isObject()) out["message"]["product"] = product;
-                out["message"]["conversation_seq"]=Json::Int64(seq); out["message"]["createdAt"]=Json::Int64(ts);
+                out["message"]["conversation_seq"] = Json::Int64(seq);
+                out["message"]["createdAt"] = Json::Int64(ts);
 
                 const std::string encoded = compactJson(out);
-
-                auto fanout = [uid,target,encoded]{ ChatWsController::sendToUser(uid, encoded); if (target!=uid) ChatWsController::sendToUser(target, encoded); };
+                auto fanout = [uid, target, encoded] {
+                    ChatWsController::sendToUser(uid, encoded);
+                    if (target != uid) ChatWsController::sendToUser(target, encoded);
+                };
                 if (replyLoop) replyLoop->queueInLoop(std::move(fanout));
                 else fanout();
 
-                {
-                    std::string fUid = uid, fTarget = target, fText = text.empty() ? "📎 مرفق" : text;
-                    std::string fConv = id; std::string fType = type;
-                    ::utils::WorkerPools::notificationPool().enqueue([fUid,fTarget,fText,fConv,fType]{
-                        try {
-                            auto db = g_db; if (!db || !g_fcm) return;
-                            std::string senderName = fUid;
-                            std::string senderAvatar;
-                            try {
-                                auto sr = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", fUid);
-                                if (!sr.empty()) { senderName = sr[0]["name"].as<std::string>(); senderAvatar = sr[0]["avatar_uri"].as<std::string>(); }
-                            } catch (...) {}
-                            auto toks = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1", fTarget);
-                            Json::Value ex; ex["conversation_id"]=fConv; ex["sender_id"]=fUid;
-                            ex["actor_id"]=fUid; ex["actor_name"]=senderName; ex["actor_avatar"]=senderAvatar;
-                            Json::StreamWriterBuilder wb; wb["indentation"]="";
-                            const std::string extra = Json::writeString(wb, ex);
-                            std::string preview = fText.size() > 120 ? fText.substr(0, 120) : fText;
-                            for (auto &row : toks) {
-                                try { g_fcm->sendToToken(row["token"].as<std::string>(), senderName, preview, "message", extra); } catch (...) {}
-                            }
-                            try {
-                                Json::Value meta; meta["type"]="message";
-                                db->execSqlSync("INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
-                                    drogon::utils::getUuid(), fTarget, senderName, preview, "message", Json::writeString(wb, meta));
-                            } catch (...) {}
-                        } catch (...) {}
-                    });
+                if (!duplicate) {
+                    pushChatNotification(uid, target, id,
+                                         text.empty() ? std::string("\xF0\x9F\x93\x8E مرفق") : text);
                 }
-                Json::Value ack; ack["id"]=msgId; ack["createdAt"]=Json::Int64(ts); ack["duplicate"]=duplicate;
+
+                Json::Value ack;
+                ack["id"] = msgId;
+                ack["createdAt"] = Json::Int64(ts);
+                ack["duplicate"] = duplicate;
+                ack["conversation_seq"] = Json::Int64(seq);
                 done(HttpResponse::newHttpJsonResponse(ack));
             } catch (...) { done(errorResp(k503ServiceUnavailable, "message_send_failed")); }
         }, std::move(cb));
@@ -306,40 +485,100 @@ void ConversationController::markRead(const drogon::HttpRequestPtr& req,
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
     if (!validId(id)) { cb(errorResp(k400BadRequest, "invalid_conversation")); return; }
+
+    long long requestedSeq = -1;
+    const std::string seqParam = req->getParameter("seq");
+    if (!seqParam.empty() && seqParam.size() <= 32) {
+        try { requestedSeq = std::stoll(seqParam); } catch (...) { requestedSeq = -1; }
+    }
+
     ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
-        [uid,id](auto&& done) {
+        [uid, id, requestedSeq](auto&& done) {
             try {
-                auto db=g_db?g_db:drogon::app().getDbClient(); if(!db){done(errorResp(k503ServiceUnavailable,"database_unavailable"));return;}
-                auto access=db->execSqlSync("SELECT last_seq FROM conversations WHERE id=$1 AND (user1_id=$2 OR user2_id=$2)",id,uid);
-                if(access.empty()){done(errorResp(k403Forbidden,"forbidden"));return;}
-                const long long seq=access[0]["last_seq"].as<long long>();
-                db->execSqlSync("INSERT INTO conversation_reads(conversation_id,user_id,last_read_seq,updated_at) VALUES($1,$2,$3::bigint,NOW()) ON CONFLICT(conversation_id,user_id) DO UPDATE SET last_read_seq=GREATEST(conversation_reads.last_read_seq,EXCLUDED.last_read_seq),updated_at=NOW()",id,uid,std::to_string(seq));
-                Json::Value out; out["unreadCount"]=0; done(HttpResponse::newHttpJsonResponse(out));
-            }catch(...){done(errorResp(k503ServiceUnavailable,"mark_read_failed"));}
-        },std::move(cb));
+                auto db = dbClient();
+                if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
+                auto access = db->execSqlSync(
+                    "SELECT COALESCE(last_seq,0) AS last_seq FROM conversations "
+                    "WHERE id=$1 AND (user1_id=$2 OR user2_id=$2)", id, uid);
+                if (access.empty()) { done(errorResp(k403Forbidden, "forbidden")); return; }
+                long long lastSeq = 0;
+                try { lastSeq = access[0]["last_seq"].as<long long>(); } catch (...) {}
+                const long long target = (requestedSeq >= 0 && requestedSeq < lastSeq) ? requestedSeq : lastSeq;
+                db->execSqlSync(
+                    "INSERT INTO conversation_reads(conversation_id,user_id,last_read_seq,updated_at) "
+                    "VALUES($1,$2,$3::bigint,NOW()) "
+                    "ON CONFLICT(conversation_id,user_id) DO UPDATE SET "
+                    "last_read_seq=GREATEST(conversation_reads.last_read_seq,EXCLUDED.last_read_seq),updated_at=NOW()",
+                    id, uid, std::to_string(target));
+
+                Json::Value out;
+                out["unreadCount"] = 0;
+                out["last_read_seq"] = Json::Int64(target);
+                done(HttpResponse::newHttpJsonResponse(out));
+            } catch (...) { done(errorResp(k503ServiceUnavailable, "mark_read_failed")); }
+        }, std::move(cb));
 }
 
 void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                                           std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string userId) {
-    const auto uid=uidFrom(req); if(uid.empty()){cb(errorResp(k401Unauthorized,"unauthorized"));return;}
-    if(!validId(userId)||userId==uid){cb(errorResp(k400BadRequest,"invalid_user"));return;}
-    ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
-      [uid,userId](auto&& done){
-        try{
-          auto db=g_db?g_db:drogon::app().getDbClient(); if(!db){done(errorResp(k503ServiceUnavailable,"database_unavailable"));return;}
-          auto target=db->execSqlSync("SELECT id,name,avatar_uri FROM merchants WHERE id=$1",userId); if(target.empty()){done(errorResp(k404NotFound,"user_not_found"));return;}
-          const std::string a=std::min(uid,userId), b=std::max(uid,userId);
-          auto trx=db->newTransaction();
+    const auto uid = uidFrom(req);
+    if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
+    if (!validId(userId) || userId == uid) { cb(errorResp(k400BadRequest, "invalid_user")); return; }
 
-          trx->execSqlSync("SELECT pg_advisory_xact_lock(hashtext($1 || ':' || $2))",a,b);
-          auto existing=trx->execSqlSync("SELECT id FROM conversations WHERE user1_id=$1 AND user2_id=$2 LIMIT 1",a,b);
-          std::string conv;
-          if(!existing.empty()) conv=existing[0]["id"].as<std::string>();
-          else { conv=drogon::utils::getUuid(); trx->execSqlSync("INSERT INTO conversations(id,user1_id,user2_id,other_user_name,other_user_avatar) VALUES($1,$2,$3,$4,$5)",conv,a,b,target[0]["name"].as<std::string>(),target[0]["avatar_uri"].as<std::string>()); }
-          trx.reset();
-          Json::Value out; out["conversationId"]=conv; out["otherUserId"]=userId; out["otherUserName"]=target[0]["name"].as<std::string>(); out["otherUserAvatar"]=target[0]["avatar_uri"].as<std::string>(); out["otherUserOnline"]=false; done(HttpResponse::newHttpJsonResponse(out));
-        }catch(...){done(errorResp(k503ServiceUnavailable,"conversation_create_failed"));}
-      },std::move(cb));
+    ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
+        [uid, userId](auto&& done) {
+            try {
+                auto db = dbClient();
+                if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
+                auto target = db->execSqlSync(
+                    "SELECT id,name,COALESCE(avatar_uri,'') AS avatar_uri FROM merchants "
+                    "WHERE id=$1 AND is_banned=false", userId);
+                if (target.empty()) { done(errorResp(k404NotFound, "user_not_found")); return; }
+
+                const std::string a = std::min(uid, userId);
+                const std::string b = std::max(uid, userId);
+                auto trx = db->newTransaction();
+                if (!trx) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
+                try { trx->execSqlSync("SET LOCAL statement_timeout='15s'"); } catch (...) {}
+
+                std::string conv;
+                try {
+                    trx->execSqlSync("SELECT pg_advisory_xact_lock(hashtext($1 || ':' || $2))", a, b);
+                    auto existing = trx->execSqlSync(
+                        "SELECT id FROM conversations WHERE user1_id=$1 AND user2_id=$2 LIMIT 1", a, b);
+                    if (!existing.empty()) {
+                        conv = existing[0]["id"].as<std::string>();
+                    } else {
+                        conv = drogon::utils::getUuid();
+                        trx->execSqlSync(
+                            "INSERT INTO conversations(id,user1_id,user2_id,other_user_name,other_user_avatar) "
+                            "VALUES($1,$2,$3,$4,$5) ON CONFLICT (user1_id,user2_id) DO NOTHING",
+                            conv, a, b, target[0]["name"].as<std::string>(), target[0]["avatar_uri"].as<std::string>());
+                        auto persisted = trx->execSqlSync(
+                            "SELECT id FROM conversations WHERE user1_id=$1 AND user2_id=$2 LIMIT 1", a, b);
+                        if (persisted.empty()) {
+                            try { trx->rollback(); } catch (...) {}
+                            done(errorResp(k409Conflict, "conversation_create_failed"));
+                            return;
+                        }
+                        conv = persisted[0]["id"].as<std::string>();
+                    }
+                } catch (...) {
+                    try { trx->rollback(); } catch (...) {}
+                    done(errorResp(k503ServiceUnavailable, "conversation_create_failed"));
+                    return;
+                }
+                trx.reset();
+
+                Json::Value out;
+                out["conversationId"] = conv;
+                out["otherUserId"] = userId;
+                out["otherUserName"] = target[0]["name"].as<std::string>();
+                out["otherUserAvatar"] = target[0]["avatar_uri"].as<std::string>();
+                out["otherUserOnline"] = false;
+                done(HttpResponse::newHttpJsonResponse(out));
+            } catch (...) { done(errorResp(k503ServiceUnavailable, "conversation_create_failed")); }
+        }, std::move(cb));
 }
 
 void ConversationController::legacyMessages(const drogon::HttpRequestPtr& req,

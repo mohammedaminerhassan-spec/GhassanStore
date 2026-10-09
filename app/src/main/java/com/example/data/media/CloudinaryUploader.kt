@@ -100,9 +100,16 @@ object CloudinaryUploader {
                 "content" -> {
                     val name = "cloudinary_tmp_${System.currentTimeMillis()}"
                     val out = File(context.cacheDir, name)
-                    context.contentResolver.openInputStream(parsed)?.use { ins ->
-                        out.outputStream().use { outs -> ins.copyTo(outs) }
-                    } ?: return null
+                    val copied = runCatching {
+                        context.contentResolver.openInputStream(parsed)?.use { ins ->
+                            out.outputStream().use { outs -> ins.copyTo(outs) }
+                        }
+                        out.length() > 0L
+                    }.getOrDefault(false)
+                    if (!copied) {
+                        runCatching { if (out.exists()) out.delete() }
+                        return null
+                    }
                     out
                 }
                 "file" -> {

@@ -3,6 +3,10 @@ package com.example.ui.navigation
 sealed class Screen(val route: String) {
     object Splash : Screen("splash")
     object Login : Screen("login")
+    object ForgotPassword : Screen("forgot_password?email={email}") {
+        fun createRoute(email: String = "") =
+            "forgot_password?email=${java.net.URLEncoder.encode(email, "UTF-8")}"
+    }
     object Home : Screen("home")
     object Explore : Screen("explore")
     object Dashboard : Screen("dashboard")
@@ -55,4 +59,7 @@ sealed class Screen(val route: String) {
 
     object CategoriesBrowser : Screen("categories_browser")
     object EditProfile : Screen("edit_profile")
+    object ReelTracking : Screen("reel_tracking/{reelId}") {
+        fun createRoute(reelId: String) = "reel_tracking/$reelId"
+    }
 }

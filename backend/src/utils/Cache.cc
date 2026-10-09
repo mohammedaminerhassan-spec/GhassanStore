@@ -35,6 +35,8 @@ void freeRedisContext(void* ctx) {
 }
 
 #ifdef HAVE_HIREDIS
+constexpr long kSubscriberIdleTimeoutSec = 300;
+
 static bool redisAuthIfNeeded(redisContext* c) {
     if (!c || c->err) return false;
     const char* pw = std::getenv("REDIS_PASSWORD");
@@ -354,6 +356,44 @@ bool RedisCache::del(const std::string& key){
 #endif
 }
 
+bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out){
+#ifdef HAVE_HIREDIS
+    if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
+    if (!available_.load() && !probe()) return false;
+    void* ctx = borrowFromPool();
+    if(!ctx) { recordFailure(); return false; }
+
+    // MULTI / INCR / EXPIRE / EXEC so the counter and its window are set in one
+    // atomic round trip. Doing INCR then EXPIRE as two commands would leave a
+    // window where a crash (or a pool-exhausted return false) leaves a key
+    // with no TTL, so the counter would never reset.
+    bool ok = false;
+    if (redisCommand((redisContext*)ctx, "MULTI") != nullptr) {
+        redisCommand((redisContext*)ctx, "INCR %b", key.data(), key.size());
+        redisCommand((redisContext*)ctx, "EXPIRE %b %d", key.data(), key.size(), ttlSec);
+        redisReply* raw = (redisReply*)redisCommand((redisContext*)ctx, "EXEC");
+        if (raw) {
+            std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject);
+            ok = (r->type == REDIS_REPLY_ARRAY && r->elements == 2);
+            if (ok) {
+                // EXEC returns [INCR-reply, EXPIRE-reply]; elements are ordered.
+                if (r->element[0] && r->element[0]->type == REDIS_REPLY_INTEGER) {
+                    out = r->element[0]->integer;
+                } else {
+                    ok = false;
+                }
+            }
+        }
+    }
+    if (ok) recordSuccess(); else recordFailure();
+    returnToPool(ctx);
+    return ok;
+#else
+    (void)out;
+    return false;
+#endif
+}
+
 bool RedisCache::publish(const std::string& channel, const std::string& msg) {
 #ifdef HAVE_HIREDIS
     if (channel.empty() || channel.size() > 256 || msg.empty() || msg.size() > 128u * 1024u) return false;
@@ -398,10 +438,12 @@ void RedisCache::subscribeLoop(const std::string& channel, SubCallback cb) {
                 std::this_thread::sleep_for(std::chrono::seconds(2));
                 continue;
             }
-            struct timeval tv{0, 0};
-            tv.tv_sec = 0;
-            tv.tv_usec = 0;
-            redisSetTimeout(c, tv);
+            struct timeval tv{kSubscriberIdleTimeoutSec, 0};
+            if (redisSetTimeout(c, tv) != REDIS_OK) {
+                redisFree(c);
+                std::this_thread::sleep_for(std::chrono::seconds(2));
+                continue;
+            }
             if (!redisAuthIfNeeded(c)) {
                 redisFree(c);
                 std::this_thread::sleep_for(std::chrono::seconds(2));

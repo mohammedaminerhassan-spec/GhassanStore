@@ -19,7 +19,7 @@ services:
     environment:
       POSTGRES_DB: ghassanstore
       POSTGRES_USER: ghassan
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev_only_change_me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -39,6 +39,7 @@ services:
       - ./database/13_refresh_family.sql:/docker-entrypoint-initdb.d/13-refresh-family.sql:ro
       - ./database/14_fts_backfill.sql:/docker-entrypoint-initdb.d/14-fts-backfill.sql:ro
       - ./database/15_reels_feed.sql:/docker-entrypoint-initdb.d/15-reels-feed.sql:ro
+      - ./database/16_denormalized_counters.sql:/docker-entrypoint-initdb.d/16-denormalized-counters.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
@@ -73,8 +74,13 @@ services:
         reservations:
           memory: 128M
 
+  # Only for the local `db` stack. Production connects to Neon through Neon's
+  # own pooler (the DATABASE_URL host contains "-pooler."), so running a second
+  # transaction pooler in front of an already-pooled connection buys nothing and
+  # can deadlock. Start it with:  docker compose --profile local-db up -d
   pgbouncer:
-    image: edoburu/pgbouncer:1.22.1
+    profiles: ["local-db"]
+    image: edoburu/pgbouncer:1.22.1-p0
     container_name: ghassanstore_pgbouncer
     logging:
       driver: json-file
@@ -85,7 +91,7 @@ services:
       DB_HOST: "${DB_HOST:-db}"
       DB_PORT: "${DB_PORT:-5432}"
       DB_USER: "ghassan"
-      DB_PASSWORD: "${POSTGRES_PASSWORD:-dev_only_change_me}"
+      DB_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}"
       DB_NAME: "ghassanstore"
       POOL_MODE: "transaction"
       MAX_CLIENT_CONN: "200"
@@ -137,12 +143,12 @@ services:
       redis:
         condition: service_healthy
     environment:
-      ENV: ${ENV:-prod}
+      ENV: "${DEPLOY_ENV:-prod}"
       ORACLE_CLOUD: "${ORACLE_CLOUD:-}"
-      DATABASE_URL: "${DATABASE_URL:-postgresql://ghassan:${POSTGRES_PASSWORD:-dev_only_change_me}@db:5432/ghassanstore}"
+      DATABASE_URL: "${DATABASE_URL:-postgresql://ghassan:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}@db:5432/ghassanstore}"
       REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
-      REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
-      JWT_SECRET: "${JWT_SECRET:-dev_only_change_me_please_replace}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in backend/.env}"
+      JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET (64 hex chars) in backend/.env}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       GROQ_API_KEY: "${GROQ_API_KEY:-}"
       AGORA_APP_ID: "${AGORA_APP_ID:-}"
@@ -157,33 +163,26 @@ services:
       FACEBOOK_APP_ID: "${FACEBOOK_APP_ID:-}"
       FACEBOOK_APP_SECRET: "${FACEBOOK_APP_SECRET:-}"
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
-      BASE_URL: "${BASE_URL:-https://uniformed-porous-idly.ngrok-free.dev/}"
+      RESEND_API_KEY: "${RESEND_API_KEY:-}"
+      RESET_FROM_EMAIL: "${RESET_FROM_EMAIL:-}"
+      BASE_URL: "${BASE_URL:-https://api.ghassanstore.ma/}"
       CDN_BASE_URL: "${CDN_BASE_URL:-}"
-      STORAGE_BACKEND: "${STORAGE_BACKEND:-local}"
       STORAGE_PUBLIC_HOSTS: "${STORAGE_PUBLIC_HOSTS:-}"
-      OCI_S3_ENDPOINT: "${OCI_S3_ENDPOINT:-}"
-      OCI_BUCKET: "${OCI_BUCKET:-ghassanstore-reels}"
-      OCI_ACCESS_KEY: "${OCI_ACCESS_KEY:-}"
-      OCI_SECRET_KEY: "${OCI_SECRET_KEY:-}"
-      FIREBASE_STORAGE_BUCKET: "${FIREBASE_STORAGE_BUCKET:-}"
-      R2_ENDPOINT: "${R2_ENDPOINT:-}"
-      R2_BUCKET: "${R2_BUCKET:-ghassanstore}"
-      R2_ACCESS_KEY: "${R2_ACCESS_KEY:-}"
-      R2_SECRET_KEY: "${R2_SECRET_KEY:-}"
-      SUPABASE_URL: "${SUPABASE_URL:-}"
-      SUPABASE_BUCKET: "${SUPABASE_BUCKET:-reels}"
       REDIS_POOL_SIZE: "${REDIS_POOL_SIZE:-16}"
-      DROGON_THREADS: "${DROGON_THREADS:-2}"
+      DROGON_THREADS: "${DROGON_THREADS:-4}"
       CPU_THREADS: "${CPU_THREADS:-2}"
       CRITICAL_THREADS: "${CRITICAL_THREADS:-2}"
       READ_THREADS: "${READ_THREADS:-3}"
       CHAT_THREADS: "${CHAT_THREADS:-2}"
-      NOTIF_THREADS: "${NOTIF_THREADS:-32}"
-      MEDIA_THREADS: "${MEDIA_THREADS:-1}"
-      WEBHOOK_THREADS: "${WEBHOOK_THREADS:-32}"
-      AI_THREADS: "${AI_THREADS:-32}"
+      NOTIF_THREADS: "${NOTIF_THREADS:-8}"
+      MEDIA_THREADS: "${MEDIA_THREADS:-2}"
+      WEBHOOK_THREADS: "${WEBHOOK_THREADS:-8}"
+      AI_THREADS: "${AI_THREADS:-8}"
       ANALYTICS_THREADS: "${ANALYTICS_THREADS:-1}"
-      DB_CONNS: "${DB_CONNS:-15}"
+      DB_CONNS: "${DB_CONNS:-10}"
+      UPLOAD_DAILY_QUOTA_MB: "${UPLOAD_DAILY_QUOTA_MB:-512}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-1.5-flash}"
+      MODERATION_PERMISSIVE_WITHOUT_KEY: "${MODERATION_PERMISSIVE_WITHOUT_KEY:-}"
       CPU_QUEUE_CAPACITY: "500"
       CRITICAL_QUEUE_CAPACITY: "1024"
       READ_QUEUE_CAPACITY: "2048"
@@ -195,7 +194,6 @@ services:
       ANALYTICS_QUEUE_CAPACITY: "1000"
       MIMALLOC_ARENA_LIMIT: "2"
       MIMALLOC_LARGE_OS_PAGES: "1"
-      LD_PRELOAD: "/usr/lib/libmimalloc.so.2"
     expose:
       - "8080"
     volumes:
@@ -247,15 +245,36 @@ services:
         soft: 65536
         hard: 65536
 
+  # Named Cloudflare tunnel for the public domain.
+  # Quick tunnels ("tunnel --url") only get a random *.trycloudflare.com host,
+  # which is why the app had no stable domain before. This uses a named tunnel
+  # created once in the Cloudflare dashboard; the token below is what
+  # `cloudflared tunnel create` + the resulting credentials file give you.
+  # Set TUNNEL_TOKEN in backend/.env to the token from
+  # Cloudflare dashboard > Zero Trust > Networks > Tunnels > Add > Docker.
+  # Left empty on purpose so the rest of the stack still comes up without it.
+  # With no token cloudflared prints its help text and exits 0, so
+  # `on-failure:3` keeps it stopped instead of hot-looping: `unless-stopped`
+  # turned that one-shot failure into an unbounded restart loop that pinned a
+  # core and reset the restart counter forever.
+  # To run without any public domain at all:  docker compose up -d db redis backend nginx
   cloudflare:
     image: cloudflare/cloudflared:2025.1.1
     container_name: ghassanstore_cloudflare
-    restart: unless-stopped
+    restart: on-failure:3
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN:-}
+    depends_on:
+      - nginx
+    healthcheck:
+      test: ["CMD-SHELL", "cloudflared --version || exit 1"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
     deploy:
       resources:
         limits:
@@ -263,9 +282,6 @@ services:
           cpus: "0.25"
         reservations:
           memory: 64M
-    command: tunnel --no-autoupdate --url http://nginx:80
-    depends_on:
-      - nginx
 
 volumes:
   pgdata:

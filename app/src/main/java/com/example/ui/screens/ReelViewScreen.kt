@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -43,10 +44,18 @@ fun ReelViewScreen(
 
     val reel = reels.find { it.id == reelId }
     var showComments by remember { mutableStateOf(false) }
+    var isLoadingReel by remember { mutableStateOf(reel == null) }
 
     LaunchedEffect(reelId) {
         if (reel == null) {
-            try { viewModel.fetchReelById(reelId) } catch (_: Exception) {}
+            isLoadingReel = true
+            try {
+                viewModel.fetchReelById(reelId)
+            } catch (e: Exception) {
+                android.util.Log.e("ReelViewScreen", "fetchReelById error", e)
+            } finally {
+                isLoadingReel = false
+            }
         }
     }
 
@@ -64,8 +73,11 @@ fun ReelViewScreen(
                 onNavigateToProfile = onNavigateToProfile,
                 onProductClick = onProductClick
             )
+        } else if (isLoadingReel) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Color(0xFF7C3AED))
+            }
         } else {
-
             Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

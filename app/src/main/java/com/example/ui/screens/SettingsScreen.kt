@@ -606,7 +606,7 @@ fun SettingsScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AppLanguage.values().forEach { appLang ->
+                    AppLanguage.entries.forEach { appLang ->
                         val isSelected = appLang == lang
                         Row(
                             modifier = Modifier

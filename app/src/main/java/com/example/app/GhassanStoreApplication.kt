@@ -12,8 +12,10 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import com.example.BuildConfig
 import com.example.data.ai.remote.TokenStore
+import com.example.data.calls.CallRepository
 import com.example.data.sync.SyncManager
 import dagger.hilt.android.HiltAndroidApp
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import javax.inject.Inject
 
@@ -26,6 +28,9 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
     @Inject
     lateinit var secureStorage: com.example.core.security.SecureStorage
 
+    @Inject
+    lateinit var callRepository: com.example.data.calls.CallRepository
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -33,21 +38,32 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         val baseUrl = BuildConfig.BASE_URL.trimEnd('/')
+        val apiHost = baseUrl.toHttpUrlOrNull()?.host.orEmpty()
 
         val okHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val original = chain.request()
                 val url = original.url.toString()
-                val reqBuilder = if (url.startsWith("http://") || url.startsWith("https://")) {
-                    original.newBuilder()
+                val isAbsolute = url.startsWith("http://") || url.startsWith("https://")
+                val resolved = if (isAbsolute) {
+                    original
                 } else {
-                    val resolved = "$baseUrl$url"
-                    original.newBuilder().url(resolved)
+                    original.newBuilder().url("$baseUrl$url").build()
                 }
+                val targetUrl = resolved.url
+                val reqBuilder = resolved.newBuilder()
 
                 try {
-                    if (::secureStorage.isInitialized &&
-                        original.url.encodedPath.contains("/media/private/")
+                    // Only ever attach the bearer token to our own API host.
+                    // Matching on the path alone would hand the token to any
+                    // third-party host whose URL happens to contain
+                    // "/media/private/". Relative URLs were rewritten to
+                    // baseUrl above, so they already satisfy the host check.
+                    val isFirstPartyHost = apiHost.isNotEmpty() &&
+                        targetUrl.host.equals(apiHost, ignoreCase = true)
+                    if (isFirstPartyHost &&
+                        ::secureStorage.isInitialized &&
+                        targetUrl.encodedPath.contains("/media/private/")
                     ) {
                         val token = secureStorage.getStringSafe(
                             com.example.core.security.SecureStorage.KEY_AUTH_TOKEN
@@ -90,6 +106,13 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
     override fun onCreate() {
         super.onCreate()
         TokenStore.init(this)
+        // Bind the process-wide singletons that used to rely on someone else
+        // having constructed them first. TokenStore accessors are no-ops while
+        // unbound, and CallRepository.instance is null until Hilt builds it —
+        // both of which failed silently (e.g. FCM token never registered when
+        // MyFirebaseMessagingService ran before any ViewModel was created).
+        TokenStore.bind(secureStorage)
+        CallRepository.bind(callRepository)
         SyncManager(this)
         initCrashReporting()
     }

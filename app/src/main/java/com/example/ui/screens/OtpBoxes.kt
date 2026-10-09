@@ -49,34 +49,14 @@ private val OtpPurple = Color(0xFF8B5CF6)
 private val OtpPurpleDeep = Color(0xFF7C3AED)
 private val OtpBoxBg = Color(0x35000000)
 
-fun isEmailIdentifier(input: String): Boolean = input.trim().contains('@')
+fun isEmailIdentifier(input: String): Boolean = com.example.core.util.isEmailIdentifier(input)
 
-fun isPhoneIdentifier(input: String): Boolean {
-    val t = input.trim()
-    return t.isNotEmpty() && !t.contains('@')
-}
+fun isPhoneIdentifier(input: String): Boolean = com.example.core.util.isPhoneIdentifier(input)
 
-fun normalizeMoroccanPhone(raw: String): String {
-    var p = raw.trim().replace(Regex("[\\s\\-()]+"), "")
-    if (p.isEmpty()) return p
-    if (p.startsWith("+212")) return p
-    if (p.startsWith("00212")) return "+" + p.removePrefix("00")
-    if (p.startsWith("212") && p.length in 12..13) return "+$p"
-    if ((p.startsWith("06") || p.startsWith("07")) && p.length == 10) {
-        return "+212" + p.substring(1)
-    }
-    if (p.length == 9 && (p.startsWith("6") || p.startsWith("7"))) {
-        return "+212$p"
-    }
-    return p
-}
+fun normalizeMoroccanPhone(raw: String): String = com.example.core.util.normalizeMoroccanPhone(raw)
 
-fun isValidNormalizedPhone(normalized: String): Boolean {
-
-    if (!normalized.startsWith("+212")) return false
-    val rest = normalized.removePrefix("+212")
-    return rest.length == 9 && rest.all(Char::isDigit) && (rest.startsWith("6") || rest.startsWith("7"))
-}
+fun isValidNormalizedPhone(normalized: String): Boolean =
+    com.example.core.util.isValidNormalizedPhone(normalized)
 
 @Composable
 fun OtpBoxes(

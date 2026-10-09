@@ -4,99 +4,90 @@
 #include <json/json.h>
 #include <filesystem>
 #include <fstream>
-#include <random>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
+#include <mutex>
+#include <unordered_map>
+#include <drogon/utils/Utilities.h>
 #include "../utils/Globals.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/RequestOffload.h"
+#include "../utils/MediaCleanup.h"
+#include "../utils/Cache.h"
 using namespace drogon;
 
-static bool validateMagicBytes(const std::string& path, const std::string& ext) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
-    unsigned char header[12] = {0};
-    in.read(reinterpret_cast<char*>(header), sizeof(header));
-    size_t n = in.gcount();
-    if (n < 4) return false;
-    if (ext == ".jpg" || ext == ".jpeg") return header[0]==0xFF && header[1]==0xD8 && header[2]==0xFF;
-    if (ext == ".png") return header[0]==0x89 && header[1]=='P' && header[2]=='N' && header[3]=='G';
-    if (ext == ".webp") return n>=12 && header[0]=='R' && header[1]=='I' && header[2]=='F' && header[3]=='F' && header[8]=='W' && header[9]=='E' && header[10]=='B' && header[11]=='P';
-    if (ext == ".mp4") {
+namespace {
 
-        if (n >= 8 && header[4]=='f' && header[5]=='t' && header[6]=='y' && header[7]=='p') return true;
-        unsigned char probe[64] = {0};
-        std::ifstream pin(path, std::ios::binary);
-        if (!pin) return false;
-        pin.read(reinterpret_cast<char*>(probe), sizeof(probe));
-        size_t m = pin.gcount();
-        for (size_t i = 0; i + 4 <= m; ++i) {
-            if (probe[i]=='f' && probe[i+1]=='t' && probe[i+2]=='y' && probe[i+3]=='p') return true;
+struct Bucket {
+    long long windowStart = 0;
+    int count = 0;
+};
+
+std::mutex g_rlMutex;
+std::unordered_map<std::string, Bucket> g_rlBuckets;
+
+bool allowUploadBurst(const std::string& uid, int maxPerWindow, long long windowSec) {
+    const long long now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::lock_guard<std::mutex> lk(g_rlMutex);
+    if (g_rlBuckets.size() > 20000) {
+        for (auto it = g_rlBuckets.begin(); it != g_rlBuckets.end();) {
+            if (now - it->second.windowStart > windowSec * 4) it = g_rlBuckets.erase(it);
+            else ++it;
         }
-        return false;
     }
-    if (ext == ".pdf") return header[0]=='%' && header[1]=='P' && header[2]=='D' && header[3]=='F';
-
-    if (ext == ".mp3") {
-        bool isId3 = (header[0] == 'I' && header[1] == 'D' && header[2] == '3');
-        bool isSync = (header[0] == 0xFF && (header[1] & 0xE0) == 0xE0);
-        return isId3 || isSync;
-    }
-    if (ext == ".aac") {
-        return (header[0] == 0xFF && (header[1] & 0xF0) == 0xF0);
-    }
-    if (ext == ".m4a") {
-        return n >= 8 && header[4] == 'f' && header[5] == 't' && header[6] == 'y' && header[7] == 'p';
-    }
-
-    if (ext == ".ogg" || ext == ".oga" || ext == ".opus") {
-        return header[0]=='O' && header[1]=='g' && header[2]=='g' && header[3]=='S';
-    }
-    if (ext == ".3gp" || ext == ".3g2") {
-
-        if (n >= 8 && header[4]=='f' && header[5]=='t' && header[6]=='y' && header[7]=='p') return true;
-        unsigned char probe[64] = {0};
-        std::ifstream pin(path, std::ios::binary);
-        if (!pin) return false;
-        pin.read(reinterpret_cast<char*>(probe), sizeof(probe));
-        size_t m = pin.gcount();
-        for (size_t i = 0; i + 4 <= m; ++i) {
-            if (probe[i]=='f' && probe[i+1]=='t' && probe[i+2]=='y' && probe[i+3]=='p') return true;
-        }
-        return false;
-    }
-    if (ext == ".wav") {
-        return n>=12 && header[0]=='R' && header[1]=='I' && header[2]=='F' && header[3]=='F'
-            && header[8]=='W' && header[9]=='A' && header[10]=='V' && header[11]=='E';
-    }
-    return false;
+    auto& b = g_rlBuckets[uid];
+    if (now - b.windowStart >= windowSec) { b.windowStart = now; b.count = 0; }
+    if (b.count >= maxPerWindow) return false;
+    ++b.count;
+    return true;
 }
 
-static std::string uploadBase() {
+bool redisUploadBurst(const std::string& uid, int maxPerWindow, long long windowSec) {
+    long long n = 0;
+    const std::string key = "rl:upload:" + uid;
+    if (::utils::RedisCache::instance().incrWithTtl(key, static_cast<int>(windowSec), n)) {
+        return n <= maxPerWindow;
+    }
+    return allowUploadBurst(uid, maxPerWindow, windowSec);
+}
+
+constexpr int kMaxBurst = 30;
+constexpr long long kBurstWindowSec = 60;
+
+long long envQuotaMb() {
+    long long quotaMb = 512;
+    if (const char* qe = std::getenv("UPLOAD_DAILY_QUOTA_MB")) {
+        try { quotaMb = std::stoll(qe); } catch (...) {}
+    }
+    return std::clamp(quotaMb, 16LL, 10240LL);
+}
+
+std::string safeExtFrom(const std::string& originalName) {
+    std::string ext = ".bin";
+    const auto pos = originalName.rfind('.');
+    if (pos != std::string::npos) ext = originalName.substr(pos);
+    for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    static const char* kAllowed[] = {".jpg", ".jpeg", ".png", ".webp", ".mp4", ".mp3", ".aac",
+                                     ".m4a", ".ogg", ".oga", ".opus", ".3gp", ".3g2", ".wav", ".pdf"};
+    for (const char* a : kAllowed) if (ext == a) return ext;
+    return "";
+}
+
+} 
+
+void MediaController::periodicCleanup() {
+    int retainDays = 7;
+    if (const char* e = std::getenv("MEDIA_PURGE_RETAIN_DAYS")) { try { retainDays = std::stoi(e); } catch (...) {} }
+    int orphanDays = 1;
+    if (const char* e = std::getenv("MEDIA_ORPHAN_GRACE_DAYS")) { try { orphanDays = std::stoi(e); } catch (...) {} }
     try {
-        std::error_code ec;
-        if (std::filesystem::is_directory("/app/uploads", ec) && !ec) return "/app/uploads";
+        ::utils::MediaCleanup::sweepExpired(retainDays, orphanDays, 300);
     } catch (...) {}
-    return "./uploads";
-}
-
-static std::string cdnBase() {
-    const char* e = std::getenv("CDN_BASE_URL");
-    if (!e || !*e) return "";
-    std::string b = e;
-    while (!b.empty() && b.back() == '/') b.pop_back();
-    if (b.empty() || b == "http://" || b == "https://") return "";
-    return b;
-}
-
-static std::string publicUrlFor(const std::string& filename) {
-    const std::string local = "/uploads/products/" + filename;
-    const std::string cdn = cdnBase();
-    if (!cdn.empty()) return cdn + local;
-    return local;
 }
 
 void MediaController::upload(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -117,6 +108,13 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         uid = g_jwt->verifyAccessToken(auth.substr(7));
     }
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (!redisUploadBurst(uid, kMaxBurst, kBurstWindowSec)) {
+        Json::Value e; e["error"]="too_many_uploads";
+        auto r = HttpResponse::newHttpJsonResponse(e);
+        r->setStatusCode(k429TooManyRequests);
+        r->addHeader("Retry-After", std::to_string(kBurstWindowSec));
+        cb(r); return;
+    }
     {
         const std::string cl = req->getHeader("Content-Length");
         if (!cl.empty()) {
@@ -154,32 +152,24 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         }
     }
 
-    std::string typeParam = req->getParameter("type");
-    std::string privacyHdr = req->getHeader("X-Media-Privacy");
-
-    if (!typeParam.empty() && typeParam != "product" && typeParam != "private") {
+    const std::string typeParam = req->getParameter("type");
+    if (typeParam != "product" && typeParam != "private") {
         Json::Value e; e["error"]="invalid media type"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    if (typeParam == "product" && privacyHdr == "private") {
-        Json::Value e; e["error"]="conflicting media privacy"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
-    }
-    const bool isPrivate = typeParam != "product";
-    const std::string base = uploadBase();
-    std::string subDir = isPrivate ? (base + "/private") : (base + "/products");
+    const bool isPrivate = (typeParam == "private");
+    const ::utils::AssetKind assetKind = isPrivate ? ::utils::AssetKind::Private : ::utils::AssetKind::Product;
+    const std::string base = ::utils::MediaCleanup::uploadBase();
+    std::string subDir = base + (isPrivate ? "/private" : "/products");
     try {
         std::filesystem::create_directories(subDir);
     } catch (...) {}
 
     std::string cdnUrl;
+    long long byteSize = 0;
+    std::string mimeType;
     for (auto &f : files) {
-        std::string ext = ".bin";
-        auto orig = f.getFileName();
-        auto pos = orig.rfind('.');
-        if (pos != std::string::npos) ext = orig.substr(pos);
-
-        for (auto &c: ext) c = std::tolower(c);
-        if (ext!=".jpg" && ext!=".jpeg" && ext!=".png" && ext!=".webp" && ext!=".mp4" && ext!=".mp3" && ext!=".aac" && ext!=".m4a" && ext!=".ogg" && ext!=".oga" && ext!=".opus" && ext!=".3gp" && ext!=".3g2" && ext!=".wav" && ext!=".pdf") ext=".bin";
-        if (ext==".bin") { Json::Value e; e["error"]="unsupported file type"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        const std::string ext = safeExtFrom(f.getFileName());
+        if (ext.empty()) { Json::Value e; e["error"]="unsupported file type"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
 
         try {
             auto sp = std::filesystem::space(subDir);
@@ -190,9 +180,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         } catch (...) {}
 
         const long long fileLen = static_cast<long long>(f.fileLength());
-        long long quotaMb = 512;
-        if (const char* qe = std::getenv("UPLOAD_DAILY_QUOTA_MB")) { try { quotaMb = std::stoll(qe); } catch (...) {} }
-        quotaMb = std::clamp(quotaMb, 16LL, 10240LL);
+        const long long quotaMb = envQuotaMb();
         auto quotaDb = g_db ? g_db : drogon::app().getDbClient();
         bool quotaReserved = false;
         auto releaseQuota = [&]() {
@@ -214,8 +202,8 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
                 if (!quotaWarned.exchange(true)) LOG_WARN << "Upload quota table unavailable (apply 07_media_quota.sql) — continuing with file/disk caps only";
             }
         }
-        std::string newName = drogon::utils::getUuid() + ext;
-        std::string savePath = subDir + "/" + newName;
+        const std::string newName = drogon::utils::getUuid() + ext;
+        const std::string savePath = subDir + "/" + newName;
         try {
             f.saveAs(savePath);
         } catch (...) {
@@ -223,19 +211,33 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             Json::Value e; e["error"]="upload failed"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
 
+        bool sizeOk = false;
         try {
-            auto sz = std::filesystem::file_size(savePath);
-            if (sz == 0) { std::filesystem::remove(savePath); releaseQuota(); Json::Value e; e["error"]="upload failed"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return; }
-            if (!validateMagicBytes(savePath, ext)) { std::filesystem::remove(savePath); releaseQuota(); Json::Value e; e["error"]="invalid file content"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-        } catch(...) {
-            std::filesystem::remove(savePath);
-            releaseQuota();
-            Json::Value e; e["error"]="upload validation failed"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
+            const auto sz = std::filesystem::file_size(savePath);
+            byteSize = static_cast<long long>(sz);
+            sizeOk = byteSize > 0;
+        } catch (...) { sizeOk = false; }
+        if (!sizeOk) {
+            std::filesystem::remove(savePath); releaseQuota();
+            Json::Value e; e["error"]="upload failed"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
-        cdnUrl = isPrivate ? ("/api/v1/media/private/" + newName) : publicUrlFor(newName);
+        if (!::utils::MediaCleanup::validateFileSignature(savePath, ext, byteSize)) {
+            std::filesystem::remove(savePath); releaseQuota();
+            Json::Value e; e["error"]="invalid file content"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        }
+
+        mimeType = ::utils::MediaCleanup::mimeForExtension(ext);
+        cdnUrl = isPrivate ? ::utils::MediaCleanup::privateUrlFor(newName) : ::utils::MediaCleanup::publicUrlFor(newName);
+        ::utils::MediaCleanup::registerUpload(quotaDb, ::utils::StorageKind::Local, assetKind, uid, newName, "", byteSize, mimeType);
         break;
     }
-    Json::Value out; out["cdn_url"]=cdnUrl; out["url"]=cdnUrl;
+    Json::Value out;
+    out["cdn_url"]=cdnUrl; out["url"]=cdnUrl;
+    out["file_name"] = ::utils::MediaCleanup::localRelativePath(cdnUrl);
+    out["byte_size"] = Json::Int64(byteSize);
+    out["file_size"] = Json::Int64(byteSize);
+    out["mime_type"] = mimeType;
+    out["is_private"] = isPrivate;
     cb(HttpResponse::newHttpJsonResponse(out));
 }
 
@@ -248,15 +250,15 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
         auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized);
         cb(r); return;
     }
-    if (filename.find("..") != std::string::npos || filename.find('/') != std::string::npos || filename.find('\\') != std::string::npos ||
-        filename.find('\r') != std::string::npos || filename.find('\n') != std::string::npos || filename.find(':') != std::string::npos || filename.size() > 128) {
+    const std::string relative = ::utils::MediaCleanup::localRelativePath(::utils::MediaCleanup::privateUrlFor(filename));
+    if (relative.empty()) {
         Json::Value e; e["error"] = "invalid filename";
         auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest);
         cb(r); return;
     }
-    const std::string mediaUrl = "/api/v1/media/private/" + filename;
-    const std::string filePath = uploadBase() + "/private/" + filename;
-    ::utils::offloadResponse(::utils::WorkerPools::mediaPool(), [uid, mediaUrl, filePath]() {
+    const std::string mediaUrl = ::utils::MediaCleanup::privateUrlFor(filename);
+    const std::string filePath = ::utils::MediaCleanup::uploadBase() + "/private/" + relative;
+    ::utils::offloadResponse(::utils::WorkerPools::mediaPool(), [uid, mediaUrl, filePath, filename]() {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
             Json::Value e; e["error"] = "service_unavailable";
@@ -281,7 +283,8 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
         }
         auto resp = HttpResponse::newHttpResponse();
         resp->setStatusCode(k200OK);
-        resp->addHeader("X-Accel-Redirect", "/internal_private_media/" + std::filesystem::path(filePath).filename().string());
+        resp->setContentTypeCode(drogon::CT_APPLICATION_OCTET_STREAM);
+        resp->addHeader("X-Accel-Redirect", "/internal_private_media/" + filename);
         resp->addHeader("Cache-Control", "private, no-cache, no-store, must-revalidate");
         resp->addHeader("X-Content-Type-Options", "nosniff");
         return resp;

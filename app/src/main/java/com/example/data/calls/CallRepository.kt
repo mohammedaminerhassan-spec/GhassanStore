@@ -15,7 +15,7 @@ class CallRepository @Inject constructor(
     private val authApiService: AuthApiService
 ) {
     init {
-        instance = this
+        bind(this)
     }
 
     suspend fun registerPushToken(fcmToken: String) {
@@ -65,10 +65,25 @@ class CallRepository @Inject constructor(
         var instance: CallRepository? = null
             private set
 
-        suspend fun registerPushToken(fcmToken: String) = instance?.registerPushToken(fcmToken)
-        suspend fun createCall(calleeId: String, callType: String) = instance?.createCall(calleeId, callType)
-        suspend fun respond(callId: Long, accept: Boolean): Boolean = instance?.respond(callId, accept) ?: false
-        suspend fun endCall(callId: Long) = instance?.endCall(callId) ?: Unit
-        suspend fun fetchAgoraToken(channel: String) = instance?.fetchAgoraToken(channel)
+        fun bind(repo: CallRepository) {
+            instance = repo
+        }
+
+        private fun orWarn(op: String): CallRepository? {
+            val repo = instance
+            if (repo == null) {
+                android.util.Log.w(
+                    "CallRepository",
+                    "$op dropped: instance is null. GhassanStoreApplication must inject CallRepository first."
+                )
+            }
+            return repo
+        }
+
+        suspend fun registerPushToken(fcmToken: String) = orWarn("registerPushToken")?.registerPushToken(fcmToken)
+        suspend fun createCall(calleeId: String, callType: String) = orWarn("createCall")?.createCall(calleeId, callType)
+        suspend fun respond(callId: Long, accept: Boolean): Boolean = orWarn("respond")?.respond(callId, accept) ?: false
+        suspend fun endCall(callId: Long) { orWarn("endCall")?.endCall(callId) }
+        suspend fun fetchAgoraToken(channel: String) = orWarn("fetchAgoraToken")?.fetchAgoraToken(channel)
     }
 }

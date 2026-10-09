@@ -9,6 +9,7 @@ namespace {
 constexpr int kIterations = 600000;
 constexpr std::size_t kSaltSize = 16;
 constexpr std::size_t kKeySize = 32;
+constexpr std::size_t kMaxPasswordBytes = 256;
 
 std::string base64Encode(const unsigned char* data, int len) {
     std::string out(4 * ((static_cast<std::size_t>(len) + 2) / 3), '\0');
@@ -37,7 +38,7 @@ bool base64Decode(std::string b64, std::string& out) {
 }
 
 bool PasswordService::hashPbkdf2(const std::string& password, std::string& outHash) {
-    if (password.empty() || password.size() > 256) return false;
+    if (password.empty() || password.size() > kMaxPasswordBytes) return false;
     unsigned char salt[kSaltSize]{};
     unsigned char derived[kKeySize]{};
     if (RAND_bytes(salt, sizeof(salt)) != 1) return false;
@@ -58,7 +59,8 @@ bool PasswordService::hashPbkdf2(const std::string& password, std::string& outHa
 }
 
 bool PasswordService::verifyPbkdf2(const std::string& password, const std::string& storedHash) {
-    if (password.empty() || storedHash.empty()) return false;
+    if (password.empty() || password.size() > kMaxPasswordBytes) return false;
+    if (storedHash.empty() || storedHash.size() > 256) return false;
     int iterations = kIterations;
     std::string b64;
 

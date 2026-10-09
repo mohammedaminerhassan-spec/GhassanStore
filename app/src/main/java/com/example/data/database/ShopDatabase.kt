@@ -12,7 +12,12 @@ import kotlinx.coroutines.flow.Flow
 
 @Entity(
     tableName = "products",
-    indices = [Index("merchantId"), Index("category")]
+    indices = [
+        Index("merchantId"),
+        Index("category"),
+        Index("dateAdded"),
+        Index(value = ["merchantId", "dateAdded"])
+    ]
 )
 data class ProductEntity(
     @PrimaryKey val id: String,
@@ -428,7 +433,7 @@ interface ShopDao {
         FollowerEntity::class,
         NotificationEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 @androidx.room.TypeConverters(Converters::class)
@@ -449,7 +454,7 @@ abstract class ShopDatabase : RoomDatabase() {
                 )
 
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
 
                 if (BuildConfig.DEBUG) {
                     builder.fallbackToDestructiveMigrationOnDowngrade(true)
@@ -645,5 +650,12 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
 val MIGRATION_13_14 = object : Migration(13, 14) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `comments` ADD COLUMN `imageUrl` TEXT NOT NULL DEFAULT ''")
+    }
+}
+
+val MIGRATION_14_15 = object : Migration(14, 15) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_dateAdded` ON `products` (`dateAdded`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_merchantId_dateAdded` ON `products` (`merchantId`, `dateAdded`)")
     }
 }

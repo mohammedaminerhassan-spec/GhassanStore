@@ -12,6 +12,9 @@ import javax.inject.Singleton
 class SecureStorageUnavailableException(message: String, cause: Throwable? = null) :
     Exception(message, cause)
 
+private const val MAX_INIT_RETRIES = 3
+private const val RETRY_BACKOFF_MS = 250L
+
 @Singleton
 class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.ApplicationContext private val context: Context) {
 
@@ -25,24 +28,31 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
 
     @Volatile private var secureBroken = false
     @Volatile private var secureInitAttempted = false
+    private val memFallback = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
     private val encryptedPrefs: SharedPreferences by lazy {
         secureInitAttempted = true
         try {
             createEncryptedPrefs()
-        } catch (e: Exception) {
-            try {
-                context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit().clear().apply()
-                val prefsFile = java.io.File("${context.applicationInfo.dataDir}/shared_prefs/$prefsName.xml")
-                if (prefsFile.exists()) {
-                    try { prefsFile.delete() } catch (_: Exception) {}
+        } catch (first: Exception) {
+            var last: Throwable = first
+            var recovered: SharedPreferences? = null
+            for (attempt in 1..MAX_INIT_RETRIES) {
+                try {
+                    Thread.sleep(RETRY_BACKOFF_MS)
+                    recovered = createEncryptedPrefs()
+                    break
+                } catch (e: Exception) {
+                    last = e
                 }
-                createEncryptedPrefs()
-            } catch (e2: Exception) {
-                secureBroken = true
-                android.util.Log.e("SecureStorage", "Encrypted prefs unavailable; secure store disabled", e2)
-                throw SecureStorageUnavailableException("Secure storage unavailable", e2)
             }
+            if (recovered == null) {
+                secureBroken = true
+                android.util.Log.e("SecureStorage", "Encrypted prefs unavailable after $MAX_INIT_RETRIES attempts; secure store disabled", last)
+                throw SecureStorageUnavailableException("Secure storage unavailable", last)
+            }
+            android.util.Log.w("SecureStorage", "Encrypted prefs recovered after retry; existing session data preserved")
+            recovered
         }
     }
 
@@ -74,7 +84,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
         }
     }
 
-
     fun putString(key: String, value: String) {
         if (isUiOnlyKey(key)) {
             uiPrefs.edit().putString(key, value).apply()
@@ -82,12 +91,11 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
         }
         try {
             securePrefsOrThrow(key).edit().putString(key, value).apply()
-        } catch (e: SecureStorageUnavailableException) {
-            android.util.Log.e("SecureStorage", "putString refused (secure unavailable)")
-            throw e
+            memFallback.remove(key)
+            try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
         } catch (e: Exception) {
-            android.util.Log.e("SecureStorage", "putString failed", e)
-            throw SecureStorageUnavailableException("putString failed", e)
+            android.util.Log.w("SecureStorage", "secure putString failed, keeping value in memory only: $key", e)
+            memFallback[key] = value
         }
     }
 
@@ -98,13 +106,16 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getString(key, defaultValue) } catch (_: Exception) { defaultValue }
         }
-        return try {
-            securePrefsOrThrow(key).getString(key, defaultValue)
-        } catch (e: SecureStorageUnavailableException) {
-            android.util.Log.e("SecureStorage", "getString refused (secure unavailable)")
-            defaultValue
+        val fromSecure = try {
+            securePrefsOrThrow(key).getString(key, null)
         } catch (e: Exception) {
-            android.util.Log.e("SecureStorage", "getString failed")
+            null
+        }
+        if (fromSecure != null) return fromSecure
+        (memFallback[key] as? String)?.let { return it }
+        return try {
+            uiPrefs.getString(key, defaultValue)
+        } catch (_: Exception) {
             defaultValue
         }
     }
@@ -114,22 +125,27 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             uiPrefs.edit().putBoolean(key, value).apply()
             return
         }
-        try { securePrefsOrThrow(key).edit().putBoolean(key, value).apply() }
-        catch (e: SecureStorageUnavailableException) {
-            android.util.Log.e("SecureStorage", "putBoolean refused (secure unavailable)")
-            throw e
+        try {
+            securePrefsOrThrow(key).edit().putBoolean(key, value).apply()
+            memFallback.remove(key)
+            try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
+        } catch (e: Exception) {
+            memFallback[key] = value
         }
-        catch (e: Exception) { android.util.Log.e("SecureStorage", "putBoolean failed", e) }
     }
 
     fun getBoolean(key: String, defaultValue: Boolean = false): Boolean {
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getBoolean(key, defaultValue) } catch (_: Exception) { defaultValue }
         }
-        return try { securePrefsOrThrow(key).getBoolean(key, defaultValue) }
-        catch (e: Exception) {
-            android.util.Log.e("SecureStorage", "getBoolean failed")
-            defaultValue
+        return try {
+            if (securePrefsOrThrow(key).contains(key)) {
+                securePrefsOrThrow(key).getBoolean(key, defaultValue)
+            } else {
+                (memFallback[key] as? Boolean) ?: try { uiPrefs.getBoolean(key, defaultValue) } catch (_: Exception) { defaultValue }
+            }
+        } catch (e: Exception) {
+            (memFallback[key] as? Boolean) ?: try { uiPrefs.getBoolean(key, defaultValue) } catch (_: Exception) { defaultValue }
         }
     }
 
@@ -138,22 +154,24 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             uiPrefs.edit().putLong(key, value).apply()
             return
         }
-        try { securePrefsOrThrow(key).edit().putLong(key, value).apply() }
-        catch (e: SecureStorageUnavailableException) {
-            android.util.Log.e("SecureStorage", "putLong refused (secure unavailable)")
-            throw e
+        try {
+            securePrefsOrThrow(key).edit().putLong(key, value).apply()
+            memFallback.remove(key)
+            try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
+        } catch (e: Exception) {
+            memFallback[key] = value
         }
-        catch (e: Exception) { android.util.Log.e("SecureStorage", "putLong failed", e) }
     }
 
     fun getLong(key: String, defaultValue: Long = 0L): Long {
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getLong(key, defaultValue) } catch (_: Exception) { defaultValue }
         }
-        return try { securePrefsOrThrow(key).getLong(key, defaultValue) }
-        catch (e: Exception) {
-            android.util.Log.e("SecureStorage", "getLong failed")
-            defaultValue
+        return try {
+            if (securePrefsOrThrow(key).contains(key)) securePrefsOrThrow(key).getLong(key, defaultValue)
+            else (memFallback[key] as? Long) ?: try { uiPrefs.getLong(key, defaultValue) } catch (_: Exception) { defaultValue }
+        } catch (e: Exception) {
+            (memFallback[key] as? Long) ?: try { uiPrefs.getLong(key, defaultValue) } catch (_: Exception) { defaultValue }
         }
     }
 
@@ -162,22 +180,24 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             uiPrefs.edit().putInt(key, value).apply()
             return
         }
-        try { securePrefsOrThrow(key).edit().putInt(key, value).apply() }
-        catch (e: SecureStorageUnavailableException) {
-            android.util.Log.e("SecureStorage", "putInt refused (secure unavailable)")
-            throw e
+        try {
+            securePrefsOrThrow(key).edit().putInt(key, value).apply()
+            memFallback.remove(key)
+            try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
+        } catch (e: Exception) {
+            memFallback[key] = value
         }
-        catch (e: Exception) { android.util.Log.e("SecureStorage", "putInt failed", e) }
     }
 
     fun getInt(key: String, defaultValue: Int = 0): Int {
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getInt(key, defaultValue) } catch (_: Exception) { defaultValue }
         }
-        return try { securePrefsOrThrow(key).getInt(key, defaultValue) }
-        catch (e: Exception) {
-            android.util.Log.e("SecureStorage", "getInt failed")
-            defaultValue
+        return try {
+            if (securePrefsOrThrow(key).contains(key)) securePrefsOrThrow(key).getInt(key, defaultValue)
+            else (memFallback[key] as? Int) ?: try { uiPrefs.getInt(key, defaultValue) } catch (_: Exception) { defaultValue }
+        } catch (e: Exception) {
+            (memFallback[key] as? Int) ?: try { uiPrefs.getInt(key, defaultValue) } catch (_: Exception) { defaultValue }
         }
     }
 
@@ -186,33 +206,37 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             uiPrefs.edit().putStringSet(key, values).apply()
             return
         }
-        try { securePrefsOrThrow(key).edit().putStringSet(key, values).apply() }
-        catch (e: SecureStorageUnavailableException) {
-            android.util.Log.e("SecureStorage", "putStringSet refused (secure unavailable)")
-            throw e
+        try {
+            securePrefsOrThrow(key).edit().putStringSet(key, values).apply()
+            memFallback.remove(key)
+            try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
+        } catch (e: Exception) {
+            memFallback[key] = values
         }
-        catch (e: Exception) { android.util.Log.e("SecureStorage", "putStringSet failed", e) }
     }
 
     fun getStringSet(key: String, defaultValue: Set<String> = emptySet()): Set<String> {
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getStringSet(key, defaultValue) ?: defaultValue } catch (_: Exception) { defaultValue }
         }
-        return try { securePrefsOrThrow(key).getStringSet(key, defaultValue) ?: defaultValue }
-        catch (e: Exception) {
-            android.util.Log.e("SecureStorage", "getStringSet failed")
-            defaultValue
+        return try {
+            if (securePrefsOrThrow(key).contains(key)) securePrefsOrThrow(key).getStringSet(key, defaultValue) ?: defaultValue
+            else (memFallback[key] as? Set<String>) ?: try { uiPrefs.getStringSet(key, defaultValue) ?: defaultValue } catch (_: Exception) { defaultValue }
+        } catch (e: Exception) {
+            (memFallback[key] as? Set<String>) ?: try { uiPrefs.getStringSet(key, defaultValue) ?: defaultValue } catch (_: Exception) { defaultValue }
         }
     }
 
     fun remove(key: String) {
+        memFallback.remove(key)
+        try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
         try {
-            if (isUiOnlyKey(key)) uiPrefs.edit().remove(key).apply()
-            else securePrefsOrThrow(key).edit().remove(key).apply()
-        } catch (e: Exception) { android.util.Log.e("SecureStorage", "remove failed", e) }
+            if (!isUiOnlyKey(key)) securePrefsOrThrow(key).edit().remove(key).apply()
+        } catch (_: Exception) {}
     }
 
     fun clear() {
+        memFallback.clear()
         try { securePrefsOrThrow("clear").edit().clear().apply() } catch (_: Exception) {}
         try { uiPrefs.edit().clear().apply() } catch (_: Exception) {}
     }
@@ -224,20 +248,26 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             StorageKeys.LOGGED_IN_PHONE, StorageKeys.LOGGED_IN_AVATAR,
             StorageKeys.LOGGED_IN_COVER, StorageKeys.PENDING_FCM_TOKEN
         )
+        keys.forEach { memFallback.remove(it) }
         try {
             val ed = securePrefsOrThrow("clearSession").edit()
             keys.forEach { ed.remove(it) }
             ed.apply()
         } catch (_: Exception) {}
+        try {
+            val ed = uiPrefs.edit()
+            keys.forEach { ed.remove(it) }
+            ed.apply()
+        } catch (_: Exception) {}
+        try { com.example.data.ai.remote.TokenStore.clearToken() } catch (_: Exception) {}
     }
 
     fun contains(key: String): Boolean {
         return try {
             if (isUiOnlyKey(key)) uiPrefs.contains(key)
-            else securePrefsOrThrow(key).contains(key)
+            else securePrefsOrThrow(key).contains(key) || memFallback.containsKey(key)
         } catch (e: Exception) {
-            android.util.Log.e("SecureStorage", "contains failed")
-            false
+            memFallback.containsKey(key)
         }
     }
 

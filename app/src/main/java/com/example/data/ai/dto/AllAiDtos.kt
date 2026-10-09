@@ -419,6 +419,8 @@ data class CreateReelRequest(
     @Json(name = "id") val id: String = "",
     @Json(name = "product_id") val productId: String = "",
     @Json(name = "video_uri") val videoUri: String,
+    @Json(name = "thumbnail_uri") val thumbnailUri: String = "",
+    @Json(name = "audio_uri") val audioUri: String = "",
     @Json(name = "description") val description: String = "",
     @Json(name = "merchant_id") val merchantId: String = "",
     @Json(name = "merchant_name") val merchantName: String = ""

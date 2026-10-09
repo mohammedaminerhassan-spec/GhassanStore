@@ -159,6 +159,8 @@ class ShopRepository @Inject constructor(
 
     suspend fun insertReel(reel: ReelEntity) = reels.insertReel(reel)
 
+    suspend fun refreshReelRemoteUrls(reelId: String, videoUri: String, thumbnailUri: String, audioUri: String) = reels.refreshReelRemoteUrls(reelId, videoUri, thumbnailUri, audioUri)
+
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>> =
         reels.getReelsByMerchant(merchantId)
 

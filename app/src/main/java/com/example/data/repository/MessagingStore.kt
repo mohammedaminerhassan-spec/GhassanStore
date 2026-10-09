@@ -157,17 +157,19 @@ class MessagingStore(
         mimeType: String
     ): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || mediaUrl.isBlank()) return false
+        val isImage = mimeType.startsWith("image/")
         return try {
             val response = aiApiService.sendConversationMessage(
                 conversationId,
                 com.example.data.ai.dto.SendMessageRequestDto(
                     idempotencyKey = java.util.UUID.randomUUID().toString(),
-                    text = "📎 $fileName",
-                    messageType = "file",
+                    text = if (isImage) "📷 صورة" else "📎 $fileName",
+                    messageType = if (isImage) "image" else "file",
                     mediaUrl = mediaUrl,
                     fileName = fileName.take(255),
                     fileSize = fileSize.coerceIn(0L, 16L * 1024L * 1024L),
-                    mimeType = mimeType.take(128)
+                    mimeType = mimeType.take(128),
+                    thumbnailUrl = if (isImage) mediaUrl else ""
                 )
             )
             response.isSuccessful

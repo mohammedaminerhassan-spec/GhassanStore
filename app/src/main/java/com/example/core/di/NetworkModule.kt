@@ -236,7 +236,15 @@ object NetworkModule {
                 if (!token.isNullOrBlank()) {
                     builder.header("Authorization", "Bearer $token")
                 }
-                chain.proceed(builder.build())
+                val isUpload = path.contains("/media/upload") || path.contains("/reels")
+                val activeChain = if (isUpload) {
+                    chain.withConnectTimeout(60, TimeUnit.SECONDS)
+                        .withReadTimeout(180, TimeUnit.SECONDS)
+                        .withWriteTimeout(180, TimeUnit.SECONDS)
+                } else {
+                    chain
+                }
+                activeChain.proceed(builder.build())
             }
             .authenticator(authenticator)
             .build()

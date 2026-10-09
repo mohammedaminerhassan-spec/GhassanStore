@@ -10,6 +10,9 @@
 #include <fstream>
 #include <sstream>
 #include <memory>
+#include <thread>
+#include <vector>
+#include <algorithm>
 
 namespace services {
 
@@ -123,22 +126,25 @@ std::string FcmService::refreshAccessTokenNow() {
 bool FcmService::sendToToken(const std::string& token, const std::string& title,
                              const std::string& body, const std::string& type,
                              const std::string& extraJson) {
-    if (token.empty()) return false;
+    if (token.empty() || projectId_.empty() || token.size() > 4096) return false;
     std::string access = getAccessToken();
     if (access.empty()) return false;
     std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
     Json::Value msg;
     msg["message"]["token"]=token;
-    msg["message"]["notification"]["title"]=title;
-    msg["message"]["notification"]["body"]=body;
-    msg["message"]["data"]["type"]=type;
+    msg["message"]["notification"]["title"]=title.substr(0, std::min<size_t>(title.size(), 200));
+    msg["message"]["notification"]["body"]=body.substr(0, std::min<size_t>(body.size(), 500));
+    msg["message"]["data"]["type"]=type.substr(0, std::min<size_t>(type.size(), 64));
 
     Json::Value extra;
     std::istringstream iss(extraJson);
     Json::CharReaderBuilder rb;
     std::string errs;
-    if (Json::parseFromStream(rb, iss, &extra, &errs) && extra.isObject()) {
-        for (auto &k : extra.getMemberNames()) msg["message"]["data"][k]=extra[k];
+    if (extraJson.size() <= 4096 && Json::parseFromStream(rb, iss, &extra, &errs) && extra.isObject()) {
+        for (auto &k : extra.getMemberNames()) {
+            if (k.size() > 64) continue;
+            msg["message"]["data"][k]=extra[k].asString().substr(0, 256);
+        }
     }
     msg["message"]["android"]["priority"]="HIGH";
 
@@ -152,28 +158,17 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
         msg["message"]["android"]["notification"]["channel_id"] = channelId;
     }
     Json::StreamWriterBuilder wb; wb["indentation"]="";
-    std::string jsonStr = Json::writeString(wb, msg);
+    const std::string jsonStr = Json::writeString(wb, msg);
     std::vector<std::string> hdrs = {"Content-Type: application/json", "Authorization: Bearer " + access};
+    const std::string authHeaderPrefix = "Authorization: Bearer ";
     auto isRetriable = [](long code) {
-        return code == 429 || code == 500 || code == 502 || code == 503 || code == 504;
+        return code == 0 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504;
     };
     ::utils::HttpClient::Response resp;
     bool didRefresh = false;
     for (int attempt = 0; attempt < 3; ++attempt) {
         resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
         if (resp.code == 200) return true;
-        if (resp.code == 401 && !didRefresh) {
-
-            didRefresh = true;
-            { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
-            access = getAccessToken();
-            if (access.empty()) return false;
-            hdrs[1] = "Authorization: Bearer " + access;
-            resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
-            if (resp.code == 200) return true;
-
-            if (resp.code == 401) return false;
-        }
 
         if (resp.code == 404 || resp.code == 410) {
             LOG_WARN << "FCM stale token detected (code=" << resp.code << "), removing from push_tokens";
@@ -186,9 +181,18 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
             return false;
         }
 
+        if (resp.code == 401 && !didRefresh) {
+            didRefresh = true;
+            { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
+            access = getAccessToken();
+            if (access.empty()) return false;
+            hdrs[1] = authHeaderPrefix + access;
+            continue;
+        }
+
         if (!isRetriable(resp.code)) return false;
         if (attempt == 2) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(200 * (attempt + 1)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200LL * (attempt + 1)));
     }
 
     return false;

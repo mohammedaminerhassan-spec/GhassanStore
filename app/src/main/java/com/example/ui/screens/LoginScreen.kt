@@ -42,9 +42,11 @@ import androidx.compose.ui.unit.sp
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
 import com.example.core.util.ConnectivityUtil
+import com.example.core.util.normalizeMoroccanPhone
 import com.example.ui.components.AppLogo
 import com.example.ui.components.AppRadius
 import com.example.ui.components.AppSpacing
+import com.example.ui.components.PrimaryButton
 import com.example.ui.theme.Brand
 import com.example.ui.theme.BrandLight
 import com.example.ui.theme.Error
@@ -79,6 +81,7 @@ fun LoginScreen(
     authViewModel: AuthViewModel = hiltViewModel(),
     onLoginSuccess: () -> Unit = {},
     onNavigateToSignup: () -> Unit = {},
+    onNavigateToForgotPassword: (String) -> Unit = {},
     onOpenPrivacy: () -> Unit = {}
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
@@ -89,16 +92,12 @@ fun LoginScreen(
     var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
-    var isSignupMode by remember { mutableStateOf(true) }
+    var isSignupMode by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var showConfirmPassword by remember { mutableStateOf(false) }
 
-    var forgotMode by remember { mutableStateOf(false) }
-    var forgotPasswordStep by remember { mutableIntStateOf(1) }
-
-    var forgotPasswordEmail by remember { mutableStateOf("") }
     var agreedToPolicy by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -133,8 +132,8 @@ fun LoginScreen(
                     avatarUrl = googleCred.profilePictureUri?.toString() ?: ""
                 )
             } catch (e: NoCredentialException) {
-
                 android.util.Log.w("GoogleSignIn", "No Google credential available", e)
+                Toast.makeText(context, context.getString(R.string.error_no_google_account), Toast.LENGTH_SHORT).show()
             } catch (e: GetCredentialException) {
                 android.util.Log.e("GoogleSignIn", "Google sign in failed: ${e.message}", e)
                 Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_LONG).show()
@@ -294,32 +293,14 @@ fun LoginScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
 
-                        if (!forgotMode) {
-                            AuthSegmentedTabs(
-                                isSignupMode = isSignupMode,
-                                lang = lang,
-                                onTabSelected = { isSignupMode = it }
-                            )
-                            Spacer(Modifier.height(18.dp))
-                        }
+                        AuthSegmentedTabs(
+                            isSignupMode = isSignupMode,
+                            lang = lang,
+                            onTabSelected = { isSignupMode = it }
+                        )
+                        Spacer(Modifier.height(18.dp))
 
-                        if (forgotMode) {
-                            ForgotPasswordFlow(
-                                step = forgotPasswordStep,
-                                email = forgotPasswordEmail,
-                                onEmailChange = { forgotPasswordEmail = it },
-                                onStepChange = { forgotPasswordStep = it },
-                                authViewModel = authViewModel,
-                                onBackToLogin = {
-                                    forgotMode = false
-                                    forgotPasswordStep = 1
-                                    forgotPasswordEmail = ""
-                                },
-
-                                onResetComplete = { onLoginSuccess() }
-                            )
-                        } else {
-                            AnimatedContent(
+                        AnimatedContent(
                                 targetState = isSignupMode,
                                 transitionSpec = {
                                     fadeIn(animationSpec = tween(300)) togetherWith fadeOut(animationSpec = tween(300))
@@ -332,6 +313,16 @@ fun LoginScreen(
                                 ) {
                                     if (signup) {
 
+                                        AuthTextField(
+                                            value = name,
+                                            onValueChange = { name = it },
+                                            placeholder = Localization.getString("name_hint", lang),
+                                            leadingIcon = Icons.Outlined.Person,
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Text,
+                                                imeAction = ImeAction.Next
+                                            )
+                                        )
                                         AuthTextField(
                                             value = email,
                                             onValueChange = { email = it },
@@ -373,25 +364,27 @@ fun LoginScreen(
                                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
                                         )
                                         LoginErrorText(currentError)
-                                        AuthPrimaryButton(
+                                        PrimaryButton(
                                             text = Localization.getString("create_account", lang),
-                                            isLoading = isLoading
-                                        ) {
+                                            isLoading = isLoading,
+                                            icon = Icons.AutoMirrored.Filled.ArrowForward,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
                                             if (!agreedToPolicy) {
                                                 Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
-                                                return@AuthPrimaryButton
+                                                return@PrimaryButton
                                             }
                                             if (email.trim().isBlank() || password.isBlank()) {
                                                 Toast.makeText(context, Localization.getString("error_invalid_email", lang), Toast.LENGTH_SHORT).show()
-                                                return@AuthPrimaryButton
+                                                return@PrimaryButton
                                             }
                                             if (password != confirmPassword) {
                                                 Toast.makeText(context, Localization.getString("confirm_password", lang), Toast.LENGTH_SHORT).show()
-                                                return@AuthPrimaryButton
+                                                return@PrimaryButton
                                             }
                                             if (!ConnectivityUtil.isOnline(context)) {
                                                 Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
-                                                return@AuthPrimaryButton
+                                                return@PrimaryButton
                                             }
                                             try {
                                                 authViewModel.signupWithEmail(
@@ -403,7 +396,8 @@ fun LoginScreen(
                                             } catch (_: Exception) {
                                                 Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
                                             }
-                                        }
+                                            }
+                                        )
                                     } else {
 
                                         AuthTextField(
@@ -440,35 +434,32 @@ fun LoginScreen(
                                                 modifier = Modifier.clickable(
                                                     interactionSource = remember { MutableInteractionSource() },
                                                     indication = null
-                                                ) {
-
-                                                    forgotMode = true
-                                                    forgotPasswordStep = 1
-                                                    forgotPasswordEmail = email
-                                                }
+                                                ) { onNavigateToForgotPassword(email) }
                                             )
                                         }
 
-                                        AuthPrimaryButton(
+                                        PrimaryButton(
                                             text = Localization.getString("login_btn", lang),
-                                            isLoading = isLoading
-                                        ) {
+                                            isLoading = isLoading,
+                                            icon = Icons.AutoMirrored.Filled.ArrowForward,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
                                             if (!agreedToPolicy) {
                                                 Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
-                                                return@AuthPrimaryButton
+                                                return@PrimaryButton
                                             }
                                             val rawId = email.trim()
                                             if (rawId.isBlank()) {
                                                 Toast.makeText(context, Localization.getString("login_hint", lang), Toast.LENGTH_SHORT).show()
-                                                return@AuthPrimaryButton
+                                                return@PrimaryButton
                                             }
                                             if (password.isBlank()) {
                                                 Toast.makeText(context, Localization.getString("password_hint", lang), Toast.LENGTH_SHORT).show()
-                                                return@AuthPrimaryButton
+                                                return@PrimaryButton
                                             }
                                             if (!ConnectivityUtil.isOnline(context)) {
                                                 Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
-                                                return@AuthPrimaryButton
+                                                return@PrimaryButton
                                             }
                                             try {
                                                 if (rawId.contains('@')) {
@@ -484,7 +475,8 @@ fun LoginScreen(
                                             } catch (_: Exception) {
                                                 Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
                                             }
-                                        }
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -520,7 +512,6 @@ fun LoginScreen(
                                 onAgreeChange = { agreedToPolicy = it },
                                 onOpenPolicy = { onOpenPrivacy() }
                             )
-                        }
                     }
                 }
 
@@ -698,7 +689,7 @@ private fun LanguageSelectorRow(
     currentLang: AppLanguage,
     onSelectLanguage: (AppLanguage) -> Unit
 ) {
-    val languages = AppLanguage.values().toList()
+    val languages = AppLanguage.entries
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -816,51 +807,6 @@ private fun LoginErrorText(currentError: String?) {
             Spacer(Modifier.width(8.dp))
 
             Text(text = currentError ?: "", color = LocalAppColors.current.onBackground, fontSize = 12.sp)
-        }
-    }
-}
-
-@Composable
-private fun AuthPrimaryButton(text: String, isLoading: Boolean, onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
-        enabled = !isLoading,
-        shape = RoundedCornerShape(AppRadius.lg),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = Brand,
-            contentColor = Color.White,
-            disabledContainerColor = LocalAppColors.current.surfaceVariant,
-            disabledContentColor = LocalAppColors.current.onSurfaceMuted
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp)
-    ) {
-        if (isLoading) {
-            CircularProgressIndicator(
-                color = Color.White,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(22.dp)
-            )
-        } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = text,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp
-                )
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
         }
     }
 }

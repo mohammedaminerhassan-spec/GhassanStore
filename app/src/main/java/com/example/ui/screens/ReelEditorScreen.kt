@@ -58,7 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 fun ReelEditorScreen(
     viewModel: ShopViewModel,
-    onPublishSuccess: () -> Unit,
+    onPublishSuccess: (reelId: String) -> Unit,
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
@@ -94,8 +94,9 @@ fun ReelEditorScreen(
     var customAudioUri by remember { mutableStateOf<Uri?>(null) }
     var linkedProductId by rememberSaveable { mutableStateOf("") }
     val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
-    val sellerProducts = remember(allProducts, viewModel.currentUser.value) {
-        allProducts.filter { it.merchantId == (viewModel.currentUser.value?.id ?: "") }
+    val sessionUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val sellerProducts = remember(allProducts, sessionUser?.id) {
+        allProducts.filter { it.merchantId == (sessionUser?.id ?: "") }
     }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
@@ -172,7 +173,7 @@ fun ReelEditorScreen(
             val reelId = "reel_${UUID.randomUUID()}"
             viewModel.startReelUpload(reelId)
             try {
-                val user = viewModel.currentUser.value
+                val user = sessionUser
                 val finalDescription = reelDescription.ifBlank { reelTitle }
                 val hashtagsSuffix = reelHashtags
                 viewModel.updateReelUploadProgress(reelId, 0.05f)
@@ -183,7 +184,7 @@ fun ReelEditorScreen(
                 val prepareResult = FFmpegEngine.prepareReelVideo(
                     context = context,
                     inputUri = videoUriSnapshot,
-                    forceNormalize = true,
+                    forceNormalize = false,
                     onProgress = { p ->
                         val now = System.currentTimeMillis()
                         if (now - lastProgressEmit >= 200 || p >= 1f) {
@@ -293,6 +294,14 @@ fun ReelEditorScreen(
                             thumbnailUrl = rt.ifBlank { rv },
                             audioUrl = ra
                         )
+                        if (ok) {
+                            viewModel.repository.refreshReelRemoteUrls(
+                                reelId,
+                                rv,
+                                rt.ifBlank { rv },
+                                ra
+                            )
+                        }
                         kotlinx.coroutines.delay(50)
                         viewModel.updateReelUploadProgress(reelId, 0.95f)
                         ok
@@ -302,8 +311,8 @@ fun ReelEditorScreen(
                     viewModel.setDraftVideoUri(null)
                     delay(300)
                     isPublishing = false
-                    Toast.makeText(context, "تم نشر الريلز بنجاح! ✓", Toast.LENGTH_SHORT).show()
-                    onPublishSuccess()
+                    Toast.makeText(context, "تم رفع الريلز بنجاح! ✓", Toast.LENGTH_SHORT).show()
+                    onPublishSuccess(reelId)
                 } else {
                     viewModel.updateReelUploadProgress(reelId, 1f)
                     viewModel.finishReelUpload()
@@ -315,7 +324,7 @@ fun ReelEditorScreen(
                         "تم الحفظ محليًا 📴 — سيُنشر تلقائيًا عند الاتصال",
                         Toast.LENGTH_LONG
                     ).show()
-                    onPublishSuccess()
+                    onPublishSuccess(reelId)
                 }
             } catch (e: Exception) {
                 Log.e("ReelEditorScreen", "Reel publish failed", e)
@@ -966,8 +975,8 @@ private fun ReelPublishBar(visible: Boolean, isLoading: Boolean, onPublish: () -
                         CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.Send, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                            Text("نشر الريلز الآن", color = Color.White, fontWeight = FontWeight.Black, fontSize = 16.sp)
+                            Icon(Icons.Default.TrackChanges, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            Text("متابعة", color = Color.White, fontWeight = FontWeight.Black, fontSize = 16.sp)
                         }
                     }
                 }

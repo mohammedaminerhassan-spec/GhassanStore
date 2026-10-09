@@ -654,9 +654,7 @@ private fun ProductLocationDialog(
     var detailedAddress by remember { mutableStateOf(savedAddress) }
     var isLocating by remember { mutableStateOf(false) }
     var hasLocationPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        )
+        mutableStateOf(GeoUtils.hasLocationPermission(context))
     }
 
     LaunchedEffect(latitude, longitude) {
