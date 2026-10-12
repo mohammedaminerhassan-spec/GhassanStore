@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS media_assets (
     storage_kind TEXT NOT NULL DEFAULT 'local',
     local_path TEXT NOT NULL DEFAULT '',
     remote_public_id TEXT NOT NULL DEFAULT '',
-    owner_id TEXT REFERENCES merchants(id) ON DELETE CASCADE,
+    owner_id TEXT REFERENCES merchants(id) ON DELETE SET NULL,
     kind TEXT NOT NULL DEFAULT 'private',
     ref_table TEXT NOT NULL DEFAULT '',
     ref_id TEXT NOT NULL DEFAULT '',
@@ -166,3 +166,6 @@ CREATE TRIGGER trg_media_assets_product_soft_delete
 AFTER UPDATE OF is_deleted ON products
 FOR EACH ROW WHEN (NEW.is_deleted = true AND OLD.is_deleted = false)
 EXECUTE FUNCTION cascade_media_assets_on_ref_soft_delete('products');
+
+INSERT INTO schema_migrations (version) VALUES (18)
+ON CONFLICT (version) DO NOTHING;

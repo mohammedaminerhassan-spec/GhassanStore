@@ -2,8 +2,7 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.websocket.AnalyticsWebSocketClient
-import com.example.data.websocket.AnalyticsWsEvent
+import com.example.data.websocket.ChatWebSocketClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,7 +15,7 @@ import javax.inject.Inject
 @HiltViewModel
 class LiveAnalyticsViewModel @Inject constructor(
 
-    private val wsClient: AnalyticsWebSocketClient
+    private val chatWsClient: ChatWebSocketClient
 ) : ViewModel() {
 
     private val _liveViews = MutableStateFlow(0)
@@ -29,17 +28,8 @@ class LiveAnalyticsViewModel @Inject constructor(
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
     init {
-        val base = com.example.BuildConfig.BASE_URL.trimEnd('/')
-        val wsBase = when {
-            base.startsWith("https://") -> base.replaceFirst("https://", "wss://")
-            base.startsWith("http://") -> base.replaceFirst("http://", "ws://")
-            else -> "wss://api.ghassanstore.ma"
-        }
-        val wsUrl = "$wsBase/api/v1/ws/analytics"
-        wsClient.connect(wsUrl)
-
         viewModelScope.launch {
-            wsClient.liveEvents.collect { event ->
+            chatWsClient.liveEvents.collect { event ->
                 when (event.eventType.lowercase()) {
                     "view", "click", "search", "purchase" -> _liveViews.update { it + event.count }
                     "favorite", "like" -> _liveLikes.update { it + event.count }
@@ -48,14 +38,8 @@ class LiveAnalyticsViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            wsClient.events.collect { event ->
-                when (event) {
-                    is AnalyticsWsEvent.Connected -> _isConnected.value = true
-                    is AnalyticsWsEvent.Disconnected, is AnalyticsWsEvent.Error -> _isConnected.value = false
-
-                    is AnalyticsWsEvent.LiveEvent -> {  }
-                    else -> {}
-                }
+            chatWsClient.connectionState.collect { connected ->
+                _isConnected.value = connected
             }
         }
     }

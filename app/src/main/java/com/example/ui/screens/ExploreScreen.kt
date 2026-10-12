@@ -603,7 +603,7 @@ fun ReelFullScreenItem(
                         .build(),
                     placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                     error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                    contentDescription = "Reel",
+                    contentDescription = "ريل",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
@@ -699,7 +699,7 @@ fun ReelFullScreenItem(
                         .build(),
                     placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                     error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                    contentDescription = "Avatar",
+                    contentDescription = "الصورة الشخصية",
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
@@ -780,7 +780,7 @@ fun ReelFullScreenItem(
                             .build(),
                         placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                         error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                        contentDescription = "Product image",
+                        contentDescription = "صورة المنتج",
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(8.dp)),
@@ -1099,7 +1099,7 @@ fun InstagramCommentsSheet(
                                     .build(),
                                 placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                                 error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                                contentDescription = "Avatar",
+                                contentDescription = "الصورة الشخصية",
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape),

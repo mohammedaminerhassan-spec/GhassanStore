@@ -3,6 +3,7 @@ package com.example.data.ai.dto
 import com.example.core.di.FlexibleLong
 import com.example.core.di.FlexibleString
 import com.example.data.websocket.ChatMessageDto
+import com.example.data.websocket.LocationShareDto
 import com.example.data.websocket.ProductShareDto
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
@@ -23,11 +24,16 @@ fun ApiMessageDto.toChatMessageDto() = ChatMessageDto(
     conversationSeq = conversationSeq,
     isRead = isRead,
     createdAt = createdAt,
-    product = product?.toProductShareDto()
+    product = product?.toProductShareDto(),
+    location = location?.toLocationShareDto()
 )
 
 fun ApiProductShareDto.toProductShareDto() = ProductShareDto(
     id = id, title = title, price = price, currency = currency, image = image
+)
+
+fun ApiLocationShareDto.toLocationShareDto() = LocationShareDto(
+    lat = lat, lng = lng, address = address, name = name
 )
 
 @JsonClass(generateAdapter = true)
@@ -60,7 +66,16 @@ data class ApiMessageDto(
     val isRead: Boolean = false,
 
     @FlexibleString val createdAt: String = "",
-    val product: ApiProductShareDto? = null
+    val product: ApiProductShareDto? = null,
+    val location: ApiLocationShareDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiLocationShareDto(
+    val lat: Double = 0.0,
+    val lng: Double = 0.0,
+    val address: String = "",
+    val name: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -89,6 +104,7 @@ data class SendMessageRequestDto(
     val fileSize: Long = 0,
     val mimeType: String = "",
     val product: ApiProductShareDto? = null,
+    val location: ApiLocationShareDto? = null,
     @Json(name = "thumbnailUrl") val thumbnailUrl: String = ""
 )
 

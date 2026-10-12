@@ -319,7 +319,7 @@ void AuthController::googleLogin(const HttpRequestPtr& req, std::function<void(c
     const std::string name = json ? (*json)["name"].asString() : "";
     const std::string avatar = json ? (*json)["avatar"].asString() : "";
 
-    ::utils::offloadResponse(::utils::WorkerPools::aiPool(), [ip, idToken, email, name, avatar]() {
+    ::utils::offloadResponse(::utils::WorkerPools::authPool(), [ip, idToken, email, name, avatar]() {
         if (rateLimitedIp(ip)) return tooManyRequests();
         auto res = g_authService->loginGoogle(idToken, email, name, avatar);
         Json::Value out;
@@ -349,7 +349,7 @@ void AuthController::facebookLogin(const HttpRequestPtr& req, std::function<void
         else if (json->isMember("fb_token")) accessToken = (*json)["fb_token"].asString();
     }
 
-    ::utils::offloadResponse(::utils::WorkerPools::aiPool(), [ip, accessToken]() {
+    ::utils::offloadResponse(::utils::WorkerPools::authPool(), [ip, accessToken]() {
         if (rateLimitedIp(ip)) return tooManyRequests();
         auto res = g_authService->loginFacebook(accessToken);
         Json::Value out;
@@ -380,7 +380,7 @@ void AuthController::firebaseLogin(const HttpRequestPtr& req, std::function<void
         auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
 
-    ::utils::offloadResponse(::utils::WorkerPools::aiPool(), [ip, idToken]() {
+    ::utils::offloadResponse(::utils::WorkerPools::authPool(), [ip, idToken]() {
         if (rateLimitedIp(ip)) return tooManyRequests();
         auto res = g_authService->loginFirebase(idToken);
         Json::Value out;
@@ -511,6 +511,7 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
             // Wrapped in one transaction so a failure cannot leave a user
             // deleted but still holding live tokens.
             auto trx = db->newTransaction();
+            if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); return r; }
 
             trx->execSqlSync("DELETE FROM refresh_token_reuse WHERE user_id=$1", userId);
             trx->execSqlSync("DELETE FROM refresh_tokens WHERE user_id=$1", userId);
@@ -556,6 +557,7 @@ void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(co
         bool exists = false;
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
+            if (!db) { auto r = HttpResponse::newHttpJsonResponse(Json::Value(Json::objectValue)); r->setStatusCode(k503ServiceUnavailable); return r; }
             auto res = db->execSqlSync("SELECT 1 FROM merchants WHERE lower(email)=$1", email);
             exists = !res.empty();
         } catch (const std::exception& e) {

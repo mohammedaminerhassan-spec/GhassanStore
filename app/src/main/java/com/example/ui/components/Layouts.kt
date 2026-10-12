@@ -89,7 +89,7 @@ fun GsTopBar(
                 IconButton(onClick = onBack) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
+                        contentDescription = "رجوع",
                         tint = LocalAppColors.current.onBackground
                     )
                 }

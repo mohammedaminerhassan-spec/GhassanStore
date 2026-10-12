@@ -158,6 +158,7 @@ class SessionState(
         secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
         secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)
         secureStorage.remove(SecureStorage.KEY_USER_ID)
+        com.example.core.di.RefreshFailFast.reset()
         com.example.data.ai.remote.TokenStore.clearToken()
         com.example.data.calls.CallSignaling.stop()
 

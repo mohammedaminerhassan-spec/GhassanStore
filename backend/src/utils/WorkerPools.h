@@ -14,6 +14,7 @@ public:
     static AsyncWorker& mediaPool();
     static AsyncWorker& webhookPool();
     static AsyncWorker& aiPool();
+    static AsyncWorker& authPool();
     static AsyncWorker& analyticsPool();
     static void startAll();
     static void stopAll();

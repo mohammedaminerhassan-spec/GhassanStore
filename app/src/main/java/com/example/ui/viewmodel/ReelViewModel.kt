@@ -148,4 +148,11 @@ class ReelViewModel @Inject constructor(
             loadReels()
         }
     }
+
+    fun updateReelDescription(reelId: String, newDescription: String) {
+        viewModelScope.launch {
+            reelRepository.updateReelDescription(reelId, newDescription)
+            loadReels()
+        }
+    }
 }

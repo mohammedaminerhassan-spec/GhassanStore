@@ -36,6 +36,7 @@ class AnalyticsWebSocketClient @Inject constructor(
     private var scope: CoroutineScope? = null
     private var targetUrl: String = ""
     private var reconnectAttempt = 0
+    private var generation = 0L
     private val maxReconnectDelay = 30_000L
 
     private val _liveEvents = MutableSharedFlow<AnalyticsWsEvent.LiveEvent>(extraBufferCapacity = 64)
@@ -50,46 +51,63 @@ class AnalyticsWebSocketClient @Inject constructor(
             _events.value = AnalyticsWsEvent.Error("Missing auth token — connect after login")
             return
         }
+        if (url.isBlank()) {
+            _events.value = AnalyticsWsEvent.Error("Missing websocket url")
+            return
+        }
+        val urlChanged = targetUrl != url
         targetUrl = url
         scope = appScope
+        if (urlChanged && webSocket != null) {
+            generation++
+            reconnectJob?.cancel()
+            reconnectJob = null
+            try { webSocket?.close(1000, "endpoint changed") } catch (_: Exception) {}
+            webSocket = null
+        }
         reconnectAttempt = 0
         doConnect()
     }
 
     private fun doConnect() {
         if (webSocket != null) return
+        val url = targetUrl
+        if (url.isBlank()) return
         _events.value = AnalyticsWsEvent.Connecting
 
         val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
         val request = Request.Builder()
-            .url(targetUrl)
+            .url(url)
             .apply {
                 if (token != null) addHeader("Authorization", "Bearer $token")
             }
             .build()
+        val epoch = ++generation
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (epoch != generation) {
+                    try { webSocket.close(1000, "stale") } catch (_: Exception) {}
+                    return
+                }
                 Log.d("AnalyticsWS", "Connected to Live Analytics")
                 reconnectAttempt = 0
                 _events.value = AnalyticsWsEvent.Connected
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (epoch != generation) return
                 try {
                     val json = JSONObject(text)
                     val type = json.optString("type")
                     if (type == "ping") {
-                        webSocket.send("{\"type\":\"pong\"}")
+                        try { webSocket.send("{\"type\":\"pong\"}") } catch (_: Exception) {}
                         return
                     }
                     if (type == "LIVE_EVENT") {
                         val eventType = json.optString("event")
                         val productId = json.optString("product_id")
                         val count = json.optInt("count_increment", 1).coerceAtLeast(1)
-                        val ev = AnalyticsWsEvent.LiveEvent(eventType, productId, count)
-
-                        _liveEvents.tryEmit(ev)
-                        _events.value = ev
+                        _liveEvents.tryEmit(AnalyticsWsEvent.LiveEvent(eventType, productId, count))
                     } else if (type == "connected") {
                         _events.value = AnalyticsWsEvent.Connected
                     }
@@ -99,6 +117,7 @@ class AnalyticsWebSocketClient @Inject constructor(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (epoch != generation) return
                 Log.e("AnalyticsWS", "Connection failed: ${t.message}")
                 this@AnalyticsWebSocketClient.webSocket = null
                 if (response?.code == 401) {
@@ -106,10 +125,11 @@ class AnalyticsWebSocketClient @Inject constructor(
                     return
                 }
                 _events.value = AnalyticsWsEvent.Error(t.message ?: "Connection failed")
-                scheduleReconnect()
+                scheduleReconnect(epoch)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (epoch != generation) return
                 Log.d("AnalyticsWS", "Connection closed: $code $reason")
                 this@AnalyticsWebSocketClient.webSocket = null
                 if (code == 4401) {
@@ -117,20 +137,21 @@ class AnalyticsWebSocketClient @Inject constructor(
                     return
                 }
                 _events.value = AnalyticsWsEvent.Disconnected
-                if (code != 1000) scheduleReconnect()
+                if (code != 1000) scheduleReconnect(epoch)
             }
         }
 
         webSocket = client.newWebSocket(request, listener)
     }
 
-    private fun scheduleReconnect() {
+    private fun scheduleReconnect(epoch: Long) {
         reconnectJob?.cancel()
         val delay = calculateBackoff()
         reconnectAttempt++
         Log.d("AnalyticsWS", "Reconnecting in ${delay}ms (attempt $reconnectAttempt)")
         reconnectJob = scope?.launch {
             delay(delay)
+            if (epoch != generation) return@launch
             doConnect()
         }
     }
@@ -142,8 +163,10 @@ class AnalyticsWebSocketClient @Inject constructor(
     }
 
     fun disconnect() {
+        generation++
         reconnectJob?.cancel()
-        webSocket?.close(1000, "User disconnected")
+        reconnectJob = null
+        try { webSocket?.close(1000, "User disconnected") } catch (_: Exception) {}
         webSocket = null
         reconnectAttempt = 0
         _events.value = AnalyticsWsEvent.Disconnected

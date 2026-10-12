@@ -256,7 +256,7 @@ private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgr
                         model = ImageRequest.Builder(LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(192, 192).build(),
                         placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                         error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                        contentDescription = "Reel thumbnail", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        contentDescription = "صورة الريل المصغّرة", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
                     Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
                 }

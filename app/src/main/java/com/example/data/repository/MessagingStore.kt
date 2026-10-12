@@ -129,6 +129,31 @@ class MessagingStore(
         }
     }
 
+    suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String): Boolean {
+        if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank()) return false
+        if (lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) return false
+        val idem = java.util.UUID.randomUUID().toString()
+        return try {
+            val response = aiApiService.sendConversationMessage(
+                conversationId,
+                com.example.data.ai.dto.SendMessageRequestDto(
+                    idempotencyKey = idem,
+                    text = name.ifBlank { address.ifBlank { "📍" } },
+                    messageType = "location",
+                    location = com.example.data.ai.dto.ApiLocationShareDto(
+                        lat = lat,
+                        lng = lng,
+                        address = address,
+                        name = name
+                    )
+                )
+            )
+            response.isSuccessful
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || mediaUrl.isBlank()) return false
         return try {
@@ -273,7 +298,14 @@ class MessagingStore(
             mimeType = message.mimeType,
             thumbnailUrl = message.thumbnailUrl,
             conversationSeq = message.conversationSeq,
-            productJson = if (message.product != null) {
+            productJson = if (message.location != null) {
+                org.json.JSONObject().apply {
+                    put("lat", message.location.lat)
+                    put("lng", message.location.lng)
+                    put("address", message.location.address)
+                    put("name", message.location.name)
+                }.toString()
+            } else if (message.product != null) {
                 org.json.JSONObject().apply {
                     put("id", message.product.id)
                     put("title", message.product.title)
@@ -317,7 +349,12 @@ class MessagingStore(
                         fileSize = message.fileSize,
                         mimeType = message.mimeType,
                         thumbnailUrl = message.thumbnailUrl,
-                        productJson = product?.let { p ->
+                        productJson = message.location?.let { l ->
+                            org.json.JSONObject().apply {
+                                put("lat", l.lat); put("lng", l.lng)
+                                put("address", l.address); put("name", l.name)
+                            }.toString()
+                        } ?: product?.let { p ->
                             org.json.JSONObject().apply {
                                 put("id", p.id); put("title", p.title); put("price", p.price)
                                 put("currency", p.currency); put("image", p.image)

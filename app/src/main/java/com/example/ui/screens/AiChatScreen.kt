@@ -41,7 +41,10 @@ import com.example.ui.viewmodel.AIViewModel
 import com.example.ui.viewmodel.AuthViewModel
 import kotlinx.coroutines.launch
 import androidx.hilt.navigation.compose.hiltViewModel
-import dev.jeziellago.compose.markdowntext.MarkdownText
+import androidx.compose.foundation.text.selection.SelectionContainer
+import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.m3.markdownColor
+import com.mikepenz.markdown.m3.markdownTypography
 import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.ReelViewModel
 import com.example.data.ai.dto.ProductContextDto
@@ -429,16 +432,26 @@ private fun ChatBubble(role: String, content: String) {
                 containerColor = if (isUser) MaterialTheme.colorScheme.primary else appColors.surfaceHigh
             )
         ) {
-            MarkdownText(
-                markdown = content,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                style = androidx.compose.ui.text.TextStyle(
-                    color = if (isUser) MaterialTheme.colorScheme.onPrimary else appColors.onSurface,
-                    fontSize = 13.sp,
-                    fontFamily = AppFontFamily
-                ),
-                isTextSelectable = true
-            )
+            val messageTextColor = if (isUser) MaterialTheme.colorScheme.onPrimary else appColors.onSurface
+            SelectionContainer {
+                Markdown(
+                    content = content,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    colors = markdownColor(text = messageTextColor),
+                    typography = markdownTypography(
+                        text = androidx.compose.ui.text.TextStyle(
+                            color = messageTextColor,
+                            fontSize = 13.sp,
+                            fontFamily = AppFontFamily
+                        ),
+                        paragraph = androidx.compose.ui.text.TextStyle(
+                            color = messageTextColor,
+                            fontSize = 13.sp,
+                            fontFamily = AppFontFamily
+                        )
+                    )
+                )
+            }
         }
 
         if (isUser) {

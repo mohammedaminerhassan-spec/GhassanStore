@@ -117,7 +117,7 @@ fun LiquidButton(
                     Box(modifier = Modifier.size(50.dp), contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Default.Check,
-                            contentDescription = "Success",
+                            contentDescription = "تم بنجاح",
                             tint = Color.White,
                             modifier = Modifier.size(28.dp)
                         )

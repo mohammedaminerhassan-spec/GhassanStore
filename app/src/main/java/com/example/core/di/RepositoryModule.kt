@@ -106,17 +106,11 @@ object RepositoryModule {
 
     @Provides
     @Singleton
-    @Named("gemini_api_key")
-    fun provideGeminiApiKey(): String = ""
-
-    @Provides
-    @Singleton
     fun provideAiProductAnalysisRepositoryImpl(
         aiCacheDao: AiCacheDao,
-        aiApiService: AiApiService,
-        @Named("gemini_api_key") geminiApiKey: String
+        aiApiService: AiApiService
     ): AiProductAnalysisRepositoryImpl =
-        AiProductAnalysisRepositoryImpl(aiCacheDao, aiApiService, geminiApiKey)
+        AiProductAnalysisRepositoryImpl(aiCacheDao, aiApiService, "")
 
     @Provides
     @Singleton

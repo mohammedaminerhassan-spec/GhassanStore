@@ -2,7 +2,6 @@
 #include <drogon/utils/Utilities.h>
 #include "services/AuthService.h"
 #include "services/FcmService.h"
-#include "services/GeminiService.h"
 #include "services/GroqService.h"
 #include "services/AgoraService.h"
 #include "utils/JwtUtil.h"
@@ -54,7 +53,6 @@ static void sweepStaleUploadTmp() {
 std::shared_ptr<::utils::JwtUtil> g_jwt;
 std::shared_ptr<services::AuthService> g_authService;
 std::shared_ptr<services::FcmService> g_fcm;
-std::shared_ptr<services::GeminiService> g_gemini;
 std::shared_ptr<services::GroqService> g_groq;
 std::shared_ptr<services::AgoraService> g_agora;
 std::shared_ptr<drogon::orm::DbClient> g_db;
@@ -130,7 +128,6 @@ int main() {
         LOG_FATAL << "JWT_SECRET missing or <32 chars — aborting (set 64 hex: openssl rand -hex 32)";
         return 1;
     }
-    const char* eGemini = std::getenv("GEMINI_API_KEY"); std::string geminiKey = eGemini ? eGemini : "";
     const char* eGroq = std::getenv("GROQ_API_KEY"); std::string groqKey = eGroq ? eGroq : "";
     const char* eAgora = std::getenv("AGORA_APP_ID"); std::string agoraId = eAgora ? eAgora : "";
     const char* eAgoraCert = std::getenv("AGORA_APP_CERTIFICATE"); std::string agoraCert = eAgoraCert ? eAgoraCert : "";
@@ -165,7 +162,7 @@ int main() {
     }
     const char* ePayId = std::getenv("PAYPAL_CLIENT_ID"); std::string paypalId = ePayId ? ePayId : "";
     const char* ePaySecret = std::getenv("PAYPAL_SECRET"); std::string paypalSecret = ePaySecret ? ePaySecret : "";
-    const char* ePayMode = std::getenv("PAYPAL_MODE"); std::string paypalMode = ePayMode ? ePayMode : "sandbox";
+    const char* ePayMode = std::getenv("PAYPAL_MODE"); std::string paypalMode = ePayMode ? ePayMode : "sandbo.get(";
     const char* ePayWebhook = std::getenv("PAYPAL_WEBHOOK_ID"); std::string paypalWebhookId = ePayWebhook ? ePayWebhook : "";
     if (paypalId.empty() || paypalSecret.empty()) {
         LOG_WARN << "PAYPAL_CLIENT_ID/SECRET not set — payments will be disabled (set in .env for prod)";
@@ -174,7 +171,6 @@ int main() {
     }
 
     g_jwt = std::make_shared<::utils::JwtUtil>(jwtSecret);
-    g_gemini = std::make_shared<services::GeminiService>(geminiKey);
     g_groq = std::make_shared<services::GroqService>(groqKey);
     g_agora = std::make_shared<services::AgoraService>(agoraId, agoraCert);
     g_fcm = std::make_shared<services::FcmService>(fcmProject, fcmJson);
@@ -242,10 +238,8 @@ int main() {
             // No DATABASE_URL. Never fall back to a compiled-in credential.
             // Read the password from the environment so local docker-compose
             // runs work, but fail closed if even that is missing.
-            const char* env = std::getenv("ENV");
-            const bool isProd = env && std::string(env) == "prod";
             const char* pw = std::getenv("POSTGRES_PASSWORD");
-            if (isProd || !pw || std::string(pw).size() < 8) {
+            if (isProdEnv || !pw || std::string(pw).size() < 8) {
                 LOG_FATAL << "DATABASE_URL is required (and POSTGRES_PASSWORD >=8 chars when falling back); refusing to start with baked-in credentials";
                 return 1;
             }
@@ -318,8 +312,9 @@ int main() {
              << " media=" << ::utils::WorkerPools::mediaPool().capacity()
              << " webhook=" << ::utils::WorkerPools::webhookPool().capacity()
              << " ai=" << ::utils::WorkerPools::aiPool().capacity()
+             << " auth=" << ::utils::WorkerPools::authPool().capacity()
              << " analytics=" << ::utils::WorkerPools::analyticsPool().capacity();
-    LOG_INFO << "WorkerPools started (cpu/critical/read/chat/notif/media/webhook/ai/analytics) + LRU ready "
+    LOG_INFO << "WorkerPools started (cpu/critical/read/chat/notif/media/webhook/ai/auth/analytics) + LRU ready "
                << (::utils::RedisCache::instance().isAvailable() ? " + Redis L2" : " (in-memory only)");
 
     static const bool g_isDev = []{
@@ -423,7 +418,7 @@ int main() {
         }
     });
 
-    LOG_INFO << "GhassanStore Backend starting — JWT, FCM(libcurl), Gemini3.5, Groq, Agora only";
+    LOG_INFO << "GhassanStore Backend starting — JWT, FCM(libcurl), Groq, Agora only";
     drogon::app().run();
     return 0;
 }

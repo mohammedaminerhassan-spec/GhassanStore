@@ -74,7 +74,7 @@ fun DeliveryCompaniesScreen(
             ) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
+                    contentDescription = "رجوع",
                     tint = LocalAppColors.current.onBackground,
                     modifier = Modifier.size(24.dp)
                 )
@@ -118,7 +118,7 @@ fun DeliveryCompaniesScreen(
                 ) {
                     Icon(
                         imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                        contentDescription = "Toggle Theme",
+                        contentDescription = "تبديل المظهر",
                         tint = LocalAppColors.current.onBackground,
                         modifier = Modifier.size(20.dp)
                     )
@@ -195,7 +195,7 @@ fun DeliveryCompaniesScreen(
                 ) {
                     Icon(
                         Icons.Default.LocalShipping,
-                        contentDescription = "Empty",
+                        contentDescription = "فارغ",
                         tint = Brand,
                         modifier = Modifier.size(48.dp)
                     )

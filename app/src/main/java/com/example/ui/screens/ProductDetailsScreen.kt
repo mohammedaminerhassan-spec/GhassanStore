@@ -231,7 +231,7 @@ fun ProductDetailsScreen(
                 ) { page ->
                     AsyncImage(
                         model = images[page],
-                        contentDescription = "Product Image",
+                        contentDescription = "صورة المنتج",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -395,9 +395,9 @@ fun ProductDetailsScreen(
                                 Box(modifier = Modifier.size(56.dp).background(Color.White, RoundedCornerShape(10.dp)).padding(4.dp)) {
                                     val thumb = qrThumb
                                     if (thumb != null) {
-                                        androidx.compose.foundation.Image(bitmap = thumb.asImageBitmap(), contentDescription = "QR", modifier = Modifier.fillMaxSize())
+                                        androidx.compose.foundation.Image(bitmap = thumb.asImageBitmap(), contentDescription = "رمز الاستجابة السريعة", modifier = Modifier.fillMaxSize())
                                     } else {
-                                        Icon(Icons.Default.QrCode2, contentDescription = "QR Code", tint = Color.Black, modifier = Modifier.fillMaxSize().padding(8.dp))
+                                        Icon(Icons.Default.QrCode2, contentDescription = "رمز الاستجابة السريعة", tint = Color.Black, modifier = Modifier.fillMaxSize().padding(8.dp))
                                     }
                                 }
                                 Text(product.title.take(12), color = LocalAppColors.current.onBackground, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -442,11 +442,11 @@ fun ProductDetailsScreen(
                                         if (large != null) {
                                             androidx.compose.foundation.Image(
                                                 bitmap = large.asImageBitmap(),
-                                                contentDescription = "QR",
+                                                contentDescription = "رمز الاستجابة السريعة",
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         } else {
-                                            Icon(Icons.Default.QrCode2, contentDescription = "QR", tint = Color.Black, modifier = Modifier.fillMaxSize())
+                                            Icon(Icons.Default.QrCode2, contentDescription = "رمز الاستجابة السريعة", tint = Color.Black, modifier = Modifier.fillMaxSize())
                                         }
                                     }
 
@@ -488,7 +488,7 @@ fun ProductDetailsScreen(
                     ) {
                         AsyncImage(
                             model = product.barcodeImageUri,
-                            contentDescription = "Barcode",
+                            contentDescription = "الباركود",
                             modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp, max = 180.dp),
                             contentScale = ContentScale.Fit
                         )
@@ -578,7 +578,7 @@ fun ProductDetailsScreen(
                 ) {
                     AsyncImage(
                         model = product.logoUri.ifBlank { "default" },
-                        contentDescription = "Avatar",
+                        contentDescription = "الصورة الشخصية",
                         modifier = Modifier.size(48.dp).clip(CircleShape).border(1.dp, BrandLight, CircleShape),
                         contentScale = ContentScale.Crop
                     )

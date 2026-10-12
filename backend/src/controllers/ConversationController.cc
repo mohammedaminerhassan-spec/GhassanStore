@@ -40,7 +40,7 @@ HttpResponsePtr errorResp(HttpStatusCode code, const std::string& value) {
 bool validId(const std::string& s) { return !s.empty() && s.size() <= 128; }
 
 bool validMessageType(const std::string& t) {
-    return t == "text" || t == "voice" || t == "file" || t == "product" || t == "image";
+    return t == "text" || t == "voice" || t == "file" || t == "product" || t == "image" || t == "location";
 }
 
 long long nowMs() {
@@ -61,7 +61,28 @@ Json::Value parseProductJson(const std::string& raw) {
     std::string errs;
     if (Json::parseFromStream(Json::CharReaderBuilder(), iss, &value, &errs) && value.isObject()) return value;
     return Json::Value();
-}
+    }
+
+    std::string truncateUtf8(const std::string& s, size_t maxChars);
+
+bool extractLocation(const Json::Value& src, Json::Value& out) {
+    if (!src.isObject()) return false;
+    Json::Value d;
+    try {
+        d["lat"] = src.get("lat", src.get("latitude", 0)).asDouble();
+        d["lng"] = src.get("lng", src.get("longitude", 0)).asDouble();
+        d["address"] = truncateUtf8(src.get("address", "").asString(), 400);
+        d["name"] = truncateUtf8(src.get("name", "").asString(), 120);
+        } catch (...) {
+        return false;
+        }
+    const double lat = d["lat"].asDouble();
+    const double lng = d["lng"].asDouble();
+    if (!(lat >= -90.0 && lat <= 90.0) || !(lng >= -180.0 && lng <= 180.0)) return false;
+    if (d["address"].asString().empty() && d["name"].asString().empty()) return false;
+    out = d;
+    return true;
+    }
 
 std::string truncateUtf8(const std::string& s, size_t maxChars) {
     if (s.size() <= maxChars * 4) return s;
@@ -290,6 +311,7 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                     m["thumbnailUrl"] = r["thumbnail_url"].as<std::string>();
                     const auto product = parseProductJson(r["product_json"].as<std::string>());
                     if (!product.isNull() && product.isObject()) m["product"] = product;
+    if (m["messageType"].asString() == "location" && product.isObject()) m["location"] = product;
                     const long long seq = r["conversation_seq"].as<long long>();
                     m["conversation_seq"] = Json::Int64(seq);
                     m["conversationSeq"] = Json::Int64(seq);
@@ -341,6 +363,12 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
 
     const std::string productJson =
         (json.isMember("product") && json["product"].isObject()) ? compactJson(json["product"]) : std::string{};
+    Json::Value locObj;
+    const bool wantsLocation = (type == "location");
+    if (wantsLocation && !extractLocation(json.isMember("location") ? json["location"] : json, locObj)) {
+        cb(errorResp(k400BadRequest, "invalid_location"));
+        return;
+    }
     if (text.size() > 2000 || media.size() > 4096 || idem.size() > 128 ||
         fileName.size() > 255 || mimeType.size() > 128 || thumbnailUrl.size() > 4096 ||
         productJson.size() > 65536 || !validMessageType(type)) {
@@ -348,10 +376,13 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
         return;
     }
 
+    const std::string blobJson =
+        wantsLocation ? compactJson(locObj) : productJson;
+
     auto* replyLoop = ::utils::reactorLoop();
     ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
         [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
-         thumbnailUrl, productJson, replyLoop](auto&& done) {
+         thumbnailUrl, blobJson, replyLoop](auto&& done) {
             try {
                 auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
@@ -414,7 +445,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                         "ON CONFLICT (idempotency_key) WHERE idempotency_key <> '' DO NOTHING RETURNING id",
                         msgId, id, uid, text, type, media, std::to_string(ts), idem,
                         std::to_string(seq), durationSeconds, fileName, std::to_string(fileSize),
-                        mimeType, thumbnailUrl, productJson);
+                        mimeType, thumbnailUrl, blobJson);
                     if (insRow.empty() && !idem.empty()) {
                         auto winner = trx->execSqlSync(
                             "SELECT id,conversation_seq,timestamp FROM messages "
@@ -452,8 +483,9 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 out["message"]["fileSize"] = Json::Int64(fileSize);
                 out["message"]["mimeType"] = mimeType;
                 out["message"]["thumbnailUrl"] = thumbnailUrl;
-                const auto product = parseProductJson(productJson);
+                const auto product = parseProductJson(blobJson);
                 if (!product.isNull() && product.isObject()) out["message"]["product"] = product;
+                if (type == "location") out["message"]["location"] = product;
                 out["message"]["conversation_seq"] = Json::Int64(seq);
                 out["message"]["createdAt"] = Json::Int64(ts);
 
@@ -550,12 +582,16 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                         conv = existing[0]["id"].as<std::string>();
                     } else {
                         conv = drogon::utils::getUuid();
-                        trx->execSqlSync(
-                            "INSERT INTO conversations(id,user1_id,user2_id,other_user_name,other_user_avatar) "
-                            "VALUES($1,$2,$3,$4,$5) ON CONFLICT (user1_id,user2_id) DO NOTHING",
-                            conv, a, b, target[0]["name"].as<std::string>(), target[0]["avatar_uri"].as<std::string>());
+                        try {
+                            trx->execSqlSync(
+                                "INSERT INTO conversations(id,user1_id,user2_id,other_user_name,other_user_avatar) "
+                                "VALUES($1,$2,$3,$4,$5)",
+                                conv, a, b, target[0]["name"].as<std::string>(), target[0]["avatar_uri"].as<std::string>());
+                        } catch (const std::exception&) {}
                         auto persisted = trx->execSqlSync(
-                            "SELECT id FROM conversations WHERE user1_id=$1 AND user2_id=$2 LIMIT 1", a, b);
+                            "SELECT id FROM conversations "
+                            "WHERE LEAST(user1_id,user2_id)=LEAST($1::text,$2::text) "
+                            "AND GREATEST(user1_id,user2_id)=GREATEST($1::text,$2::text) LIMIT 1", a, b);
                         if (persisted.empty()) {
                             try { trx->rollback(); } catch (...) {}
                             done(errorResp(k409Conflict, "conversation_create_failed"));

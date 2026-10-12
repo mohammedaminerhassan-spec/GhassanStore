@@ -490,7 +490,7 @@ fun HomeAppBar(
                     .background(LocalAppColors.current.surfaceVariant.copy(alpha = 0.9f), CircleShape)
                     .border(1.dp, Color.White.copy(alpha = 0.06f), CircleShape)
             ) {
-                Icon(Icons.Default.Menu, contentDescription = "Drawer", tint = LocalAppColors.current.onBackground, modifier = Modifier.size(22.dp))
+                Icon(Icons.Default.Menu, contentDescription = "القائمة", tint = LocalAppColors.current.onBackground, modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -580,7 +580,7 @@ fun SearchSuggestionsDropdown(
                             }
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = "Remove",
+                                contentDescription = "إزالة",
                                 tint = LocalAppColors.current.onSurfaceMuted,
                                 modifier = Modifier.size(16.dp).clickable { onHistoryRemove(histItem) }
                             )
@@ -832,7 +832,7 @@ fun EmptyProductsState(showOnlyFavorites: Boolean) {
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Search, contentDescription = "Empty", tint = Brand.copy(alpha = 0.8f), modifier = Modifier.size(40.dp))
+                    Icon(Icons.Default.Search, contentDescription = "فارغ", tint = Brand.copy(alpha = 0.8f), modifier = Modifier.size(40.dp))
                 }
                 Text(text = "لا توجد منتجات مطابقة", color = LocalAppColors.current.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text(text = "جرب البحث بكلمات مختلفة أو تصفح فئات أخرى.", color = Color.LightGray, fontSize = 12.sp, textAlign = TextAlign.Center)
@@ -934,7 +934,7 @@ fun ProductItemCard(
                 ) {
                     Icon(
                         imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Favorite",
+                        contentDescription = "المفضّلة",
                         tint = Color.White,
                         modifier = Modifier.size(17.dp)
                     )

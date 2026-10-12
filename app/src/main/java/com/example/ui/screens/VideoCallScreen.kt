@@ -459,7 +459,7 @@ fun VideoCallScreen(
                 ) {
                     Icon(
                         Icons.Default.FlipCameraAndroid,
-                        contentDescription = "Flip",
+                        contentDescription = "قلب الكاميرا",
                         tint = Color.White,
                         modifier = Modifier.size(16.dp)
                     )
@@ -498,7 +498,7 @@ fun VideoCallScreen(
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
+                        contentDescription = "رجوع",
                         tint = Color.White,
                         modifier = Modifier.size(20.dp)
                     )
@@ -562,7 +562,7 @@ fun VideoCallScreen(
                         )
                         VideoCallControlButton(
                             icon = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                            label = if (isCameraOn) "كاميرا" else "كاميرا",
+                            label = if (isCameraOn) "إيقاف الكاميرا" else "تشغيل الكاميرا",
                             isActive = !isCameraOn,
                             activeColor = Error,
                             onClick = {

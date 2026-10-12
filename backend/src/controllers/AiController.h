@@ -16,7 +16,6 @@ public:
         ADD_METHOD_TO(AiController::analyticsReport, "/api/v1/ai/analytics/report", drogon::Get);
         ADD_METHOD_TO(AiController::analyticsTrack, "/api/v1/ai/analytics/track", drogon::Post);
         ADD_METHOD_TO(AiController::priceRange, "/api/v1/ai/products/price-range", drogon::Post);
-        ADD_METHOD_TO(AiController::salesCoachChat, "/api/v1/ai/salescoach/chat", drogon::Post);
     METHOD_LIST_END
 
     void productAnalyze(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
@@ -31,5 +30,4 @@ public:
     void analyticsReport(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
     void analyticsTrack(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
     void priceRange(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
-    void salesCoachChat(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
 };

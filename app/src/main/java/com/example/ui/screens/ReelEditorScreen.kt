@@ -631,7 +631,7 @@ fun ReelEditorScreen(
                             if (customThumbnailUri != null) {
                                 AsyncImage(
                                     model = customThumbnailUri,
-                                    contentDescription = "Custom Thumbnail",
+                                    contentDescription = "صورة مصغّرة مخصّصة",
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Crop
                                 )

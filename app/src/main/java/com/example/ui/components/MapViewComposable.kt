@@ -6,7 +6,9 @@ import android.graphics.Paint
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -46,15 +48,45 @@ fun buildPinIcon(context: Context): android.graphics.drawable.Drawable {
     return android.graphics.drawable.BitmapDrawable(context.resources, bitmap)
 }
 
+fun buildMyLocationDot(context: Context): android.graphics.drawable.Drawable {
+    val size = context.resources.displayMetrics.density * 18f
+    val bitmap = android.graphics.Bitmap.createBitmap(size.toInt(), size.toInt(), android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val cx = size / 2f
+    val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x332196F3
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cx, size * 0.5f, halo)
+    val core = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF2196F3.toInt()
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cx, size * 0.22f, core)
+    val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = size * 0.07f
+    }
+    canvas.drawCircle(cx, cx, size * 0.22f, ring)
+    return android.graphics.drawable.BitmapDrawable(context.resources, bitmap)
+}
+
 @Composable
 fun OsmMapView(
     center: GeoPoint,
     markers: List<GeoPoint> = emptyList(),
     onTap: ((GeoPoint) -> Unit)? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    myLocation: GeoPoint? = null,
+    zoom: Double = 15.0,
+    onMapReady: ((MapView) -> Unit)? = null,
+    recenterKey: Any? = null,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val updatedOnTap by rememberUpdatedState(onTap)
+    val updatedOnReady by rememberUpdatedState(onMapReady)
 
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -83,36 +115,22 @@ fun OsmMapView(
         }
     }
 
-    DisposableEffect(lifecycleOwner, mapView) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    try { mapView.onResume() } catch (_: Exception) {}
-                }
-                Lifecycle.Event.ON_PAUSE -> {
-                    try { mapView.onPause() } catch (_: Exception) {}
-                }
-                else -> {}
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            try { mapView.onResume() } catch (_: Exception) {}
-        }
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            try { mapView.onPause() } catch (_: Exception) {}
-            try { mapView.onDetach() } catch (_: Exception) {}
-        }
-    }
+    val pinIcon = remember(context) { buildPinIcon(context) }
+    var centered by remember(mapView, recenterKey) { mutableStateOf(false) }
 
     AndroidView(
         factory = { mapView },
         update = { view ->
             val mv = view as? MapView ?: return@AndroidView
-            mv.controller.setCenter(center)
-            mv.overlays.clear()
+            if (mv.overlays.size <= 1) updatedOnReady?.invoke(mv)
+
+            mv.setMultiTouchControls(true)
+            if (!centered) {
+                mv.controller.setZoom(zoom)
+                mv.controller.setCenter(center)
+                centered = true
+            }
+            mv.overlays.removeAll { it is org.osmdroid.views.overlay.Marker || it is MapEventsOverlay }
             if (enabled && onTap != null) {
                 mv.overlays.add(MapEventsOverlay(object : MapEventsReceiver {
                     override fun singleTapConfirmedHelper(p: GeoPoint): Boolean {
@@ -127,11 +145,20 @@ fun OsmMapView(
                 mv.overlays.add(Marker(mv).apply {
                     position = gp
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                    icon = buildPinIcon(mv.context)
+                    icon = pinIcon
+                    setInfoWindow(null)
+                })
+            }
+            myLocation?.let { gp ->
+                mv.overlays.add(Marker(mv).apply {
+                    position = gp
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                    icon = buildMyLocationDot(mv.context)
+                    setInfoWindow(null)
                 })
             }
             mv.invalidate()
         },
-        modifier = Modifier
+        modifier = modifier
     )
 }

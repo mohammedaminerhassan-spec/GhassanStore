@@ -91,6 +91,10 @@ class MessageRepositoryImpl(
         if (shopRepository.sendVoiceMessage(conversationId, mediaUrl, durationSeconds)) Result.Success(Unit)
         else Result.Error(com.example.core.domain.AppError.Unknown(Exception("Voice message send failed")))
 
+    override suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String): Result<Unit> =
+        if (shopRepository.sendLocationMessage(conversationId, lat, lng, address, name)) Result.Success(Unit)
+        else Result.Error(com.example.core.domain.AppError.Unknown(Exception("Location message send failed")))
+
     override suspend fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String): Result<Unit> =
         if (shopRepository.sendFileMessage(conversationId, mediaUrl, fileName, fileSize, mimeType)) Result.Success(Unit)
         else Result.Error(com.example.core.domain.AppError.Unknown(Exception("File message send failed")))

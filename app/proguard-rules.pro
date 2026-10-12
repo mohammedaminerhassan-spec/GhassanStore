@@ -4,6 +4,7 @@
 
 -dontwarn org.webrtc.**
 -dontwarn com.arthenica.ffmpegkit.**
+-keep class com.arthenica.ffmpegkit.** { *; }
 
 -keep class com.example.data.ai.dto.** { *; }
 -keep class com.example.data.database.** { *; }
@@ -16,6 +17,10 @@
 
 -keep class kotlin.Metadata { *; }
 -keep class * implements com.squareup.moshi.JsonAdapter { *; }
+-dontwarn org.jetbrains.annotations.**
+-dontwarn kotlin.reflect.**
+-dontwarn kotlin.Unit
+-dontwarn retrofit2.KotlinExtensions$*
 
 -keep class dagger.hilt.** { *; }
 -keep class javax.inject.** { *; }
@@ -31,7 +36,7 @@
 -keepclasseswithmembers class * {
     @dagger.hilt.android.internal.lifecycle.HiltViewModelMap *;
 }
--keep class * extends dagger.hilt.android.internal.lifecycle.HiltViewModelFactory { *; }
+-keep class * extends dagger.hilt.android.lifecycle.HiltViewModelFactory { *; }
 -keepclassmembers class * {
     <init>(androidx.lifecycle.SavedStateHandle);
 }
@@ -61,40 +66,36 @@
 
 -dontwarn org.osmdroid.**
 -keep class org.osmdroid.** { *; }
--keep class com.google.mlkit.** { *; }
--keep class androidx.camera.** { *; }
--keep class com.google.android.gms.location.** { *; }
+
+-dontwarn com.google.mlkit.**
 -keep interface com.google.mlkit.vision.barcode.common.** { *; }
+
+-dontwarn androidx.camera.**
+-dontwarn com.google.android.gms.location.**
 
 -keep class io.agora.rtc2.** { *; }
 -keep class io.agora.rtc.** { *; }
 -dontwarn io.agora.**
+
 -keep class coil3.** { *; }
 -keep class coil.** { *; }
 -dontwarn coil3.**
--keep class com.arthenica.ffmpegkit.** { *; }
--keep class com.arthenica.screencast.** { *; }
+-keep class coil3.network.** { *; }
 
--keep class com.google.firebase.** { *; }
 -dontwarn com.google.firebase.**
--keep class com.google.android.gms.** { *; }
 -dontwarn com.google.android.gms.**
--keep class okhttp3.** { *; }
--keep interface okhttp3.** { *; }
+-dontwarn com.google.zxing.**
 -dontwarn okhttp3.**
--keep class okio.** { *; }
 -dontwarn okio.**
--keep class retrofit2.** { *; }
+-dontwarn retrofit2.**
+-dontwarn androidx.media3.**
+-dontwarn androidx.work.**
+
 -keepclasseswithmembers class * {
     @retrofit2.http.* <methods>;
 }
--keep class com.google.zxing.** { *; }
--dontwarn com.google.zxing.**
--keep class androidx.media3.** { *; }
--dontwarn androidx.media3.**
--keep class androidx.work.** { *; }
+-if interface * { @retrofit2.http.* <methods>; }
+-keep,allowobfuscation interface <1>
+
 -keep class * extends androidx.work.Worker { *; }
 -keep class * extends androidx.work.ListenableWorker { *; }
--keep class androidx.hilt.work.** { *; }
--keep class * extends androidx.navigation.** { *; }
--keep class coil3.network.** { *; }

@@ -1,4 +1,4 @@
-﻿#include "CallController.h"
+#include "CallController.h"
 #include <drogon/drogon.h>
 #include "../utils/RequestOffload.h"
 #include "ChatWsController.h"
@@ -95,6 +95,7 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
     }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value err; err["error"]="database_unavailable"; auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
 
         auto chk = db->execSqlSync("SELECT id FROM merchants WHERE id=$1 AND is_banned=false", calleeId);
         if (chk.empty()) { Json::Value err; err["error"]="callee not found"; auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k404NotFound); cb(r); return; }
@@ -192,6 +193,7 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
 
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
 
         auto chk = db->execSqlSync("SELECT caller_id, callee_id, channel FROM calls WHERE id=$1::bigint", std::to_string(callId));
         if (chk.empty()) {
@@ -242,6 +244,7 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
     if (userId.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         long long cid = 0; try { cid = std::stoll(id); } catch(...) { Json::Value e; e["error"]="invalid id"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
         auto chk = db->execSqlSync("SELECT caller_id, callee_id, status FROM calls WHERE id=$1::bigint", std::to_string(cid));
         if (chk.empty()) { Json::Value e; e["error"]="not found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
@@ -284,6 +287,7 @@ void CallController::historyBlocking(const HttpRequestPtr& req, std::function<vo
     if (userId.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
 
         auto res = db->execSqlSync("SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM (SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM calls WHERE caller_id=$1 UNION ALL SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM calls WHERE callee_id=$1) q ORDER BY created_at DESC LIMIT 50", userId);
         Json::Value arr(Json::arrayValue);

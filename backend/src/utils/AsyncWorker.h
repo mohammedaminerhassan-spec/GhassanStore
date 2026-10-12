@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <functional>
@@ -6,7 +8,6 @@
 #include <queue>
 #include <thread>
 #include <vector>
-#include <atomic>
 
 namespace utils {
 
@@ -16,6 +17,7 @@ public:
 
     void start(std::size_t nThreads = 2, std::size_t capacity = 2048);
     void stop();
+    void stop(std::chrono::steady_clock::time_point deadline);
 
     bool enqueue(std::function<void()> task);
 

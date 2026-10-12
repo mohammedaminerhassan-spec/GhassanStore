@@ -169,6 +169,8 @@ class ShopRepository @Inject constructor(
 
     suspend fun softDeleteReel(reelId: String) = reels.softDeleteReel(reelId)
 
+    suspend fun updateReelDescription(reelId: String, newDescription: String) = reels.updateReelDescription(reelId, newDescription)
+
     suspend fun reportReelView(reelId: String): Boolean = reels.reportReelView(reelId)
 
     suspend fun syncReelsFromServer(maxPages: Int = 20): Boolean =
@@ -221,6 +223,9 @@ class ShopRepository @Inject constructor(
 
     suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int): Boolean =
         messaging.sendVoiceMessage(conversationId, mediaUrl, durationSeconds)
+
+    suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String): Boolean =
+        messaging.sendLocationMessage(conversationId, lat, lng, address, name)
 
     suspend fun sendFileMessage(
         conversationId: String,

@@ -122,7 +122,7 @@ fun MessagesScreen(
             ) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
+                    contentDescription = "رجوع",
                     tint = LocalAppColors.current.onBackground,
                     modifier = Modifier.size(20.dp)
                 )
@@ -216,7 +216,7 @@ fun MessagesScreen(
             AnimatedVisibility(visible = searchQuery.isNotEmpty()) {
                 Icon(
                     Icons.Default.Close,
-                    contentDescription = "Clear",
+                    contentDescription = "مسح",
                     tint = LocalAppColors.current.onSurfaceMuted,
                     modifier = Modifier
                         .size(16.dp)

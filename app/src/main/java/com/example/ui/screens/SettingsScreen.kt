@@ -136,7 +136,7 @@ fun SettingsScreen(
                         if (isPremium) {
                             if (subscriptionTier.isGold) Icons.Default.EmojiEvents else Icons.Default.Verified
                         } else Icons.Default.WorkspacePremium,
-                        contentDescription = "Premium",
+                        contentDescription = "مميّز",
                         tint = if (isPremium) Color.White else LocalAppColors.current.onSurface,
                         modifier = Modifier.size(14.dp)
                     )
@@ -189,7 +189,7 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = if (subscriptionTier.isGold) Icons.Default.EmojiEvents else Icons.Default.Verified,
-                                contentDescription = "Premium",
+                                contentDescription = "مميّز",
                                 tint = if (subscriptionTier.isGold) Orange1 else Purple1,
                                 modifier = Modifier.size(16.dp)
                             )

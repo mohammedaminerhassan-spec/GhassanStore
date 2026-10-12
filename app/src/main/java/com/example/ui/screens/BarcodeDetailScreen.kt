@@ -91,7 +91,7 @@ fun BarcodeDetailScreen(
                 if (barcodeImage.isNotBlank() && barcodeImage != "default_logo") {
                     AsyncImage(
                         model = barcodeImage,
-                        contentDescription = "Barcode",
+                        contentDescription = "الباركود",
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 180.dp, max = 320.dp),

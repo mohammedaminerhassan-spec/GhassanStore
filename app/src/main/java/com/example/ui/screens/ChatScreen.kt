@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -45,6 +46,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import com.example.core.localization.AppLanguage
+import com.example.core.util.GeoUtils
+import com.example.ui.components.OsmMapView
 import com.example.data.media.VoiceRecorder
 import com.example.data.websocket.ChatMessageDto
 import com.example.data.websocket.ProductShareDto
@@ -92,6 +95,7 @@ fun ChatScreen(
     var textMessage by remember { mutableStateOf("") }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showProductPicker by remember { mutableStateOf(false) }
+    var showLocationPicker by remember { mutableStateOf(false) }
     val scrollState = rememberLazyListState()
     val voiceRecorder = remember { VoiceRecorder(context) }
     DisposableEffect(Unit) {
@@ -335,13 +339,23 @@ fun ChatScreen(
                         bgColor = Color(0xFF1FA855),
                         onClick = {
                             showAttachmentSheet = false
-                            android.widget.Toast.makeText(context, "مشاركة الموقع ستتوفر قريبا", android.widget.Toast.LENGTH_SHORT).show()
+                            showLocationPicker = true
                         }
                     )
                 }
                 Spacer(Modifier.height(20.dp))
             }
         }
+    }
+
+    if (showLocationPicker) {
+        LocationPickerSheet(
+            onDismiss = { showLocationPicker = false },
+            onConfirm = { lat, lng, address, name ->
+                showLocationPicker = false
+                chatViewModel.sendLocationMessage(conversationId, lat, lng, address, name)
+            }
+        )
     }
 
     Scaffold(
@@ -677,6 +691,7 @@ private fun WhatsAppMessageBubble(
     ) {
         when (message.messageType) {
             "product" -> WaProductBubble(message, bubbleColor, shape, isMine, onProductClick)
+            "location" -> WaLocationBubble(message, bubbleColor, shape, isMine)
             "voice" -> WaVoiceBubble(message, bubbleColor, shape, isMine)
             "file" -> WaFileBubble(message, bubbleColor, shape, isMine)
             else -> WaTextBubble(message, bubbleColor, shape, isMine)
@@ -1154,5 +1169,182 @@ private fun uploadVoice(file: File, conversationId: String, duration: Int, conte
             return@uploadMedia
         }
         chatViewModel.sendVoiceMessage(conversationId, cdnUrl, duration.coerceIn(1, 86400))
+    }
+}
+@Composable
+private fun LocationPickerSheet(
+    onDismiss: () -> Unit,
+    onConfirm: (Double, Double, String, String) -> Unit
+) {
+    val context = LocalContext.current
+    var myGps by remember { mutableStateOf<android.location.Location?>(null) }
+    var picked by remember { mutableStateOf<org.osmdroid.util.GeoPoint?>(null) }
+    var address by remember { mutableStateOf("") }
+    var locating by remember { mutableStateOf(true) }
+    var resolving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val loc = if (GeoUtils.hasLocationPermission(context)) {
+            runCatching { GeoUtils.getCurrentLocation(context) }.getOrNull()
+        } else null
+        myGps = loc
+        if (loc != null) picked = org.osmdroid.util.GeoPoint(loc.latitude, loc.longitude)
+        locating = false
+    }
+
+    val target = picked
+    LaunchedEffect(target?.latitude, target?.longitude) {
+        if (target != null) {
+            resolving = true
+            address = GeoUtils.reverseGeocode(target.latitude, target.longitude).orEmpty()
+            resolving = false
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = WaTopBarDark
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Text(
+                    text = "اختر الموقع",
+                    color = WaTextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                ) {
+                    if (target != null) {
+                        OsmMapView(
+                            center = target,
+                            markers = listOf(target),
+                            onTap = { picked = it },
+                            myLocation = myGps?.let { org.osmdroid.util.GeoPoint(it.latitude, it.longitude) },
+                            zoom = 16.0,
+                            recenterKey = "${target.latitude},${target.longitude}"
+                        )
+                    }
+                    if (locating) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(WaIncomingDark.copy(alpha = 0.85f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = WaActionGreen)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.LocationOn,
+                        contentDescription = null,
+                        tint = WaActionGreen,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = address.ifBlank {
+                            if (resolving) "..." else if (locating) "..." else "لم يتم تحديد الموقع بعد"
+                        },
+                        color = WaTextPrimary,
+                        fontSize = 13.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("الغاء", color = WaTextSecondary)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val p = picked ?: return@Button
+                            onConfirm(p.latitude, p.longitude, address, address)
+                        },
+                        enabled = picked != null,
+                        colors = ButtonDefaults.buttonColors(containerColor = WaActionGreen)
+                    ) {
+                        Text("ارسال", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WaLocationBubble(
+    msg: ChatMessageDto,
+    bubbleColor: Color,
+    shape: RoundedCornerShape,
+    isMine: Boolean
+) {
+    val loc = msg.location
+    val point = remember(loc?.lat, loc?.lng) {
+        if (loc != null) org.osmdroid.util.GeoPoint(loc.lat, loc.lng) else null
+    }
+    Column(
+        modifier = Modifier
+            .width(250.dp)
+            .shadow(1.dp, shape, spotColor = Color.Black.copy(alpha = 0.35f))
+            .clip(shape)
+            .background(bubbleColor)
+    ) {
+        if (point != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(150.dp)
+            ) {
+                OsmMapView(
+                    center = point,
+                    markers = listOf(point),
+                    zoom = 15.0
+                )
+            }
+        }
+        Column(Modifier.padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.LocationOn,
+                    contentDescription = null,
+                    tint = WaActionGreen,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = (loc?.name?.takeIf { it.isNotBlank() } ?: loc?.address).orEmpty()
+                        .ifBlank { msg.text },
+                    color = WaTextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!loc?.address.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = loc?.address.orEmpty(),
+                    color = WaTextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }

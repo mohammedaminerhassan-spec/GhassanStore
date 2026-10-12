@@ -35,7 +35,7 @@ CURL* HttpClient::getThreadCurl() {
 }
 
 HttpClient::Response HttpClient::postJson(const std::string& url, const std::string& jsonBody,
-                                           const std::string& bearerOrKey, bool isBearer) {
+                                           const std::string& bearerOrKey, bool isBearer, long timeoutSec) {
     Response res;
     res.body.reserve(2048);
     CURL* curl = getThreadCurl();
@@ -55,7 +55,7 @@ HttpClient::Response HttpClient::postJson(const std::string& url, const std::str
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(timeoutSec));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 5L);
@@ -78,7 +78,7 @@ HttpClient::Response HttpClient::postJson(const std::string& url, const std::str
 }
 
 HttpClient::Response HttpClient::postJsonWithHeaders(const std::string& url, const std::string& jsonBody,
-                                                     const std::vector<std::string>& headers) {
+                                                     const std::vector<std::string>& headers, long timeoutSec) {
     Response res;
     res.body.reserve(2048);
     CURL* curl = getThreadCurl();
@@ -94,7 +94,7 @@ HttpClient::Response HttpClient::postJsonWithHeaders(const std::string& url, con
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hlist);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(timeoutSec));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 5L);
@@ -114,7 +114,7 @@ HttpClient::Response HttpClient::postJsonWithHeaders(const std::string& url, con
     return res;
 }
 
-HttpClient::Response HttpClient::get(const std::string& url, const std::string& bearer) {
+HttpClient::Response HttpClient::get(const std::string& url, const std::string& bearer, long timeoutSec) {
     Response res;
     res.body.reserve(2048);
     CURL* curl = getThreadCurl();
@@ -133,7 +133,7 @@ HttpClient::Response HttpClient::get(const std::string& url, const std::string& 
     }
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(timeoutSec));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 5L);

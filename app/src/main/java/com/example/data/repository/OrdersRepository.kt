@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.core.security.SecureStorage
 import com.example.data.database.ProductEntity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,8 +27,27 @@ class OrdersRepository @Inject constructor(
 
     @com.example.core.common.ApplicationScope private val appScope: kotlinx.coroutines.CoroutineScope
 ) {
-    private val _orders = MutableStateFlow(loadOrders())
+    private val _orders = MutableStateFlow<List<Order>>(emptyList())
     val orders: StateFlow<List<Order>> = _orders.asStateFlow()
+
+    private val loaded = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pendingAdds = java.util.concurrent.ConcurrentLinkedQueue<Order>()
+
+    private val stateLock = Any()
+
+    init {
+        appScope.launch(Dispatchers.IO) {
+            val persisted = loadOrders()
+            val merged = synchronized(stateLock) {
+                val buffered = pendingAdds.toList()
+                pendingAdds.clear()
+                loaded.set(true)
+                (buffered + persisted).distinctBy { it.id }
+            }
+            _orders.value = merged
+            persist(merged)
+        }
+    }
 
     private fun loadOrders(): List<Order> {
 
@@ -122,8 +142,16 @@ class OrdersRepository @Inject constructor(
 
     fun addOrder(product: ProductEntity, quantity: Int = 1) {
         val order = Order(product = product, quantity = quantity.coerceIn(1, 999))
-        val updated = listOf(order) + _orders.value
-        _orders.value = updated
+        val updated = synchronized(stateLock) {
+            if (!loaded.get()) {
+                pendingAdds.add(order)
+                _orders.value = _orders.value + order
+                return@synchronized _orders.value
+            }
+            val next = listOf(order) + _orders.value
+            _orders.value = next
+            next
+        }
         persist(updated)
 
         val api = orderApi ?: return
@@ -132,10 +160,13 @@ class OrdersRepository @Inject constructor(
             try {
                 val server = placeServerOrder(product.id, quantity.coerceIn(1, 999))
                 if (server != null) {
-                    val reconciled = _orders.value.map {
+                    val reconciled = synchronized(stateLock) {
+                    val next = _orders.value.map {
                         if (it.id == order.id) it.copy(status = server.status) else it
                     }
-                    _orders.value = reconciled
+                    _orders.value = next
+                    next
+                }
                     persist(reconciled)
                 }
             } catch (_: Exception) {  }
@@ -143,20 +174,30 @@ class OrdersRepository @Inject constructor(
     }
 
     fun removeOrder(orderId: String) {
-        val updated = _orders.value.filter { it.id != orderId }
-        _orders.value = updated
+        val updated = synchronized(stateLock) {
+            val next = _orders.value.filter { it.id != orderId }
+            _orders.value = next
+            next
+        }
         persist(updated)
     }
 
     fun updateStatus(orderId: String, status: String) {
         if (status != "pending" && status != "shipped" && status != "delivered") return
-        val updated = _orders.value.map { if (it.id == orderId) it.copy(status = status) else it }
-        _orders.value = updated
+        val updated = synchronized(stateLock) {
+            val next = _orders.value.map { if (it.id == orderId) it.copy(status = status) else it }
+            _orders.value = next
+            next
+        }
         persist(updated)
     }
 
     fun clearAll() {
-        _orders.value = emptyList()
+        synchronized(stateLock) {
+            pendingAdds.clear()
+            loaded.set(true)
+            _orders.value = emptyList()
+        }
         persist(emptyList())
     }
 
@@ -168,11 +209,14 @@ class OrdersRepository @Inject constructor(
             val server = resp.body()?.orders ?: return
             if (server.isEmpty()) return
             val byId = server.associateBy { it.id }
-            val merged = _orders.value.map { local ->
-                val remote = byId[local.id]
-                if (remote != null) local.copy(status = remote.status) else local
+            val merged = synchronized(stateLock) {
+                val next = _orders.value.map { local ->
+                    val remote = byId[local.id]
+                    if (remote != null) local.copy(status = remote.status) else local
+                }
+                _orders.value = next
+                next
             }
-            _orders.value = merged
             persist(merged)
         } catch (_: Exception) {  }
     }

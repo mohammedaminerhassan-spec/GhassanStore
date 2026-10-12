@@ -12,47 +12,33 @@ public:
         : threshold_(failThreshold), timeout_(openTimeout) {}
 
     bool allow() {
-        State s = state_.load(std::memory_order_acquire);
-        if (s == State::Closed) return true;
-        if (s == State::Open) {
-            auto now = std::chrono::steady_clock::now();
-            std::lock_guard<std::mutex> lk(mtx_);
-            if (now - openedAt_ >= timeout_) {
-                state_.store(State::HalfOpen, std::memory_order_release);
-                probeInFlight_ = true;
-                probeStart_ = now;
-                return true;
-            }
-            return false;
+        if (state_.load(std::memory_order_acquire) == State::Closed) return true;
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (state_.load(std::memory_order_relaxed) == State::Open) {
+            if (now - openedAt_ < timeout_) return false;
+            state_.store(State::HalfOpen, std::memory_order_release);
         }
-
-        {
-            std::lock_guard<std::mutex> lk(mtx_);
-
-            if (probeInFlight_ && std::chrono::steady_clock::now() - probeStart_ < timeout_) return false;
-            probeInFlight_ = true;
-            probeStart_ = std::chrono::steady_clock::now();
-            return true;
-        }
+        if (probeInFlight_ && now - probeStart_ < timeout_) return false;
+        probeInFlight_ = true;
+        probeStart_ = now;
+        return true;
     }
 
     void onSuccess() {
-        fails_.store(0, std::memory_order_release);
-        state_.store(State::Closed, std::memory_order_release);
         std::lock_guard<std::mutex> lk(mtx_);
         probeInFlight_ = false;
+        if (state_.load(std::memory_order_relaxed) == State::Open) return;
+        fails_.store(0, std::memory_order_release);
+        state_.store(State::Closed, std::memory_order_release);
     }
 
     void onFailure() {
-        int f = fails_.fetch_add(1, std::memory_order_acq_rel) + 1;
         std::lock_guard<std::mutex> lk(mtx_);
         probeInFlight_ = false;
-        if (f >= threshold_ && state_.load() != State::Open) {
-            state_.store(State::Open, std::memory_order_release);
-            openedAt_ = std::chrono::steady_clock::now();
-        }
-        if (state_.load() == State::HalfOpen) {
-
+        const int f = fails_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        const State s = state_.load(std::memory_order_relaxed);
+        if (s == State::HalfOpen || (s == State::Closed && f >= threshold_)) {
             state_.store(State::Open, std::memory_order_release);
             openedAt_ = std::chrono::steady_clock::now();
         }

@@ -17,12 +17,12 @@ public:
     struct Response { long code = 0; std::string body; std::string error; };
 
     Response postJson(const std::string& url, const std::string& jsonBody,
-                      const std::string& bearerOrKey, bool isBearer = true);
+                      const std::string& bearerOrKey, bool isBearer = true, long timeoutSec = 8L);
 
     Response postJsonWithHeaders(const std::string& url, const std::string& jsonBody,
-                                 const std::vector<std::string>& headers);
+                                 const std::vector<std::string>& headers, long timeoutSec = 8L);
 
-    Response get(const std::string& url, const std::string& bearer);
+    Response get(const std::string& url, const std::string& bearer, long timeoutSec = 8L);
 
 private:
     static size_t writeCb(char* ptr, size_t size, size_t nmemb, void* userdata);

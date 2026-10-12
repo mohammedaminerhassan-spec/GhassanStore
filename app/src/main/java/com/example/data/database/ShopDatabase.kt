@@ -256,6 +256,9 @@ interface ShopDao {
     @Query("SELECT * FROM products WHERE id = :id")
     suspend fun getProductById(id: String): ProductEntity?
 
+    @Query("SELECT * FROM products WHERE id IN (:ids)")
+    suspend fun getProductsByIds(ids: List<String>): List<ProductEntity>
+
     @Query("SELECT * FROM products WHERE (:q = '' OR title LIKE '%' || :q || '%' ESCAPE '\\' OR description LIKE '%' || :q || '%' ESCAPE '\\') ORDER BY dateAdded DESC, id DESC")
     fun pagingSearch(q: String): androidx.paging.PagingSource<Int, ProductEntity>
 

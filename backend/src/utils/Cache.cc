@@ -7,32 +7,12 @@
 #include <unordered_set>
 #include <trantor/utils/Logger.h>
 #ifdef HAVE_HIREDIS
-#include <hiredis/hiredis.h>
+#include <sw/redis++/redis++.h>
 #endif
 
 namespace utils {
 
 namespace {
-
-std::mutex g_ephemeralMtx;
-std::unordered_set<void*> g_ephemeralSet;
-std::atomic<int> g_ephemeralLive{0};
-void markEphemeral(void* c) {
-
-    std::lock_guard<std::mutex> lk(g_ephemeralMtx);
-    g_ephemeralSet.insert(c);
-}
-void unmarkEphemeral(void* c) {
-    std::lock_guard<std::mutex> lk(g_ephemeralMtx);
-    if (g_ephemeralSet.erase(c) > 0) g_ephemeralLive.fetch_sub(1);
-}
-void freeRedisContext(void* ctx) {
-#ifdef HAVE_HIREDIS
-    if (!ctx) return;
-    unmarkEphemeral(ctx);
-    redisFree((redisContext*)ctx);
-#endif
-}
 
 #ifdef HAVE_HIREDIS
 constexpr long kSubscriberIdleTimeoutSec = 300;
@@ -165,7 +145,70 @@ void LruCache::clear() {
     for (auto &s: shards_) { std::lock_guard<std::mutex> lk(s.mtx); s.map.clear(); s.lru.clear(); s.bytes = 0; }
 }
 
+namespace {
+#ifdef HAVE_HIREDIS
+constexpr size_t kRedisPoolSize = 16;
+constexpr long kRedisProbeIntervalSec = 30;
+
+std::string resolveRedisPassword() {
+    if (const char* p = std::getenv("REDIS_PASSWORD")) {
+        std::string v = p;
+        if (!v.empty() && v != "dev_only_change_me") return v;
+    }
+    if (const char* url = std::getenv("REDIS_URL")) {
+        std::string u = url;
+        auto scheme = u.find("://");
+        if (scheme != std::string::npos) u = u.substr(scheme + 3);
+        auto at = u.find('@');
+        auto slash = u.find('/');
+        if (at != std::string::npos && (slash == std::string::npos || at < slash)) {
+            std::string creds = u.substr(0, at);
+            auto colon = creds.rfind(':');
+            std::string pass = (colon == std::string::npos) ? creds : creds.substr(colon + 1);
+            if (!pass.empty()) return pass;
+        }
+    }
+    return {};
+}
+#endif
+} // namespace
+
+#ifdef HAVE_HIREDIS
+struct RedisCache::Pool {
+    std::shared_ptr<sw::redis::ConnectionPool> conns;
+
+    Pool(const std::string& host, int port, const std::string& pass, size_t size) {
+        sw::redis::ConnectionPoolOptions poolOpts;
+        poolOpts.size = size;
+        poolOpts.wait_timeout = std::chrono::milliseconds(500);
+
+        sw::redis::ConnectionOptions connOpts;
+        connOpts.host = host;
+        connOpts.port = port;
+        connOpts.password = pass;
+        connOpts.keep_alive = true;
+        connOpts.connect_timeout = std::chrono::milliseconds(1000);
+        connOpts.socket_timeout = std::chrono::milliseconds(1000);
+
+        conns = std::make_shared<sw::redis::ConnectionPool>(poolOpts, connOpts);
+    }
+
+    bool alive() {
+        if (!conns) return false;
+        try {
+            auto c = conns->fetch();
+            sw::redis::cmd::ping(c);
+            auto reply = c.recv();
+            return reply && reply->type == REDIS_REPLY_STATUS;
+        } catch (...) {
+            return false;
+        }
+    }
+};
+#endif
+
 RedisCache& RedisCache::instance(){ static RedisCache c; return c; }
+
 RedisCache::RedisCache(){
     const char* url = std::getenv("REDIS_URL");
     std::string u = url?url:"redis://redis:6379";
@@ -178,179 +221,129 @@ RedisCache::RedisCache(){
         std::string ps = hp.substr(colon+1, (slash==std::string::npos? std::string::npos : slash-colon-1));
         try{ port_=std::stoi(ps);}catch(...){}
     }
-    initPool();
-}
-RedisCache::~RedisCache(){ clearPool(); }
-bool RedisCache::initPool(){
 #ifdef HAVE_HIREDIS
+    password_ = resolveRedisPassword();
     if (const char* e = std::getenv("REDIS_POOL_SIZE")) {
         try {
             int v = std::stoi(e);
-            if (v >= 4 && v <= 32) maxPool_ = static_cast<size_t>(v);
+            if (v >= 4 && v <= 32) poolSize_ = static_cast<size_t>(v);
         } catch (...) {}
     }
-    std::lock_guard<std::mutex> lk(poolMtx_);
-    for(size_t i=0;i<maxPool_;++i){
+    if (poolSize_ < 4) poolSize_ = kRedisPoolSize;
+#endif
+    initPool();
+}
 
-        struct timeval ctv{1,0};
-        redisContext* c = redisConnectWithTimeout(host_.c_str(), port_, ctv);
-        if (!c || c->err) { if(c) redisFree(c); continue; }
-        struct timeval tv{1,0}; redisSetTimeout(c, tv);
-        if (!redisAuthIfNeeded(c)) { redisFree(c); continue; }
-        pool_.push_back(c);
+RedisCache::~RedisCache(){ clearPool(); }
+
+bool RedisCache::initPool(){
+#ifdef HAVE_HIREDIS
+    std::lock_guard<std::mutex> lk(initMtx_);
+    if (pool_ && pool_->alive()) { available_.store(true); return true; }
+    try {
+        pool_ = std::make_shared<Pool>(host_, port_, password_, poolSize_.load());
+        consecFails_.store(0);
+        available_.store(true);
+        return true;
+    } catch (...) {
+        pool_.reset();
+        available_.store(false);
+        return false;
     }
-    available_.store(!pool_.empty());
-    if (!pool_.empty()) consecFails_.store(0);
-    return available_.load();
 #else
-    available_.store(false); return false;
+    available_.store(false);
+    return false;
 #endif
 }
+
 void RedisCache::clearPool(){
 #ifdef HAVE_HIREDIS
-    std::lock_guard<std::mutex> lk(poolMtx_);
-    for(auto *p: pool_) redisFree((redisContext*)p);
-    pool_.clear();
+    std::lock_guard<std::mutex> lk(initMtx_);
+    pool_.reset();
 #endif
     available_.store(false);
 }
-void RedisCache::recordSuccess() {
-    consecFails_.store(0);
-    available_.store(true);
-}
-void RedisCache::recordFailure() {
+
+void RedisCache::recordSuccess(){ consecFails_.store(0); available_.store(true); }
+
+void RedisCache::recordFailure(){
     int f = consecFails_.fetch_add(1) + 1;
     if (f > 3) available_.store(false);
 }
-bool RedisCache::probe() {
+
+bool RedisCache::probe(){
     if (available_.load()) return true;
-#ifdef HAVE_HIREDIS
-    long long now = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    long long now = (long long)std::chrono::duration_cast<std::chrono::seconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count();
     long long last = lastProbeSec_.load();
-
-    if (now - last < 30) return false;
+    if (now - last < kRedisProbeIntervalSec) return false;
     if (!lastProbeSec_.compare_exchange_strong(last, now)) return available_.load();
-    struct timeval ctv{1,0};
-    redisContext* c = redisConnectWithTimeout(host_.c_str(), port_, ctv);
-    if (!c || c->err) { if (c) redisFree(c); return false; }
-    struct timeval tv{1,0}; redisSetTimeout(c, tv);
-    if (!redisAuthIfNeeded(c)) { redisFree(c); return false; }
-    {
-        std::lock_guard<std::mutex> lk(poolMtx_);
-        if (pool_.size() < maxPool_) pool_.push_back(c);
-        else { redisFree(c); return available_.load(); }
-    }
-    consecFails_.store(0);
-    available_.store(true);
-    return true;
-#else
-    return false;
-#endif
+    return initPool();
 }
-void* RedisCache::borrowFromPool(){
-#ifdef HAVE_HIREDIS
-    std::unique_lock<std::mutex> lk(poolMtx_);
-    if(!pool_.empty()){ void* c=pool_.back(); pool_.pop_back(); return c; }
-    lk.unlock();
 
-    if (!available_.load()) return nullptr;
-
-    int live = g_ephemeralLive.load();
-    while (live < 4) {
-        if (g_ephemeralLive.compare_exchange_weak(live, live + 1)) break;
-    }
-    if (live >= 4) return nullptr;
-    struct timeval ctv{0,500000};
-    redisContext* c = redisConnectWithTimeout(host_.c_str(), port_, ctv);
-    if (!c || c->err) { if(c) redisFree(c); recordFailure(); g_ephemeralLive.fetch_sub(1); return nullptr; }
-    struct timeval tv{1,0}; redisSetTimeout(c, tv);
-    if (!redisAuthIfNeeded(c)) { redisFree(c); g_ephemeralLive.fetch_sub(1); return nullptr; }
-    markEphemeral(c);
-    return c;
-#else
-    return nullptr;
-#endif
-}
-void RedisCache::returnToPool(void* ctx){
-#ifdef HAVE_HIREDIS
-    if(!ctx) return;
-
-    {
-        std::lock_guard<std::mutex> lk(g_ephemeralMtx);
-        if (g_ephemeralSet.erase(ctx) > 0) {
-            g_ephemeralLive.fetch_sub(1);
-            redisFree((redisContext*)ctx);
-            return;
-        }
-    }
-    std::lock_guard<std::mutex> lk(poolMtx_);
-    if(pool_.size() < maxPool_){
-
-        redisContext* c=(redisContext*)ctx;
-        if(c->err){ redisFree(c); return; }
-        pool_.push_back(ctx);
-        poolCv_.notify_one();
-    } else {
-        redisFree((redisContext*)ctx);
-    }
-#endif
-}
 bool RedisCache::get(const std::string& key, std::string& out){
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
-    void* ctx = borrowFromPool();
-    if(!ctx) { recordFailure(); return false; }
-    redisReply* raw = (redisReply*)redisCommand((redisContext*)ctx, "GET %b", key.data(), key.size());
-    bool ok=false;
-    if(raw){
-        std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject);
-        if(r->type==REDIS_REPLY_STRING){ out.assign(r->str, r->len); ok=true; }
-
+    if (!pool_) return false;
+    try {
+        auto conn = pool_->conns->fetch();
+        sw::redis::cmd::get(conn, key);
+        auto reply = conn.recv();
+        if (reply && reply->type == REDIS_REPLY_STRING) {
+            out.assign(reply->str, reply->len);
+            recordSuccess();
+            return true;
+        }
         recordSuccess();
-    } else {
-
-        freeRedisContext(ctx);
+        return false;
+    } catch (...) {
         recordFailure();
         return false;
     }
-    returnToPool(ctx);
-    return ok;
 #else
     return false;
 #endif
 }
+
 bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec){
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
-    void* ctx = borrowFromPool();
-    if(!ctx) { recordFailure(); return false; }
-    redisReply* raw=nullptr;
-    if(ttlSec>0) raw=(redisReply*)redisCommand((redisContext*)ctx, "SET %b %b EX %d", key.data(), key.size(), val.data(), val.size(), ttlSec);
-    else raw=(redisReply*)redisCommand((redisContext*)ctx, "SET %b %b", key.data(), key.size(), val.data(), val.size());
-    bool ok=false;
-    if(raw){
-        std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject);
-        ok=(r->type!=REDIS_REPLY_ERROR);
+    if (!pool_) return false;
+    try {
+        auto conn = pool_->conns->fetch();
+        if (ttlSec > 0) {
+            sw::redis::cmd::setex(conn, key, ttlSec, val);
+        } else {
+            conn.send("SET %b %b", key.data(), key.size(), val.data(), val.size());
+        }
+        auto reply = conn.recv();
+        const bool ok = reply && reply->type == REDIS_REPLY_STATUS;
         if (ok) recordSuccess(); else recordFailure();
-    } else { freeRedisContext(ctx); recordFailure(); return false; }
-    returnToPool(ctx);
-    return ok;
+        return ok;
+    } catch (...) {
+        recordFailure();
+        return false;
+    }
 #else
     return false;
 #endif
 }
+
 bool RedisCache::del(const std::string& key){
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
-    void* ctx = borrowFromPool();
-    if(!ctx) { recordFailure(); return false; }
-    redisReply* raw=(redisReply*)redisCommand((redisContext*)ctx, "DEL %b", key.data(), key.size());
-    bool ok=false;
-    if(raw){ std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject); ok=(r->type!=REDIS_REPLY_ERROR); if (ok) recordSuccess(); else recordFailure(); }
-    else { freeRedisContext(ctx); recordFailure(); return false; }
-    returnToPool(ctx);
-    return ok;
+    if (!pool_) return false;
+    try {
+        auto conn = pool_->conns->fetch();
+        sw::redis::cmd::del(conn, key);
+        auto reply = conn.recv();
+        const bool ok = reply && reply->type == REDIS_REPLY_INTEGER;
+        if (ok) recordSuccess(); else recordFailure();
+        return ok;
+    } catch (...) {
+        recordFailure();
+        return false;
+    }
 #else
     return false;
 #endif
@@ -360,123 +353,87 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
 #ifdef HAVE_HIREDIS
     if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
     if (!available_.load() && !probe()) return false;
-    void* ctx = borrowFromPool();
-    if(!ctx) { recordFailure(); return false; }
-
-    // MULTI / INCR / EXPIRE / EXEC so the counter and its window are set in one
-    // atomic round trip. Doing INCR then EXPIRE as two commands would leave a
-    // window where a crash (or a pool-exhausted return false) leaves a key
-    // with no TTL, so the counter would never reset.
-    bool ok = false;
-    if (redisCommand((redisContext*)ctx, "MULTI") != nullptr) {
-        redisCommand((redisContext*)ctx, "INCR %b", key.data(), key.size());
-        redisCommand((redisContext*)ctx, "EXPIRE %b %d", key.data(), key.size(), ttlSec);
-        redisReply* raw = (redisReply*)redisCommand((redisContext*)ctx, "EXEC");
-        if (raw) {
-            std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject);
-            ok = (r->type == REDIS_REPLY_ARRAY && r->elements == 2);
-            if (ok) {
-                // EXEC returns [INCR-reply, EXPIRE-reply]; elements are ordered.
-                if (r->element[0] && r->element[0]->type == REDIS_REPLY_INTEGER) {
-                    out = r->element[0]->integer;
-                } else {
-                    ok = false;
-                }
-            }
+    if (!pool_) return false;
+    try {
+        auto conn = pool_->conns->fetch();
+        sw::redis::cmd::incr(conn, key);
+        auto reply = conn.recv();
+        if (!reply || reply->type != REDIS_REPLY_INTEGER) {
+            recordFailure();
+            return false;
         }
-    }
-    if (ok) recordSuccess(); else recordFailure();
-    returnToPool(ctx);
-    return ok;
-#else
-    (void)out;
-    return false;
-#endif
-}
-
-bool RedisCache::publish(const std::string& channel, const std::string& msg) {
-#ifdef HAVE_HIREDIS
-    if (channel.empty() || channel.size() > 256 || msg.empty() || msg.size() > 128u * 1024u) return false;
-    if (!available_.load() && !probe()) return false;
-    void* ctx = borrowFromPool();
-    if (ctx == nullptr) { recordFailure(); return false; }
-    redisReply* raw = static_cast<redisReply*>(redisCommand(
-        static_cast<redisContext*>(ctx), "PUBLISH %b %b",
-        channel.data(), channel.size(), msg.data(), msg.size()));
-    bool ok = false;
-    if (raw != nullptr) {
-        std::unique_ptr<redisReply, decltype(&freeReplyObject)> r(raw, &freeReplyObject);
-        ok = (r->type != REDIS_REPLY_ERROR);
-        if (ok) recordSuccess(); else recordFailure();
-    } else {
-        freeRedisContext(ctx);
+        out = reply->integer;
+        if (out == 1) {
+            sw::redis::cmd::expire(conn, key, ttlSec);
+            conn.recv();
+        }
+        recordSuccess();
+        return true;
+    } catch (...) {
         recordFailure();
         return false;
     }
-    returnToPool(ctx);
-    return ok;
 #else
-    (void)channel; (void)msg;
     return false;
 #endif
 }
 
-void RedisCache::subscribeLoop(const std::string& channel, SubCallback cb) {
+bool RedisCache::publish(const std::string& channel, const std::string& msg){
 #ifdef HAVE_HIREDIS
-    if (channel.empty() || !cb) return;
-    for (;;) {
+    if (channel.empty() || channel.size() > 256 || msg.size() > 131072) return false;
+    if (!available_.load() && !probe()) return false;
+    if (!pool_) return false;
+    try {
+        auto conn = pool_->conns->fetch();
+        sw::redis::cmd::publish(conn, channel, msg);
+        auto reply = conn.recv();
+        const bool ok = reply && reply->type == REDIS_REPLY_INTEGER;
+        if (ok) recordSuccess(); else recordFailure();
+        return ok;
+    } catch (...) {
+        recordFailure();
+        return false;
+    }
+#else
+    return false;
+#endif
+}
+
+void RedisCache::subscribeLoop(const std::string& channel, SubCallback cb){
+#ifdef HAVE_HIREDIS
+    if (channel.empty() || channel.size() > 256 || !cb) return;
+    for(;;){
         redisContext* c = nullptr;
-        {
-            struct timeval ctv{2, 0};
+        try {
+            struct timeval ctv{2,0};
             c = redisConnectWithTimeout(host_.c_str(), port_, ctv);
-            if (c == nullptr) {
-                std::this_thread::sleep_for(std::chrono::seconds(2));
-                continue;
+            if (!c || c->err) { if (c) redisFree(c); c = nullptr; throw std::runtime_error("connect"); }
+            struct timeval tv{kSubscriberIdleTimeoutSec,0};
+            redisSetTimeout(c, tv);
+            if (!redisAuthIfNeeded(c)) { redisFree(c); c = nullptr; throw std::runtime_error("auth"); }
+            redisReply* sr = (redisReply*)redisCommand(c, "SUBSCRIBE %b", channel.data(), channel.size());
+            if (sr) freeReplyObject(sr);
+            for(;;){
+                void* raw = nullptr;
+                if (redisGetReply(c, &raw) != REDIS_OK || !raw) throw std::runtime_error("getreply");
+                std::unique_ptr<redisReply, decltype(&freeReplyObject)> rep((redisReply*)raw, &freeReplyObject);
+                if (rep->type != REDIS_REPLY_ARRAY || rep->elements != 3) continue;
+                redisReply* kind = rep->element[0];
+                if (!kind || kind->type != REDIS_REPLY_STRING) continue;
+                if (std::string((const char*)kind->str, kind->len) != "message") continue;
+                redisReply* ch = rep->element[1];
+                redisReply* pl = rep->element[2];
+                if (!ch || !pl || ch->type != REDIS_REPLY_STRING || pl->type != REDIS_REPLY_STRING) continue;
+                try { cb(std::string((const char*)ch->str, ch->len), std::string((const char*)pl->str, pl->len)); }
+                catch (...) {}
             }
-            if (c->err != 0) {
-                redisFree(c);
-                std::this_thread::sleep_for(std::chrono::seconds(2));
-                continue;
-            }
-            struct timeval tv{kSubscriberIdleTimeoutSec, 0};
-            if (redisSetTimeout(c, tv) != REDIS_OK) {
-                redisFree(c);
-                std::this_thread::sleep_for(std::chrono::seconds(2));
-                continue;
-            }
-            if (!redisAuthIfNeeded(c)) {
-                redisFree(c);
-                std::this_thread::sleep_for(std::chrono::seconds(2));
-                continue;
-            }
-            void* r = redisCommand(c, "SUBSCRIBE %b", channel.data(), channel.size());
-            if (r == nullptr) {
-                redisFree(c);
-                std::this_thread::sleep_for(std::chrono::seconds(2));
-                continue;
-            }
-            freeReplyObject(r);
+        } catch (...) {
+            if (c) redisFree(c);
+            std::this_thread::sleep_for(std::chrono::seconds(2));
         }
-        for (;;) {
-            redisReply* reply = nullptr;
-            const int rc = redisGetReply(c, reinterpret_cast<void**>(&reply));
-            if (rc != REDIS_OK || reply == nullptr) break;
-            std::unique_ptr<redisReply, decltype(&freeReplyObject)> guard(reply, &freeReplyObject);
-            if (guard->type == REDIS_REPLY_ARRAY && guard->elements == 3 && guard->element[0]->type == REDIS_REPLY_STRING) {
-                std::string kind(guard->element[0]->str != nullptr ? guard->element[0]->str : "", guard->element[0]->len);
-                if (kind == "message" && guard->element[1]->type == REDIS_REPLY_STRING && guard->element[2]->type == REDIS_REPLY_STRING) {
-                    std::string ch(guard->element[1]->str != nullptr ? guard->element[1]->str : "", guard->element[1]->len);
-                    std::string payload(guard->element[2]->str != nullptr ? guard->element[2]->str : "", guard->element[2]->len);
-                    try { cb(ch, payload); } catch (...) {}
-                }
-            }
-        }
-        redisFree(c);
-        std::this_thread::sleep_for(std::chrono::seconds(2));
     }
 #else
     (void)channel; (void)cb;
 #endif
 }
-
 }

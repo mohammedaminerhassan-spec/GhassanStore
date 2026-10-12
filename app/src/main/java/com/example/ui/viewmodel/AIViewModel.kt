@@ -7,7 +7,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.domain.Result as AppResult
 import com.example.domain.repository.ai.IAiProductAnalysisRepository
 import com.example.data.database.ProductEntity
-import com.example.data.gemini.ModerationResult
 import com.example.domain.model.ai.ContentModerationResult
 import com.example.domain.model.ai.ProductAnalysisResult
 import com.example.domain.model.ai.ReportType

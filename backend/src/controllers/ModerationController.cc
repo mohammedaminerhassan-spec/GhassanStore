@@ -1,6 +1,5 @@
 #include "ModerationController.h"
 #include <drogon/drogon.h>
-#include "../services/GeminiService.h"
 #include "../services/GroqService.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/RequestOffload.h"
@@ -11,6 +10,7 @@
 #include <unordered_map>
 #include <mutex>
 #include <chrono>
+#include <cctype>
 using namespace drogon;
 
 namespace {
@@ -89,12 +89,13 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     if (title.size() > 500) title.resize(500);
     if (cat.size() > 200) cat.resize(200);
     if (desc.size() > 4000) desc.resize(4000);
-    if (!g_gemini) {
+    if (!g_groq) {
         Json::Value e; e["error"] = "moderation_unavailable";
         auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
         cb(r); return;
     }
-    auto r = g_gemini->moderate(title, cat, desc, lang);
+    services::ModerationResult r;
+    if (g_groq) r = g_groq->moderate(title, cat, desc, lang);
     Json::Value out;
     out["is_safe"]=r.isSafe;
     out["reason"]=r.reason;
@@ -184,8 +185,36 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     appendItems("products", "Products", 10);
     appendItems("reels", "Reels", 10);
 
-    std::string reply = g_groq->chat(msg, histStr, storeCtx);
+    if (msg.empty()) {
+        Json::Value e; e["error"]="message_required";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+
+    std::string reply;
+    bool is_plan = false;
+    {
+        std::string lower;
+        lower.reserve(msg.size());
+        for (unsigned char c : msg) lower.push_back(static_cast<char>(std::tolower(c)));
+        is_plan = lower.find("خطة") != std::string::npos ||
+                  lower.find("خطه") != std::string::npos ||
+                  lower.find("استراتيجية") != std::string::npos ||
+                  lower.find("استراتيجة") != std::string::npos ||
+                  lower.find("خارطة") != std::string::npos ||
+                  lower.find("plan") != std::string::npos;
+    }
+
+    if (reply.empty() && g_groq) {
+        try { reply = g_groq->chat(msg, histStr, storeCtx); }
+        catch (...) { reply.clear(); }
+    }
+    if (reply.empty()) {
+        Json::Value e; e["error"]="ai_unavailable";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+    }
+
     Json::Value out; out["reply"]=reply;
+    out["is_business_plan"]=is_plan;
     cb(HttpResponse::newHttpJsonResponse(out));
 }
 
@@ -200,6 +229,10 @@ void ModerationController::groqChat(const HttpRequestPtr& req, std::function<voi
 }
 void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!aiQuotaAllow(req, cb)) return;
+    if (!g_groq) {
+        Json::Value e; e["error"]="ai_unavailable";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+    }
     auto j = req->getJsonObject();
     std::string msg = j?(*j)["message"].asString():"";
     std::string storeCtx = j?(*j)["store_context"].asString():"";

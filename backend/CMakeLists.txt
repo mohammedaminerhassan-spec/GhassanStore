@@ -52,11 +52,12 @@ find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 
 find_library(HIREDIS_LIB hiredis)
-if(HIREDIS_LIB)
-    message(STATUS "hiredis found: ${HIREDIS_LIB} -> Redis L2 enabled")
+find_library(REDIS_PLUS_PLUS_LIB redis++)
+if(HIREDIS_LIB AND REDIS_PLUS_PLUS_LIB)
+    message(STATUS "hiredis and redis++ found: -> Redis L2 enabled")
     add_compile_definitions(HAVE_HIREDIS)
 else()
-    message(STATUS "hiredis not found -> Redis L2 disabled")
+    message(STATUS "hiredis/redis++ not found -> Redis L2 disabled")
 endif()
 
 find_library(XXHASH_LIB xxhash)
@@ -64,6 +65,14 @@ if(XXHASH_LIB)
     message(STATUS "xxhash found: ${XXHASH_LIB} -> fast shard hashing enabled")
 else()
     message(STATUS "xxhash not found -> falling back to std::hash (no functional impact)")
+endif()
+
+find_library(SIMDJSON_LIB simdjson)
+if(SIMDJSON_LIB)
+    message(STATUS "simdjson found: ${SIMDJSON_LIB} -> fast JSON parsing enabled")
+    add_compile_definitions(GS_HAVE_SIMDJSON)
+else()
+    message(STATUS "simdjson not found -> JSON parsing falls back to jsoncpp")
 endif()
 
 find_library(PQ_LIB pq)
@@ -93,12 +102,13 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     ${FMT_LIBRARIES}
     OpenSSL::SSL OpenSSL::Crypto
     ${PQ_LIB}
+    ${SIMDJSON_LIB}
     Threads::Threads
     uuid
 )
 
-if(HIREDIS_LIB)
-    target_link_libraries(${PROJECT_NAME} PRIVATE ${HIREDIS_LIB})
+if(HIREDIS_LIB AND REDIS_PLUS_PLUS_LIB)
+    target_link_libraries(${PROJECT_NAME} PRIVATE ${REDIS_PLUS_PLUS_LIB} ${HIREDIS_LIB})
 endif()
 
 if(XXHASH_LIB)

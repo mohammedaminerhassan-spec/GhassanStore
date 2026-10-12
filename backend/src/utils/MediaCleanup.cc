@@ -467,10 +467,14 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
     try {
         rows = db->execSqlSync(
             "SELECT id, storage_kind, local_path, remote_public_id FROM media_assets "
-            "WHERE deleted_at IS NOT NULL AND purged_at IS NULL "
-            "AND deleted_at < NOW() - make_interval(days => $1::int) "
-            "ORDER BY deleted_at LIMIT " + std::to_string(batch),
-            retain);
+            "WHERE purged_at IS NULL AND deleted_at IS NOT NULL "
+            "AND ( (ref_table = '' AND ref_id = '' "
+            "        AND created_at < NOW() - make_interval(days => $2::int) ) "
+            "   OR ( (ref_table <> '' OR ref_id <> '') "
+            "        AND deleted_at < NOW() - make_interval(days => $1::int) ) ) "
+            "ORDER BY (storage_kind = 'cloudinary') ASC, deleted_at ASC "
+            "LIMIT " + std::to_string(batch),
+            retain, grace);
     } catch (...) {
         return;
     }
@@ -485,8 +489,13 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
 
         bool done = false;
         if (storage == "cloudinary") {
-            if (publicId.empty()) done = true;
-            else ++remotePending;
+            if (publicId.empty()) {
+                done = true;
+            } else {
+                ++remotePending;
+                LOG_WARN << "MediaCleanup: remote asset cannot be purged (no provider credentials), id=" << id
+                         << " public_id=" << publicId;
+            }
         } else if (!localPath.empty()) {
             done = deleteLocalFile(localPath);
             if (done) ++localRemoved;

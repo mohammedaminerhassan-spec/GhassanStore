@@ -21,6 +21,7 @@ object CallSignaling {
     private var reconnectJob: Job? = null
     private var backoffMs = 2_000L
     private var shouldRun = false
+    private var generation = 0L
 
     @Volatile
     private var secureStorage: SecureStorage? = null
@@ -47,6 +48,7 @@ object CallSignaling {
 
     fun stop() {
         shouldRun = false
+        generation++
         try { reconnectJob?.cancel() } catch (_: Exception) {}
         try { webSocket?.close(1000, "app_stop") } catch (_: Exception) {}
         webSocket = null
@@ -74,49 +76,55 @@ object CallSignaling {
             .url(url)
             .addHeader("Authorization", "Bearer $token")
             .build()
+        val epoch = ++generation
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (epoch != generation) return
                 backoffMs = 2_000L
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                handleMessage(text)
+                if (epoch != generation) return
+                handleMessage(webSocket, text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (epoch != generation) return
                 if (response?.code == 401) {
                     CallSessionManager.postEvent(CallSessionManager.CallSignalEvent.AuthExpired)
                     return
                 }
-                scheduleReconnect()
+                scheduleReconnect(epoch)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (epoch != generation) return
                 if (code == 4401) {
                     CallSessionManager.postEvent(CallSessionManager.CallSignalEvent.AuthExpired)
                     return
                 }
-                scheduleReconnect()
+                scheduleReconnect(epoch)
             }
         })
     }
 
-    private fun scheduleReconnect() {
-        if (!shouldRun) return
+    private fun scheduleReconnect(epoch: Long) {
+        if (!shouldRun || epoch != generation) return
         reconnectJob?.cancel()
         reconnectJob = scope?.launch {
 
             delay(backoffMs + kotlin.random.Random.nextLong(0L, 1_000L))
             backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
+            if (!shouldRun || epoch != generation) return@launch
             connect()
         }
     }
 
-    private fun handleMessage(text: String) {
+    private fun handleMessage(source: WebSocket, text: String) {
         val event = try { JSONObject(text) } catch (e: Exception) { return }
         when (event.optString("type")) {
             "ping" -> {
-                webSocket?.send("{\"type\":\"pong\"}")
+                try { source.send("{\"type\":\"pong\"}") } catch (_: Exception) {}
             }
             "call_incoming" -> {
                 val session = CallSessionManager.Session(

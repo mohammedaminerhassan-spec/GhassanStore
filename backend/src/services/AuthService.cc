@@ -2,8 +2,10 @@
 #include "PasswordService.h"
 #include "utils/HttpClient.h"
 #include "../utils/CircuitBreaker.h"
+#include "../utils/Globals.h"
 #include <drogon/orm/Criteria.h>
 #include <drogon/orm/Mapper.h>
+#include <drogon/drogon.h>
 #include <drogon/utils/Utilities.h>
 #include <openssl/sha.h>
 #include <openssl/x509.h>
@@ -87,7 +89,9 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
         const std::string normPhone = normalizePhoneAuth(login);
         auto res = db_->execSqlSync(
             "SELECT id,email,name,phone,avatar_uri,password_hash,is_banned FROM merchants "
-            "WHERE lower(email)=$1 OR phone=$2 OR phone=$3 LIMIT 1", normEmail, normPhone, login);
+            "WHERE lower(email)=$1 OR phone=NULLIF($2,'') OR phone=NULLIF($3,'') "
+            "ORDER BY (phone=NULLIF($2,'')) DESC, (lower(email)=$1) DESC, (phone=NULLIF($3,'')) DESC, id LIMIT 1",
+            normEmail, normPhone, login);
         if (res.empty()) {
 
             try { services::PasswordService::verifyPbkdf2("dummy-timing-burn-0123456789", "PBKDF2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="); } catch (...) {}
@@ -95,7 +99,20 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
         }
         auto row = res[0];
 
-        try { if (!row["is_banned"].isNull() && row["is_banned"].as<bool>()) return {false,"","","","Account suspended",{}}; } catch (...) {}
+        bool banned = false;
+        try {
+            if (!row["is_banned"].isNull()) {
+                const auto& bc = row["is_banned"];
+                banned = bc.as<bool>();
+                if (!banned) {
+                    try {
+                        const std::string s = bc.as<std::string>();
+                        banned = (s == "t" || s == "true" || s == "1");
+                    } catch (...) { banned = true; }
+                }
+            }
+        } catch (...) { banned = true; }
+        if (banned) return {false,"","","","Account suspended",{}};
         std::string stored = row["password_hash"].as<std::string>();
         std::string uid = row["id"].as<std::string>();
         if (stored.empty()) return {false,"","","","Invalid credentials",{}};
@@ -467,6 +484,101 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
     }
 }
 
+static const char* kFirebaseCertsUrl =
+    "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+
+static long epochSeconds() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+static Json::Value parseJson(const std::string& raw, std::string* errsOut = nullptr) {
+    Json::Value v;
+    std::string errs;
+    std::istringstream is(raw);
+    Json::parseFromStream(Json::CharReaderBuilder(), is, &v, &errs);
+    if (errsOut) *errsOut = errs;
+    return v;
+}
+
+static const char* kGoogleCertsV1 = "https://www.googleapis.com/oauth2/v1/certs";
+static const char* kGoogleCertsV3 = "https://www.googleapis.com/oauth2/v3/certs";
+
+static std::string googleCertPem(const Json::Value& certs, const std::string& kid) {
+    if (certs.isMember(kid)) return certs[kid].asString();
+    if (certs.isMember("keys") && certs["keys"].isArray()) {
+        for (const auto& k : certs["keys"]) {
+            if (k.get("kid", "").asString() != kid) continue;
+            if (k.isMember("x5c") && k["x5c"].isArray() && !k["x5c"].empty())
+                return k["x5c"][0].asString();
+            if (k.isMember("x5c") && k["x5c"].isString()) return k["x5c"].asString();
+            break;
+        }
+        return {};
+    }
+    if (kid.empty() && certs.getMemberNames().size() > 0)
+        return certs[certs.getMemberNames()[0]].asString();
+    return {};
+}
+
+static std::string fetchGoogleCerts(bool forceRefresh) {
+    static std::mutex mtx;
+    static std::string cached;
+    static long cachedAt = 0;
+    static ::utils::CircuitBreaker breaker(5, std::chrono::seconds(60));
+
+    std::lock_guard<std::mutex> lk(mtx);
+    const long now = epochSeconds();
+    if (!forceRefresh && !cached.empty() && (now - cachedAt) < 3600) return cached;
+    if (!breaker.allow()) return cached;
+
+    ::utils::HttpClient hc;
+    auto v1 = hc.get(kGoogleCertsV1, "", 8L);
+    if (v1.code == 200 && !v1.body.empty()) {
+        cached = v1.body;
+        cachedAt = now;
+        breaker.onSuccess();
+        return cached;
+    }
+    LOG_WARN << "google-verify: certs v1 fetch code=" << v1.code << " err=" << v1.error;
+    auto v3 = hc.get(kGoogleCertsV3, "", 8L);
+    if (v3.code == 200 && !v3.body.empty()) {
+        cached = v3.body;
+        cachedAt = now;
+        breaker.onSuccess();
+        return cached;
+    }
+    if (v1.code == 0 || v1.code >= 500 || v3.code == 0 || v3.code >= 500) breaker.onFailure();
+    return forceRefresh ? std::string() : cached;
+}
+
+static std::string fetchFirebaseCerts(bool forceRefresh) {
+    static std::mutex mtx;
+    static std::string cached;
+    static long cachedAt = 0;
+    static ::utils::CircuitBreaker breaker(5, std::chrono::seconds(60));
+
+    std::lock_guard<std::mutex> lk(mtx);
+    const long now = epochSeconds();
+    if (!forceRefresh && !cached.empty() && (now - cachedAt) < 3600) return cached;
+    if (!breaker.allow()) {
+        LOG_WARN << "firebase-verify: cert breaker open";
+        return cached;
+    }
+    ::utils::HttpClient hc;
+    auto r = hc.get(kFirebaseCertsUrl, "", 8L);
+    if (r.code == 200 && !r.body.empty()) {
+        cached = r.body;
+        cachedAt = now;
+        breaker.onSuccess();
+        return cached;
+    }
+    LOG_WARN << "firebase-verify: cert fetch code=" << r.code;
+    if (r.code == 0 || r.code >= 500) breaker.onFailure();
+    return forceRefresh ? std::string() : cached;
+}
+
 bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string& outEmail, std::string& outName, std::string& outAvatar) {
 
     try {
@@ -504,28 +616,17 @@ bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string&
         outAvatar = j.get("picture","").asString();
         for (auto &c : outEmail) c = std::tolower((unsigned char)c);
 
-        static std::string cachedJson; static long cachedAtFb=0; static std::mutex mtx;
-        static ::utils::CircuitBreaker breaker(5, std::chrono::seconds(60));
-        std::string certsJson;
-        { std::lock_guard<std::mutex> lk(mtx); if (!cachedJson.empty() && (now-cachedAtFb)<3600) certsJson = cachedJson; }
-        if (certsJson.empty()) {
-            if (!breaker.allow()) { LOG_WARN << "firebase-verify: cert breaker open"; return false; }
-            ::utils::HttpClient hc;
-            auto r = hc.get("https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com", "");
-            if (r.code==200 && !r.body.empty()) {
-                std::lock_guard<std::mutex> lk(mtx); cachedJson = r.body; cachedAtFb = now;
-                certsJson = r.body; breaker.onSuccess();
-            } else { LOG_WARN << "firebase-verify: cert fetch code=" << r.code; if (r.code==0||r.code>=500) breaker.onFailure(); return false; }
-        }
-        Json::Value certs; { std::istringstream css(certsJson); Json::parseFromStream(Json::CharReaderBuilder(), css, &certs, &errs); }
         std::string kid = jh.get("kid","").asString();
-        std::string certPem = certs.isMember(kid) ? certs[kid].asString() : "";
+        std::string certsJson = fetchFirebaseCerts(false);
+        std::string certPem;
+        if (!certsJson.empty()) {
+            Json::Value certs = parseJson(certsJson, &errs);
+            if (certs.isMember(kid)) certPem = certs[kid].asString();
+        }
         if (certPem.empty()) {
-            ::utils::HttpClient hc2;
-            auto r2 = hc2.get("https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com", "");
-            if (r2.code==200 && !r2.body.empty()) {
-                std::lock_guard<std::mutex> lk(mtx); cachedJson = r2.body; cachedAtFb = now;
-                Json::Value fc; { std::istringstream fcs(r2.body); Json::parseFromStream(Json::CharReaderBuilder(), fcs, &fc, &errs); }
+            certsJson = fetchFirebaseCerts(true);
+            if (!certsJson.empty()) {
+                Json::Value fc = parseJson(certsJson, &errs);
                 if (fc.isMember(kid)) certPem = fc[kid].asString();
             }
         }
@@ -644,30 +745,49 @@ static std::string sha256Hex(const std::string& s){
     OPENSSL_cleanse(h, sizeof(h));
     return std::string(out);
 }
+bool AuthService::hasRefreshFamilyColumn() {
+    static int cached = -1;
+    if (cached >= 0) return cached == 1;
+    int verdict = 0;
+    try {
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (db) {
+            auto r = db->execSqlSync(
+                "SELECT count(*) AS n FROM information_schema.columns "
+                "WHERE column_name='family_id' AND table_name IN ('refresh_tokens','refresh_token_reuse')");
+            const int n = r.empty() ? 0 : r[0]["n"].as<int>();
+            verdict = (n == 2) ? 1 : 0;
+        }
+    } catch (...) { verdict = 0; }
+    cached = verdict;
+    if (verdict == 0) {
+        LOG_WARN << "refresh_tokens.family_id or refresh_token_reuse.family_id is missing; "
+                 << "refresh-token family revocation is disabled. "
+                 << "Run backend/database/migrate-prod.sh to apply migration 19.";
+    }
+    return verdict == 1;
+}
+
 bool AuthService::storeRefreshToken(const std::string& userId, const std::string& token) {
     try {
 
         std::string id = drogon::utils::getUuid();
         std::string hash = sha256Hex(token);
-        // Root this session's token family at the jti of the token we just
-        // minted. Without this the first token of every session had
-        // family_id = NULL, so a replay of it could not be used to invalidate
-        // the family (the replay handler looks the family up by column).
-        const std::string family = jtiOf(token);
-
-        db_->execSqlSync("INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,family_id) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days',$4)",
-                         id, userId, hash, family);
-        return true;
-    } catch (...) {
-        // Older database without the family_id column: retry without it so
-        // login still works rather than failing outright.
-        try {
-            std::string id = drogon::utils::getUuid();
-            std::string hash = sha256Hex(token);
+        if (hasRefreshFamilyColumn()) {
+            // Root this session's token family at the jti of the token we just
+            // minted. Without this the first token of every session had
+            // family_id = NULL, so a replay of it could not be used to invalidate
+            // the family (the replay handler looks the family up by column).
+            const std::string family = jtiOf(token);
+            db_->execSqlSync("INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,family_id) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days',$4)",
+                             id, userId, hash, family);
+        } else {
             db_->execSqlSync("INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days')",
                              id, userId, hash);
-            return true;
-        } catch (...) { return false; }
+        }
+        return true;
+    } catch (...) {
+        return false;
     }
 }
 
@@ -762,13 +882,19 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             try { trx->execSqlSync("SET LOCAL statement_timeout='10s'"); } catch (...) {}
 
             drogon::orm::Result locked{nullptr};
-            try {
+            std::string lockedFamily;
+            const bool familyCol = hasRefreshFamilyColumn();
+            if (familyCol) {
                 locked = trx->execSqlSync(
                     "SELECT user_id, expires_at, family_id FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE",
                     hash);
-            } catch (...) {
-                try { trx->rollback(); } catch (...) {}
-                return out;
+                if (!locked.empty()) {
+                    try { lockedFamily = locked[0]["family_id"].as<std::string>(); } catch (...) {}
+                }
+            } else {
+                locked = trx->execSqlSync(
+                    "SELECT user_id, expires_at FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE",
+                    hash);
             }
             if (locked.empty()) {
                 bool wasConsumed = false;
@@ -791,17 +917,28 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
                 if (wasConsumed) {
                     LOG_WARN << "Refresh replay detected (tombstone hit) for user " << userId;
                     try {
-                        auto fam = db_->execSqlSync(
-                            "SELECT family_id FROM refresh_tokens WHERE user_id=$1 LIMIT 1", userId);
-                        if (!fam.empty() && !fam[0][0].isNull()) {
-                            const std::string famId = fam[0][0].as<std::string>();
-                            if (!famId.empty()) {
-                                db_->execSqlSync(
-                                    "DELETE FROM refresh_tokens WHERE user_id=$1 AND family_id=$2",
-                                    userId, famId);
-                                LOG_WARN << "Invalidated refresh family " << famId
-                                         << " for user " << userId;
+                        std::string famId;
+                        if (hasRefreshFamilyColumn()) {
+                            try {
+                                auto tomb = db_->execSqlSync(
+                                    "SELECT family_id FROM refresh_token_reuse WHERE token_hash=$1 LIMIT 1",
+                                    hash);
+                                if (!tomb.empty() && !tomb[0][0].isNull()) famId = tomb[0][0].as<std::string>();
+                            } catch (...) {}
+                            if (famId.empty()) {
+                                try {
+                                    auto fam = db_->execSqlSync(
+                                        "SELECT family_id FROM refresh_tokens WHERE user_id=$1 LIMIT 1", userId);
+                                    if (!fam.empty() && !fam[0][0].isNull()) famId = fam[0][0].as<std::string>();
+                                } catch (...) {}
                             }
+                        }
+                        if (!famId.empty() && famId.size() <= 128) {
+                            db_->execSqlSync(
+                                "DELETE FROM refresh_tokens WHERE user_id=$1 AND family_id=$2",
+                                userId, famId);
+                            LOG_WARN << "Invalidated refresh family " << famId
+                                     << " for user " << userId;
                         }
                     } catch (...) {
                         LOG_WARN << "Family invalidation failed (schema missing?) for user " << userId;
@@ -831,61 +968,53 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             }
             const std::string newHash = sha256Hex(newRefresh);
             trx->execSqlSync("DELETE FROM refresh_tokens WHERE token_hash=$1", hash);
-            try {
-                trx->execSqlSync("SAVEPOINT reuse_sp");
+
+            const std::string familyId = !lockedFamily.empty()
+                                             ? lockedFamily
+                                             : (jti.empty() ? newHash.substr(0, 32) : jti);
+
+            if (familyCol) {
+                try {
+                    trx->execSqlSync(
+                        "INSERT INTO refresh_token_reuse(token_hash, user_id, family_id, consumed_at) VALUES ($1,$2,$3,NOW()) ON CONFLICT DO NOTHING",
+                        hash, userId, familyId);
+                } catch (...) {}
+            } else {
                 try {
                     trx->execSqlSync(
                         "INSERT INTO refresh_token_reuse(token_hash, user_id, consumed_at) VALUES ($1,$2,NOW()) ON CONFLICT DO NOTHING",
                         hash, userId);
-                    trx->execSqlSync("RELEASE SAVEPOINT reuse_sp");
-                } catch (...) {
-                    try { trx->execSqlSync("ROLLBACK TO SAVEPOINT reuse_sp"); } catch (...) {}
-                    try { trx->execSqlSync("RELEASE SAVEPOINT reuse_sp"); } catch (...) {}
-                }
-            } catch (...) {}
+                } catch (...) {}
+            }
             bool inserted = false;
             try {
                 // Carry the *stored* family forward, not the presented token's
                 // jti. After one rotation the successor's own jti differs from
                 // its family_id, so using jti here would re-root the family on
                 // every rotation and defeat "invalidate the whole family".
-                std::string carriedFamily;
-                try { carriedFamily = locked[0]["family_id"].as<std::string>(); } catch (...) {}
-                if (carriedFamily.size() > 128) carriedFamily.clear();
-                std::string familyId = !carriedFamily.empty() ? carriedFamily
-                                                             : (jti.empty() ? newHash.substr(0, 32) : jti);
-                try {
-                    trx->execSqlSync("SAVEPOINT family_sp");
-                    try {
-                        trx->execSqlSync(
-                            "INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,family_id) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days',$4)",
-                            drogon::utils::getUuid(), userId, newHash, familyId);
-                        trx->execSqlSync("RELEASE SAVEPOINT family_sp");
-                        inserted = true;
-                    } catch (...) {
-                        try { trx->execSqlSync("ROLLBACK TO SAVEPOINT family_sp"); } catch (...) {}
-                        try { trx->execSqlSync("RELEASE SAVEPOINT family_sp"); } catch (...) {}
-                        throw;
-                    }
-                } catch (...) {
+                if (familyCol) {
+                    trx->execSqlSync(
+                        "INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,family_id) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days',$4)",
+                        drogon::utils::getUuid(), userId, newHash, familyId);
+                } else {
                     trx->execSqlSync(
                         "INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days')",
                         drogon::utils::getUuid(), userId, newHash);
-                    inserted = true;
                 }
+                inserted = true;
             } catch (...) { inserted = false; }
             if (!inserted) {
                 try { trx->rollback(); } catch (...) {}
                 return out;
             }
-            trx.reset();
 
             std::string newAccess = jwt_->generateAccessToken(userId, email);
             if (newAccess.empty()) {
-                out.refreshToken = newRefresh;
-                out.ok = false;
+                try { trx->rollback(); } catch (...) {}
                 return out;
             }
+            trx.reset();
+
             out.accessToken = newAccess;
             out.refreshToken = newRefresh;
             out.ok = true;
@@ -955,101 +1084,15 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
         }
         if (!emailVerified) { LOG_WARN << "google-verify: email_verified missing/false"; return false; }
 
-        static std::string cachedCertsJson; static long cachedAt=0; static std::mutex certMtx;
-        static ::utils::CircuitBreaker googleCertsBreaker(5, std::chrono::seconds(60));
-        std::string certsJson;
-
-        {
-            std::lock_guard<std::mutex> lk(certMtx);
-            if (!cachedCertsJson.empty() && (now - cachedAt) < 3600) certsJson = cachedCertsJson;
-        }
-        if (certsJson.empty()) {
-            {
-                std::lock_guard<std::mutex> lk(certMtx);
-
-                if (!cachedCertsJson.empty() && (now - cachedAt) < 3600) certsJson = cachedCertsJson;
-            }
-            if (certsJson.empty()) {
-                if (!googleCertsBreaker.allow()) return false;
-
-                ::utils::HttpClient hc;
-                auto resp = hc.get("https://www.googleapis.com/oauth2/v1/certs", "");
-                if (resp.code==200 && !resp.body.empty()) {
-                    { std::lock_guard<std::mutex> lk(certMtx); cachedCertsJson = resp.body; cachedAt = now; }
-                    certsJson = resp.body;
-                    googleCertsBreaker.onSuccess();
-                } else { LOG_WARN << "google-verify: certs v1 fetch code=" << resp.code << " err=" << resp.error;
-
-                    auto resp2 = hc.get("https://www.googleapis.com/oauth2/v3/certs", "");
-                    if (resp2.code==200) {
-                        { std::lock_guard<std::mutex> lk(certMtx); cachedCertsJson=resp2.body; cachedAt=now; }
-                        certsJson=resp2.body; googleCertsBreaker.onSuccess();
-                    }
-                    else {
-                        if (resp.code==0 || resp.code>=500 || resp2.code==0 || resp2.code>=500)
-                            googleCertsBreaker.onFailure();
-                        return false;
-                    }
-                }
-            }
-        }
-
-        Json::Value certs; { std::istringstream css(certsJson); Json::parseFromStream(Json::CharReaderBuilder(), css, &certs, &errs); }
         std::string kid = jh.get("kid","").asString();
         std::string certPem;
-        if (certs.isMember(kid)) certPem = certs[kid].asString();
-        else if (certs.isMember("keys") && certs["keys"].isArray()) {
-            for (auto &k : certs["keys"]) {
-                if (k.get("kid","").asString() == kid) {
-                    if (k.isMember("x5c") && k["x5c"].isArray() && !k["x5c"].empty()) {
-                        certPem = k["x5c"][0].asString();
-                    } else if (k.isMember("x5c") && k["x5c"].isString()) {
-                        certPem = k["x5c"].asString();
-                    }
-                    break;
-                }
-            }
-        } else {
-            if (kid.empty() && certs.getMemberNames().size()>0) certPem = certs[certs.getMemberNames()[0]].asString();
+        {
+            const std::string certsJson = fetchGoogleCerts(false);
+            if (!certsJson.empty()) certPem = googleCertPem(parseJson(certsJson), kid);
         }
-
         if (certPem.empty() && !kid.empty()) {
-            if (!googleCertsBreaker.allow()) return false;
-
-            std::string freshJson;
-            {
-                ::utils::HttpClient hc2;
-                auto r = hc2.get("https://www.googleapis.com/oauth2/v1/certs", "");
-                if (r.code==200 && !r.body.empty()) { freshJson=r.body; googleCertsBreaker.onSuccess(); }
-                else {
-                    auto r2 = hc2.get("https://www.googleapis.com/oauth2/v3/certs", "");
-                    if (r2.code==200) { freshJson=r2.body; googleCertsBreaker.onSuccess(); }
-                    else if (r.code==0 || r.code>=500) googleCertsBreaker.onFailure();
-                }
-            }
-
-            if (!freshJson.empty()) {
-                std::lock_guard<std::mutex> lk2(certMtx);
-
-                cachedCertsJson=freshJson; cachedAt=now;
-            }
-            if (!freshJson.empty()) {
-                Json::Value freshCerts; { std::istringstream fcs(freshJson); Json::parseFromStream(Json::CharReaderBuilder(), fcs, &freshCerts, &errs); }
-                if (freshCerts.isMember(kid)) certPem = freshCerts[kid].asString();
-                else if (freshCerts.isMember("keys") && freshCerts["keys"].isArray()) {
-                    for (auto &k : freshCerts["keys"]) {
-                        if (k.get("kid","").asString() == kid) {
-                            if (k.isMember("x5c") && k["x5c"].isArray() && !k["x5c"].empty()) {
-                                certPem = k["x5c"][0].asString();
-                            } else if (k.isMember("x5c") && k["x5c"].isString()) {
-                                certPem = k["x5c"].asString();
-                            }
-                            break;
-                        }
-                    }
-                }
-                certs = freshCerts;
-            }
+            const std::string fresh = fetchGoogleCerts(true);
+            if (!fresh.empty()) certPem = googleCertPem(parseJson(fresh), kid);
         }
         if (certPem.empty()) { LOG_WARN << "google-verify: unknown kid=" << kid; return false; }
 

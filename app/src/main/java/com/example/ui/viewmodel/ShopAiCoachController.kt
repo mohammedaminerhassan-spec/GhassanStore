@@ -30,8 +30,8 @@ class ShopAiCoachController(
             when (result) {
                 is Result.Success -> {
                     val moderationResult = result.data
-                    if (moderationResult.isSafe) {
-                        onEvaluationResult(true, "", moderationResult.generatedDescription)
+                    if (moderationResult.is_safe) {
+                        onEvaluationResult(true, "", moderationResult.generated_description)
                     } else {
                         onEvaluationResult(false, moderationResult.reason, "")
                     }
@@ -60,8 +60,8 @@ class ShopAiCoachController(
             when (result) {
                 is Result.Success -> {
                     val moderationResult = result.data
-                    if (moderationResult.isSafe) {
-                        onDecision(ShopViewModel.PublishModerationDecision.Accepted(moderationResult.generatedDescription))
+                    if (moderationResult.is_safe) {
+                        onDecision(ShopViewModel.PublishModerationDecision.Accepted(moderationResult.generated_description))
                     } else {
                         onDecision(ShopViewModel.PublishModerationDecision.Rejected(moderationResult.reason))
                     }

@@ -1,4 +1,6 @@
 #include "FcmService.h"
+#include "../utils/FastJson.h"
+#include "../utils/TextUtil.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/Globals.h"
 #include <drogon/drogon.h>
@@ -30,7 +32,7 @@ FcmService::ServiceAccount FcmService::parseServiceAccountOnce(const std::string
         Json::Value sa;
         std::string errs;
         std::istringstream iss(rawJsonOrPath);
-        if (!Json::parseFromStream(rb, iss, &sa, &errs)) {
+        if (!utils::parseFast(rawJsonOrPath, sa)) {
             std::ifstream f(rawJsonOrPath);
             if (f) {
                 sa.clear();
@@ -119,7 +121,7 @@ std::string FcmService::refreshAccessTokenNow() {
     Json::Value j;
     std::string errs;
     std::istringstream iss2(resp.body);
-    if (!Json::parseFromStream(Json::CharReaderBuilder(), iss2, &j, &errs)) return "";
+    if (!utils::parseFast(resp.body, j)) return "";
     { std::lock_guard<std::mutex> lk(tokenMtx_); cachedToken_ = j.get("access_token","").asString(); tokenExpiry_ = now + j.get("expires_in", 3600).asInt64(); return cachedToken_; }
 }
 
@@ -132,18 +134,31 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
     std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
     Json::Value msg;
     msg["message"]["token"]=token;
-    msg["message"]["notification"]["title"]=title.substr(0, std::min<size_t>(title.size(), 200));
-    msg["message"]["notification"]["body"]=body.substr(0, std::min<size_t>(body.size(), 500));
-    msg["message"]["data"]["type"]=type.substr(0, std::min<size_t>(type.size(), 64));
+    msg["message"]["notification"]["title"]=::utils::truncateUtf8(title, 200);
+    msg["message"]["notification"]["body"]=::utils::truncateUtf8(body, 500);
+    msg["message"]["data"]["type"]=::utils::truncateUtf8(type, 64);
 
     Json::Value extra;
     std::istringstream iss(extraJson);
     Json::CharReaderBuilder rb;
     std::string errs;
-    if (extraJson.size() <= 4096 && Json::parseFromStream(rb, iss, &extra, &errs) && extra.isObject()) {
+    if (extraJson.size() <= 4096 && utils::parseFast(extraJson, extra) && extra.isObject()) {
         for (auto &k : extra.getMemberNames()) {
             if (k.size() > 64) continue;
-            msg["message"]["data"][k]=extra[k].asString().substr(0, 256);
+            const Json::Value &v = extra[k];
+            std::string s;
+            if (v.isString()) s = v.asString();
+            else if (v.isBool()) s = v.asBool() ? "true" : "false";
+            else if (v.isIntegral()) s = std::to_string(v.asInt64());
+            else if (v.isDouble()) s = std::to_string(v.asDouble());
+            else if (v.isNumeric()) s = v.asString();
+            else if (v.isNull()) s.clear();
+            else {
+                Json::StreamWriterBuilder nested;
+                nested["indentation"] = "";
+                s = Json::writeString(nested, v);
+            }
+            msg["message"]["data"][k]=::utils::truncateUtf8(s, 256);
         }
     }
     msg["message"]["android"]["priority"]="HIGH";

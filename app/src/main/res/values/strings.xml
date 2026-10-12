@@ -1,6 +1,5 @@
 <resources>
     <string name="app_name">Ghassanstore</string>
-    <string name="admob_app_id">ca-app-pub-3940256099942544~3347511713</string>
 
     <string name="default_web_client_id">483576319798-tarj58rr7n099fs3o90uh5aect0svnk3.apps.googleusercontent.com</string>
     <string name="error_no_google_account">لم يتم العثور على حساب Google أو تم إلغاء العملية</string>

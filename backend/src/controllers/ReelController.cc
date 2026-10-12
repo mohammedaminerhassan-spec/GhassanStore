@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
-#include "../services/GeminiService.h"
+#include "../services/GroqService.h"
 #include "../utils/Globals.h"
 #include "../utils/Cache.h"
 #include "../utils/AsyncWorker.h"
@@ -390,6 +390,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,true) RETURNING id";
 
         auto trx = db->newTransaction();
+        if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         drogon::orm::Result ins{nullptr};
         if (product_id.empty()) {
             ins = trx->execSqlSync(sqlWithoutProduct,
@@ -437,9 +438,11 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         std::string ctitle=title, ccat=cat, cdesc=desc, clang=lang, cid=id;
         ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid]{
             try {
-                if (!g_gemini || !g_db) return;
-                auto mod = g_gemini->moderate(ctitle, ccat, cdesc, clang);
-                if (!mod.isSafe && mod.reason != "moderation service unavailable — try later" && mod.reason != "moderation unavailable — manual review required") {
+                if (!g_db || !g_groq) return;
+                services::ModerationResult mod;
+                if (g_groq) mod = g_groq->moderate(ctitle, ccat, cdesc, clang);
+                if (mod.providerFailed) return;
+                if (!mod.isSafe) {
                     try { g_db->execSqlSync("UPDATE reels SET is_visible=false WHERE id=$1", cid); } catch(...){}
                     ::utils::LruCache::incrementReelVersion();
                     return;

@@ -379,6 +379,8 @@ class ProductStore(
                 if (serverProducts.isEmpty()) break
                 val db = com.example.data.database.ShopDatabase.getDatabase(context)
                 db.withTransaction {
+                    val existingById = shopDao.getProductsByIds(serverProducts.map { it.id })
+                        .associateBy { it.id }
                     for (dto in serverProducts) {
                         if (dto.id !in localIds) {
                             shopDao.insertProduct(
@@ -413,7 +415,7 @@ class ProductStore(
                             )
                             localIds.add(dto.id)
                         } else {
-                            val existing = shopDao.getProductById(dto.id)
+                            val existing = existingById[dto.id]
                             if (existing != null) {
                                 shopDao.insertProduct(existing.copy(
                                     title = dto.title, description = dto.description, price = dto.price,

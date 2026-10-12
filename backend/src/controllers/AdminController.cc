@@ -15,6 +15,7 @@ std::string AdminController::checkAdmin(const HttpRequestPtr& req){
     if (uid.empty()) return "";
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) return "";
         auto r = db->execSqlSync("SELECT is_admin, is_banned FROM merchants WHERE id=$1", uid);
         if (r.empty()) return "";
         try {
@@ -96,6 +97,7 @@ void AdminController::usersBlocking(const HttpRequestPtr& req, std::function<voi
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
 
         int page = 1;
         if (!req->getParameter("page").empty()) {
@@ -128,6 +130,7 @@ void AdminController::revenueBlocking(const HttpRequestPtr& req, std::function<v
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         Json::Value out;
         auto done = db->execSqlSync("SELECT COALESCE(SUM(amount),0) as s, COUNT(*) as n FROM payments WHERE status='completed'");
         auto pend = db->execSqlSync("SELECT COUNT(*) as n FROM subscriptions WHERE status='pending'");

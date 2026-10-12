@@ -40,6 +40,10 @@ services:
       - ./database/14_fts_backfill.sql:/docker-entrypoint-initdb.d/14-fts-backfill.sql:ro
       - ./database/15_reels_feed.sql:/docker-entrypoint-initdb.d/15-reels-feed.sql:ro
       - ./database/16_denormalized_counters.sql:/docker-entrypoint-initdb.d/16-denormalized-counters.sql:ro
+      - ./database/17_chat_order_payment_hardening.sql:/docker-entrypoint-initdb.d/17-chat-order-payment-hardening.sql:ro
+      - ./database/18_media_assets.sql:/docker-entrypoint-initdb.d/18-media-assets.sql:ro
+      - ./database/19_refresh_reuse_family.sql:/docker-entrypoint-initdb.d/19-refresh-reuse-family.sql:ro
+      - ./database/20_merchants_phone_unique.sql:/docker-entrypoint-initdb.d/20-merchants-phone-unique.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s

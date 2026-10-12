@@ -1,4 +1,5 @@
 #include "PaymentController.h"
+#include "../utils/FastJson.h"
 #include <drogon/drogon.h>
 #include "../utils/Globals.h"
 #include "../utils/JwtUtil.h"
@@ -43,7 +44,7 @@ std::string base64(const std::string& input) {
 }
 
 std::string paypalBase() {
-    const std::string mode = env("PAYPAL_MODE", "sandbox");
+    const std::string mode = env("PAYPAL_MODE", "sandbo.get(");
     return env("PAYPAL_BASE_URL", mode == "live"
         ? "https://api-m.paypal.com"
         : "https://api-m.sandbox.paypal.com");
@@ -154,7 +155,7 @@ std::string paypalAccessToken(::utils::HttpClient& http) {
                 if (r.code >= 200 && r.code < 300) {
                     Json::Value j; std::string errs; Json::CharReaderBuilder rb;
                     std::istringstream is(r.body);
-                    if (Json::parseFromStream(rb, is, &j, &errs)) {
+                    if (::utils::parseFast(r.body, j)) {
                         const std::string token = j.get("access_token", "").asString();
                         long expiresIn = 0;
                         try {
@@ -287,7 +288,7 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
         unit["amount"] = value;
         Json::Value units(Json::arrayValue); units.append(unit); payload["purchase_units"] = units;
         Json::Value appCtx;
-        appCtx["brand_name"] = "GhassanStore";
+                appCtx["brand_name"] = "GhassanStore";
         appCtx["user_action"] = "PAY_NOW";
 
         auto joinUrl = [](const std::string& base, const std::string& path) {
@@ -304,7 +305,7 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
             return errorResponse(drogon::k502BadGateway, "paypal_create_order_failed");
         }
         Json::Value body; std::string errs; std::istringstream is(r.body);
-        if (!Json::parseFromStream(Json::CharReaderBuilder(), is, &body, &errs)) return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
+        if (!::utils::parseFast(r.body, body)) return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
         const std::string createdOrderId = body.get("id", "").asString();
         if (!validPaypalOrderId(createdOrderId)) return errorResponse(drogon::k502BadGateway, "paypal_order_id_missing");
 
@@ -379,7 +380,7 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
         auto r = http.postJson(paypalBase() + "/v2/checkout/orders/" + orderId + "/capture", "{}", token, true);
         if (r.code < 200 || r.code >= 300) return errorResponse(drogon::k502BadGateway, "paypal_capture_failed");
         Json::Value body; std::string errs; std::istringstream is(r.body);
-        if (!Json::parseFromStream(Json::CharReaderBuilder(), is, &body, &errs))
+        if (!::utils::parseFast(r.body, body))
             return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
 
         const std::string status = body.get("status", "").asString();
@@ -565,7 +566,7 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
         if (token.empty()) return errorResponse(drogon::k503ServiceUnavailable, "paypal_unavailable");
 
         Json::Value event; std::string errs; std::istringstream is(payload);
-        if (!Json::parseFromStream(Json::CharReaderBuilder(), is, &event, &errs) || !event.isObject())
+        if (!::utils::parseFast(payload, event) || !event.isObject())
             return errorResponse(drogon::k400BadRequest, "invalid_json");
 
         Json::Value verify;
@@ -584,7 +585,7 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
             return errorResponse(drogon::k502BadGateway, "webhook_verification_failed");
         }
         Json::Value v; std::string verrs; std::istringstream vis(vr.body);
-        if (!Json::parseFromStream(Json::CharReaderBuilder(), vis, &v, &verrs) ||
+        if (!::utils::parseFast(vr.body, v) ||
             v.get("verification_status", "").asString() != "SUCCESS") {
             try { LOG_ERROR << "PayPal webhook signature REJECTED transmission=" << transmissionId; } catch (...) {}
             return errorResponse(drogon::k401Unauthorized, "invalid_webhook_signature");

@@ -161,7 +161,7 @@ fun GsChip(
         modifier = modifier.height(36.dp).padding(horizontal = 12.dp),
         label = { Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.Medium) },
         leadingIcon = icon?.let { { Icon(imageVector = it, contentDescription = null, modifier = Modifier.size(18.dp)) } },
-        trailingIcon = if (closable) {{ Icon(imageVector = Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(18.dp)) }} else null,
+        trailingIcon = if (closable) {{ Icon(imageVector = Icons.Default.Close, contentDescription = "إزالة", modifier = Modifier.size(18.dp)) }} else null,
         shape = RoundedCornerShape(50)
     )
 }

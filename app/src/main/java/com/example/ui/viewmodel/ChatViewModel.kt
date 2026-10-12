@@ -241,6 +241,19 @@ class ChatViewModel @Inject constructor(
                                     currency = "MAD",
                                     image = msg.mediaUrl
                                 )
+                            } else null,
+                            location = if (msg.productJson.isNotBlank()) {
+                                try {
+                                    val p = org.json.JSONObject(msg.productJson)
+                                    if (p.has("lat") || p.has("latitude")) {
+                                        com.example.data.websocket.LocationShareDto(
+                                            lat = p.optDouble("lat", p.optDouble("latitude", 0.0)),
+                                            lng = p.optDouble("lng", p.optDouble("longitude", 0.0)),
+                                            address = p.optString("address", ""),
+                                            name = p.optString("name", "")
+                                        )
+                                    } else null
+                                } catch (_: Exception) { null }
                             } else null
                     )
                     }
@@ -436,6 +449,44 @@ class ChatViewModel @Inject constructor(
                 return@launch
             }
 
+            try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
+        }
+    }
+
+    fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String) {
+        val nowTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(System.currentTimeMillis())
+        val previewText = name.ifBlank { address }.ifBlank { "📍" }
+
+        val tempId = "temp_${java.util.UUID.randomUUID()}"
+        val optimistic = ChatMessageDto(
+            id = tempId,
+            senderId = myId.ifBlank { "me" },
+            senderName = "أنا",
+            senderAvatar = "",
+            text = previewText,
+            messageType = "location",
+            mediaUrl = "",
+            durationSeconds = 0,
+            fileName = "",
+            fileSize = 0L,
+            mimeType = "",
+            thumbnailUrl = "",
+            conversationSeq = 0L,
+            isRead = false,
+            createdAt = nowTime,
+            location = com.example.data.websocket.LocationShareDto(lat, lng, address, name)
+        )
+        _messages.value = listOf(optimistic) + _messages.value
+        _conversations.value = _conversations.value.map { conv ->
+            if (conv.id == conversationId) conv.copy(lastMessage = previewText, time = nowTime) else conv
+        }
+        viewModelScope.launch {
+            val result = messageRepository.sendLocationMessage(conversationId, lat, lng, address, name)
+            if (result !is Result.Success) {
+                _messages.value = _messages.value.filterNot { it.id == tempId }
+                _error.value = "تعذر إرسال الموقع حالياً"
+                return@launch
+            }
             try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
     }

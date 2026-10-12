@@ -38,7 +38,7 @@ fun GsSearchBar(
                 IconButton(onClick = { onQueryChange("") }) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Clear",
+                        contentDescription = "مسح",
                         tint = LocalAppColors.current.onSurfaceMuted
                     )
                 }

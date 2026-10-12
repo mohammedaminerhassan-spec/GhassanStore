@@ -3,6 +3,7 @@
 #include "../utils/Globals.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/Cache.h"
+#include "../utils/TextUtil.h"
 #include <json/json.h>
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
@@ -543,10 +544,36 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     if (msgType == "voice") mType = "voice";
     else if (msgType == "file") mType = "file";
     else if (msgType == "product") mType = "product";
+    else if (msgType == "location") mType = "location";
 
-    if (mType != "text" && mType != "voice" && mType != "file" && mType != "product" && mType != "image") {
+    if (mType != "text" && mType != "voice" && mType != "file" && mType != "product" && mType != "image" && mType != "location") {
         sendWsError("invalid_message_type");
         return;
+    }
+
+    std::string locationJson;
+    if (mType == "location") {
+        const Json::Value& src = j.isMember("location") && j["location"].isObject() ? j["location"] : j;
+        Json::Value loc;
+        double lat = 0, lng = 0;
+        std::string address, name;
+        try {
+            lat = src.get("lat", src.get("latitude", 0)).asDouble();
+            lng = src.get("lng", src.get("longitude", 0)).asDouble();
+            address = src.get("address", "").asString();
+            name = src.get("name", "").asString();
+        } catch (...) {}
+        if (!(lat >= -90.0 && lat <= 90.0) || !(lng >= -180.0 && lng <= 180.0) || (address.empty() && name.empty())) {
+            sendWsError("invalid_location");
+            return;
+        }
+        if (address.size() > 1600) address.resize(::utils::utf8SafeCut(address, 1600));
+        if (name.size() > 480) name.resize(::utils::utf8SafeCut(name, 480));
+        loc["lat"] = lat;
+        loc["lng"] = lng;
+        loc["address"] = address;
+        loc["name"] = name;
+        locationJson = jsonCompact(loc);
     }
 
     std::string idempotencyKey = j.get("idempotency_key", "").asString();
@@ -559,7 +586,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
         std::chrono::system_clock::now().time_since_epoch()).count();
 
     const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
-        [convId, senderId, text, mediaUrl, mType, idempotencyKey, msgId, nowMs, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson, queueSafe]() {
+        [convId, senderId, text, mediaUrl, mType, idempotencyKey, msgId, nowMs, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson, locationJson, queueSafe]() {
             struct PersistResult {
                 bool ok{false};
                 bool duplicate{false};
@@ -632,7 +659,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                         "VALUES ($1,$2,$3,$4,$5,$6,$7::bigint,$8,'SENT',$9::bigint,$10,$11,$12::bigint,$13,$14,$15) "
                         "ON CONFLICT (idempotency_key) WHERE idempotency_key <> '' DO NOTHING RETURNING id",
                         msgId, convId, senderId, text, mType, mediaUrl, std::to_string(nowMs), idempotencyKey, std::to_string(seq),
-                        durationSeconds, fileName, std::to_string(fileSize), mimeType, thumbnailUrl, productJson);
+                        durationSeconds, fileName, std::to_string(fileSize), mimeType, thumbnailUrl, locationJson.empty() ? productJson : locationJson);
                     if (insRow.empty()) {
                         auto winner = trx->execSqlSync(
                             "SELECT id,conversation_seq,timestamp FROM messages WHERE idempotency_key=$1 LIMIT 1",
@@ -661,7 +688,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 return;
             }
 
-            auto deliverFn = [result, convId, senderId, text, mediaUrl, mType, idempotencyKey, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson]() {
+            auto deliverFn = [result, convId, senderId, text, mediaUrl, mType, idempotencyKey, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson, locationJson]() {
                 if (!result.ok) return;
 
                 Json::Value ack;
@@ -690,7 +717,9 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 out["message"]["fileSize"] = Json::Int64(fileSize);
                 out["message"]["mimeType"] = mimeType;
                 out["message"]["thumbnailUrl"] = thumbnailUrl;
-                if (!productJson.empty()) { auto pv = Json::Value(); std::istringstream pis(productJson); std::string perr; if (Json::parseFromStream(Json::CharReaderBuilder(), pis, &pv, &perr) && pv.isObject()) out["message"]["product"] = pv; }
+                const std::string blob = locationJson.empty() ? productJson : locationJson;
+    if (!blob.empty()) { auto pv = Json::Value(); std::istringstream pis(blob); std::string perr; if (Json::parseFromStream(Json::CharReaderBuilder(), pis, &pv, &perr) && pv.isObject()) out["message"]["product"] = pv; }
+    if (mType == "location" && !locationJson.empty()) { auto lv = Json::Value(); std::istringstream lis(locationJson); std::string lerr; if (Json::parseFromStream(Json::CharReaderBuilder(), lis, &lv, &lerr) && lv.isObject()) out["message"]["location"] = lv; }
                 out["message"]["conversation_seq"] = Json::Int64(result.sequence);
                 out["message"]["created_at"] = Json::Int64(result.timestamp);
                 out["message"]["createdAt"] = Json::Int64(result.timestamp);

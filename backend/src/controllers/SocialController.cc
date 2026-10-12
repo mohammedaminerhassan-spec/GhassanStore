@@ -1,4 +1,4 @@
-﻿#include "SocialController.h"
+#include "SocialController.h"
 #include <drogon/drogon.h>
 #include "../utils/RequestOffload.h"
 #include "../utils/Globals.h"
@@ -166,7 +166,7 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
             auto nres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", me);
             if (!nres.empty()) { myName = nres[0]["name"].as<std::string>(); myAvatar = nres[0]["avatar_uri"].as<std::string>(); }
         } catch (...) {}
-        Json::Value fex; fex["actor_id"] = me; fex["actor_name"] = myName; fex["actor_avatar"] = myAvatar;
+                Json::Value fex; fex["actor_id"] = me; fex["actor_name"] = myName; fex["actor_avatar"] = myAvatar;
         { Json::StreamWriterBuilder fwb; fwb["indentation"] = "";
           pushNotification(target, myName, myName + " بدأ يتابعك ✓", "follow", Json::writeString(fwb, fex)); }
         Json::Value out; out["ok"]=true;
@@ -193,6 +193,10 @@ void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function
     if (id.empty() || id.size() > 128) {
         Json::Value e; e["error"]="invalid_id";
         auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    if (!socialActionAllowed(me, "unfollow", 30, 60)) {
+        Json::Value e; e["error"]="rate_limited";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
     try {
         auto db = resolveDb();
@@ -325,7 +329,21 @@ void SocialController::notificationsById(const HttpRequestPtr& req, std::functio
         std::move(cb));
 }
 
-void SocialController::notificationsByIdBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string) {
+void SocialController::notificationsByIdBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    const std::string me = extractUserId(req);
+    if (me.empty()) { unauthorized(cb); return; }
+    if (id.empty() || id.size() > 128) {
+        Json::Value e; e["error"]="invalid_id";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    if (id != me) {
+        Json::Value e; e["error"]="forbidden";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+    }
+    if (!socialActionAllowed(me, "notifications", 120, 60)) {
+        Json::Value e; e["error"]="rate_limited";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+    }
     listNotificationsFor(req, cb);
 }
 
@@ -551,7 +569,18 @@ void SocialController::deleteCommentBlocking(const HttpRequestPtr& req, std::fun
         if (!allowed) {
             try {
                 auto ares = db->execSqlSync("SELECT is_admin FROM merchants WHERE id=$1", me);
-                if (!ares.empty() && !ares[0]["is_admin"].isNull() && ares[0]["is_admin"].as<bool>()) allowed = true;
+                if (!ares.empty() && !ares[0]["is_admin"].isNull()) {
+                    const auto& ac = ares[0]["is_admin"];
+                    bool isAdmin = false;
+                    try {
+                        isAdmin = ac.as<bool>();
+                        if (!isAdmin) {
+                            const std::string s = ac.as<std::string>();
+                            isAdmin = (s == "t" || s == "true" || s == "1");
+                        }
+                    } catch (...) { isAdmin = false; }
+                    if (isAdmin) allowed = true;
+                }
             } catch (...) {}
         }
         if (!allowed) { Json::Value e; e["error"]="forbidden"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
@@ -647,7 +676,7 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                         auto lr = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", me);
                         if (!lr.empty()) { likerName = lr[0]["name"].as<std::string>(); likerAvatar = lr[0]["avatar_uri"].as<std::string>(); }
                     } catch (...) {}
-                    Json::Value lx; lx["reel_id"]=reelId; lx["actor_id"]=me; lx["actor_name"]=likerName; lx["actor_avatar"]=likerAvatar;
+                Json::Value lx; lx["reel_id"]=reelId; lx["actor_id"]=me; lx["actor_name"]=likerName; lx["actor_avatar"]=likerAvatar;
                     Json::StreamWriterBuilder lwb; lwb["indentation"]="";
                     pushNotification(ownerId, "إعجاب جديد ❤️", likerName + " أعجب بـ ريلزك", "like", Json::writeString(lwb, lx));
                 }

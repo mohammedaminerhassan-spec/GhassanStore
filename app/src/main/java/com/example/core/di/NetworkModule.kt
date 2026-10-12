@@ -16,8 +16,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlin.concurrent.withLock
 import okhttp3.Authenticator
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -29,16 +28,33 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import javax.inject.Named
 import javax.inject.Singleton
+
+internal object RefreshFailFast {
+    private const val WINDOW_MS = 30_000L
+
+    @Volatile private var token: String? = null
+    @Volatile private var atMs: Long = 0L
+
+    fun isBlocked(candidate: String): Boolean =
+        candidate == token && System.currentTimeMillis() - atMs < WINDOW_MS
+
+    fun mark(failed: String) {
+        token = failed
+        atMs = System.currentTimeMillis()
+    }
+
+    fun reset() {
+        token = null
+        atMs = 0L
+    }
+}
 
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
-
-    @Volatile private var lastFailedRefreshToken: String? = null
-    @Volatile private var lastFailedAtMs: Long = 0L
-    private const val REFRESH_FAIL_FAST_MS = 30_000L
 
     @Provides
     @Singleton
@@ -56,10 +72,6 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideRefreshMutex(): Mutex = Mutex()
-
-    @Provides
-    @Singleton
     @Named("refresh_client")
     fun provideRefreshClient(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -71,102 +83,98 @@ object NetworkModule {
     @Singleton
     fun provideAuthenticator(
         secureStorage: SecureStorage,
-        @Named("refresh_client") refreshClient: OkHttpClient,
-        refreshMutex: Mutex
-    ): Authenticator = Authenticator { _: Route?, response: Response ->
+        @Named("refresh_client") refreshClient: OkHttpClient
+    ): Authenticator {
+        val refreshLock = ReentrantLock()
+        return Authenticator { _: Route?, response: Response ->
 
-        if (responseCount(response) >= 2) return@Authenticator null
-        val original = response.request
-        val path = original.url.encodedPath
-        if (isPublicPath(path)) return@Authenticator null
+            if (responseCount(response) >= 2) return@Authenticator null
+            val original = response.request
+            val path = original.url.encodedPath
+            if (isPublicPath(path)) return@Authenticator null
 
-        val sentToken = original.header("Authorization")?.removePrefix("Bearer ")?.trim()
-        if (sentToken.isNullOrBlank()) return@Authenticator null
+            val sentToken = original.header("Authorization")?.removePrefix("Bearer ")?.trim()
+            if (sentToken.isNullOrBlank()) return@Authenticator null
 
-        return@Authenticator runBlocking {
-            val snapshot: String? = refreshMutex.withLock {
-                val current = try {
-                    secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
-                } catch (_: Exception) { null }
-                if (!current.isNullOrBlank() && current != sentToken) {
-                    return@withLock "__RETRY__:$current"
-                }
-                try {
-                    secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
-                } catch (_: Exception) { null }
-            }
-            if (snapshot != null && snapshot.startsWith("__RETRY__:")) {
-                val current = snapshot.removePrefix("__RETRY__:")
-                return@runBlocking original.newBuilder()
-                    .header("Authorization", "Bearer $current")
-                    .build()
-            }
-            val refreshToken = snapshot
-            if (refreshToken.isNullOrBlank()) return@runBlocking null
-            if (refreshToken == lastFailedRefreshToken &&
-                System.currentTimeMillis() - lastFailedAtMs < REFRESH_FAIL_FAST_MS
-            ) return@runBlocking null
-
-            val (newToken: String?, newRefresh: String?, ok: Boolean) = try {
-                val refreshJson = JSONObject().apply { put("refresh_token", refreshToken) }.toString()
-                val refreshReq = Request.Builder()
-                    .url(BuildConfig.BASE_URL.trimEnd('/') + "/api/v1/auth/refresh")
-                    .post(refreshJson.toRequestBody("application/json".toMediaType()))
-                    .header("Accept", "application/json")
-                    .header("X-App-Version", BuildConfig.VERSION_NAME)
-                    .header("X-Platform", "android")
-                    .apply { if (BuildConfig.DEBUG) addHeader("ngrok-skip-browser-warning", "true") }
-                    .build()
-                refreshClient.newCall(refreshReq).execute().use { refreshResp ->
-                    if (!refreshResp.isSuccessful) {
-                        lastFailedRefreshToken = refreshToken
-                        lastFailedAtMs = System.currentTimeMillis()
-                        return@runBlocking null
+            return@Authenticator runBlocking {
+                val tokenToUse = refreshLock.withLock {
+                    val current = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+                    if (!current.isNullOrBlank() && current != sentToken) {
+                        return@withLock current
                     }
-                    val body = refreshResp.body?.string() ?: run {
-                        lastFailedRefreshToken = refreshToken
-                        lastFailedAtMs = System.currentTimeMillis()
-                        return@runBlocking null
+                    val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
+                    if (refreshToken.isNullOrBlank()) return@withLock null
+                    if (RefreshFailFast.isBlocked(refreshToken)) return@withLock null
+
+                    val (newToken, nextRefresh) = performRefresh(refreshClient, refreshToken)
+                        ?: return@withLock null
+
+                    val latest = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+                    if (!latest.isNullOrBlank() && latest != sentToken && latest != newToken) {
+                        return@withLock latest
                     }
-                    val nt = try {
-                        JSONObject(body).optString("token", "").ifBlank {
-                            JSONObject(body).optString("access_token", "")
+                    try {
+                        secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, newToken)
+                        if (!nextRefresh.isNullOrBlank()) {
+                            secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, nextRefresh)
                         }
-                    } catch (_: Exception) { "" }
-                    if (nt.isBlank()) {
-                        lastFailedRefreshToken = refreshToken
-                        lastFailedAtMs = System.currentTimeMillis()
-                        return@runBlocking null
+                    } catch (_: Exception) {
+                        return@withLock null
                     }
-                    val nr = try { JSONObject(body).optString("refresh_token", "") } catch (_: Exception) { "" }
-                    Triple(nt, nr.ifBlank { null }, true)
+                    RefreshFailFast.reset()
+                    newToken
                 }
-            } catch (_: Exception) {
-                Triple(null, null, false)
+                tokenToUse?.let {
+                    original.newBuilder()
+                        .header("Authorization", "Bearer $it")
+                        .build()
+                }
             }
-            if (!ok || newToken.isNullOrBlank()) return@runBlocking null
-            refreshMutex.withLock {
-                val currentNow = try {
-                    secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
-                } catch (_: Exception) { null }
-                if (!currentNow.isNullOrBlank() && currentNow != sentToken && currentNow != newToken) {
-                    return@withLock currentNow
+        }
+    }
+
+    private fun performRefresh(
+        client: OkHttpClient,
+        refreshToken: String
+    ): Pair<String, String?>? {
+        val payload = try {
+            JSONObject().apply { put("refresh_token", refreshToken) }.toString()
+        } catch (_: Exception) {
+            return null
+        }
+        val request = Request.Builder()
+            .url(BuildConfig.BASE_URL.trimEnd('/') + "/api/v1/auth/refresh")
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .header("Accept", "application/json")
+            .header("X-App-Version", BuildConfig.VERSION_NAME)
+            .header("X-Platform", "android")
+            .apply { if (BuildConfig.DEBUG) addHeader("ngrok-skip-browser-warning", "true") }
+            .build()
+
+        return try {
+            client.newCall(request).execute().use { refreshResp ->
+                if (!refreshResp.isSuccessful) {
+                    RefreshFailFast.mark(refreshToken)
+                    return null
                 }
-                try {
-                    secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, newToken)
-                    if (!newRefresh.isNullOrBlank()) {
-                        secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, newRefresh)
-                    }
-                } catch (_: Exception) {
-                    return@runBlocking null
+                val raw = refreshResp.body?.string()
+                if (raw.isNullOrBlank()) {
+                    RefreshFailFast.mark(refreshToken)
+                    return null
                 }
-                lastFailedRefreshToken = null
-                newToken
-            }?.let { tokenToUse ->
-                original.newBuilder()
-                    .header("Authorization", "Bearer $tokenToUse")
-                    .build()
+                val json = try { JSONObject(raw) } catch (_: Exception) { null } ?: return@use null
+                val access = json.optString("token", "").ifBlank {
+                    json.optString("access_token", "")
+                }
+                if (access.isBlank()) {
+                    RefreshFailFast.mark(refreshToken)
+                    return null
+                }
+                val nextRefresh = json.optString("refresh_token", "")
+                access to nextRefresh.ifBlank { null }
             }
+        } catch (_: Exception) {
+            null
         }
     }
 

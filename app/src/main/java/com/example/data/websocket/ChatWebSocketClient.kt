@@ -52,7 +52,21 @@ data class ChatMessageDto(
     val conversationSeq: Long = 0L,
     val isRead: Boolean = false,
     val createdAt: String = "",
-    val product: ProductShareDto? = null
+    val product: ProductShareDto? = null,
+    val location: LocationShareDto? = null
+)
+
+data class LocationShareDto(
+    val lat: Double,
+    val lng: Double,
+    val address: String,
+    val name: String
+)
+
+data class ChatLiveEvent(
+    val eventType: String,
+    val productId: String,
+    val count: Int
 )
 
 data class ProductShareDto(
@@ -87,6 +101,9 @@ class ChatWebSocketClient @Inject constructor(
 
     private val _connectionState = MutableStateFlow(false)
     val connectionState: StateFlow<Boolean> = _connectionState.asStateFlow()
+
+    private val _liveEvents = MutableSharedFlow<ChatLiveEvent>(replay = 0, extraBufferCapacity = 64)
+    val liveEvents: SharedFlow<ChatLiveEvent> = _liveEvents.asSharedFlow()
 
     fun connect(url: String) {
         if (secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) return
@@ -178,6 +195,14 @@ class ChatWebSocketClient @Inject constructor(
                         "ping" -> {
                             ws.send("{\"type\":\"pong\"}")
                         }
+                        "LIVE_EVENT" -> {
+                            val eventType = json.optString("event", "")
+                            val productId = json.optString("product_id", "")
+                            val count = json.optInt("count_increment", 1).coerceAtLeast(1)
+                            if (eventType.isNotBlank()) {
+                                _liveEvents.tryEmit(ChatLiveEvent(eventType, productId, count))
+                            }
+                        }
                     }
                 } catch (e: Exception) {
                     Log.e("ChatWS", "Parse error: ${e.message}")
@@ -225,7 +250,9 @@ class ChatWebSocketClient @Inject constructor(
     }
 
     fun unsubscribeFromConversation(conversationId: String) {
-        subscribedConversations.remove(conversationId)
+        synchronized(subscribedConversations) {
+            subscribedConversations.remove(conversationId)
+        }
         sendJson(JSONObject().apply {
             put("type", "unsubscribe")
             put("conversationId", conversationId)
@@ -300,6 +327,23 @@ class ChatWebSocketClient @Inject constructor(
         })
     }
 
+    fun sendLocationMessage(conversationId: String, location: LocationShareDto, idempotencyKey: String): Boolean {
+        val label = location.name.ifBlank { location.address }
+        return sendJson(JSONObject().apply {
+            put("type", "new_message")
+            put("conversationId", conversationId)
+            put("messageType", "location")
+            put("text", label.ifBlank { "📍" })
+            put("location", JSONObject().apply {
+                put("lat", location.lat)
+                put("lng", location.lng)
+                put("address", location.address)
+                put("name", location.name)
+            })
+            put("idempotency_key", idempotencyKey)
+        })
+    }
+
     fun sendSignal(
         targetUserId: String,
         signalType: String,
@@ -365,6 +409,20 @@ class ChatWebSocketClient @Inject constructor(
     companion object {
         private fun parseMessage(json: JSONObject): ChatMessageDto {
             val productJson = json.optJSONObject("product")
+            val locationJson = json.optJSONObject("location")
+            val product = if (productJson != null) ProductShareDto(
+                id = productJson.optString("id", ""),
+                title = productJson.optString("title", ""),
+                price = productJson.optDouble("price", 0.0),
+                currency = productJson.optString("currency", "MAD"),
+                image = productJson.optString("image", "")
+            ) else null
+            val location = if (locationJson != null) LocationShareDto(
+                lat = locationJson.optDouble("lat", locationJson.optDouble("latitude", 0.0)),
+                lng = locationJson.optDouble("lng", locationJson.optDouble("longitude", 0.0)),
+                address = locationJson.optString("address", ""),
+                name = locationJson.optString("name", "")
+            ) else null
             return ChatMessageDto(
                 id = json.optString("id", ""),
                 senderId = json.optString("senderId", ""),
@@ -381,13 +439,8 @@ class ChatWebSocketClient @Inject constructor(
                 conversationSeq = json.optLong("conversation_seq", json.optLong("conversationSeq", 0L)),
                 isRead = json.optBoolean("isRead", false),
                 createdAt = json.optString("createdAt", ""),
-                product = if (productJson != null) ProductShareDto(
-                    id = productJson.optString("id", ""),
-                    title = productJson.optString("title", ""),
-                    price = productJson.optDouble("price", 0.0),
-                    currency = productJson.optString("currency", "MAD"),
-                    image = productJson.optString("image", "")
-                ) else null
+                product = product,
+                location = location
             )
         }
     }

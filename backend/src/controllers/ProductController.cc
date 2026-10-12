@@ -205,6 +205,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
 
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto buildArr = [&](const drogon::orm::Result &res) {
             Json::Value arr(Json::arrayValue);
             const std::size_t count = std::min<std::size_t>(res.size(), static_cast<std::size_t>(limit));
@@ -418,6 +419,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         if (merchant_name == merchant_id) merchant_name = chk[0]["name"].as<std::string>();
 
         auto trx = db->newTransaction();
+        if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto ins = trx->execSqlSync("INSERT INTO products (id,title,description,category,price,merchant_id,merchant_name,merchant_phone,quantity,currency,logo_uri,images_uris,images_uris_json,reels_uri,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) ON CONFLICT(id) DO NOTHING RETURNING id",
                         id, title, description, category, price, merchant_id, merchant_name, merchantPhone,
                         quantity, currency, logo_uri, images_uris, images_uris_json, reels_uri,

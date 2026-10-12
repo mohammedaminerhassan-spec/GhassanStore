@@ -403,7 +403,8 @@ dependencies {
   implementation(libs.androidx.hilt.work)
   "ksp"(libs.androidx.hilt.compiler)
   implementation(libs.androidx.security.crypto)
-  implementation(libs.compose.markdown)
+  implementation(libs.markdown.renderer)
+  implementation(libs.markdown.renderer.m3)
 
   debugImplementation(libs.leakcanary)
   implementation(libs.profileinstaller)

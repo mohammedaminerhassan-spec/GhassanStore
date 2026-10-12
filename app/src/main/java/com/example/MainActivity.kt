@@ -75,10 +75,6 @@ class MainActivity : ComponentActivity() {
             val shopViewModel: ShopViewModel = hiltViewModel()
             val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
 
-            var lastSyncedUserId by remember { mutableStateOf<String?>(null) }
-
-            var syncJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-
             LaunchedEffect(currentUser) {
                 if (currentUser != null) {
                     CallSignaling.start()
@@ -91,20 +87,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    val userId = currentUser?.id
-                    if (userId != null && lastSyncedUserId != userId) {
-                        lastSyncedUserId = userId
-                        syncJob?.cancel()
-                        syncJob = lifecycleScope.launch(Dispatchers.IO) {
-                            try { shopViewModel.repository.syncProductsFromServer() } catch (_: Exception) { }
-                            try { shopViewModel.repository.syncReelsFromServer() } catch (_: Exception) { }
-                            try { shopViewModel.repository.syncMerchantsFromServer() } catch (_: Exception) { }
-                        }
-                    }
+                    shopViewModel.onSessionChanged(currentUser?.id)
                 } else {
-                    lastSyncedUserId = null
-                    syncJob?.cancel()
-                    syncJob = null
+                    shopViewModel.onSessionEnded()
                     CallSignaling.stop()
                 }
             }

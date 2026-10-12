@@ -69,13 +69,11 @@ zxing = "3.5.3"
 # against Maven Central: 2.14 exists, 2.14.0 does not. Latest 2.x is 2.14.
 leakcanary = "2.14"
 
-# com.github.jeziellago:compose-markdown is NOT published on Maven Central, so
-# it can only come from JitPack (see settings.gradle.kts repositories). JitPack
-# builds on demand from GitHub and a version tag is MUTABLE, which means the
-# artifact behind "0.5.2" can change without the version changing. Pin this to
-# a commit SHA before any production release, or replace the library with a
-# Maven Central one (e.g. io.github.mikepenz:multiplatform-markdown-renderer).
-composeMarkdown = "0.5.2"
+# Markdown renderer from Maven Central (immutable artifacts). Replaces the old
+# JitPack-only com.github.jeziellago:compose-markdown whose mutable tag was a
+# supply-chain risk. Core + Material3 theme modules; image loading stays out
+# (separate coil artifact, not needed for AI chat text).
+markdownRenderer = "0.34.0"
 baselineProfile = "1.4.1"
 profileinstaller = "1.4.1"
 
@@ -155,8 +153,9 @@ androidx-hilt-navigation-compose = { group = "androidx.hilt", name = "hilt-navig
 androidx-hilt-work = { group = "androidx.hilt", name = "hilt-work", version.ref = "hiltExt" }
 androidx-hilt-compiler = { group = "androidx.hilt", name = "hilt-compiler", version.ref = "hiltExt" }
 
-# JitPack-only, see the composeMarkdown version note above.
-compose-markdown = { group = "com.github.jeziellago", name = "compose-markdown", version.ref = "composeMarkdown" }
+# Maven Central, see the markdownRenderer version note above.
+markdown-renderer = { group = "com.mikepenz", name = "multiplatform-markdown-renderer", version.ref = "markdownRenderer" }
+markdown-renderer-m3 = { group = "com.mikepenz", name = "multiplatform-markdown-renderer-m3", version.ref = "markdownRenderer" }
 
 androidx-paging-runtime = { group = "androidx.paging", name = "paging-runtime", version.ref = "paging" }
 androidx-paging-compose = { group = "androidx.paging", name = "paging-compose", version.ref = "paging" }

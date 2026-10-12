@@ -2,14 +2,20 @@ package com.example.domain.usecase.ai
 
 import com.example.core.domain.AppError
 import com.example.core.domain.Result
-import com.example.data.gemini.GeminiService
-import com.example.data.gemini.ModerationResult
+import com.example.data.ai.remote.AiApiService
+import com.example.data.ai.dto.SalesCoachRequestDto
+import com.example.data.ai.dto.ChatMessageDto
+import com.example.data.ai.dto.ProductContextDto
+import com.example.data.ai.dto.ReelContextDto
+import com.example.data.ai.dto.ModerationCheckRequest
+import com.example.data.ai.dto.ContentModerationResponseDto
+import com.example.data.ai.dto.PriceRangeRequestDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 class GetSalesCoachResponseUseCase @Inject constructor(
-    private val geminiService: GeminiService
+    private val aiApiService: AiApiService
 ) {
     suspend fun getCoachResponse(
         merchantName: String,
@@ -24,19 +30,29 @@ class GetSalesCoachResponseUseCase @Inject constructor(
         totalViews: Int = 0,
         totalLikes: Int = 0
     ): Result<String> = withContext(Dispatchers.IO) {
-        geminiService.chatWithSalesCoach(
-            merchantName = merchantName,
-            productsCount = productsCount,
-            reelsCount = reelsCount,
-            followersCount = followersCount,
-            userMessage = userMessage,
-            chatHistory = chatHistory,
-            targetLanguageName = targetLanguageName,
-            products = products,
-            reels = reels,
-            totalViews = totalViews,
-            totalLikes = totalLikes
-        ).toAppResult()
+        try {
+            val req = SalesCoachRequestDto(
+                merchant_name = merchantName,
+                products_count = productsCount,
+                reels_count = reelsCount,
+                followers_count = followersCount,
+                message = userMessage,
+                history = chatHistory.map { ChatMessageDto(it.first, it.second) },
+                language = targetLanguageName,
+                products = products,
+                reels = reels,
+                total_views = totalViews,
+                total_likes = totalLikes
+            )
+            val res = aiApiService.chatWithSalesCoach(req)
+            if (res.isSuccessful && !res.body()?.reply.isNullOrEmpty()) {
+                Result.Success(res.body()!!.reply)
+            } else {
+                Result.Error(AppError.Unknown(Exception("API Error")))
+            }
+        } catch (e: Exception) {
+            Result.Error(AppError.Unknown(e))
+        }
     }
 
     suspend fun moderateContent(
@@ -44,13 +60,24 @@ class GetSalesCoachResponseUseCase @Inject constructor(
         description: String,
         category: String,
         targetLanguageName: String
-    ): Result<ModerationResult> = withContext(Dispatchers.IO) {
-        geminiService.analyzeReelsAndGenerateDescription(
-            title = title,
-            category = category,
-            userDescription = description,
-            targetLanguageName = targetLanguageName
-        ).toAppResult()
+    ): Result<ContentModerationResponseDto> = withContext(Dispatchers.IO) {
+        try {
+            val req = ModerationCheckRequest(
+                title = title,
+                category = category,
+                description = description,
+                language = targetLanguageName
+            )
+            val res = aiApiService.moderateContentJson(req)
+            val body = res.body()
+            if (res.isSuccessful && body != null) {
+                Result.Success(body)
+            } else {
+                Result.Error(AppError.Unknown(Exception("API Error")))
+            }
+        } catch (e: Exception) {
+            Result.Error(AppError.Unknown(e))
+        }
     }
 
     suspend fun getPriceSuggestion(
@@ -59,16 +86,21 @@ class GetSalesCoachResponseUseCase @Inject constructor(
         category: String,
         targetLanguageName: String
     ): Result<String> = withContext(Dispatchers.IO) {
-        geminiService.suggestCompetitivePriceRange(
-            title = title,
-            description = description,
-            category = category,
-            targetLanguageName = targetLanguageName
-        ).toAppResult()
+        try {
+            val req = PriceRangeRequestDto(
+                title = title,
+                category = category,
+                description = description,
+                language = targetLanguageName
+            )
+            val res = aiApiService.suggestPriceRange(req)
+            if (res.isSuccessful && res.body() != null) {
+                Result.Success(res.body()!!.price_range)
+            } else {
+                Result.Error(AppError.Unknown(Exception("API Error")))
+            }
+        } catch (e: Exception) {
+            Result.Error(AppError.Unknown(e))
+        }
     }
-
-    private fun <D> kotlin.Result<D>.toAppResult(): Result<D> = fold(
-        onSuccess = { Result.Success(it) },
-        onFailure = { Result.Error(AppError.Unknown(it)) }
-    )
 }

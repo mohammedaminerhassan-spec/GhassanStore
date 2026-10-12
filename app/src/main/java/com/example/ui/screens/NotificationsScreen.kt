@@ -499,7 +499,7 @@ private fun SwipeBackground(dismissState: SwipeToDismissBoxState) {
         if (dismissState.targetValue != SwipeToDismissBoxValue.Settled) {
             Icon(
                 icon,
-                contentDescription = "Delete Notification",
+                contentDescription = "حذف الإشعار",
                 tint = Color.White
             )
         }

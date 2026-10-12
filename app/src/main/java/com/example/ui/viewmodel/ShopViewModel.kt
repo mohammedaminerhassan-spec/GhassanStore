@@ -106,6 +106,23 @@ class ShopViewModel @Inject constructor(
         }
     }
 
+    private var syncedUserId: String? = null
+
+    fun onSessionChanged(userId: String?) {
+        val marker = userId?.takeIf { it.isNotBlank() } ?: return
+        if (syncedUserId == marker) return
+        syncedUserId = marker
+        viewModelScope.launch(Dispatchers.IO) {
+            try { repository.syncMerchantsFromServer() } catch (_: Exception) { }
+            try { repository.syncProductsFromServer() } catch (_: Exception) { }
+            try { repository.syncReelsFromServer() } catch (_: Exception) { }
+        }
+    }
+
+    fun onSessionEnded() {
+        syncedUserId = null
+    }
+
     private val _reelsLoading = MutableStateFlow(true)
     val reelsLoading: StateFlow<Boolean> = _reelsLoading.asStateFlow()
 

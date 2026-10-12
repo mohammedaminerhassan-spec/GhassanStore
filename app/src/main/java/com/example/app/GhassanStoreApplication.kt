@@ -87,7 +87,6 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
             .memoryCache {
                 MemoryCache.Builder()
                     .maxSizePercent(context, 0.08)
-                    .strongReferencesEnabled(false)
                     .build()
             }
             .diskCache {

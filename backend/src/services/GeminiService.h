@@ -7,6 +7,7 @@ namespace services {
 
 struct ModerationResult {
     bool isSafe = false;
+    bool providerFailed = false;
     std::string reason;
     std::string generatedDescription;
 };

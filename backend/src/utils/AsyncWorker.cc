@@ -43,6 +43,10 @@ void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
 }
 
 void AsyncWorker::stop() {
+    stop(std::chrono::steady_clock::now() + std::chrono::seconds(5));
+}
+
+void AsyncWorker::stop(std::chrono::steady_clock::time_point deadline) {
     bool wasRunning = running_.exchange(false, std::memory_order_acq_rel);
     if (!wasRunning && workers_.empty()) return;
 
@@ -53,7 +57,6 @@ void AsyncWorker::stop() {
     }
     cv_.notify_all();
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (active_.load(std::memory_order_acquire) > 0) {
         if (std::chrono::steady_clock::now() >= deadline) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));

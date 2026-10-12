@@ -647,7 +647,7 @@ private fun TopPerformingReelsSection(reels: List<ReelEntity>) {
                             model = coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(480, 480).build(),
                             placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
                             error = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                            contentDescription = "Reel thumbnail", modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                            contentDescription = "صورة الريل المصغّرة", modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
                     }
                     Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))))
                     Column(modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)) {

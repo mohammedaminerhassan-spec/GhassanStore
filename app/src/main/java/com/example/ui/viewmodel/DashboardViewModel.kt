@@ -2,7 +2,7 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.websocket.AnalyticsWebSocketClient
+import com.example.data.websocket.ChatWebSocketClient
 import com.example.domain.repository.ai.IDashboardAnalyticsRepository
 import com.example.ui.state.DashboardUiState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -16,7 +16,7 @@ import javax.inject.Inject
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
     private val repository: IDashboardAnalyticsRepository,
-    private val analyticsWsClient: AnalyticsWebSocketClient
+    private val chatWsClient: ChatWebSocketClient
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(DashboardUiState())
@@ -30,7 +30,7 @@ class DashboardViewModel @Inject constructor(
     init {
         load(currentPeriod)
         viewModelScope.launch {
-            analyticsWsClient.liveEvents.collect {
+            chatWsClient.liveEvents.collect {
                 val now = System.currentTimeMillis()
                 if (now - lastLoadAtMs >= LIVE_REFRESH_MIN_INTERVAL_MS) {
                     load(currentPeriod, silent = true)

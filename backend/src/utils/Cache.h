@@ -84,17 +84,14 @@ public:
     using SubCallback = std::function<void(const std::string& channel, const std::string& msg)>;
     void subscribeLoop(const std::string& channel, SubCallback cb);
 
-    size_t poolSize() const { std::lock_guard<std::mutex> lk(poolMtx_); return pool_.size(); }
+    size_t poolSize() const { return static_cast<size_t>(poolSize_); }
 private:
     RedisCache();
     ~RedisCache();
-    bool connectOne(void* &outCtx);
-    void returnToPool(void* ctx);
-    void* borrowFromPool();
-    std::vector<void*> pool_;
-    mutable std::mutex poolMtx_;
-    std::condition_variable poolCv_;
-    size_t maxPool_ = 16;
+    bool initPool();
+    void clearPool();
+    std::mutex initMtx_;
+    std::atomic<size_t> poolSize_{0};
     std::atomic<bool> available_{false};
 
     std::atomic<int> consecFails_{0};
@@ -103,8 +100,11 @@ private:
     void recordFailure();
     std::string host_ = "127.0.0.1";
     int port_ = 6379;
-    bool initPool();
-    void clearPool();
+    std::string password_;
+#ifdef HAVE_HIREDIS
+    struct Pool;
+    std::shared_ptr<Pool> pool_;
+#endif
 };
 
 }
