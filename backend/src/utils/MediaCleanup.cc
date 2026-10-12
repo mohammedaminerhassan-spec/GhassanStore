@@ -188,10 +188,6 @@ std::string MediaCleanup::localRelativePath(const std::string& url) {
     return leaf;
 }
 
-bool MediaCleanup::isLocalUrl(const std::string& url) {
-    return !localRelativePath(url).empty();
-}
-
 long long MediaCleanup::fileSizeOf(const std::string& url) {
     const std::string leaf = localRelativePath(url);
     if (leaf.empty()) return 0;
@@ -432,16 +428,6 @@ void MediaCleanup::markDeletedByRef(const drogon::orm::DbClientPtr& db,
             "UPDATE media_assets SET deleted_at = NOW(), purged_at = NULL "
             "WHERE ref_table=$1 AND ref_id=$2 AND deleted_at IS NULL",
             refTable, refId);
-    } catch (...) {}
-}
-
-void MediaCleanup::markDeletedByOwner(const drogon::orm::DbClientPtr& db, const std::string& ownerId) {
-    if (!db || ownerId.empty()) return;
-    try {
-        db->execSqlSync(
-            "UPDATE media_assets SET deleted_at = NOW(), purged_at = NULL "
-            "WHERE owner_id=$1 AND deleted_at IS NULL",
-            ownerId);
     } catch (...) {}
 }
 

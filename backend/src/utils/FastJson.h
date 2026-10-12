@@ -25,14 +25,6 @@ public:
 
     const std::string& error() const noexcept { return err_; }
 
-    std::string stringField(std::string_view key,
-                            std::string_view fallback = {}) const;
-    long long intField(std::string_view key, long long fallback = 0) const;
-    double doubleField(std::string_view key, double fallback = 0.0) const;
-    bool boolField(std::string_view key, bool fallback = false) const;
-
-    Json::Value toJson() const;
-
 private:
     simdjson::padded_string buf_;
     simdjson::dom::element el_{};

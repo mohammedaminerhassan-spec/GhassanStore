@@ -118,32 +118,4 @@ inline void offloadCallback(Worker& worker,
     }
 }
 
-template <typename T, typename Worker, typename Fn>
-inline void offloadShared(std::weak_ptr<T> weakOwner,
-                          Worker& worker,
-                          Fn&& operation,
-                          std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
-    auto responseCb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(cb));
-    const bool accepted = worker.enqueue([weakOwner, op = std::forward<Fn>(operation), responseCb]() mutable {
-        auto once = std::make_shared<OnceResponder>();
-        drogon::HttpResponsePtr response;
-        if (auto owner = weakOwner.lock()) {
-            try {
-                response = op(std::move(owner));
-            } catch (...) {
-                response = makeError("internal_error", drogon::k500InternalServerError);
-            }
-        } else {
-            response = makeError("shutting_down", drogon::k503ServiceUnavailable);
-        }
-        once->send(responseCb, response);
-    });
-    if (!accepted) {
-        auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
-        response->addHeader("Retry-After", "2");
-        auto once = std::make_shared<OnceResponder>();
-        once->send(responseCb, response);
-    }
-}
-
 }

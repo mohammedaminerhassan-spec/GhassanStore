@@ -13,13 +13,6 @@ simdjson::dom::parser& localParser() {
     return p;
 }
 
-simdjson::dom::element fieldAt(const simdjson::dom::element& root,
-                                std::string_view key) {
-    auto r = root.at_key(key);
-    if (r.error()) return simdjson::dom::element();
-    return r.value_unsafe();
-}
-
 }  // namespace
 
 bool convertTo(const simdjson::dom::element& el, Json::Value& out) {
@@ -90,56 +83,6 @@ bool FastDoc::load(std::string_view text) {
     }
     err_ = "not a container";
     return false;
-}
-
-std::string FastDoc::stringField(std::string_view key,
-                                std::string_view fallback) const {
-    if (!ok_) return std::string(fallback);
-    auto v = fieldAt(el_, key);
-    if (v.type() != simdjson::dom::element_type::STRING) {
-        return std::string(fallback);
-    }
-    const std::string_view sv = v.get_string().value();
-    return std::string(sv.data(), sv.size());
-}
-
-long long FastDoc::intField(std::string_view key, long long fallback) const {
-    if (!ok_) return fallback;
-    auto v = fieldAt(el_, key);
-    if (v.type() == simdjson::dom::element_type::INT64) return v.get_int64().value_unsafe();
-    if (v.type() == simdjson::dom::element_type::UINT64) {
-        return static_cast<long long>(v.get_uint64().value_unsafe());
-    }
-    if (v.type() == simdjson::dom::element_type::DOUBLE) {
-        return static_cast<long long>(v.get_double().value_unsafe());
-    }
-    return fallback;
-}
-
-double FastDoc::doubleField(std::string_view key, double fallback) const {
-    if (!ok_) return fallback;
-    auto v = fieldAt(el_, key);
-    if (v.type() == simdjson::dom::element_type::DOUBLE) return v.get_double().value_unsafe();
-    if (v.type() == simdjson::dom::element_type::INT64) {
-        return static_cast<double>(v.get_int64().value_unsafe());
-    }
-    if (v.type() == simdjson::dom::element_type::UINT64) {
-        return static_cast<double>(v.get_uint64().value_unsafe());
-    }
-    return fallback;
-}
-
-bool FastDoc::boolField(std::string_view key, bool fallback) const {
-    if (!ok_) return fallback;
-    auto v = fieldAt(el_, key);
-    if (v.type() == simdjson::dom::element_type::BOOL) return v.get_bool().value_unsafe();
-    return fallback;
-}
-
-Json::Value FastDoc::toJson() const {
-    Json::Value out;
-    if (ok_) convertTo(el_, out);
-    return out;
 }
 
 bool parseFast(std::string_view text, Json::Value& out) {

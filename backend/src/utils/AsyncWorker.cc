@@ -5,11 +5,6 @@
 
 namespace utils {
 
-AsyncWorker& AsyncWorker::instance() {
-    static AsyncWorker worker;
-    return worker;
-}
-
 void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
     bool expected = false;
     if (!running_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;

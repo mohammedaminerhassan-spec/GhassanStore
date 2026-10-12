@@ -19,7 +19,6 @@ public:
     static const char* storageKindName(StorageKind k);
 
     static std::string localRelativePath(const std::string& url);
-    static bool isLocalUrl(const std::string& url);
     static bool deleteLocalFile(const std::string& urlOrPath);
     static long long fileSizeOf(const std::string& url);
 
@@ -83,8 +82,6 @@ public:
     static void markDeletedByRef(const drogon::orm::DbClientPtr& db,
                                  const std::string& refTable,
                                  const std::string& refId);
-
-    static void markDeletedByOwner(const drogon::orm::DbClientPtr& db, const std::string& ownerId);
 
     static void sweepExpired(int retainDays, int orphanGraceDays, std::size_t batch);
 };

@@ -33,11 +33,11 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 if [ "$DO_BACKUP" = "1" ]; then
   command -v pg_dump >/dev/null 2>&1 || { echo "[migrate] FATAL: pg_dump not found (needed for pre-migration backup)." >&2; exit 1; }
   BACKUP_FILE="$SCRIPT_DIR/backup-pre-migrate-$STAMP.sql"
-  echo "[migrate] 0/18 backup → $BACKUP_FILE"
+  echo "[migrate] 0/20 backup → $BACKUP_FILE"
   pg_dump "$DATABASE_URL" -F p -f "$BACKUP_FILE"
   echo "[migrate] backup OK ($(wc -c < "$BACKUP_FILE" 2>/dev/null || echo ?) bytes)"
 else
-  echo "[migrate] 0/18 backup SKIPPED (--no-backup)"
+  echo "[migrate] 0/20 backup SKIPPED (--no-backup)"
 fi
 
 apply() {
@@ -72,7 +72,9 @@ apply "14/18" "14_fts_backfill.sql" "SELECT count(*) FROM pg_indexes WHERE index
 apply "15/18" "15_reels_feed.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_reels_feed_cover'" "1"
 apply "16/18" "16_denormalized_counters.sql" "SELECT count(*) FROM pg_trigger WHERE tgname='trg_sync_reel_comments_count'" "1"
 apply "17/18" "17_chat_order_payment_hardening.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_orders_merchant_cursor'" "1"
-apply "18/18" "17_media_assets.sql" "SELECT count(*) FROM information_schema.tables WHERE table_name='media_assets'" "1"
+apply "18/20" "18_media_assets.sql" "SELECT count(*) FROM information_schema.tables WHERE table_name='media_assets'" "1"
+apply "19/20" "19_refresh_reuse_family.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='refresh_token_reuse' AND column_name='family_id'" "1"
+apply "20/20" "20_merchants_phone_unique.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='ux_merchants_phone_ci'" "1"
 
-echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup + money type + architecture fixes + analytics + backend P0 indexes + refresh family + FTS backfill + reels feed cover + chat/order/payment hardening + media_assets verified."
+echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup + money type + architecture fixes + analytics + backend P0 indexes + refresh family + FTS backfill + reels feed cover + chat/order/payment hardening + media_assets + reuse family + phone unique verified."
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"

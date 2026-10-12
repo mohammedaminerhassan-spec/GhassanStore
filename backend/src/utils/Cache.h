@@ -29,7 +29,6 @@ public:
     void put(const std::string& key, const std::string& value, int ttlSec = 10);
     void put(const std::string& key, std::string&& value, int ttlSec = 10);
     void del(const std::string& key);
-    void clear();
 
     static int getProductVersion();
     static void incrementProductVersion();

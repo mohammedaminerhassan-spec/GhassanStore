@@ -141,9 +141,6 @@ void LruCache::del(const std::string& key) {
     std::lock_guard<std::mutex> lk(s.mtx);
     auto it=s.map.find(key); if(it!=s.map.end()){ s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
 }
-void LruCache::clear() {
-    for (auto &s: shards_) { std::lock_guard<std::mutex> lk(s.mtx); s.map.clear(); s.lru.clear(); s.bytes = 0; }
-}
 
 namespace {
 #ifdef HAVE_HIREDIS

@@ -13,8 +13,6 @@ namespace utils {
 
 class AsyncWorker {
 public:
-    static AsyncWorker& instance();
-
     void start(std::size_t nThreads = 2, std::size_t capacity = 2048);
     void stop();
     void stop(std::chrono::steady_clock::time_point deadline);
