@@ -15,17 +15,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import com.example.ui.theme.*
 
 @Composable
@@ -164,39 +160,6 @@ fun GsChip(
         trailingIcon = if (closable) {{ Icon(imageVector = Icons.Default.Close, contentDescription = "إزالة", modifier = Modifier.size(18.dp)) }} else null,
         shape = RoundedCornerShape(50)
     )
-}
-
-@Composable
-fun GsAvatar(
-    modifier: Modifier = Modifier.size(48.dp),
-    imageUrl: String? = null,
-    name: String? = null
-) {
-    if (imageUrl != null) {
-        AsyncImage(
-            model = imageUrl,
-            contentDescription = name ?: "Avatar",
-            modifier = modifier.clip(CircleShape),
-            contentScale = ContentScale.Crop
-        )
-    } else {
-        GsAvatarFallback(name, modifier)
-    }
-}
-
-@Composable
-private fun GsAvatarFallback(name: String?, modifier: Modifier) {
-    Box(
-        modifier = modifier.background(Brush.linearGradient(GradientBrand), CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = name?.take(1)?.uppercase() ?: "?",
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = 20.sp
-        )
-    }
 }
 
 @Composable

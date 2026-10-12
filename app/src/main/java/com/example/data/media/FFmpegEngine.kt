@@ -1,13 +1,32 @@
+@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.example.data.media
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.FFmpegKitConfig
-import com.arthenica.ffmpegkit.FFprobeKit
-import com.arthenica.ffmpegkit.ReturnCode
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -17,7 +36,6 @@ object FFmpegEngine {
     private const val TAG = "FFmpegEngine"
 
     private val encodeSemaphore = kotlinx.coroutines.sync.Semaphore(1)
-    private const val ENCODE_THREADS = 2
     private const val MAX_INPUT_BYTES = 256L * 1024L * 1024L
 
     const val REEL_MAX_SHORT_EDGE = 480
@@ -41,60 +59,6 @@ object FFmpegEngine {
             get() = if (sizeBefore > 0) (1f - sizeAfter.toFloat() / sizeBefore.toFloat()) * 100f else 0f
     }
 
-    private fun fitTier(h: Int) =
-        "scale=w='if(gt(iw,ih),-2,min($h,iw))':h='if(gt(iw,ih),$h,-2)',scale=trunc(iw/2)*2:trunc(ih/2)*2"
-
-    private fun safInputPath(context: Context, uri: Uri): String {
-        return try {
-            FFmpegKitConfig.getSafParameter(context, uri, "r")?.takeIf { it.isNotBlank() } ?: ""
-        } catch (_: Exception) {
-            ""
-        }
-    }
-
-    private fun escapePath(path: String?): String {
-        if (path.isNullOrBlank()) throw IllegalArgumentException("Invalid media path (SAF null)")
-        val sanitized = path.filter { c -> c.code >= 0x20 && c.code != 0x7F }
-        return "\"${sanitized.replace("\"", "\\\"")}\""
-    }
-
-    private suspend fun executeCancellableFFmpeg(
-        command: String,
-        outputFile: File? = null,
-        durationUs: Long = 0L,
-        onProgress: ((Float) -> Unit)? = null
-    ): com.arthenica.ffmpegkit.FFmpegSession = suspendCancellableCoroutine { cont ->
-        var lastPct = -1
-        val session = FFmpegKit.executeAsync(
-            command,
-            { s ->
-                if (cont.isActive) cont.resume(s)
-            },
-            null,
-            if (onProgress != null && durationUs > 0) {
-                { stats ->
-                    if (stats != null) {
-                        val pct = (stats.time / durationUs.toDouble()).toFloat().coerceIn(0f, 1f)
-                        val p = (pct * 100).toInt()
-                        if (p != lastPct) {
-                            lastPct = p
-                            onProgress(pct)
-                        }
-                    }
-                }
-            } else null
-        )
-
-        cont.invokeOnCancellation {
-            try {
-                FFmpegKit.cancel(session.sessionId)
-            } catch (_: Throwable) {
-                FFmpegKit.cancel()
-            }
-            outputFile?.let { if (it.exists()) it.delete() }
-        }
-    }
-
     data class VideoProbe(
         val width: Int,
         val height: Int,
@@ -103,27 +67,183 @@ object FFmpegEngine {
         val sizeBytes: Long
     )
 
+    private fun openRetriever(context: Context, uri: Uri): MediaMetadataRetriever? {
+        return try {
+            MediaMetadataRetriever().apply { setDataSource(context, uri) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun sourceSizeBytes(context: Context, uri: Uri): Long {
+        return try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    private fun displaySize(width: Int, height: Int, rotation: Int): Pair<Int, Int> {
+        return if (rotation == 90 || rotation == 270) Pair(height, width) else Pair(width, height)
+    }
+
     suspend fun probeVideo(context: Context, inputUri: Uri): Result<VideoProbe> = withContext(Dispatchers.IO) {
+        var retriever: MediaMetadataRetriever? = null
         try {
-            val inputPath = try { FFmpegKitConfig.getSafParameter(context, inputUri, "r") } catch (_: Exception) { null }
-            if (inputPath.isNullOrBlank()) return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
-            val sizeBytes = try {
-                context.contentResolver.openFileDescriptor(inputUri, "r")?.use { it.statSize } ?: 0L
-            } catch (_: Exception) { 0L }
+            val sizeBytes = sourceSizeBytes(context, inputUri)
             if (sizeBytes <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
-            val session = FFprobeKit.getMediaInformation(inputPath)
-            val info = session.mediaInformation ?: return@withContext Result.failure(Exception("Cannot probe media"))
-            val videoStream = info.streams?.find { it.type == "video" }
-                ?: return@withContext Result.failure(Exception("No video stream"))
-            val w = videoStream.width?.toInt() ?: 0
-            val h = videoStream.height?.toInt() ?: 0
-            if (w <= 0 || h <= 0) return@withContext Result.failure(Exception("Invalid video dimensions"))
-            val durationMs = ((info.duration?.toDoubleOrNull() ?: 0.0) * 1000).toLong()
+            retriever = openRetriever(context, inputUri)
+                ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val (dw, dh) = displaySize(w, h, rotation)
+            if (dw <= 0 || dh <= 0) return@withContext Result.failure(Exception("No video stream"))
+            if (dw <= 0 || dh <= 0) return@withContext Result.failure(Exception("Invalid video dimensions"))
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
-            Result.success(VideoProbe(w, h, getVideoFps(context, inputUri), durationMs, sizeBytes))
+            Result.success(VideoProbe(dw, dh, getVideoFps(context, inputUri), durationMs, sizeBytes))
         } catch (e: Throwable) {
             Log.e(TAG, "probeVideo failed: ${e.message}", e)
             Result.failure(Exception("Probe failed: ${e.message}"))
+        } finally {
+            try {
+                retriever?.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun getVideoFps(context: Context, inputUri: android.net.Uri): Double? = withContext(Dispatchers.IO) {
+        var retriever: MediaMetadataRetriever? = null
+        try {
+            retriever = openRetriever(context, inputUri) ?: return@withContext null
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toDoubleOrNull()
+        } catch (e: Exception) {
+            Log.e(TAG, "getVideoFps failed: ${e.message}", e)
+            null
+        } finally {
+            try {
+                retriever?.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private suspend fun runTransformer(
+        context: Context,
+        inputUri: Uri,
+        outputFile: File,
+        targetFps: Int,
+        onProgress: ((Float) -> Unit)?
+    ): Result<Unit> {
+        var transformer: Transformer? = null
+        val mainHandler = Handler(Looper.getMainLooper())
+        return try {
+            encodeSemaphore.acquire()
+            try {
+                suspendCancellableCoroutine { cont ->
+                    val appContext = context.applicationContext
+                    val pollScope = CoroutineScope(cont.context + SupervisorJob())
+                    var progressJob: kotlinx.coroutines.Job? = null
+                    val listener = object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            progressJob?.cancel()
+                            if (outputFile.exists() && outputFile.length() > 0L) {
+                                if (onProgress != null) onProgress(1f)
+                                if (cont.isActive) cont.resume(Result.success(Unit))
+                            } else {
+                                if (outputFile.exists()) outputFile.delete()
+                                if (cont.isActive) cont.resume(Result.failure(Exception("Transform produced empty output")))
+                            }
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException
+                        ) {
+                            progressJob?.cancel()
+                            if (outputFile.exists()) outputFile.delete()
+                            if (cont.isActive) cont.resume(
+                                Result.failure(Exception("Transform failed: ${exportException.message ?: "unknown"}"))
+                            )
+                        }
+                    }
+                    val built: Transformer = try {
+                        val latch = java.util.concurrent.CountDownLatch(1)
+                        var t: Transformer? = null
+                        var buildError: Throwable? = null
+                        mainHandler.post {
+                            try {
+                                t = Transformer.Builder(appContext)
+                                    .setVideoMimeType(MimeTypes.VIDEO_H264)
+                                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                                    .setPortraitEncodingEnabled(true)
+                                    .addListener(listener)
+                                    .build()
+                            } catch (e: Throwable) {
+                                buildError = e
+                            } finally {
+                                latch.countDown()
+                            }
+                        }
+                        latch.await()
+                        transformer = t
+                        t ?: throw buildError ?: IllegalStateException("Transformer build failed")
+                    } catch (e: Throwable) {
+                        progressJob?.cancel()
+                        pollScope.cancel()
+                        if (cont.isActive) cont.resume(Result.failure(e as? Exception ?: Exception("$e")))
+                        return@suspendCancellableCoroutine
+                    }
+                    val edited = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
+                        .setEffects(
+                            Effects(
+                                emptyList<AudioProcessor>(),
+                                listOf(Presentation.createForShortSide(REEL_MAX_SHORT_EDGE))
+                            )
+                        )
+                        .setFrameRate(targetFps)
+                        .build()
+                    progressJob = pollScope.launch {
+                        val holder = ProgressHolder()
+                        while (isActive) {
+                            try {
+                                built.getProgress(holder)
+                                val f = (holder.progress / 100f).coerceIn(0f, 1f)
+                                if (onProgress != null) onProgress(f)
+                            } catch (_: Exception) {
+                            }
+                            delay(200)
+                        }
+                    }
+                    mainHandler.post {
+                        try {
+                            built.start(edited, outputFile.absolutePath)
+                        } catch (e: Throwable) {
+                            if (cont.isActive) cont.resume(Result.failure(e as? Exception ?: Exception("$e")))
+                        }
+                    }
+                    cont.invokeOnCancellation {
+                        pollScope.cancel()
+                        progressJob?.cancel()
+                        mainHandler.post {
+                            try {
+                                transformer?.cancel()
+                            } catch (_: Exception) {
+                            }
+                        }
+                        if (outputFile.exists()) outputFile.delete()
+                    }
+                }
+            } finally {
+                encodeSemaphore.release()
+            }
+        } catch (e: Throwable) {
+            if (outputFile.exists()) outputFile.delete()
+            Log.e(TAG, "runTransformer failed: ${e.message}", e)
+            Result.failure(Exception("Reel preparation failed: ${e.message}"))
         }
     }
 
@@ -134,23 +254,25 @@ object FFmpegEngine {
         forceNormalize: Boolean = false
     ): Result<ReelPrepareResult> = withContext(Dispatchers.IO) {
         var outputFile: File? = null
+        var retriever: MediaMetadataRetriever? = null
         try {
-            val inputPath = try { FFmpegKitConfig.getSafParameter(context, inputUri, "r") } catch (_: Exception) { null }
-            if (inputPath.isNullOrBlank()) return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
-            val srcFile = context.contentResolver.openFileDescriptor(inputUri, "r")?.use { fd ->
-                return@use fd.statSize
-            } ?: 0L
+            val srcFile = sourceSizeBytes(context, inputUri)
             if (srcFile <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
-
             if (srcFile > MAX_INPUT_BYTES) return@withContext Result.failure(Exception("Video too large (max 256MB)"))
 
-            val session = FFprobeKit.getMediaInformation(inputPath)
-            val info = session.mediaInformation
-            val videoStream = info?.streams?.find { it.type == "video" }
-            val origWidth = videoStream?.width?.toInt() ?: 0
-            val origHeight = videoStream?.height?.toInt() ?: 0
+            retriever = openRetriever(context, inputUri)
+                ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val (origWidth, origHeight) = displaySize(w, h, rotation)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+            retriever = null
             val origFps = getVideoFps(context, inputUri)
-            val durationMs = ((info?.duration?.toDoubleOrNull() ?: 0.0) * 1000).toLong()
 
             if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
             try {
@@ -194,61 +316,38 @@ object FFmpegEngine {
                 "reel_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
 
-            val scaleArg = "-vf \"${fitTier(REEL_MAX_SHORT_EDGE)}\" "
-            val fpsArg = "-r $targetFps "
-            val crf = 28
-            val maxrate = "1000k"
-            val bufsize = "2000k"
+            Log.i(TAG, "Reel transcode (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps -> ${REEL_MAX_SHORT_EDGE}p @ ${targetFps}fps, H264/AAC, mode=${if (needsDownscale) "downscale" else "size-only"})")
 
-            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} " +
-                    "-c:v libx264 -preset veryfast -crf $crf " +
-                    "-maxrate $maxrate -bufsize $bufsize " +
-                    "-pix_fmt yuv420p -profile:v high -level 3.1 " +
-                    "-tune fastdecode " +
-                    "-g 60 -keyint_min 30 " +
-                    "-map_metadata -1 " +
-                    scaleArg +
-                    fpsArg +
-                    "-c:a aac -b:a 64k -ac 1 " +
-                    "-movflags +faststart " +
-                    escapePath(outputFile.absolutePath)
-
-            Log.i(TAG, "Reel re-encode (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps -> ${REEL_MAX_SHORT_EDGE}p @ ${targetFps}fps, crf $crf, mono64k, mode=${if (needsDownscale) "downscale" else "size-only"})")
-
-            val durationUs = durationMs * 1000L
-            encodeSemaphore.acquire()
-            val done = try {
-                executeCancellableFFmpeg(command, outputFile, durationUs, onProgress)
-            } finally {
-                encodeSemaphore.release()
+            val transformResult = runTransformer(context, inputUri, outputFile, targetFps, onProgress)
+            if (transformResult.isFailure) {
+                outputFile.let { if (it.exists()) it.delete() }
+                return@withContext Result.failure(transformResult.exceptionOrNull() ?: Exception("Transform failed"))
             }
-
-            if (ReturnCode.isSuccess(done.returnCode) && outputFile.exists() && outputFile.length() > 0L) {
-                val sizeAfter = outputFile.length()
-                Log.i(TAG, "Reel re-encoded successfully (${formatSize(srcFile)} → ${formatSize(sizeAfter)})")
-                if (onProgress != null) onProgress(1f)
-                Result.success(
-                    ReelPrepareResult(
-                        outputUri = Uri.fromFile(outputFile),
-                        wasReencoded = true,
-                        originalWidth = origWidth,
-                        originalHeight = origHeight,
-                        originalFps = origFps,
-                        targetFps = targetFps,
-                        durationMs = durationMs,
-                        sizeBefore = srcFile,
-                        sizeAfter = sizeAfter
-                    )
+            val sizeAfter = outputFile.length()
+            Log.i(TAG, "Reel transcoded successfully (${formatSize(srcFile)} → ${formatSize(sizeAfter)})")
+            if (onProgress != null) onProgress(1f)
+            Result.success(
+                ReelPrepareResult(
+                    outputUri = Uri.fromFile(outputFile),
+                    wasReencoded = true,
+                    originalWidth = origWidth,
+                    originalHeight = origHeight,
+                    originalFps = origFps,
+                    targetFps = targetFps,
+                    durationMs = durationMs,
+                    sizeBefore = srcFile,
+                    sizeAfter = sizeAfter
                 )
-            } else {
-                outputFile?.let { if (it.exists()) it.delete() }
-                val logs = done.logsAsString?.takeLast(300) ?: "unknown"
-                Result.failure(Exception("FFmpeg reel re-encode failed. RC=${done.returnCode}\n$logs"))
-            }
+            )
         } catch (e: Throwable) {
             outputFile?.let { if (it.exists()) it.delete() }
             Log.e(TAG, "prepareReelVideo failed: ${e.message}", e)
             Result.failure(Exception("Reel preparation failed: ${e.message}"))
+        } finally {
+            try {
+                retriever?.release()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -264,25 +363,52 @@ object FFmpegEngine {
         return "%.1f %s".format(v, units[i])
     }
 
-    suspend fun getVideoFps(context: Context, inputUri: android.net.Uri): Double? = withContext(Dispatchers.IO) {
+    private fun saveFrame(
+        context: Context,
+        frame: Bitmap,
+        prefix: String,
+        maxEdge: Int,
+        quality: Int
+    ): Result<File> {
+        var outputFile: File? = null
         try {
-            val inputPath = safInputPath(context, inputUri)
-            val session = FFprobeKit.getMediaInformation(inputPath)
-            val info = session.mediaInformation ?: return@withContext null
-            val streams = info.streams ?: return@withContext null
-            val videoStream = streams.find { it.type == "video" } ?: return@withContext null
-            val frameRateStr = videoStream.getStringProperty("avg_frame_rate") ?: return@withContext null
-            val parts = frameRateStr.split("/")
-            if (parts.size == 2) {
-                val num = parts[0].toDoubleOrNull() ?: return@withContext null
-                val den = parts[1].toDoubleOrNull() ?: return@withContext null
-                if (den > 0) num / den else null
+            val scaled = if (maxOf(frame.width, frame.height) > maxEdge) {
+                val scale = maxEdge.toFloat() / maxOf(frame.width, frame.height).toFloat()
+                Bitmap.createScaledBitmap(
+                    frame,
+                    (frame.width * scale).toInt().coerceAtLeast(2),
+                    (frame.height * scale).toInt().coerceAtLeast(2),
+                    true
+                )
             } else {
-                frameRateStr.toDoubleOrNull()
+                frame
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "getVideoFps failed: ${e.message}", e)
-            null
+            outputFile = File(
+                MediaStorage.getThumbnailsDir(context),
+                "${prefix}_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
+            )
+            outputFile.outputStream().use { out ->
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                    return Result.failure(Exception("Thumbnail encode failed"))
+                }
+            }
+            if (scaled !== frame) {
+                try {
+                    scaled.recycle()
+                } catch (_: Exception) {
+                }
+            }
+            return if (outputFile.length() > 0L) {
+                Log.i(TAG, "Thumbnail generated → ${outputFile.absolutePath}")
+                Result.success(outputFile)
+            } else {
+                outputFile.delete()
+                Result.failure(Exception("Thumbnail generation failed"))
+            }
+        } catch (e: Throwable) {
+            outputFile?.let { if (it.exists()) it.delete() }
+            Log.e(TAG, "saveFrame failed: ${e.message}", e)
+            return Result.failure(Exception("Thumbnail generation failed: ${e.message}"))
         }
     }
 
@@ -291,29 +417,30 @@ object FFmpegEngine {
         inputUri: android.net.Uri,
         timeSeconds: Float = 1f
     ): Result<File> = withContext(Dispatchers.IO) {
-        var outputFile: File? = null
+        var retriever: MediaMetadataRetriever? = null
         try {
-            val inputPath = safInputPath(context, inputUri)
-            outputFile = File(
-                MediaStorage.getThumbnailsDir(context),
-                "thumb_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
-            )
-            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} -ss $timeSeconds -vframes 1 -q:v 2 ${escapePath(outputFile.absolutePath)}"
-
-            val session = executeCancellableFFmpeg(command, outputFile)
-            if (ReturnCode.isSuccess(session.returnCode) && (outputFile?.length() ?: 0L) > 0L) {
-                Log.i(TAG, "Thumbnail generated → ${outputFile.absolutePath}")
-                Result.success(outputFile)
-            } else {
-                outputFile?.let { if (it.exists()) it.delete() }
-                val error = "FFmpeg thumbnail failed. RC=${session.returnCode}"
-                Log.e(TAG, error)
-                Result.failure(Exception(error))
+            retriever = openRetriever(context, inputUri)
+                ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
+            val frame = retriever.getFrameAtTime(
+                (timeSeconds * 1_000_000L).toLong(),
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            ) ?: return@withContext Result.failure(Exception("Thumbnail generation failed"))
+            try {
+                saveFrame(context, frame, "thumb", 960, 85)
+            } finally {
+                try {
+                    if (!frame.isRecycled) frame.recycle()
+                } catch (_: Exception) {
+                }
             }
         } catch (e: Throwable) {
-            outputFile?.let { if (it.exists()) it.delete() }
             Log.e(TAG, "generateThumbnail failed: ${e.message}", e)
             Result.failure(Exception("Thumbnail generation failed: ${e.message}"))
+        } finally {
+            try {
+                retriever?.release()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -322,33 +449,35 @@ object FFmpegEngine {
         inputUri: android.net.Uri,
         timeSeconds: Float = 1f
     ): Result<File> = withContext(Dispatchers.IO) {
-        var outputFile: File? = null
+        var retriever: MediaMetadataRetriever? = null
         try {
-            val inputPath = safInputPath(context, inputUri)
-            outputFile = File(
-                MediaStorage.getThumbnailsDir(context),
-                "thumb_s_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
-            )
-            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} " +
-                    "-ss $timeSeconds -vframes 1 " +
-                    "-vf \"scale='min(480,iw)':-2,scale=trunc(iw/2)*2:trunc(ih/2)*2\" " +
-                    "-q:v 5 -map_metadata -1 " +
-                    escapePath(outputFile.absolutePath)
-
-            val session = executeCancellableFFmpeg(command, outputFile)
-            if (ReturnCode.isSuccess(session.returnCode) && (outputFile?.length() ?: 0L) > 0L) {
-                Log.i(TAG, "Small thumbnail generated → ${outputFile.absolutePath} (${outputFile.length()}B)")
-                Result.success(outputFile)
-            } else {
-                outputFile?.let { if (it.exists()) it.delete() }
-                val error = "FFmpeg small thumbnail failed. RC=${session.returnCode}"
-                Log.e(TAG, error)
-                Result.failure(Exception(error))
+            retriever = openRetriever(context, inputUri)
+                ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
+            val frame = retriever.getFrameAtTime(
+                (timeSeconds * 1_000_000L).toLong(),
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            ) ?: return@withContext Result.failure(Exception("Small thumbnail failed"))
+            try {
+                val result = saveFrame(context, frame, "thumb_s", 480, 70)
+                if (result.isSuccess) {
+                    val f = result.getOrThrow()
+                    Log.i(TAG, "Small thumbnail generated → ${f.absolutePath} (${f.length()}B)")
+                }
+                result
+            } finally {
+                try {
+                    if (!frame.isRecycled) frame.recycle()
+                } catch (_: Exception) {
+                }
             }
         } catch (e: Throwable) {
-            outputFile?.let { if (it.exists()) it.delete() }
             Log.e(TAG, "generateThumbnailSmall failed: ${e.message}", e)
             Result.failure(Exception("Small thumbnail failed: ${e.message}"))
+        } finally {
+            try {
+                retriever?.release()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -358,21 +487,24 @@ object FFmpegEngine {
         onProgress: ((Float) -> Unit)? = null
     ): Result<ReelPrepareResult> = withContext(Dispatchers.IO) {
         var outputFile: File? = null
+        var retriever: MediaMetadataRetriever? = null
         try {
-            val inputPath = safInputPath(context, inputUri)
-            if (inputPath.isBlank()) return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
-            val srcSize = try {
-                context.contentResolver.openFileDescriptor(inputUri, "r")?.use { it.statSize } ?: 0L
-            } catch (_: Exception) { 0L }
+            val srcSize = sourceSizeBytes(context, inputUri)
             if (srcSize <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
 
-            val session = FFprobeKit.getMediaInformation(inputPath)
-            val info = session.mediaInformation
-            val videoStream = info?.streams?.find { it.type == "video" }
-            val origWidth = videoStream?.width?.toInt() ?: 0
-            val origHeight = videoStream?.height?.toInt() ?: 0
+            retriever = openRetriever(context, inputUri)
+                ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val (origWidth, origHeight) = displaySize(w, h, rotation)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+            retriever = null
             val origFps = getVideoFps(context, inputUri)
-            val durationMs = ((info?.duration?.toDoubleOrNull() ?: 0.0) * 1000).toLong()
             if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
 
             val targetFps = when {
@@ -384,53 +516,38 @@ object FFmpegEngine {
                 MediaStorage.getExportsDir(context),
                 "reel480_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
-            val command = "-y -threads $ENCODE_THREADS -i ${escapePath(inputPath)} " +
-                    "-c:v libx264 -preset veryfast -crf 30 " +
-                    "-maxrate 900k -bufsize 1800k " +
-                    "-pix_fmt yuv420p -profile:v high -level 3.1 " +
-                    "-tune fastdecode " +
-                    "-g 48 -keyint_min 24 " +
-                    "-map_metadata -1 " +
-                    "-vf \"${fitTier(480)}\" " +
-                    "-r $targetFps " +
-                    "-c:a aac -b:a 64k -ac 1 " +
-                    "-movflags +faststart " +
-                    escapePath(outputFile.absolutePath)
 
-            Log.i(TAG, "Reel COMPACT re-encode (${origWidth}x$origHeight → 480p/CRF30/mono): $command")
-            val durationUs = durationMs * 1000L
-            encodeSemaphore.acquire()
-            val done = try {
-                executeCancellableFFmpeg(command, outputFile, durationUs, onProgress)
-            } finally {
-                encodeSemaphore.release()
+            Log.i(TAG, "Reel COMPACT transcode (${origWidth}x$origHeight → 480p/24fps/H264): hardware encode")
+            val transformResult = runTransformer(context, inputUri, outputFile, targetFps, onProgress)
+            if (transformResult.isFailure) {
+                outputFile.let { if (it.exists()) it.delete() }
+                return@withContext Result.failure(transformResult.exceptionOrNull() ?: Exception("Compact compression failed"))
             }
-            if (ReturnCode.isSuccess(done.returnCode) && outputFile.exists() && outputFile.length() > 0L) {
-                val sizeAfter = outputFile.length()
-                Log.i(TAG, "Reel compact OK (${formatSize(srcSize)} → ${formatSize(sizeAfter)})")
-                if (onProgress != null) onProgress(1f)
-                Result.success(
-                    ReelPrepareResult(
-                        outputUri = Uri.fromFile(outputFile),
-                        wasReencoded = true,
-                        originalWidth = origWidth,
-                        originalHeight = origHeight,
-                        originalFps = origFps,
-                        targetFps = targetFps,
-                        durationMs = durationMs,
-                        sizeBefore = srcSize,
-                        sizeAfter = sizeAfter
-                    )
+            val sizeAfter = outputFile.length()
+            Log.i(TAG, "Reel compact OK (${formatSize(srcSize)} → ${formatSize(sizeAfter)})")
+            if (onProgress != null) onProgress(1f)
+            Result.success(
+                ReelPrepareResult(
+                    outputUri = Uri.fromFile(outputFile),
+                    wasReencoded = true,
+                    originalWidth = origWidth,
+                    originalHeight = origHeight,
+                    originalFps = origFps,
+                    targetFps = targetFps,
+                    durationMs = durationMs,
+                    sizeBefore = srcSize,
+                    sizeAfter = sizeAfter
                 )
-            } else {
-                outputFile?.let { if (it.exists()) it.delete() }
-                val logs = done.logsAsString?.takeLast(300) ?: "unknown"
-                Result.failure(Exception("FFmpeg compact re-encode failed. RC=${done.returnCode}\n$logs"))
-            }
+            )
         } catch (e: Throwable) {
             outputFile?.let { if (it.exists()) it.delete() }
             Log.e(TAG, "prepareReelVideoCompact failed: ${e.message}", e)
             Result.failure(Exception("Compact compression failed: ${e.message}"))
+        } finally {
+            try {
+                retriever?.release()
+            } catch (_: Exception) {
+            }
         }
     }
 

@@ -111,14 +111,14 @@ long long FastDoc::intField(std::string_view key, long long fallback) const {
         return static_cast<long long>(v.get_uint64().value_unsafe());
     }
     if (v.type() == simdjson::dom::element_type::DOUBLE) {
-        return static_cast<long long>(v.get_double());
+        return static_cast<long long>(v.get_double().value_unsafe());
     }
     return fallback;
 }
 
 double FastDoc::doubleField(std::string_view key, double fallback) const {
     if (!ok_) return fallback;
-    auto v = el_[key.data()];
+    auto v = fieldAt(el_, key);
     if (v.type() == simdjson::dom::element_type::DOUBLE) return v.get_double().value_unsafe();
     if (v.type() == simdjson::dom::element_type::INT64) {
         return static_cast<double>(v.get_int64().value_unsafe());

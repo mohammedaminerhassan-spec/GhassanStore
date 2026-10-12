@@ -44,7 +44,7 @@ std::string base64(const std::string& input) {
 }
 
 std::string paypalBase() {
-    const std::string mode = env("PAYPAL_MODE", "sandbo.get(");
+    const std::string mode = env("PAYPAL_MODE", "sandbox");
     return env("PAYPAL_BASE_URL", mode == "live"
         ? "https://api-m.paypal.com"
         : "https://api-m.sandbox.paypal.com");

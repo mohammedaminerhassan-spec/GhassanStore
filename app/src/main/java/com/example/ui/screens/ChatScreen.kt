@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -45,6 +46,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import com.example.core.localization.AppLanguage
 import com.example.core.util.GeoUtils
 import com.example.ui.components.OsmMapView
@@ -694,6 +701,7 @@ private fun WhatsAppMessageBubble(
             "location" -> WaLocationBubble(message, bubbleColor, shape, isMine)
             "voice" -> WaVoiceBubble(message, bubbleColor, shape, isMine)
             "file" -> WaFileBubble(message, bubbleColor, shape, isMine)
+            "image" -> WaFileBubble(message, bubbleColor, shape, isMine)
             else -> WaTextBubble(message, bubbleColor, shape, isMine)
         }
     }
@@ -1182,21 +1190,60 @@ private fun LocationPickerSheet(
     var address by remember { mutableStateOf("") }
     var locating by remember { mutableStateOf(true) }
     var resolving by remember { mutableStateOf(false) }
+    var permissionDenied by remember { mutableStateOf(false) }
+    var locateTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
-        val loc = if (GeoUtils.hasLocationPermission(context)) {
-            runCatching { GeoUtils.getCurrentLocation(context) }.getOrNull()
-        } else null
+    @SuppressLint("MissingPermission")
+    suspend fun locateOnce(): android.location.Location? {
+        if (!GeoUtils.hasLocationPermission(context)) return null
+        runCatching { GeoUtils.getCurrentLocation(context) }.getOrNull()?.let { return it }
+        return try {
+            val client = LocationServices.getFusedLocationProviderClient(context)
+            val src = CancellationTokenSource()
+            withTimeoutOrNull(8000L) {
+                suspendCancellableCoroutine<android.location.Location?> { cont ->
+                    client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, src.token)
+                        .addOnSuccessListener { cont.resume(it) }
+                        .addOnFailureListener { cont.resume(null) }
+                    cont.invokeOnCancellation { src.cancel() }
+                }
+            }
+        } catch (_: Exception) { null }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { locateTick++ }
+
+    LaunchedEffect(locateTick) {
+        locating = true
+        if (!GeoUtils.hasLocationPermission(context)) {
+            if (locateTick == 0) {
+                permissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            } else {
+                permissionDenied = true
+            }
+            locating = false
+            return@LaunchedEffect
+        }
+        permissionDenied = false
+        val loc = locateOnce()
         myGps = loc
         if (loc != null) picked = org.osmdroid.util.GeoPoint(loc.latitude, loc.longitude)
         locating = false
     }
 
-    val target = picked
-    LaunchedEffect(target?.latitude, target?.longitude) {
-        if (target != null) {
+    val viewCenter = picked ?: org.osmdroid.util.GeoPoint(33.5731, -7.5898)
+    LaunchedEffect(picked?.latitude, picked?.longitude) {
+        val t = picked
+        if (t != null) {
             resolving = true
-            address = GeoUtils.reverseGeocode(target.latitude, target.longitude).orEmpty()
+            address = GeoUtils.reverseGeocode(t.latitude, t.longitude).orEmpty()
             resolving = false
         }
     }
@@ -1208,12 +1255,33 @@ private fun LocationPickerSheet(
             color = WaTopBarDark
         ) {
             Column(Modifier.padding(12.dp)) {
-                Text(
-                    text = "اختر الموقع",
-                    color = WaTextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "اختر الموقع",
+                        color = WaTextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = {
+                        if (GeoUtils.hasLocationPermission(context)) {
+                            locateTick++
+                        } else {
+                            permissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    }) {
+                        Icon(
+                            Icons.Default.GpsFixed,
+                            contentDescription = null,
+                            tint = WaActionGreen
+                        )
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Box(
                     modifier = Modifier
@@ -1221,16 +1289,14 @@ private fun LocationPickerSheet(
                         .height(280.dp)
                         .clip(RoundedCornerShape(14.dp))
                 ) {
-                    if (target != null) {
-                        OsmMapView(
-                            center = target,
-                            markers = listOf(target),
-                            onTap = { picked = it },
-                            myLocation = myGps?.let { org.osmdroid.util.GeoPoint(it.latitude, it.longitude) },
-                            zoom = 16.0,
-                            recenterKey = "${target.latitude},${target.longitude}"
-                        )
-                    }
+                    OsmMapView(
+                        center = viewCenter,
+                        markers = picked?.let { listOf(it) } ?: emptyList(),
+                        onTap = { picked = it },
+                        myLocation = myGps?.let { org.osmdroid.util.GeoPoint(it.latitude, it.longitude) },
+                        zoom = 16.0,
+                        recenterKey = "${viewCenter.latitude},${viewCenter.longitude}"
+                    )
                     if (locating) {
                         Box(
                             modifier = Modifier.fillMaxSize().background(WaIncomingDark.copy(alpha = 0.85f)),
@@ -1272,7 +1338,8 @@ private fun LocationPickerSheet(
                     Button(
                         onClick = {
                             val p = picked ?: return@Button
-                            onConfirm(p.latitude, p.longitude, address, address)
+                            val a = address.ifBlank { "${p.latitude}, ${p.longitude}" }
+                            onConfirm(p.latitude, p.longitude, a, a)
                         },
                         enabled = picked != null,
                         colors = ButtonDefaults.buttonColors(containerColor = WaActionGreen)
@@ -1296,6 +1363,7 @@ private fun WaLocationBubble(
     val point = remember(loc?.lat, loc?.lng) {
         if (loc != null) org.osmdroid.util.GeoPoint(loc.lat, loc.lng) else null
     }
+    var openFull by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .width(250.dp)
@@ -1308,11 +1376,14 @@ private fun WaLocationBubble(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(150.dp)
+                    .clickable { openFull = true }
             ) {
                 OsmMapView(
                     center = point,
                     markers = listOf(point),
-                    zoom = 15.0
+                    zoom = 15.0,
+                    modifier = Modifier.fillMaxSize(),
+                    recenterKey = "${point.latitude},${point.longitude}"
                 )
             }
         }
@@ -1344,6 +1415,35 @@ private fun WaLocationBubble(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+        if (openFull && point != null) {
+            Dialog(onDismissRequest = { openFull = false }) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = WaTopBarDark
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        OsmMapView(
+                            center = point,
+                            markers = listOf(point),
+                            zoom = 16.0,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(420.dp)
+                                .clip(RoundedCornerShape(14.dp)),
+                            recenterKey = "full:${point.latitude},${point.longitude}"
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = (loc?.name?.takeIf { it.isNotBlank() } ?: loc?.address).orEmpty()
+                                .ifBlank { msg.text },
+                            color = WaTextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
         }
     }

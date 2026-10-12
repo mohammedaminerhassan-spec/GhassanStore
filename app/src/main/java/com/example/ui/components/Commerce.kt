@@ -21,12 +21,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import com.example.ui.theme.AppFontFamily
 import com.example.ui.theme.GoldLight
 import com.example.ui.theme.LocalAppColors
@@ -154,23 +152,6 @@ fun DiscountBadge(
             fontWeight = FontWeight.ExtraBold,
             color = MaterialTheme.colorScheme.onError,
             modifier = Modifier.background(Color.Transparent)
-        )
-    }
-}
-
-@Composable
-fun NetworkImage(
-    url: String?,
-    contentDescription: String?,
-    modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
-) {
-    Box(modifier = modifier.background(LocalAppColors.current.surfaceVariant)) {
-        AsyncImage(
-            model = url,
-            contentDescription = contentDescription,
-            contentScale = contentScale,
-            modifier = Modifier.matchParentSize()
         )
     }
 }

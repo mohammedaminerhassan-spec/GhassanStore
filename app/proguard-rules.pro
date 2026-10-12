@@ -3,8 +3,6 @@
 -renamesourcefileattribute SourceFile
 
 -dontwarn org.webrtc.**
--dontwarn com.arthenica.ffmpegkit.**
--keep class com.arthenica.ffmpegkit.** { *; }
 
 -keep class com.example.data.ai.dto.** { *; }
 -keep class com.example.data.database.** { *; }
@@ -52,10 +50,6 @@
 -keepclassmembers class com.example.** {
     *** Companion;
 }
--keepclasseswithmembers class com.example.** {
-    kotlinx.serialization.KSerializer serializer(...);
-}
-
 -keep class com.example.app.GhassanStoreApplication { *; }
 
 -keepclassmembers enum * { *; }
@@ -78,7 +72,6 @@
 -dontwarn io.agora.**
 
 -keep class coil3.** { *; }
--keep class coil.** { *; }
 -dontwarn coil3.**
 -keep class coil3.network.** { *; }
 
