@@ -75,3 +75,5 @@ backend/logs/
 *.exe
 .opencode/
 opencode.json
+AUDIT_REPORT.md
+ghassanstore_audit_summary.md
