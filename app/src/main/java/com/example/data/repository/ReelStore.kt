@@ -2,15 +2,23 @@ package com.example.data.repository
 
 import android.content.Context
 import androidx.room.withTransaction
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.example.core.security.SecureStorage
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ReelEntity
+import com.example.data.database.ReelOutboxEntity
 import com.example.data.database.ShopDao
+import com.example.data.sync.ReelUploadWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 
 class ReelStore(
     private val shopDao: ShopDao,
@@ -32,11 +40,40 @@ class ReelStore(
             shopDao.insertMerchant(updatedUser)
             session.setCurrentUser(updatedUser)
         }
+
+        // P1-2.5: If the video URI is local (offline saved), enqueue in durable outbox
+        // so that ReelUploadWorker automatically publishes it when online.
+        val isRemote = reel.videoUri.startsWith("http://") || reel.videoUri.startsWith("https://")
+        if (!isRemote && reel.videoUri.isNotBlank()) {
+            shopDao.insertReelOutbox(
+                ReelOutboxEntity(
+                    id = reel.id,
+                    productId = reel.productId,
+                    localVideoUri = reel.videoUri,
+                    description = reel.description,
+                    merchantId = reel.merchantId.ifBlank { user?.id ?: "" },
+                    merchantName = reel.merchantName.ifBlank { user?.name ?: "" },
+                    merchantAvatar = reel.merchantAvatar.ifBlank { user?.avatarUri ?: "" },
+                    status = "PENDING"
+                )
+            )
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val uploadRequest = OneTimeWorkRequestBuilder<ReelUploadWorker>()
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .setInputData(workDataOf(ReelUploadWorker.KEY_REEL_ID to reel.id))
+                .addTag("reel_upload_${reel.id}")
+                .build()
+            WorkManager.getInstance(context).enqueue(uploadRequest)
+        }
     }
 
     suspend fun refreshReelRemoteUrls(reelId: String, videoUri: String, thumbnailUri: String, audioUri: String) {
         val existing = try { shopDao.getReelById(reelId) } catch (_: Exception) { null } ?: return
-        shopDao.insertReel(existing.copy(videoUri = videoUri, thumbnailUri = thumbnailUri, audioUri = audioUri))
+        shopDao.insertReel(existing.copy(videoUri = videoUri, thumbnailUri = thumbnailUri, audioUri = audioUri, isVisible = true))
+        try { shopDao.deleteReelOutbox(reelId) } catch (_: Exception) {}
     }
 
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>> =
@@ -45,6 +82,9 @@ class ReelStore(
     suspend fun addReelDirectly(productId: String, videoUri: String, description: String) {
         val user = session.currentUserValue() ?: return
         val reelId = java.util.UUID.randomUUID().toString()
+
+        // P1-2.5 FIX: Insert local ReelEntity immediately so the UI shows the
+        // pending reel, but mark it isVisible=false until the server confirms.
         val reel = ReelEntity(
             id = reelId,
             productId = productId,
@@ -54,29 +94,38 @@ class ReelStore(
             likesCount = 0,
             merchantId = user.id,
             merchantName = user.name,
-            merchantAvatar = user.avatarUri
+            merchantAvatar = user.avatarUri,
+            isVisible = false  // hidden until server confirms publication
         )
         shopDao.insertReel(reel)
 
-        appScope.launch(Dispatchers.IO) {
-            try {
-                val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
-                if (token.isNullOrEmpty()) return@launch
-                val remoteVideo = media.uploadToCdn(videoUri)
-                if (remoteVideo.isBlank()) return@launch
-                aiApiService.createReelOnServer(
-                    com.example.data.ai.dto.CreateReelRequest(
-                        id = reelId,
-                        productId = productId,
-                        videoUri = remoteVideo,
-                        thumbnailUri = remoteVideo,
-                        description = description,
-                        merchantId = user.id,
-                        merchantName = user.name
-                    )
-                )
-            } catch (_: Exception) { }
-        }
+        // Write to durable outbox — survives app kill, process restart, reboot.
+        shopDao.insertReelOutbox(
+            ReelOutboxEntity(
+                id = reelId,
+                productId = productId,
+                localVideoUri = videoUri,
+                description = description,
+                merchantId = user.id,
+                merchantName = user.name,
+                merchantAvatar = user.avatarUri,
+                status = "PENDING"
+            )
+        )
+
+        // Schedule WorkManager upload with network constraint + exponential backoff.
+        // This replaces the old fire-and-forget appScope.launch which was lost on
+        // app kill and had no retry mechanism.
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val uploadRequest = OneTimeWorkRequestBuilder<ReelUploadWorker>()
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .setInputData(workDataOf(ReelUploadWorker.KEY_REEL_ID to reelId))
+            .addTag("reel_upload_$reelId")
+            .build()
+        WorkManager.getInstance(context).enqueue(uploadRequest)
 
         val updatedUser = user.copy(reelsCount = user.reelsCount + 1)
         shopDao.insertMerchant(updatedUser)

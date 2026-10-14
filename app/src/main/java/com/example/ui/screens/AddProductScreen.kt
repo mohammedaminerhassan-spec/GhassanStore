@@ -164,9 +164,14 @@ fun AddProductScreen(
                     geoLat, geoLng, geoAddress, geoZone,
                     facebookLink, instagramLink,
                     "", "", ""
-                )
-                Toast.makeText(context, "تم نشر المنتج بنجاح", Toast.LENGTH_SHORT).show()
-                onSuccess()
+                ) { published ->
+                    if (published) {
+                        Toast.makeText(context, "تم نشر المنتج بنجاح", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "تم الحفظ محلياً — سيُنشر تلقائياً عند توفر الاتصال", Toast.LENGTH_LONG).show()
+                    }
+                    onSuccess()
+                }
             }
         }
     }

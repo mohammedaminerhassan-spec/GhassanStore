@@ -73,3 +73,5 @@ backend/uploads/
 backend/logs/
 *.log
 *.exe
+.opencode/
+opencode.json

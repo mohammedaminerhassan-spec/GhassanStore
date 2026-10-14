@@ -142,6 +142,12 @@ object FFmpegEngine {
         return try {
             encodeSemaphore.acquire()
             try {
+                // P1-2.2 FIX: Transformer requires all calls (start/getProgress/cancel)
+                // to happen on the same Looper it was built with. We pin everything to
+                // the main Looper via a Handler so IO-dispatcher threads never touch
+                // Transformer methods directly, avoiding IllegalStateException.
+                val mainLooper = Looper.getMainLooper()
+                val mainHandler = Handler(mainLooper)
                 suspendCancellableCoroutine { cont ->
                     val appContext = context.applicationContext
                     val pollScope = CoroutineScope(cont.context + SupervisorJob())
@@ -170,11 +176,13 @@ object FFmpegEngine {
                             )
                         }
                     }
+                    // Build Transformer on the main Looper — Media3 requires this.
                     val built: Transformer = try {
                         Transformer.Builder(appContext)
                             .setVideoMimeType(MimeTypes.VIDEO_H264)
                             .setAudioMimeType(MimeTypes.AUDIO_AAC)
                             .setPortraitEncodingEnabled(true)
+                            .setLooper(mainLooper)
                             .addListener(listener)
                             .build()
                     } catch (e: Throwable) {
@@ -197,7 +205,10 @@ object FFmpegEngine {
                         val holder = ProgressHolder()
                         while (isActive) {
                             try {
-                                built.getProgress(holder)
+                                // getProgress must be called from the Transformer's Looper.
+                                mainHandler.post {
+                                    try { built.getProgress(holder) } catch (_: Exception) {}
+                                }
                                 val f = (holder.progress / 100f).coerceIn(0f, 1f)
                                 if (onProgress != null) onProgress(f)
                             } catch (_: Exception) {
@@ -205,18 +216,22 @@ object FFmpegEngine {
                             delay(200)
                         }
                     }
-                    try {
-                        built.start(edited, outputFile.absolutePath)
-                    } catch (e: Throwable) {
-                        progressJob?.cancel()
-                        pollScope.cancel()
-                        if (outputFile.exists()) outputFile.delete()
-                        if (cont.isActive) cont.resume(Result.failure(e as? Exception ?: Exception("$e")))
+                    // start() must also be called from the main Looper.
+                    mainHandler.post {
+                        try {
+                            built.start(edited, outputFile.absolutePath)
+                        } catch (e: Throwable) {
+                            progressJob?.cancel()
+                            pollScope.cancel()
+                            if (outputFile.exists()) outputFile.delete()
+                            if (cont.isActive) cont.resume(Result.failure(e as? Exception ?: Exception("$e")))
+                        }
                     }
                     cont.invokeOnCancellation {
                         pollScope.cancel()
                         progressJob?.cancel()
-                        runCatching { built.cancel() }
+                        // cancel() must be called from the main Looper too.
+                        mainHandler.post { runCatching { built.cancel() } }
                         if (outputFile.exists()) outputFile.delete()
                     }
                 }
@@ -268,9 +283,17 @@ object FFmpegEngine {
                 }
             } catch (_: Exception) {}
 
+            // P1-2.3 FIX: Use orientation-agnostic short/long edge comparison.
+            // Previously used origHeight <= SHORT_EDGE && origWidth <= LONG_EDGE
+            // which treated portrait (360x640) as landscape and could trigger
+            // unwanted upscaling (short side 360 -> 480). Now we correctly
+            // compare the shorter dimension against 480 and longer against 854,
+            // regardless of portrait vs landscape orientation.
+            val shortEdge = minOf(origWidth, origHeight)
+            val longEdge  = maxOf(origWidth, origHeight)
             val withinSpec =
-                origHeight <= REEL_MAX_SHORT_EDGE &&
-                    origWidth <= REEL_MAX_LONG_EDGE &&
+                shortEdge <= REEL_MAX_SHORT_EDGE &&
+                    longEdge  <= REEL_MAX_LONG_EDGE &&
                     (origFps == null || origFps <= REEL_MAX_FPS)
 
             val needsDownscale = !withinSpec

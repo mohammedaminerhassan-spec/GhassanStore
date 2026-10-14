@@ -43,12 +43,49 @@ private:
     std::mutex mtx_;
     std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> calls_;
 } callInitiateLimiter;
+
+/**
+ * P2-2.13: Expire ringing calls that have passed their ring window.
+ * Marks them as 'missed' in PostgreSQL and notifies both parties via WebSocket.
+ * Called at the start of every createBlocking() so stale rows are cleaned up
+ * on each new call attempt without needing a separate cron job.
+ */
+static void expireStaleRingingCalls() noexcept {
+    try {
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) return;
+        // Select calls that are still ringing but past their expiry time
+        auto stale = db->execSqlSync(
+            "UPDATE calls SET status='missed' "
+            "WHERE status='ringing' AND ring_expires_at IS NOT NULL AND ring_expires_at < NOW() "
+            "RETURNING id, caller_id, callee_id"
+        );
+        for (auto& row : stale) {
+            long long callId = 0;
+            std::string callerId, calleeId;
+            try { callId  = row["id"].as<long long>(); } catch (...) {}
+            try { callerId = row["caller_id"].as<std::string>(); } catch (...) {}
+            try { calleeId = row["callee_id"].as<std::string>(); } catch (...) {}
+            // Notify both parties so their UI updates to "missed"
+            Json::Value ws;
+            ws["type"]    = "call_missed";
+            ws["call_id"] = Json::Int64(callId);
+            if (!callerId.empty()) ChatWsController::sendToUser(callerId, ws);
+            if (!calleeId.empty() && calleeId != callerId)
+                ChatWsController::sendToUser(calleeId, ws);
+            LOG_INFO << "call_missed: expired call id=" << callId;
+        }
+    } catch (...) {}
+}
 }
 
 void CallController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
     ::utils::offloadCallback(::utils::WorkerPools::callPool(),
         [this, req](auto&& workerCb) {
+            // P2-2.13: Expire stale ringing calls before creating a new one.
+            // This keeps the calls table clean without a separate cron job.
+            expireStaleRingingCalls();
             this->createBlocking(req, std::move(workerCb));
         },
         std::move(cb));
@@ -102,7 +139,12 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
         auto callerChk = db->execSqlSync("SELECT 1 FROM merchants WHERE id=$1 AND is_banned=false", callerId);
         if (callerChk.empty()) { Json::Value err; err["error"]="forbidden"; auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k403Forbidden); cb(r); return; }
         std::string channel = "call_" + drogon::utils::getUuid();
-        auto res = db->execSqlSync("INSERT INTO calls (channel,caller_id,callee_id,call_type,status) VALUES ($1,$2,$3,$4,'ringing') RETURNING id", channel, callerId, calleeId, callType);
+        // P2-2.13: Store ring_expires_at (60 s from now) so the expiry helper
+        // can flip status to 'missed' without a dedicated cron/scheduler.
+        auto res = db->execSqlSync(
+            "INSERT INTO calls (channel,caller_id,callee_id,call_type,status,ring_expires_at) "
+            "VALUES ($1,$2,$3,$4,'ringing', NOW() + INTERVAL '60 seconds') RETURNING id",
+            channel, callerId, calleeId, callType);
         long long callId = res[0]["id"].as<long long>();
 
         std::vector<std::string> tokens;
@@ -125,10 +167,31 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
             } catch (...) {}
             long long cid = callId;
             std::string ch = channel, ct = callType, cn = callerName, av = avatar, crid = callerId;
+            // P2-2.14 FIX: Ensure call push notifications are not silently dropped
+            // when notificationPool is saturated, and add retry logic with backoff.
             for (const auto& tok : tokens) {
-                ::utils::WorkerPools::notificationPool().enqueue([tok, cid, ch, ct, cn, av, crid] {
-                    try { g_fcm->sendCallIncoming(tok, cid, ch, ct, crid, cn, av); } catch (...) {}
-                });
+                const auto sendTask = [tok, cid, ch, ct, cn, av, crid] {
+                    bool sent = false;
+                    for (int attempt = 0; attempt < 3 && !sent; ++attempt) {
+                        try {
+                            sent = g_fcm->sendCallIncoming(tok, cid, ch, ct, crid, cn, av);
+                        } catch (...) {}
+                        if (!sent && attempt < 2) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(150 * (attempt + 1)));
+                        }
+                    }
+                    if (!sent) {
+                        LOG_WARN << "call_push: failed to deliver push notification after retries for callId=" << cid;
+                    }
+                };
+
+                if (!::utils::WorkerPools::notificationPool().enqueue(sendTask)) {
+                    LOG_WARN << "call_push: notificationPool full, offloading to criticalPool for callId=" << cid;
+                    if (!::utils::WorkerPools::criticalPool().enqueue(sendTask)) {
+                        // If criticalPool is also saturated, execute inline so call push is never lost
+                        sendTask();
+                    }
+                }
             }
         }
 

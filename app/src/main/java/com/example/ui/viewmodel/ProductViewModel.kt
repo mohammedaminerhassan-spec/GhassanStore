@@ -203,15 +203,22 @@ class ProductViewModel @Inject constructor(
         instagramLink: String = "",
         barcodeValue: String = "",
         barcodeImageUri: String = "",
-        barcodeType: String = ""
+        barcodeType: String = "",
+        onResult: ((Boolean) -> Unit)? = null
     ) {
         _isLoading.value = true
         viewModelScope.launch {
             try {
-                repository.addProduct(title, description, category, quantity, price, currency, logoUri, imagesUris, reelsUri, null, latitude, longitude, address, commercialZone, facebookLink, instagramLink, whatsappNumber ?: "", barcodeValue, barcodeImageUri, barcodeType)
-                clearDraft()
+                val ok = repository.addProduct(title, description, category, quantity, price, currency, logoUri, imagesUris, reelsUri, null, latitude, longitude, address, commercialZone, facebookLink, instagramLink, whatsappNumber ?: "", barcodeValue, barcodeImageUri, barcodeType)
+                if (ok) {
+                    clearDraft()
+                } else {
+                    _error.value = "تم الحفظ محلياً وسينشر تلقائياً عند توفر الاتصال"
+                }
+                onResult?.invoke(ok)
             } catch (e: Exception) {
                 _error.value = e.message
+                onResult?.invoke(false)
             } finally {
                 _isLoading.value = false
             }

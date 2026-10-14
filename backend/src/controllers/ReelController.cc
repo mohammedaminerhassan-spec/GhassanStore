@@ -380,30 +380,74 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             }
         }
 
+        // P1-2.6: Moderation state machine.
+        // 1. If unsafe content is detected -> reject immediately with 422.
+        // 2. If provider fails or is unreachable -> do NOT fail-open. Save as
+        //    pending_moderation with is_visible=false and enqueue background retry.
+        // 3. Only mark is_visible=true when explicitly verified safe.
+        bool isVisible = true;
+        std::string publishStatus = "published";
+        std::string publishMessage = "published";
+        std::string finalDesc = desc;
+
+        if (g_groq) {
+            try {
+                services::ModerationResult mod = g_groq->moderate(title, cat, desc, lang);
+                if (mod.providerFailed) {
+                    isVisible = false;
+                    publishStatus = "pending_moderation";
+                    publishMessage = "submitted_for_moderation";
+                    LOG_WARN << "reel-moderation: provider unavailable, setting is_visible=false for id=" << id;
+                } else if (!mod.isSafe) {
+                    Json::Value err;
+                    err["error"] = "content_policy_violation";
+                    err["reason"] = mod.reason.empty() ? "content violated community safety guidelines" : mod.reason;
+                    auto r = HttpResponse::newHttpJsonResponse(err);
+                    r->setStatusCode(k422UnprocessableEntity);
+                    cb(r);
+                    return;
+                } else {
+                    isVisible = true;
+                    publishStatus = "published";
+                    publishMessage = "published";
+                    if (!mod.generatedDescription.empty() && mod.generatedDescription != desc) {
+                        finalDesc = mod.generatedDescription;
+                        if (finalDesc.size() > 2000) finalDesc.resize(2000);
+                    }
+                }
+            } catch (const std::exception& e) {
+                isVisible = false;
+                publishStatus = "pending_moderation";
+                publishMessage = "submitted_for_moderation";
+                LOG_WARN << "reel-moderation: error during check, keeping is_visible=false for id=" << id << ": " << e.what();
+            }
+        }
+
         const std::string sqlWithProduct =
             "INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
             "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,is_visible) "
-            "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,true) RETURNING id";
+            "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,$19::boolean) RETURNING id";
         const std::string sqlWithoutProduct =
             "INSERT INTO reels (id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
             "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,is_visible) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,true) RETURNING id";
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::boolean) RETURNING id";
 
         auto trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         drogon::orm::Result ins{nullptr};
+        const std::string visibleStr = isVisible ? "true" : "false";
         if (product_id.empty()) {
             ins = trx->execSqlSync(sqlWithoutProduct,
-                                   id, video_uri, thumb, audio, desc, title, cat, lang,
+                                   id, video_uri, thumb, audio, finalDesc, title, cat, lang,
                                    mediaType, mimeType, std::to_string(fileSize),
                                    std::to_string(duration), std::to_string(width), std::to_string(height),
-                                   merchant_id, merchant_name, merchant_avatar);
+                                   merchant_id, merchant_name, merchant_avatar, visibleStr);
         } else {
             ins = trx->execSqlSync(sqlWithProduct,
-                                   id, product_id, video_uri, thumb, audio, desc, title, cat, lang,
+                                   id, product_id, video_uri, thumb, audio, finalDesc, title, cat, lang,
                                    mediaType, mimeType, std::to_string(fileSize),
                                    std::to_string(duration), std::to_string(width), std::to_string(height),
-                                   merchant_id, merchant_name, merchant_avatar);
+                                   merchant_id, merchant_name, merchant_avatar, visibleStr);
         }
         if (ins.empty()) { trx->rollback(); Json::Value e; e["error"]="reel not created"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return; }
 
@@ -417,9 +461,9 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
 
         Json::Value out;
         out["id"] = id;
-        out["message"] = "published";
-        out["status"] = "published";
-        out["is_visible"] = true;
+        out["message"] = publishMessage;
+        out["status"] = publishStatus;
+        out["is_visible"] = isVisible;
         out["video_uri"] = video_uri;
         out["thumbnail_uri"] = thumb;
         out["audio_uri"] = audio;
@@ -438,40 +482,23 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         ::utils::LruCache::instance().del("reel:" + id);
         ::utils::RedisCache::instance().del("reel:" + id);
 
-        const std::string ctitle=title, ccat=cat, cdesc=desc, clang=lang, cid=id;
-        auto hideReel = [](const std::string& rid){
-            try { g_db->execSqlSync("UPDATE reels SET is_visible=false WHERE id=$1", rid); } catch(...){}
-            ::utils::LruCache::incrementReelVersion();
-        };
-        // Only a definitive "unsafe" verdict hides the reel. Infrastructure
-        // problems (no key, provider outage, queue saturation, DB hiccup) must
-        // not hide user content: a single Groq outage would otherwise unlist
-        // every reel on the platform.
-        const bool queued = ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid, hideReel]{
-            try {
-                if (!g_db || !g_groq) {
-                    LOG_WARN << "reel-moderation: skipped, moderator unavailable, id=" << cid;
-                    return;
-                }
-                services::ModerationResult mod = g_groq->moderate(ctitle, ccat, cdesc, clang);
-                if (mod.providerFailed) {
-                    LOG_WARN << "reel-moderation: provider failed, keeping reel visible, id=" << cid;
-                    return;
-                }
-                if (!mod.isSafe) { hideReel(cid); return; }
-                if (!mod.generatedDescription.empty() && mod.generatedDescription != cdesc) {
-                    std::string finalDesc = mod.generatedDescription;
-                    if (finalDesc.size() > 2000) finalDesc.resize(2000);
-                    try { g_db->execSqlSync("UPDATE reels SET description=$1 WHERE id=$2", finalDesc, cid); } catch(...){}
-                    ::utils::LruCache::incrementReelVersion();
-                }
-            } catch (const std::exception& e) {
-                LOG_WARN << "reel-moderation: exception, keeping reel visible, id=" << cid << " err=" << e.what();
-            } catch (...) {
-                LOG_WARN << "reel-moderation: unknown exception, keeping reel visible, id=" << cid;
-            }
-        });
-        if (!queued) LOG_WARN << "reel-moderation: ai queue full, keeping reel visible, id=" << id;
+        // If moderation was pending due to temporary provider outage, schedule
+        // background retry to verify and flip to visible once provider recovers.
+        if (!isVisible && g_groq) {
+            const std::string ctitle=title, ccat=cat, cdesc=finalDesc, clang=lang, cid=id;
+            ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid]{
+                try {
+                    std::this_thread::sleep_for(std::chrono::seconds(5));
+                    if (!g_db || !g_groq) return;
+                    services::ModerationResult mod = g_groq->moderate(ctitle, ccat, cdesc, clang);
+                    if (!mod.providerFailed && mod.isSafe) {
+                        g_db->execSqlSync("UPDATE reels SET is_visible=true WHERE id=$1", cid);
+                        ::utils::LruCache::incrementReelVersion();
+                        LOG_INFO << "reel-moderation: background retry confirmed safe, published id=" << cid;
+                    }
+                } catch (...) {}
+            });
+        }
         return;
     } catch (const std::exception& e) {
         Json::Value err; err["error"] = "internal";

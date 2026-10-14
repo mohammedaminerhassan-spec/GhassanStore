@@ -8,11 +8,21 @@ import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ProductEntity
 import com.example.data.database.ShopDao
 import com.example.data.media.MediaStorage
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import com.example.data.database.ReelEntity
+import com.example.data.database.ReelOutboxEntity
+import com.example.data.sync.ReelUploadWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 
 class ProductStore(
     private val shopDao: ShopDao,
@@ -101,12 +111,12 @@ class ProductStore(
             barcodeType = barcodeType
         )
 
-        appScope.launch(Dispatchers.IO) {
-            var confirmed = false
-            try {
-                val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
-                if (token.isNullOrEmpty()) return@launch
-                val remoteLogo = media.uploadToCdn(persistentLogoUri)
+        var confirmed = false
+        var activeProductId = productId
+        try {
+            val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+            if (!token.isNullOrEmpty()) {
+                val remoteLogo = if (persistentLogoUri.isNotBlank()) media.uploadToCdn(persistentLogoUri) else ""
                 val remoteImages = if (persistentImages.isNotBlank()) {
                     persistentImages.split(",").filter { it.isNotBlank() }
                         .map { media.uploadToCdn(it) }
@@ -115,56 +125,62 @@ class ProductStore(
                 val remoteBarcode = if (persistentBarcodeUri.isNotBlank()) media.uploadToCdn(persistentBarcodeUri) else ""
 
                 fun isServerUrl(u: String): Boolean {
-                    if (u.isBlank()) return true
+                    // P1-2.4 FIX: blank URL means upload failed — treat as invalid
+                    if (u.isBlank()) return false
                     return u.startsWith("http://") || u.startsWith("https://") ||
                         u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
                 }
-                val logoOk = isServerUrl(remoteLogo)
-                val imagesOk = remoteImages.split(",").filter { it.isNotBlank() }.all { isServerUrl(it) }
-                val barcodeOk = isServerUrl(remoteBarcode)
-                if (!logoOk || !imagesOk || !barcodeOk) {
+                val logoOk = persistentLogoUri.isBlank() || isServerUrl(remoteLogo)
+                val imagesOk = remoteImages.isBlank() || remoteImages.split(",").filter { it.isNotBlank() }.all { isServerUrl(it) }
+                val barcodeOk = persistentBarcodeUri.isBlank() || isServerUrl(remoteBarcode)
 
-                    throw IllegalStateException("media upload failed")
-                }
-                val resp = aiApiService.createProductOnServer(
-                    com.example.data.ai.dto.CreateProductRequest(
-                        id = productId,
-                        title = title,
-                        description = description,
-                        price = price,
-                        currency = currency,
-                        category = category,
-                        quantity = quantity,
-                        logoUri = remoteLogo,
-                        imagesUris = remoteImages,
-                        merchantId = user.id,
-                        merchantName = user.name,
-                        latitude = latitude,
-                        longitude = longitude,
-                        address = address,
-                        commercialZone = commercialZone,
-                        facebookLink = facebookLink,
-                        instagramLink = instagramLink,
-                        whatsappNumber = whatsappNumber,
-                        barcodeValue = barcodeValue,
-                        barcodeImageUri = remoteBarcode,
-                        barcodeType = barcodeType
+                if (logoOk && imagesOk && barcodeOk) {
+                    val resp = aiApiService.createProductOnServer(
+                        com.example.data.ai.dto.CreateProductRequest(
+                            id = productId,
+                            title = title,
+                            description = description,
+                            price = price,
+                            currency = currency,
+                            category = category,
+                            quantity = quantity,
+                            logoUri = remoteLogo,
+                            imagesUris = remoteImages,
+                            merchantId = user.id,
+                            merchantName = user.name,
+                            latitude = latitude,
+                            longitude = longitude,
+                            address = address,
+                            commercialZone = commercialZone,
+                            facebookLink = facebookLink,
+                            instagramLink = instagramLink,
+                            whatsappNumber = whatsappNumber,
+                            barcodeValue = barcodeValue,
+                            barcodeImageUri = remoteBarcode,
+                            barcodeType = barcodeType
+                        )
                     )
-                )
-                if (resp.isSuccessful) {
-
-                    val confirmedRow = product.copy(logoUri = remoteLogo, imagesUris = remoteImages, barcodeImageUri = remoteBarcode).resolved()
-                    shopDao.insertProduct(confirmedRow)
-                    confirmed = true
+                    if (resp.isSuccessful) {
+                        val confirmedRow = product.copy(
+                            logoUri = remoteLogo,
+                            imagesUris = remoteImages,
+                            barcodeImageUri = remoteBarcode
+                        ).resolved()
+                        shopDao.insertProduct(confirmedRow)
+                        confirmed = true
+                    }
                 }
-            } catch (_: Exception) { }
-
-            if (!confirmed) {
-                try {
-                    val pendingId = "local_" + productId.replace("-", "").take(12)
-                    shopDao.insertProduct(product.copy(id = pendingId))
-                } catch (_: Exception) { }
             }
+        } catch (_: Exception) { }
+
+        if (!confirmed) {
+            // P1-2.4: Save as pending local product so offline or network failures
+            // are preserved and can be flushed later by SyncWorker / SyncStore
+            val pendingId = "local_" + productId.replace("-", "").take(12)
+            activeProductId = pendingId
+            try {
+                shopDao.insertProduct(product.copy(id = pendingId))
+            } catch (_: Exception) { }
         }
 
         val updatedUser = user.copy(productsCount = user.productsCount + 1)
@@ -173,23 +189,52 @@ class ProductStore(
 
         if (persistentReelsUri.isNotEmpty()) {
             val reelId = java.util.UUID.randomUUID().toString()
-            val reel = com.example.data.database.ReelEntity(
+            val reel = ReelEntity(
                 id = reelId,
-                productId = productId,
+                productId = activeProductId,
                 videoUri = persistentReelsUri,
                 description = description.take(120),
                 viewsCount = 0,
                 likesCount = 0,
                 merchantId = user.id,
                 merchantName = user.name,
-                merchantAvatar = user.avatarUri
+                merchantAvatar = user.avatarUri,
+                isVisible = false // hidden until uploaded & verified
             )
             shopDao.insertReel(reel)
+
+            // P2-2.11: Persist in durable outbox so ReelUploadWorker uploads video to CDN & creates reel on server
+            shopDao.insertReelOutbox(
+                ReelOutboxEntity(
+                    id = reelId,
+                    productId = activeProductId,
+                    localVideoUri = persistentReelsUri,
+                    description = description.take(120),
+                    merchantId = user.id,
+                    merchantName = user.name,
+                    merchantAvatar = user.avatarUri,
+                    status = "PENDING"
+                )
+            )
+
+            // Schedule WorkManager upload
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val uploadRequest = OneTimeWorkRequestBuilder<ReelUploadWorker>()
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .setInputData(workDataOf(ReelUploadWorker.KEY_REEL_ID to reelId))
+                .addTag("reel_upload_$reelId")
+                .build()
+            WorkManager.getInstance(context).enqueue(uploadRequest)
 
             val finalUser = updatedUser.copy(reelsCount = updatedUser.reelsCount + 1)
             shopDao.insertMerchant(finalUser)
             session.setCurrentUser(finalUser)
         }
+
+        confirmed
     }
 
     suspend fun updateProduct(product: ProductEntity): Boolean = withContext(Dispatchers.IO) {
@@ -208,14 +253,13 @@ class ProductStore(
         } catch (_: Exception) { false }
         if (!serverOk) return@withContext false
 
+        // P2-2.10 FIX: write the updated product directly to Room immediately
+        // after the server confirms success. The old code called fetchProductById()
+        // which returns the stale cached copy from Room if it exists, so the UI
+        // kept showing old data until the next background sync.
         try {
-            val fresh = fetchProductById(product.id)
-            if (fresh == null) {
-                shopDao.insertProduct(product)
-            }
-        } catch (_: Exception) {
-            shopDao.insertProduct(product)
-        }
+            shopDao.insertProduct(product.resolved())
+        } catch (_: Exception) {}
         true
     }
 

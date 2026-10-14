@@ -102,7 +102,10 @@ int main() {
         return true;
     };
     const char* envVal0 = std::getenv("ENV");
-    const bool isProdEnv = (envVal0 && std::string(envVal0) == "prod") || envFlag("RENDER") || envFlag("ORACLE_CLOUD");
+    const std::string envStr = envVal0 ? envVal0 : "prod";
+    // P1-2.1: Fail-closed — treat every environment as production unless explicitly
+    // set to "dev" or "staging". A missing or unrecognized ENV defaults to prod guards.
+    const bool isProdEnv = (envStr != "dev" && envStr != "staging") || envFlag("RENDER") || envFlag("ORACLE_CLOUD");
     if (jwtEnv && isHex64(jwtEnv)) jwtSecret = jwtEnv;
     else if (jwtEnv && std::string(jwtEnv).size() >= 64) {
         LOG_WARN << "JWT_SECRET is 64+ chars but not hex — weak, rotate to 64 hex (openssl rand -hex 32)";

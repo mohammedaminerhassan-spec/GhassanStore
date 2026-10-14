@@ -147,7 +147,7 @@ android {
 
     splits {
         abi {
-            // Native code (Agora RTC, FFmpegKit, ML Kit barcode) was ~214 MB of
+            // P3-2.18: Native code (Agora RTC, Media3 Transformer, ML Kit barcode) was ~214 MB of
             // a universal APK because it is duplicated per ABI. Per-ABI APKs keep
             // every feature identical while cutting the download to roughly a
             // third. No universal APK: it would only re-add the bloat. For Play,

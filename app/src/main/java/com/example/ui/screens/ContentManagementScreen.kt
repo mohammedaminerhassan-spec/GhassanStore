@@ -371,9 +371,14 @@ private fun SimpleAddProductSheet(
                         title.isBlank() -> Toast.makeText(context, "اكتب اسم المنتج", Toast.LENGTH_SHORT).show()
                         p == null || p <= 0 -> Toast.makeText(context, "أدخل سعراً صحيحاً", Toast.LENGTH_SHORT).show()
                         else -> {
-                            productViewModel.addProduct(title, description, category, stock.toIntOrNull() ?: 10, p, currency, productImages.firstOrNull() ?: "", productImages.joinToString(","), "", whatsappNumber)
+                            productViewModel.addProduct(title, description, category, stock.toIntOrNull() ?: 10, p, currency, productImages.firstOrNull() ?: "", productImages.joinToString(","), "", whatsappNumber) { ok ->
+                                if (ok) {
+                                    Toast.makeText(context, "تم نشر المنتج بنجاح", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "تم الحفظ محلياً — سيُنشر عند توفر الاتصال", Toast.LENGTH_LONG).show()
+                                }
+                            }
                             onDismiss()
-                            Toast.makeText(context, "تم نشر المنتج بنجاح", Toast.LENGTH_SHORT).show()
                         }
                     }
                 },

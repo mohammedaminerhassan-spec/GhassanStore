@@ -269,10 +269,22 @@ object NetworkModule {
     }
 
     private fun isFirstPartyHost(host: String): Boolean {
-        if (BuildConfig.DEBUG) return true
+        // P2-2.17 FIX: In debug mode the old code returned true for ANY host,
+        // which would attach the auth Bearer token to requests sent to third-party
+        // domains if they happened to share the same OkHttp client. We now restrict
+        // debug to localhost / LAN / ngrok so tokens can't leak to external hosts.
         if (host == "api.ghassanstore.ma" || host.endsWith(".ghassanstore.ma")) return true
         val configured = runCatching { java.net.URI(BuildConfig.BASE_URL).host }.getOrNull()
-        return configured != null && host == configured.lowercase()
+        if (configured != null && host == configured.lowercase()) return true
+        if (BuildConfig.DEBUG) {
+            // Allow loopback and typical LAN ranges for local dev
+            if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
+            if (host.startsWith("192.168.") || host.startsWith("10.")) return true
+            // Allow ngrok and similar tunnels used during development
+            if (host.endsWith(".ngrok.io") || host.endsWith(".ngrok-free.app") ||
+                host.endsWith(".loca.lt") || host.endsWith(".serveo.net")) return true
+        }
+        return false
     }
 
     @Provides

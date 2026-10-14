@@ -84,6 +84,33 @@ data class ReelEntity(
     )
 }
 
+/**
+ * P1-2.5: Durable outbox for Reels pending upload.
+ * Rows are inserted synchronously when the user publishes a Reel,
+ * then processed by ReelUploadWorker (WorkManager) which retries on
+ * failure and only removes the row after the server confirms creation.
+ * This makes the "will publish automatically when online" promise real.
+ */
+@Entity(
+    tableName = "reel_outbox",
+    indices = [Index("status"), Index("merchantId")]
+)
+data class ReelOutboxEntity(
+    @PrimaryKey val id: String,
+    val productId: String,
+    val localVideoUri: String,   // file:// or content:// path on device
+    val description: String,
+    val merchantId: String,
+    val merchantName: String,
+    val merchantAvatar: String,
+    /** PENDING | UPLOADING | PUBLISHED | FAILED */
+    val status: String = "PENDING",
+    val failureReason: String = "",
+    val retryCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 @Entity(tableName = "merchants")
 data class MerchantEntity(
     @PrimaryKey val id: String,
@@ -438,12 +465,32 @@ interface ShopDao {
 
     @Query("UPDATE reels SET isDeleted = 1 WHERE id = :reelId")
     suspend fun softDeleteReel(reelId: String)
+
+    // ---- P1-2.5: Reel Outbox DAO ----------------------------------------
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReelOutbox(item: ReelOutboxEntity)
+
+    @Query("SELECT * FROM reel_outbox WHERE status IN ('PENDING','UPLOADING') ORDER BY createdAt ASC")
+    suspend fun getPendingReelOutbox(): List<ReelOutboxEntity>
+
+    @Query("UPDATE reel_outbox SET status = :status, updatedAt = :now WHERE id = :id")
+    suspend fun updateReelOutboxStatus(id: String, status: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE reel_outbox SET status = 'FAILED', failureReason = :reason, retryCount = retryCount + 1, updatedAt = :now WHERE id = :id")
+    suspend fun markReelOutboxFailed(id: String, reason: String, now: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM reel_outbox WHERE id = :id")
+    suspend fun deleteReelOutbox(id: String)
+
+    @Query("SELECT COUNT(*) FROM reel_outbox WHERE status IN ('PENDING','UPLOADING')")
+    fun getPendingReelOutboxCount(): Flow<Int>
 }
 
 @Database(
     entities = [
         ProductEntity::class,
         ReelEntity::class,
+        ReelOutboxEntity::class,
         MerchantEntity::class,
         LocalCredentialEntity::class,
         ChatHistoryEntity::class,
@@ -454,7 +501,7 @@ interface ShopDao {
         FollowerEntity::class,
         NotificationEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 @androidx.room.TypeConverters(Converters::class)
@@ -475,7 +522,7 @@ abstract class ShopDatabase : RoomDatabase() {
                 )
 
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
 
                 builder.fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4)
 
@@ -678,5 +725,30 @@ val MIGRATION_14_15 = object : Migration(14, 15) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_dateAdded` ON `products` (`dateAdded`)")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_merchantId_dateAdded` ON `products` (`merchantId`, `dateAdded`)")
+    }
+}
+
+/** P1-2.5: Add durable reel outbox table for pending-upload queue. */
+val MIGRATION_15_16 = object : Migration(15, 16) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `reel_outbox` (
+                `id` TEXT NOT NULL,
+                `productId` TEXT NOT NULL DEFAULT '',
+                `localVideoUri` TEXT NOT NULL,
+                `description` TEXT NOT NULL DEFAULT '',
+                `merchantId` TEXT NOT NULL,
+                `merchantName` TEXT NOT NULL DEFAULT '',
+                `merchantAvatar` TEXT NOT NULL DEFAULT '',
+                `status` TEXT NOT NULL DEFAULT 'PENDING',
+                `failureReason` TEXT NOT NULL DEFAULT '',
+                `retryCount` INTEGER NOT NULL DEFAULT 0,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reel_outbox_status` ON `reel_outbox` (`status`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reel_outbox_merchantId` ON `reel_outbox` (`merchantId`)")
     }
 }

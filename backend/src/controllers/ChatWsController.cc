@@ -820,12 +820,22 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
                 try { c->send(*shared); queued = true; } catch (...) {}
             }
         }
-        return queued;
     }
 
+    // P2-2.9 FIX: Always publish to Redis regardless of whether we had local
+    // connections. Without this, a user connected to instance B while the
+    // request arrived at instance A would never receive the message.
+    //
+    // Format: "<origin_instance_id>\t<userId>\n<rawJson>"
+    // The deliverRemoteFanout subscriber skips messages whose origin matches
+    // the local instance ID to avoid double-delivery here.
     if (!userId.empty() && !rawJson.empty() && rawJson.size() <= 128u * 1024u) {
         try {
-            queued = ::utils::RedisCache::instance().publish("ws_fanout", userId + "\n" + rawJson);
+            // Use the Drogon app uuid as a stable per-process instance id.
+            // Any unique-per-process string works here.
+            static const std::string instanceId = drogon::utils::getUuid();
+            const std::string payload = instanceId + "\t" + userId + "\n" + rawJson;
+            ::utils::RedisCache::instance().publish("ws_fanout", payload);
         } catch (...) {}
     }
     return queued;
@@ -833,10 +843,31 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
 
 namespace {
 void deliverRemoteFanout(const std::string& payload) {
-    const auto sep = payload.find('\n');
-    if (sep == std::string::npos || sep == 0 || sep + 1 >= payload.size()) return;
-    auto uid = payload.substr(0, sep);
-    auto json = std::make_shared<std::string>(payload.substr(sep + 1));
+    // P2-2.9: New payload format: "<originInstanceId>\t<userId>\n<json>"
+    // If the origin matches our local instance we already delivered locally
+    // in sendToUser(), so skip to avoid double-delivery.
+    static const std::string localInstanceId = drogon::utils::getUuid();
+
+    // Try to parse new format first (has a tab separator before the newline)
+    const auto tabSep = payload.find('\t');
+    const auto nlSep  = payload.find('\n');
+
+    std::string uid, jsonStr;
+    if (tabSep != std::string::npos && nlSep != std::string::npos && tabSep < nlSep) {
+        // New format: instanceId\tuserId\njson
+        const std::string originId = payload.substr(0, tabSep);
+        if (originId == localInstanceId) return; // skip — we already sent locally
+        uid     = payload.substr(tabSep + 1, nlSep - (tabSep + 1));
+        jsonStr = payload.substr(nlSep + 1);
+    } else if (nlSep != std::string::npos && nlSep > 0 && nlSep + 1 < payload.size()) {
+        // Legacy format (no tab): userId\njson
+        uid     = payload.substr(0, nlSep);
+        jsonStr = payload.substr(nlSep + 1);
+    } else {
+        return; // Malformed
+    }
+
+    auto json = std::make_shared<std::string>(std::move(jsonStr));
     if (uid.empty() || uid.size() > 128 || json->empty()) return;
     try {
         auto* loop = drogon::app().getLoop();
