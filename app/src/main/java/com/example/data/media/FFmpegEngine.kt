@@ -20,6 +20,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,7 +36,7 @@ import kotlin.coroutines.resume
 object FFmpegEngine {
     private const val TAG = "FFmpegEngine"
 
-    private val encodeSemaphore = kotlinx.coroutines.sync.Semaphore(1)
+    private val encodeSemaphore = kotlinx.coroutines.sync.Semaphore(2)
     private const val MAX_INPUT_BYTES = 256L * 1024L * 1024L
 
     const val REEL_MAX_SHORT_EDGE = 480
@@ -138,7 +139,6 @@ object FFmpegEngine {
         onProgress: ((Float) -> Unit)?
     ): Result<Unit> {
         var transformer: Transformer? = null
-        val mainHandler = Handler(Looper.getMainLooper())
         return try {
             encodeSemaphore.acquire()
             try {
@@ -171,32 +171,19 @@ object FFmpegEngine {
                         }
                     }
                     val built: Transformer = try {
-                        val latch = java.util.concurrent.CountDownLatch(1)
-                        var t: Transformer? = null
-                        var buildError: Throwable? = null
-                        mainHandler.post {
-                            try {
-                                t = Transformer.Builder(appContext)
-                                    .setVideoMimeType(MimeTypes.VIDEO_H264)
-                                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                                    .setPortraitEncodingEnabled(true)
-                                    .addListener(listener)
-                                    .build()
-                            } catch (e: Throwable) {
-                                buildError = e
-                            } finally {
-                                latch.countDown()
-                            }
-                        }
-                        latch.await()
-                        transformer = t
-                        t ?: throw buildError ?: IllegalStateException("Transformer build failed")
+                        Transformer.Builder(appContext)
+                            .setVideoMimeType(MimeTypes.VIDEO_H264)
+                            .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                            .setPortraitEncodingEnabled(true)
+                            .addListener(listener)
+                            .build()
                     } catch (e: Throwable) {
                         progressJob?.cancel()
                         pollScope.cancel()
                         if (cont.isActive) cont.resume(Result.failure(e as? Exception ?: Exception("$e")))
                         return@suspendCancellableCoroutine
                     }
+                    transformer = built
                     val edited = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
                         .setEffects(
                             Effects(
@@ -218,28 +205,27 @@ object FFmpegEngine {
                             delay(200)
                         }
                     }
-                    mainHandler.post {
-                        try {
-                            built.start(edited, outputFile.absolutePath)
-                        } catch (e: Throwable) {
-                            if (cont.isActive) cont.resume(Result.failure(e as? Exception ?: Exception("$e")))
-                        }
+                    try {
+                        built.start(edited, outputFile.absolutePath)
+                    } catch (e: Throwable) {
+                        progressJob?.cancel()
+                        pollScope.cancel()
+                        if (outputFile.exists()) outputFile.delete()
+                        if (cont.isActive) cont.resume(Result.failure(e as? Exception ?: Exception("$e")))
                     }
                     cont.invokeOnCancellation {
                         pollScope.cancel()
                         progressJob?.cancel()
-                        mainHandler.post {
-                            try {
-                                transformer?.cancel()
-                            } catch (_: Exception) {
-                            }
-                        }
+                        runCatching { built.cancel() }
                         if (outputFile.exists()) outputFile.delete()
                     }
                 }
             } finally {
                 encodeSemaphore.release()
             }
+        } catch (e: CancellationException) {
+            if (outputFile.exists()) outputFile.delete()
+            throw e
         } catch (e: Throwable) {
             if (outputFile.exists()) outputFile.delete()
             Log.e(TAG, "runTransformer failed: ${e.message}", e)

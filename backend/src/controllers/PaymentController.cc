@@ -95,29 +95,75 @@ std::string centsToStr(long long c) {
 
 class WebhookLimiter {
 public:
-    bool allow(const std::string& key) {
-        const auto now = std::chrono::steady_clock::now();
-        std::lock_guard<std::mutex> lk(mtx_);
-        if (hits_.size() > 50000) hits_.clear();
-        auto& v = hits_[key];
-        v.erase(std::remove_if(v.begin(), v.end(),
-            [&](const auto& t) { return now - t > std::chrono::minutes(10); }), v.end());
-        if (v.size() >= 120) return false;
-        v.push_back(now);
-        return true;
+    // PayPal sends a fresh transmission id per delivery, so keying on it alone
+    // gives every request its own bucket and limits nothing. Rate limit on the
+    // peer (the meaningful axis) and track transmission ids separately purely
+    // to reject replays.
+    bool allowByPeer(const std::string& peer) { return bucket(peer_, peer, kPeerCap, kPeerWindow); }
+    bool allowTransmission(const std::string& tid) {
+        if (tid.empty()) return true;
+        return bucket(tid_, tid, 3, std::chrono::minutes(10));
     }
 private:
+    using clock = std::chrono::steady_clock;
+
+    bool bucket(std::unordered_map<std::string, Entry>& map,
+                const std::string& key,
+                size_t cap,
+                std::chrono::seconds window) {
+        const auto now = clock::now();
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (++sweep_ % 64 == 0 && map.size() > kMaxKeys) {
+            std::vector<std::pair<std::string, clock::time_point>> ages;
+            ages.reserve(map.size());
+            for (const auto& kv : map) ages.emplace_back(kv.first, kv.second.lastSeen);
+            const size_t drop = std::min(map.size() / 4, ages.size());
+            if (drop > 0) {
+                std::nth_element(ages.begin(), ages.begin() + drop, ages.end(),
+                                  [](const auto& a, const auto& b) { return a.second < b.second; });
+                for (size_t i = 0; i < drop; ++i) map.erase(ages[i].first);
+            }
+        }
+        auto& e = map[key];
+        e.lastSeen = now;
+        e.hits.erase(std::remove_if(e.hits.begin(), e.hits.end(),
+                        [&](const auto& t) { return now - t > window; }),
+                    e.hits.end());
+        if (e.hits.size() >= cap) return false;
+        e.hits.push_back(now);
+        return true;
+    }
+
+    struct Entry {
+        std::vector<clock::time_point> hits;
+        clock::time_point lastSeen = clock::now();
+    };
+
+    static constexpr size_t kMaxKeys = 20000;
+    static constexpr size_t kPeerCap = 120;
+    static constexpr std::chrono::seconds kPeerWindow{600};
+
     std::mutex mtx_;
-    std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> hits_;
+    size_t sweep_ = 0;
+    std::unordered_map<std::string, Entry> peer_;
+    std::unordered_map<std::string, Entry> tid_;
 };
 
 bool webhookRateLimit(const HttpRequestPtr& req) {
     static WebhookLimiter limiter;
-    std::string key = req->peerAddr().toIp();
-    if (key.empty()) key = "unknown";
-    const auto auth = req->getHeader("PAYPAL-TRANSMISSION-ID");
-    if (!auth.empty()) key += ":" + auth;
-    return limiter.allow(key);
+    // peerAddr() is the nginx container for every request in this deployment, so
+    // keying on it would turn the per-peer cap into one platform-wide cap and
+    // start rejecting legitimate webhooks. Prefer the forwarded client address,
+    // matching AuthController::clientIp.
+    std::string peer = req->peerAddr().toIp();
+    const std::string fwd = req->getHeader("X-Forwarded-For");
+    if (!fwd.empty()) {
+        const auto comma = fwd.find(',');
+        peer = fwd.substr(0, comma == std::string::npos ? fwd.size() : comma);
+    }
+    if (peer.empty()) peer = "unknown";
+    if (!limiter.allowByPeer(peer)) return false;
+    return limiter.allowTransmission(req->getHeader("PAYPAL-TRANSMISSION-ID"));
 }
 
 std::string paypalAccessToken(::utils::HttpClient& http) {

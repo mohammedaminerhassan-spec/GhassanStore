@@ -2,80 +2,102 @@
 #include <cstdlib>
 #include <algorithm>
 #include <iostream>
+#include <thread>
 
 namespace utils {
 
 AsyncWorker& WorkerPools::cpuPool() { static AsyncWorker cpuWorker; return cpuWorker; }
 AsyncWorker& WorkerPools::criticalPool() { static AsyncWorker criticalWorker; return criticalWorker; }
+AsyncWorker& WorkerPools::callPool() { static AsyncWorker callWorker; return callWorker; }
+AsyncWorker& WorkerPools::adminPool() { static AsyncWorker adminWorker; return adminWorker; }
+AsyncWorker& WorkerPools::healthPool() { static AsyncWorker healthWorker; return healthWorker; }
 AsyncWorker& WorkerPools::readPool() { static AsyncWorker readWorker; return readWorker; }
 AsyncWorker& WorkerPools::chatPool() { static AsyncWorker chatWorker; return chatWorker; }
 AsyncWorker& WorkerPools::notificationPool() { static AsyncWorker notificationWorker; return notificationWorker; }
 AsyncWorker& WorkerPools::mediaPool() { static AsyncWorker mediaWorker; return mediaWorker; }
 AsyncWorker& WorkerPools::webhookPool() { static AsyncWorker webhookWorker; return webhookWorker; }
 AsyncWorker& WorkerPools::aiPool() { static AsyncWorker aiWorker; return aiWorker; }
+AsyncWorker& WorkerPools::providerPool() { static AsyncWorker providerWorker; return providerWorker; }
 AsyncWorker& WorkerPools::authPool() { static AsyncWorker authWorker; return authWorker; }
 AsyncWorker& WorkerPools::analyticsPool() { static AsyncWorker analyticsWorker; return analyticsWorker; }
+AsyncWorker& WorkerPools::metricsPool() { static AsyncWorker metricsWorker; return metricsWorker; }
+
+namespace {
+int envThreads(const char* name, int fallback) {
+    if (const char* e = std::getenv(name)) {
+        try { return std::clamp(std::stoi(e), 1, 64); } catch (...) {}
+    }
+    return fallback;
+}
+std::size_t readCap(const char* name, std::size_t fallback, std::size_t ceiling) {
+    if (const char* e = std::getenv(name)) {
+        try {
+            auto v = static_cast<std::size_t>(std::stoull(e));
+            if (v > ceiling) std::cerr << "[WorkerPools] " << name << "=" << v << " exceeds ceiling " << ceiling << " — clamped" << std::endl;
+            return std::max<std::size_t>(1, std::min(v, ceiling));
+        } catch (...) {}
+    }
+    return std::min(fallback, ceiling);
+}
+}
 
 void WorkerPools::startAll() {
-    int cpuThreads = 2, critThreads = 2, readThreads = 3, chatThreads = 2, notifThreads = 8, mediaThreads = 2, webhookThreads = 8, aiThreads = 8, authThreads = 4, analyticsThreads = 2;
-    std::size_t cpuCapacity = 256, critCapacity = 1024, readCapacity = 2048, chatCapacity = 2048, notifCapacity = 2048, mediaCapacity = 256, webhookCapacity = 1024, aiCapacity = 256, authCapacity = 64, analyticsCapacity = 1000;
+    unsigned hw = std::thread::hardware_concurrency();
+    if (hw == 0) hw = 4;
+    if (hw > 16) hw = 16;
 
-    if (const char* e = std::getenv("CPU_THREADS")) try{ cpuThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
-    if (const char* e = std::getenv("CRITICAL_THREADS")) try{ critThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
-    if (const char* e = std::getenv("READ_THREADS")) try{ readThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
-    if (const char* e = std::getenv("CHAT_THREADS")) try{ chatThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
-    if (const char* e = std::getenv("NOTIF_THREADS")) try{ notifThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
-    if (const char* e = std::getenv("MEDIA_THREADS")) try{ mediaThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
-    if (const char* e = std::getenv("WEBHOOK_THREADS")) try{ webhookThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
-    if (const char* e = std::getenv("AI_THREADS")) try{ aiThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
-    if (const char* e = std::getenv("AUTH_THREADS")) try{ authThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
-    if (const char* e = std::getenv("ANALYTICS_THREADS")) try{ analyticsThreads=std::clamp(std::stoi(e),1,32);}catch(...){}
+    // Tuned for Oracle Cloud Free Tier (4 vCPUs / 12 GB RAM)
+    // Avoids heavy thread oversubscription: ~31 worker threads total instead of ~60.
+    const int cpuThreads = envThreads("CPU_THREADS", 2);
+    const int critThreads = envThreads("CRITICAL_THREADS", 2);
+    const int callThreads = envThreads("CALL_THREADS", 2);
+    const int adminThreads = envThreads("ADMIN_THREADS", 1);
+    const int healthThreads = envThreads("HEALTH_THREADS", 1);
+    const int readThreads = envThreads("READ_THREADS", 3);
+    const int chatThreads = envThreads("CHAT_THREADS", 2);
+    const int notifThreads = envThreads("NOTIF_THREADS", 4);
+    const int mediaThreads = envThreads("MEDIA_THREADS", 2);
+    const int webhookThreads = envThreads("WEBHOOK_THREADS", 2);
+    const int aiThreads = envThreads("AI_THREADS", 2);
+    const int providerThreads = envThreads("PROVIDER_THREADS", 2);
+    const int authThreads = envThreads("AUTH_THREADS", 3);
+    const int analyticsThreads = envThreads("ANALYTICS_THREADS", 2);
+    const int metricsThreads = envThreads("METRICS_THREADS", 1);
 
-    auto readCap = [](const char* name, std::size_t fallback, std::size_t ceiling) {
-        if (const char* e = std::getenv(name)) {
-            try {
-                auto v = static_cast<std::size_t>(std::stoull(e));
-                if (v > ceiling) std::cerr << "[WorkerPools] " << name << "=" << v << " exceeds ceiling " << ceiling << " — clamped" << std::endl;
-                return std::min(v, ceiling);
-            } catch (...) {}
-        }
-        return std::min(fallback, ceiling);
-    };
-    cpuCapacity = std::max<std::size_t>(1, readCap("CPU_QUEUE_CAPACITY", cpuCapacity, 512));
-    critCapacity = std::max<std::size_t>(1, readCap("CRITICAL_QUEUE_CAPACITY", critCapacity, 1024));
-    readCapacity = std::max<std::size_t>(1, readCap("READ_QUEUE_CAPACITY", readCapacity, 2048));
-    chatCapacity = std::max<std::size_t>(1, readCap("CHAT_QUEUE_CAPACITY", chatCapacity, 2048));
-    notifCapacity = std::max<std::size_t>(1, readCap("NOTIF_QUEUE_CAPACITY", notifCapacity, 2048));
-    mediaCapacity = std::max<std::size_t>(1, readCap("MEDIA_QUEUE_CAPACITY", mediaCapacity, 256));
-    webhookCapacity = std::max<std::size_t>(1, readCap("WEBHOOK_QUEUE_CAPACITY", webhookCapacity, 1024));
-    aiCapacity = std::max<std::size_t>(1, readCap("AI_QUEUE_CAPACITY", aiCapacity, 128));
-    authCapacity = std::max<std::size_t>(1, readCap("AUTH_QUEUE_CAPACITY", authCapacity, 256));
-    analyticsCapacity = std::max<std::size_t>(1, readCap("ANALYTICS_QUEUE_CAPACITY", analyticsCapacity, 1000));
-
-    cpuPool().start(cpuThreads, cpuCapacity);
-    criticalPool().start(critThreads, critCapacity);
-    readPool().start(readThreads, readCapacity);
-    chatPool().start(chatThreads, chatCapacity);
-    notificationPool().start(notifThreads, notifCapacity);
-    mediaPool().start(mediaThreads, mediaCapacity);
-    webhookPool().start(webhookThreads, webhookCapacity);
-    aiPool().start(aiThreads, aiCapacity);
-    authPool().start(authThreads, authCapacity);
-    analyticsPool().start(analyticsThreads, analyticsCapacity);
+    cpuPool().start(cpuThreads, readCap("CPU_QUEUE_CAPACITY", 512, 1024));
+    criticalPool().start(critThreads, readCap("CRITICAL_QUEUE_CAPACITY", 1024, 2048));
+    callPool().start(callThreads, readCap("CALL_QUEUE_CAPACITY", 256, 1024));
+    adminPool().start(adminThreads, readCap("ADMIN_QUEUE_CAPACITY", 64, 256));
+    healthPool().start(healthThreads, readCap("HEALTH_QUEUE_CAPACITY", 64, 256));
+    readPool().start(readThreads, readCap("READ_QUEUE_CAPACITY", 2048, 4096));
+    chatPool().start(chatThreads, readCap("CHAT_QUEUE_CAPACITY", 2048, 4096));
+    notificationPool().start(notifThreads, readCap("NOTIF_QUEUE_CAPACITY", 4096, 8192));
+    mediaPool().start(mediaThreads, readCap("MEDIA_QUEUE_CAPACITY", 256, 512));
+    webhookPool().start(webhookThreads, readCap("WEBHOOK_QUEUE_CAPACITY", 1024, 2048));
+    aiPool().start(aiThreads, readCap("AI_QUEUE_CAPACITY", 128, 512));
+    providerPool().start(providerThreads, readCap("PROVIDER_QUEUE_CAPACITY", 64, 256));
+    authPool().start(authThreads, readCap("AUTH_QUEUE_CAPACITY", 256, 512));
+    analyticsPool().start(analyticsThreads, readCap("ANALYTICS_QUEUE_CAPACITY", 1000, 2048));
+    metricsPool().start(metricsThreads, readCap("METRICS_QUEUE_CAPACITY", 2048, 4096));
 }
 
 void WorkerPools::stopAll() {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
     cpuPool().stop(deadline);
     criticalPool().stop(deadline);
+    callPool().stop(deadline);
+    adminPool().stop(deadline);
+    healthPool().stop(deadline);
     readPool().stop(deadline);
     chatPool().stop(deadline);
     notificationPool().stop(deadline);
     mediaPool().stop(deadline);
     webhookPool().stop(deadline);
     aiPool().stop(deadline);
+    providerPool().stop(deadline);
     authPool().stop(deadline);
     analyticsPool().stop(deadline);
+    metricsPool().stop(deadline);
 }
 
 }

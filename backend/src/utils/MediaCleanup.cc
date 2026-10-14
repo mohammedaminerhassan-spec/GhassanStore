@@ -16,6 +16,7 @@ namespace {
 
 const char* const kProductsPrefix = "/uploads/products/";
 const char* const kPrivatePrefix = "/api/v1/media/private/";
+constexpr int kMaxPurgeAttempts = 5;
 
 struct ExtMime { const char* ext; const char* mime; };
 
@@ -452,7 +453,7 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
     drogon::orm::Result rows{nullptr};
     try {
         rows = db->execSqlSync(
-            "SELECT id, storage_kind, local_path, remote_public_id FROM media_assets "
+            "SELECT id, storage_kind, local_path, remote_public_id, purge_attempts FROM media_assets "
             "WHERE purged_at IS NULL AND deleted_at IS NOT NULL "
             "AND ( (ref_table = '' AND ref_id = '' "
             "        AND created_at < NOW() - make_interval(days => $2::int) ) "
@@ -466,21 +467,34 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
     }
     if (rows.empty()) return;
 
-    int localRemoved = 0, remotePending = 0, failed = 0;
+    int localRemoved = 0, remotePending = 0, failed = 0, abandoned = 0;
     for (const auto& row : rows) {
         const std::string id = row["id"].as<std::string>();
         const std::string storage = row["storage_kind"].isNull() ? "" : row["storage_kind"].as<std::string>();
         const std::string localPath = row["local_path"].isNull() ? "" : row["local_path"].as<std::string>();
         const std::string publicId = row["remote_public_id"].isNull() ? "" : row["remote_public_id"].as<std::string>();
+        const int attempts = row["purge_attempts"].isNull() ? 0 : row["purge_attempts"].as<int>();
 
         bool done = false;
+        // Abandoned assets stay un-purged on purpose: the remote object still
+        // exists, so writing purged_at would claim a deletion that never
+        // happened and permanently stop tracking it.
+        bool abandonedNow = false;
         if (storage == "cloudinary") {
             if (publicId.empty()) {
                 done = true;
+            } else if (attempts >= kMaxPurgeAttempts) {
+                ++abandoned;
+                abandonedNow = true;
+                LOG_ERROR << "MediaCleanup: giving up on remote asset after "
+                          << attempts << " attempts, id=" << id << " public_id=" << publicId;
             } else {
                 ++remotePending;
                 LOG_WARN << "MediaCleanup: remote asset cannot be purged (no provider credentials), id=" << id
                          << " public_id=" << publicId;
+                try {
+                    db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
+                } catch (...) {}
             }
         } else if (!localPath.empty()) {
             done = deleteLocalFile(localPath);
@@ -488,14 +502,27 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
         } else {
             done = true;
         }
-        if (!done) { ++failed; continue; }
+        if (!done) {
+            ++failed;
+            try {
+                db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
+            } catch (...) {}
+            continue;
+        }
+        if (abandonedNow) {
+            try {
+                db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
+            } catch (...) { ++failed; }
+            continue;
+        }
         try {
-            db->execSqlSync("UPDATE media_assets SET purged_at = NOW() WHERE id=$1", id);
+            db->execSqlSync("UPDATE media_assets SET purged_at = NOW(), purge_attempts = 0 WHERE id=$1", id);
         } catch (...) { ++failed; }
     }
-    if (localRemoved > 0 || remotePending > 0 || failed > 0) {
+    if (localRemoved > 0 || remotePending > 0 || failed > 0 || abandoned > 0) {
         LOG_INFO << "MediaCleanup sweep: local_removed=" << localRemoved
                  << " cloudinary_pending=" << remotePending
+                 << " abandoned=" << abandoned
                  << " failed=" << failed;
     }
 }

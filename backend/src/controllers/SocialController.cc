@@ -4,6 +4,7 @@
 #include "../utils/Globals.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/Cache.h"
+#include "../utils/MediaCleanup.h"
 #include "../services/FcmService.h"
 #include <json/json.h>
 #include <algorithm>
@@ -37,10 +38,35 @@ static drogon::orm::DbClientPtr resolveDb() {
 
 class ActionLimiter {
 public:
+    using steady_time = std::chrono::steady_clock::time_point;
+
     bool allow(const std::string& key, int cap, std::chrono::seconds window) {
         const auto now = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lk(mtx_);
-        if (hits_.size() > 50000) hits_.clear();
+
+        if (++sweep_ >= 64) {
+            sweep_ = 0;
+            for (auto it = hits_.begin(); it != hits_.end();) {
+                if (!it->second.empty() && now - it->second.back() > std::chrono::minutes(5))
+                    it = hits_.erase(it);
+                else
+                    ++it;
+            }
+            if (hits_.size() >= kMaxKeys) {
+                std::vector<std::pair<steady_time, std::string>> ages;
+                ages.reserve(hits_.size());
+                for (const auto& kv : hits_) {
+                    steady_time last{};
+                    if (!kv.second.empty()) last = kv.second.back();
+                    ages.emplace_back(last, kv.first);
+                }
+                std::sort(ages.begin(), ages.end());
+                const size_t drop = std::max<size_t>(1, hits_.size() / 4);
+                for (size_t i = 0; i < drop && i < ages.size(); ++i)
+                    hits_.erase(ages[i].second);
+            }
+        }
+
         auto& v = hits_[key];
         v.erase(std::remove_if(v.begin(), v.end(),
             [&](const auto& t) { return now - t > window; }), v.end());
@@ -49,8 +75,10 @@ public:
         return true;
     }
 private:
+    static constexpr size_t kMaxKeys = 20000;
     std::mutex mtx_;
-    std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> hits_;
+    unsigned sweep_ = 0;
+    std::unordered_map<std::string, std::vector<steady_time>> hits_;
 };
 
 static bool socialActionAllowed(const std::string& uid, const char* action, int cap, int windowSec) {
@@ -74,7 +102,7 @@ static void pushNotification(const std::string& userId, const std::string& title
                              const std::string& body, const std::string& type,
                              const std::string& extraJson = "") {
     std::string uid = userId, t=title, b=body, ty=type, ex=extraJson;
-    ::utils::WorkerPools::notificationPool().enqueue([uid,t,b,ty,ex]{
+    const bool queued = ::utils::WorkerPools::notificationPool().enqueue([uid,t,b,ty,ex]{
         try {
             auto db = g_db;
             if (db) {
@@ -89,26 +117,26 @@ static void pushNotification(const std::string& userId, const std::string& title
                 } catch (...) {}
             }
 
+            if (!g_fcm) return;
             std::vector<std::string> tokens;
             try {
-                auto db = g_db; if (!db) return;
-                auto r1 = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 10", uid);
+                auto db2 = g_db; if (!db2) return;
+                auto r1 = db2->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 10", uid);
                 for (auto &row : r1) {
                     std::string tok = row["token"].as<std::string>();
                     if (!tok.empty()) tokens.push_back(tok);
                 }
             } catch (...) {
             }
-            if (g_fcm) {
-                for (const auto& tok : tokens) {
-                    try { g_fcm->sendToToken(tok, t, b, ty, ex); }
-                    catch (const std::exception& e) {
-                        LOG_WARN << "pushNotification FCM threw for user=" << uid << ": " << e.what();
-                    } catch (...) {}
-                }
+            if (!tokens.empty()) {
+                try { g_fcm->sendBatch(tokens, t, b, ty, ex); }
+                catch (const std::exception& e) {
+                    LOG_WARN << "pushNotification FCM batch threw for user=" << uid << ": " << e.what();
+                } catch (...) {}
             }
         } catch (...) {}
     });
+    if (!queued) LOG_WARN << "pushNotification dropped, notification queue full, user=" << uid;
 }
 
 static void unauthorized(std::function<void(const HttpResponsePtr&)>& cb) {
@@ -152,24 +180,26 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
             auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
         }
         const std::string fid = me + "_" + target;
-        db->execSqlSync(
+        const bool newlyFollowed = !db->execSqlSync(
             "WITH ins AS ("
             " INSERT INTO followers (id,follower_id,following_id,created_at) VALUES ($1,$2,$3,$4::bigint)"
             " ON CONFLICT (follower_id,following_id) DO NOTHING RETURNING id"
             ")"
-            " UPDATE merchants SET followers_count = followers_count + 1"
-            " WHERE id = $3 AND EXISTS (SELECT 1 FROM ins)",
-            fid, me, target, std::to_string(nowMs()));
+            " SELECT 1 FROM ins",
+            fid, me, target, std::to_string(nowMs())).empty();
 
-        std::string myName = me, myAvatar;
-        try {
-            auto nres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", me);
-            if (!nres.empty()) { myName = nres[0]["name"].as<std::string>(); myAvatar = nres[0]["avatar_uri"].as<std::string>(); }
-        } catch (...) {}
-                Json::Value fex; fex["actor_id"] = me; fex["actor_name"] = myName; fex["actor_avatar"] = myAvatar;
-        { Json::StreamWriterBuilder fwb; fwb["indentation"] = "";
-          pushNotification(target, myName, myName + " بدأ يتابعك ✓", "follow", Json::writeString(fwb, fex)); }
+        if (newlyFollowed) {
+            std::string myName = me, myAvatar;
+            try {
+                auto nres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", me);
+                if (!nres.empty()) { myName = nres[0]["name"].as<std::string>(); myAvatar = nres[0]["avatar_uri"].as<std::string>(); }
+            } catch (...) {}
+            Json::Value fex; fex["actor_id"] = me; fex["actor_name"] = myName; fex["actor_avatar"] = myAvatar;
+            Json::StreamWriterBuilder fwb; fwb["indentation"] = "";
+            pushNotification(target, myName, myName + " بدأ يتابعك ✓", "follow", Json::writeString(fwb, fex));
+        }
         Json::Value out; out["ok"]=true;
+        out["already_following"] = !newlyFollowed;
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
         LOG_ERROR << "SocialController::followBlocking failed: " << e.what();
@@ -202,18 +232,13 @@ void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function
         auto db = resolveDb();
         if (!requireDb(db, cb, "unfollowBlocking")) return;
         db->execSqlSync(
-            "WITH del AS ("
-            " DELETE FROM followers WHERE follower_id=$1 AND following_id=$2"
-            " RETURNING id"
-            ")"
-            " UPDATE merchants SET followers_count = GREATEST(followers_count - 1, 0)"
-            " WHERE id = $2 AND EXISTS (SELECT 1 FROM del)",
+            "DELETE FROM followers WHERE follower_id=$1 AND following_id=$2",
             me, id);
 
         try {
             db->execSqlSync(
                 "DELETE FROM notifications WHERE user_id=$1 AND type='follow' "
-                "AND metadata_json::jsonb->>'actor_id'=$2",
+                "AND metadata_json @> jsonb_build_object('actor_id', to_jsonb($2::text))",
                 id, me);
         } catch (const std::exception& ne) {
             LOG_WARN << "SocialController::unfollowBlocking notif cleanup failed: " << ne.what();
@@ -229,7 +254,7 @@ void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function
 
 void SocialController::following(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req](auto&& workerCb) {
             this->followingBlocking(req, std::move(workerCb));
         },
@@ -322,7 +347,7 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
 
 void SocialController::notificationsById(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req, id](auto&& workerCb) {
             this->notificationsByIdBlocking(req, std::move(workerCb), id);
         },
@@ -349,7 +374,7 @@ void SocialController::notificationsByIdBlocking(const HttpRequestPtr& req, std:
 
 void SocialController::notificationsList(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req](auto&& workerCb) {
             this->notificationsListBlocking(req, std::move(workerCb));
         },
@@ -397,8 +422,13 @@ void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::funct
     if (me.empty()) { unauthorized(cb); return; }
     try {
         auto db = g_db; if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        db->execSqlSync("UPDATE notifications SET is_read=TRUE WHERE user_id=$1", me);
-        Json::Value out; out["ok"]=true;
+        long long total = 0;
+        for (int batch = 0; batch < 40; ++batch) {
+            auto done = db->execSqlSync("UPDATE notifications SET is_read=TRUE WHERE id IN (SELECT id FROM notifications WHERE user_id=$1 AND is_read=false LIMIT 5000)", me);
+            total += static_cast<long long>(done.size());
+            if (done.size() < 5000) break;
+        }
+        Json::Value out; out["ok"]=true; out["marked"]=static_cast<Json::Int64>(total);
         cb(HttpResponse::newHttpJsonResponse(out));
     } catch (const std::exception& e) {
         Json::Value err; err["error"]="internal";
@@ -408,7 +438,7 @@ void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::funct
 
 void SocialController::listComments(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req, reelId](auto&& workerCb) {
             this->listCommentsBlocking(req, std::move(workerCb), reelId);
         },
@@ -459,7 +489,7 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
 
 void SocialController::addComment(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req, reelId](auto&& workerCb) {
             this->addCommentBlocking(req, std::move(workerCb), reelId);
         },
@@ -483,6 +513,10 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         Json::Value e; e["error"]="invalid: image url too long";
         auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
+    if (!imageUrl.empty() && !::utils::MediaCleanup::isAllowedMediaUrl(imageUrl, true)) {
+        Json::Value e; e["error"]="invalid:image_url";
+        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
     if ((text.empty() && imageUrl.empty()) || text.size() > 2000) {
         Json::Value e; e["error"]="invalid: provide text or image";
         auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -495,8 +529,9 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         auto db = resolveDb();
         if (!requireDb(db, cb, "addCommentBlocking")) return;
 
-        auto rex = db->execSqlSync("SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true", reelId);
+        auto rex = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true", reelId);
         if (rex.empty()) { Json::Value e; e["error"]="reel_not_found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
+        const std::string ownerId = rex[0]["merchant_id"].as<std::string>();
         std::string myName = me, avatar = "";
         auto mres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') as avatar_uri FROM merchants WHERE id=$1", me);
         if (!mres.empty()) { myName = mres[0]["name"].as<std::string>(); avatar = mres[0]["avatar_uri"].as<std::string>(); }
@@ -506,9 +541,7 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
             "INSERT INTO comments (id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,image_url,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::bigint)",
             cid, reelId, me, myName, avatar, text, imageUrl, std::to_string(ts));
 
-        auto rres = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1", reelId);
-        if (!rres.empty()) {
-            std::string ownerId = rres[0]["merchant_id"].as<std::string>();
+        {
             if (ownerId != me) {
                 std::string preview = text.empty() ? (myName + ": صورة") : (myName + ": " + text);
 

@@ -281,25 +281,59 @@ int main() {
     drogon::app().registerBeginningAdvice([]() {
         try {
             drogon::app().getLoop()->runEvery(300, [] {
-                try { ChatWsController::periodicCleanup(); } catch (...) {}
-                try { AuthController::periodicCleanup(); } catch (...) {}
-
-                try {
-                    ::utils::WorkerPools::analyticsPool().enqueue([] {
+                if (!::utils::WorkerPools::analyticsPool().enqueue([] {
+                        try { ChatWsController::periodicCleanup(); } catch (...) {}
+                    }))
+                    LOG_WARN << "main: chat periodic cleanup skipped (analytics queue full)";
+                if (!::utils::WorkerPools::authPool().enqueue([] {
+                        try { AuthController::periodicCleanup(); } catch (...) {}
+                    }))
+                    LOG_WARN << "main: auth periodic cleanup skipped (auth queue full)";
+                if (!::utils::WorkerPools::metricsPool().enqueue([] {
                         try {
                             if (g_db) g_db->execSqlSync(
                                 "DELETE FROM push_tokens WHERE last_seen_at < NOW() - INTERVAL '90 days'");
                         } catch (...) {}
-                    });
-                } catch (...) {}
+                    }))
+                    LOG_WARN << "main: push_tokens prune skipped (metrics queue full)";
             });
             drogon::app().getLoop()->runEvery(600, [] {
-                try {
-                    ::utils::WorkerPools::mediaPool().enqueue([] { sweepStaleUploadTmp(); });
-                } catch (...) {}
-                try {
-                    ::utils::WorkerPools::mediaPool().enqueue([] { MediaController::periodicCleanup(); });
-                } catch (...) {}
+                if (!::utils::WorkerPools::mediaPool().enqueue([] { sweepStaleUploadTmp(); }))
+                    LOG_WARN << "main: stale upload tmp sweep skipped (media queue full)";
+                if (!::utils::WorkerPools::mediaPool().enqueue([] { MediaController::periodicCleanup(); }))
+                    LOG_WARN << "main: media cleanup skipped (media queue full)";
+            });
+            drogon::app().getLoop()->runEvery(21600, [] {
+                if (!::utils::WorkerPools::analyticsPool().enqueue([] {
+                        if (!g_db) return;
+                        try {
+                            g_db->execSqlSync("DELETE FROM analytics_events WHERE event_at < NOW() - INTERVAL '18 months'");
+                        } catch (const std::exception& e) {
+                            LOG_WARN << "main: analytics_events prune failed: " << e.what();
+                        }
+                        try {
+                            g_db->execSqlSync("DELETE FROM calls WHERE created_at < NOW() - INTERVAL '180 days'");
+                        } catch (const std::exception& e) {
+                            LOG_WARN << "main: calls prune failed: " << e.what();
+                        }
+                        try {
+                            g_db->execSqlSync(
+                                "INSERT INTO analytics_events_daily (day, merchant_id, event_type, n) "
+                                "SELECT (e.event_at AT TIME ZONE 'UTC')::date, p.merchant_id, e.event_type, "
+                                "       COUNT(*) "
+                                "FROM analytics_events e JOIN products p ON p.id = e.product_id "
+                                "WHERE e.product_id IS NOT NULL "
+                                "  AND e.event_at >= COALESCE((SELECT MAX(day) + INTERVAL '1 day' FROM analytics_events_daily), DATE '2000-01-01') "
+                                "  AND e.event_at >= NOW() - INTERVAL '7 days' "
+                                "GROUP BY 1,2,3 "
+                                "ON CONFLICT (day, merchant_id, event_type) DO UPDATE "
+                                "SET n = EXCLUDED.n");
+                            g_db->execSqlSync("ANALYZE analytics_events_daily;");
+                        } catch (const std::exception& e) {
+                            LOG_WARN << "main: analytics_events_daily rollup failed: " << e.what();
+                        }
+                    }))
+                    LOG_WARN << "main: 6h retention job skipped (analytics queue full)";
             });
         } catch (...) {}
     });

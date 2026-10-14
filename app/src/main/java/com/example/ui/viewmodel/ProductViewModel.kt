@@ -103,11 +103,13 @@ class ProductViewModel @Inject constructor(
     @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val pagedProducts: Flow<PagingData<ProductEntity>> = _searchQuery
         .debounce(300)
+        .distinctUntilChanged()
         .flatMapLatest { q ->
             Pager(PagingConfig(pageSize = 20, enablePlaceholders = false, initialLoadSize = 20)) {
                 ServerProductPagingSource(aiApiService = aiApiService, query = q)
-            }.flow.cachedIn(viewModelScope)
+            }.flow
         }
+        .cachedIn(viewModelScope)
 
     val searchHistory: StateFlow<List<String>> = engagementRepository.searchHistory
 

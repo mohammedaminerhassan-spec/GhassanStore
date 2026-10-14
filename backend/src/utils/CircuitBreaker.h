@@ -13,14 +13,20 @@ public:
 
     bool allow() {
         if (state_.load(std::memory_order_acquire) == State::Closed) return true;
-        const auto now = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lk(mtx_);
+        const auto now = std::chrono::steady_clock::now();
         if (state_.load(std::memory_order_relaxed) == State::Open) {
             if (now - openedAt_ < timeout_) return false;
             state_.store(State::HalfOpen, std::memory_order_release);
+            fails_.store(0, std::memory_order_release);
+            generation_.fetch_add(1, std::memory_order_acq_rel);
         }
-        if (probeInFlight_ && now - probeStart_ < timeout_) return false;
+        if (probeInFlight_) {
+            if (now - probeStart_ < timeout_) return false;
+            probeInFlight_ = false;
+        }
         probeInFlight_ = true;
+        probeGen_ = generation_.load(std::memory_order_acquire);
         probeStart_ = now;
         return true;
     }
@@ -28,31 +34,72 @@ public:
     void onSuccess() {
         std::lock_guard<std::mutex> lk(mtx_);
         probeInFlight_ = false;
-        if (state_.load(std::memory_order_relaxed) == State::Open) return;
-        fails_.store(0, std::memory_order_release);
-        state_.store(State::Closed, std::memory_order_release);
+        const State s = state_.load(std::memory_order_relaxed);
+        if (s == State::HalfOpen) {
+            fails_.store(0, std::memory_order_release);
+            state_.store(State::Closed, std::memory_order_release);
+            return;
+        }
+        if (s == State::Open) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (lastFailureAt_ == std::chrono::steady_clock::time_point{} ||
+            now - lastFailureAt_ > std::chrono::seconds(60)) {
+            fails_.store(0, std::memory_order_release);
+        }
     }
 
     void onFailure() {
         std::lock_guard<std::mutex> lk(mtx_);
+        const bool wasProbe = probeInFlight_ && probeGen_ == generation_.load(std::memory_order_acquire);
         probeInFlight_ = false;
-        const int f = fails_.fetch_add(1, std::memory_order_acq_rel) + 1;
         const State s = state_.load(std::memory_order_relaxed);
-        if (s == State::HalfOpen || (s == State::Closed && f >= threshold_)) {
-            state_.store(State::Open, std::memory_order_release);
-            openedAt_ = std::chrono::steady_clock::now();
+        if (s == State::HalfOpen && wasProbe) {
+            fails_.store(threshold_, std::memory_order_release);
+            openLocked();
+            return;
         }
+        const int f = fails_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        lastFailureAt_ = std::chrono::steady_clock::now();
+        if (s == State::Closed && f >= threshold_) openLocked();
     }
 
+    void releaseProbe() {
+        std::lock_guard<std::mutex> lk(mtx_);
+        probeInFlight_ = false;
+    }
+
+    bool isOpen() const { return state_.load(std::memory_order_acquire) != State::Closed; }
+
+    class ProbeGuard {
+    public:
+        explicit ProbeGuard(CircuitBreaker& cb) : cb_(&cb) {}
+        ProbeGuard(const ProbeGuard&) = delete;
+        ProbeGuard& operator=(const ProbeGuard&) = delete;
+        ~ProbeGuard() { if (cb_) cb_->releaseProbe(); }
+        void dismiss() { cb_ = nullptr; }
+    private:
+        CircuitBreaker* cb_;
+    };
+
 private:
+    void openLocked() {
+        lastFailureAt_ = std::chrono::steady_clock::now();
+        state_.store(State::Open, std::memory_order_release);
+        openedAt_ = std::chrono::steady_clock::now();
+        generation_.fetch_add(1, std::memory_order_acq_rel);
+    }
+
     enum class State { Closed, Open, HalfOpen };
     std::atomic<State> state_{State::Closed};
     std::atomic<int> fails_{0};
+    std::atomic<unsigned long long> generation_{0};
     int threshold_;
     std::chrono::seconds timeout_;
     std::chrono::steady_clock::time_point openedAt_{};
+    std::chrono::steady_clock::time_point lastFailureAt_{};
     std::mutex mtx_;
     bool probeInFlight_ = false;
+    unsigned long long probeGen_ = 0;
     std::chrono::steady_clock::time_point probeStart_{};
 };
 

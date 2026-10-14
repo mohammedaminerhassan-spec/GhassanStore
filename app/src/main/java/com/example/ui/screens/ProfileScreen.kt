@@ -186,7 +186,20 @@ fun ProfileScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isPremium) Success else LocalAppColors.current.onSurfaceMuted
                 )
-                val savedBio = remember(user?.id) { prefs.getString("merchant_bio_${user?.id}", null) }
+                val storePrefsKey = user?.id ?: ""
+                val storeData = remember(storePrefsKey) {
+                    mutableStateOf(
+                        Triple(
+                            prefs.getString("store_bio_$storePrefsKey", null)
+                                ?: prefs.getString("merchant_bio_$storePrefsKey", null),
+                            prefs.getString("store_response_$storePrefsKey", null)
+                                ?: prefs.getString("merchant_response_$storePrefsKey", null),
+                            prefs.getString("store_payment_$storePrefsKey", null)
+                                ?: prefs.getString("merchant_payment_$storePrefsKey", null)
+                        )
+                    )
+                }
+                val savedBio = storeData.value.first
                 Text(
                     text = savedBio ?: "تاجر مغربي موثوق على منصة غسان ستور",
                     style = MaterialTheme.typography.bodySmall,
@@ -306,14 +319,14 @@ fun ProfileScreen(
                                 value = displayPhone,
                                 tint = Color(0xFF25D366)
                             )
-                            val displayResponse = remember(user?.id) { prefs.getString("merchant_response_${user?.id}", null) ?: "يرد خلال ساعات" }
+                            val displayResponse = storeData.value.second ?: "يرد خلال ساعات"
                             StoreInfoCard(
                                 icon = Icons.Default.Schedule,
                                 label = "أوقات الاستجابة",
                                 value = displayResponse,
                                 tint = Color(0xFF8B5CF6)
                             )
-                            val displayPayment = remember(user?.id) { prefs.getString("merchant_payment_${user?.id}", null) ?: "الدفع عند الاستلام / تحويل بنكي" }
+                            val displayPayment = storeData.value.third ?: "الدفع عند الاستلام / تحويل بنكي"
                             StoreInfoCard(
                                 icon = Icons.Default.Payment,
                                 label = "طريقة الدفع",
@@ -337,17 +350,24 @@ fun ProfileScreen(
         EditProfileSheet(
             currentName = user?.name ?: "",
             currentPhone = user?.phone ?: "",
-            currentBio = prefs.getString("merchant_bio_${user?.id}", null) ?: "تاجر مغربي موثوق على منصة غسان ستور",
-            currentResponseTime = prefs.getString("merchant_response_${user?.id}", null) ?: "يرد خلال ساعات",
-            currentPaymentMethod = prefs.getString("merchant_payment_${user?.id}", null) ?: "الدفع عند الاستلام / تحويل بنكي آمن",
+            currentBio = prefs.getString("store_bio_${user?.id}", null)
+                ?: prefs.getString("merchant_bio_${user?.id}", null)
+                ?: "تاجر مغربي موثوق على منصة غسان ستور",
+            currentResponseTime = prefs.getString("store_response_${user?.id}", null)
+                ?: prefs.getString("merchant_response_${user?.id}", null)
+                ?: "يرد خلال ساعات",
+            currentPaymentMethod = prefs.getString("store_payment_${user?.id}", null)
+                ?: prefs.getString("merchant_payment_${user?.id}", null)
+                ?: "الدفع عند الاستلام / تحويل بنكي آمن",
             onDismiss = { showEditSheet = false },
             onSave = { name, phone, bio, response, payment ->
                 profileViewModel.updateProfile(name, phone, user?.avatarUri ?: "", user?.coverUri ?: "")
                 prefs.edit()
-                    .putString("merchant_bio_${user?.id}", bio)
-                    .putString("merchant_response_${user?.id}", response)
-                    .putString("merchant_payment_${user?.id}", payment)
+                    .putString("store_bio_${user?.id}", bio)
+                    .putString("store_response_${user?.id}", response)
+                    .putString("store_payment_${user?.id}", payment)
                     .apply()
+                storeData.value = Triple(bio, response, payment)
                 showEditSheet = false
                 Toast.makeText(context, "✓ تم حفظ التغييرات", Toast.LENGTH_SHORT).show()
             }

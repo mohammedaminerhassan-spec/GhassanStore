@@ -65,7 +65,21 @@ class ChatViewModel @Inject constructor(
     private val myId: String
         get() = try { secureStorage.getStringSafe(SecureStorage.KEY_USER_ID).orEmpty() } catch (_: Exception) { "" }
 
+    val currentUserId: String get() = myId
+
+    private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+
+    private fun formatTime(millis: Long): String =
+        synchronized(timeFmt) { timeFmt.format(millis) }
+
+    private fun otherName(senderId: String): String =
+        if (senderId == myId) "أنا" else "—"
+
     init {
+        wsClient.onReconnected = {
+            val active = _activeConversationId.value ?: return@onReconnected
+            runCatching { messageRepository.syncMessagesFromServer(active, 50) }
+        }
         viewModelScope.launch {
             wsClient.events.collect { event ->
                 when (event) {
@@ -73,7 +87,7 @@ class ChatViewModel @Inject constructor(
 
                         messageRepository.saveIncomingMessage(event.conversationId, event.message)
 
-                        val nowTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(System.currentTimeMillis())
+                        val nowTime = formatTime(System.currentTimeMillis())
                         val previewText = event.message.text.ifBlank { "📎 مرفق" }
                         val currentActiveId = _activeConversationId.value
                         _conversations.value = _conversations.value.map { conv ->
@@ -191,6 +205,10 @@ class ChatViewModel @Inject constructor(
 
     fun fetchMessages(conversationId: String, limit: Int = 50) {
         messagesJob?.cancel()
+        val previous = _activeConversationId.value
+        if (previous != null && previous != conversationId) {
+            wsClient.unsubscribeFromConversation(previous)
+        }
         _isLoading.value = true
         _activeConversationId.value = conversationId
         secureStorage.putString("active_conversation_id", conversationId)
@@ -209,7 +227,7 @@ class ChatViewModel @Inject constructor(
                             id = msg.id,
                             senderId = msg.senderId,
 
-                            senderName = if (msg.senderId == myId) "أنا" else msg.senderId.take(8),
+                            senderName = otherName(msg.senderId),
                             senderAvatar = "",
                             text = msg.messageText,
                             messageType = msg.messageType,
@@ -221,7 +239,8 @@ class ChatViewModel @Inject constructor(
                             thumbnailUrl = msg.thumbnailUrl,
                             conversationSeq = msg.conversationSeq,
                             isRead = msg.isRead,
-                            createdAt = SimpleDateFormat("HH:mm", Locale.getDefault()).format(msg.timestamp),
+                            createdAt = formatTime(msg.timestamp),
+                            isMine = msg.senderId == myId,
                             product = if (msg.productJson.isNotBlank()) {
                                 try {
                                     val p = org.json.JSONObject(msg.productJson)
@@ -274,12 +293,13 @@ class ChatViewModel @Inject constructor(
     fun sendTextMessage(conversationId: String, text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        val nowTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(System.currentTimeMillis())
+        val nowTime = formatTime(System.currentTimeMillis())
 
         val tempId = "temp_${System.currentTimeMillis()}_${clean.hashCode()}"
         val optimistic = ChatMessageDto(
             id = tempId,
             senderId = myId.ifBlank { "me" },
+            isMine = true,
             senderName = "أنا",
             senderAvatar = "",
             text = clean,
@@ -314,10 +334,11 @@ class ChatViewModel @Inject constructor(
     }
 
     fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int) {
-        val nowTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(System.currentTimeMillis())
+        val nowTime = formatTime(System.currentTimeMillis())
         val optimisticMsg = ChatMessageDto(
             id = "temp_${java.util.UUID.randomUUID()}",
             senderId = myId,
+            isMine = true,
             senderName = "أنا",
             senderAvatar = "",
             text = "🎤 رسالة صوتية",
@@ -354,10 +375,11 @@ class ChatViewModel @Inject constructor(
     }
 
     fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String) {
-        val nowTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(System.currentTimeMillis())
+        val nowTime = formatTime(System.currentTimeMillis())
         val optimisticMsg = ChatMessageDto(
             id = "temp_${java.util.UUID.randomUUID()}",
             senderId = myId,
+            isMine = true,
             senderName = "أنا",
             senderAvatar = "",
 
@@ -404,7 +426,7 @@ class ChatViewModel @Inject constructor(
     }
 
     fun sendProductMessage(conversationId: String, product: ProductShareDto) {
-        val nowTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(System.currentTimeMillis())
+        val nowTime = formatTime(System.currentTimeMillis())
 
         val previewText = "📦 ${product.title}"
 
@@ -412,6 +434,7 @@ class ChatViewModel @Inject constructor(
         val optimistic = ChatMessageDto(
             id = tempId,
             senderId = myId.ifBlank { "me" },
+            isMine = true,
             senderName = "أنا",
             senderAvatar = "",
             text = previewText,
@@ -454,13 +477,14 @@ class ChatViewModel @Inject constructor(
     }
 
     fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String) {
-        val nowTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(System.currentTimeMillis())
+        val nowTime = formatTime(System.currentTimeMillis())
         val previewText = name.ifBlank { address }.ifBlank { "📍" }
 
         val tempId = "temp_${java.util.UUID.randomUUID()}"
         val optimistic = ChatMessageDto(
             id = tempId,
             senderId = myId.ifBlank { "me" },
+            isMine = true,
             senderName = "أنا",
             senderAvatar = "",
             text = previewText,
@@ -501,9 +525,41 @@ class ChatViewModel @Inject constructor(
 
     fun clearError() { _error.value = null }
 
+    private var loadingOlder = false
+
+    fun loadOlderMessages(conversationId: String) {
+        if (loadingOlder) return
+        if (_activeConversationId.value != conversationId) return
+        loadingOlder = true
+        viewModelScope.launch {
+            try {
+                val added = messageRepository.loadOlderMessages(conversationId, 100)
+                if (added == 0) {
+                    messageRepository.widenRecentWindow()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _error.value = "تعذر تحميل الرسائل الأقدم"
+            } finally {
+                loadingOlder = false
+            }
+        }
+    }
+
+    fun leaveConversation(conversationId: String) {
+        if (_activeConversationId.value != conversationId) return
+        messagesJob?.cancel()
+        messagesJob = null
+        wsClient.unsubscribeFromConversation(conversationId)
+        _activeConversationId.value = null
+        secureStorage.putString("active_conversation_id", "")
+    }
+
     override fun onCleared() {
         super.onCleared()
         messagesJob?.cancel()
+        wsClient.onReconnected = null
 
         _activeConversationId.value?.let { wsClient.unsubscribeFromConversation(it) }
         _activeConversationId.value = null

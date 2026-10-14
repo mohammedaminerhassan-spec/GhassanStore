@@ -78,7 +78,7 @@ void HealthController::live(const drogon::HttpRequestPtr&, std::function<void(co
 }
 
 void HealthController::ready(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), []() {
+    ::utils::offloadResponse(::utils::WorkerPools::healthPool(), []() {
         return probeResponse();
     }, std::move(cb));
 }

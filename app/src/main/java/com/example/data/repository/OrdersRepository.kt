@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -139,6 +141,45 @@ class OrdersRepository @Inject constructor(
             if (!resp.isSuccessful) null else resp.body()?.order?.takeIf { it.id.isNotBlank() }
         } catch (_: Exception) { null }
     }
+
+    suspend fun submitOrder(product: ProductEntity, quantity: Int = 1): Result<String> =
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val qty = quantity.coerceIn(1, 999)
+            val order = Order(product = product, quantity = qty)
+            val updated = synchronized(stateLock) {
+                val next = listOf(order) + _orders.value
+                _orders.value = next
+                next
+            }
+            persist(updated)
+
+            val api = orderApi ?: return@withContext Result.success(order.id)
+
+            try {
+                val server = placeServerOrder(product.id, qty)
+                if (server != null) {
+                    val reconciled = synchronized(stateLock) {
+                        val next = _orders.value.map {
+                            if (it.id == order.id) it.copy(status = server.status) else it
+                        }
+                        _orders.value = next
+                        next
+                    }
+                    persist(reconciled)
+                }
+                Result.success(server?.id ?: order.id)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val rolled = synchronized(stateLock) {
+                    val next = _orders.value.filterNot { it.id == order.id }
+                    _orders.value = next
+                    next
+                }
+                persist(rolled)
+                Result.failure(e)
+            }
+        }
 
     fun addOrder(product: ProductEntity, quantity: Int = 1) {
         val order = Order(product = product, quantity = quantity.coerceIn(1, 999))

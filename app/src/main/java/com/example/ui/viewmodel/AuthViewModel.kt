@@ -44,7 +44,17 @@ class AuthViewModel @Inject constructor(
 
     private var _verificationCode = ""
 
-    private val _isDarkTheme = MutableStateFlow(secureStorage.getBoolean(StorageKeys.IS_DARK_THEME, true))
+    private val _isDarkTheme = MutableStateFlow(
+        secureStorage.getBoolean(StorageKeys.IS_DARK_THEME, systemPrefersDark())
+    )
+
+    private fun systemPrefersDark(): Boolean = try {
+        val res = android.content.res.Resources.getSystem()
+        val id = res.getIdentifier("config_darkMode", "integer", "android")
+        id > 0 && res.getInteger(id) == 1
+    } catch (_: Exception) {
+        false
+    }
     val isDarkTheme: StateFlow<Boolean> = _isDarkTheme.asStateFlow()
 
     private val _appLanguage = MutableStateFlow(

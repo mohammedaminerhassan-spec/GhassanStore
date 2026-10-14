@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class SocialStore(
     private val shopDao: ShopDao,
@@ -18,6 +20,8 @@ class SocialStore(
     private val session: SessionState,
     private val media: MediaStore
 ) {
+
+    private val likeMutex = Mutex()
 
     fun getCommentsForReel(reelId: String): Flow<List<com.example.data.database.CommentEntity>> {
         return shopDao.getCommentsForReel(reelId)
@@ -137,13 +141,15 @@ class SocialStore(
 
         appScope.launch(Dispatchers.IO) {
             try {
-                val resp = aiApiService.likeReel(
-                    reelId,
-                    com.example.data.ai.dto.ReelLikeRequestDto(liked = liked)
-                )
-                val serverCount = resp.body()?.likesCount
-                if (resp.isSuccessful && serverCount != null) {
-                    shopDao.updateReelLikes(reelId, serverCount)
+                likeMutex.withLock {
+                    val resp = aiApiService.likeReel(
+                        reelId,
+                        com.example.data.ai.dto.ReelLikeRequestDto(liked = liked)
+                    )
+                    val serverCount = resp.body()?.likesCount
+                    if (resp.isSuccessful && serverCount != null) {
+                        shopDao.updateReelLikes(reelId, serverCount)
+                    }
                 }
             } catch (_: Exception) {}
         }

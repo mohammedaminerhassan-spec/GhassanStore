@@ -2,6 +2,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <string>
+#include <vector>
 #include <memory>
 #include <mutex>
 #include "../utils/HttpClient.h"
@@ -15,6 +16,10 @@ public:
     bool sendToToken(const std::string& token, const std::string& title,
                      const std::string& body, const std::string& type,
                      const std::string& extraJson = "{}");
+
+    bool sendBatch(const std::vector<std::string>& tokens, const std::string& title,
+                   const std::string& body, const std::string& type,
+                   const std::string& extraJson = "{}");
 
     bool sendCallIncoming(const std::string& token, long callId, const std::string& channel,
                           const std::string& callType, const std::string& peerId,

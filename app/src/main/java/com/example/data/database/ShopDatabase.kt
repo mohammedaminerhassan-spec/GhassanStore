@@ -355,8 +355,23 @@ interface ShopDao {
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY conversationSeq ASC, timestamp ASC")
     fun getMessages(conversationId: String): Flow<List<MessageEntity>>
 
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY conversationSeq DESC, timestamp DESC LIMIT :limit")
+    fun getRecentMessages(conversationId: String, limit: Int = 60): Flow<List<MessageEntity>>
+
+    @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
+    suspend fun findMessageById(id: String): MessageEntity?
+
+    @Query("SELECT MAX(conversationSeq) FROM messages WHERE conversationId = :conversationId")
+    suspend fun maxConversationSeq(conversationId: String): Long?
+
+    @Query("SELECT conversationSeq FROM messages WHERE conversationId = :conversationId AND conversationSeq > 0 ORDER BY conversationSeq DESC LIMIT 1")
+    suspend fun latestConversationSeq(conversationId: String): Long?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: MessageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessages(messages: List<MessageEntity>)
 
     @Query("UPDATE messages SET isRead = 1 WHERE conversationId = :conversationId AND senderId != :myId")
     suspend fun markMessagesAsRead(conversationId: String, myId: String)
@@ -369,6 +384,9 @@ interface ShopDao {
 
     @Query("UPDATE conversations SET lastMessage = :msg, lastMessageAt = :time WHERE id = :convId")
     suspend fun updateConversationLastMessage(convId: String, msg: String, time: Long)
+
+    @Query("UPDATE conversations SET lastMessage = :msg, lastMessageAt = :time WHERE id = :convId AND lastMessageAt <= :time")
+    suspend fun updateConversationLastMessageIfNewer(convId: String, msg: String, time: Long)
 
     @Query("SELECT * FROM conversations WHERE (user1Id = :user1 AND user2Id = :user2) OR (user1Id = :user2 AND user2Id = :user1) LIMIT 1")
     suspend fun findConversationBetween(user1: String, user2: String): ConversationEntity?
@@ -459,11 +477,11 @@ abstract class ShopDatabase : RoomDatabase() {
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
 
+                builder.fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4)
+
                 if (BuildConfig.DEBUG) {
                     builder.fallbackToDestructiveMigrationOnDowngrade(true)
                 }
-
-                builder.fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4)
                 val instance = builder.build()
                 INSTANCE = instance
                 instance

@@ -18,6 +18,8 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.runBlocking
 import kotlin.concurrent.withLock
 import okhttp3.Authenticator
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -35,20 +37,19 @@ import javax.inject.Singleton
 internal object RefreshFailFast {
     private const val WINDOW_MS = 30_000L
 
-    @Volatile private var token: String? = null
-    @Volatile private var atMs: Long = 0L
+    private val state = java.util.concurrent.atomic.AtomicReference<Pair<String, Long>?>(null)
 
-    fun isBlocked(candidate: String): Boolean =
-        candidate == token && System.currentTimeMillis() - atMs < WINDOW_MS
+    fun isBlocked(candidate: String): Boolean {
+        val (tok, at) = state.get() ?: return false
+        return candidate == tok && System.currentTimeMillis() - at < WINDOW_MS
+    }
 
     fun mark(failed: String) {
-        token = failed
-        atMs = System.currentTimeMillis()
+        state.set(failed to System.currentTimeMillis())
     }
 
     fun reset() {
-        token = null
-        atMs = 0L
+        state.set(null)
     }
 }
 
@@ -228,12 +229,19 @@ object NetworkModule {
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 96
+                maxRequestsPerHost = 24
+            })
+            .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
             .addInterceptor(loggingInterceptor)
             .addInterceptor { chain ->
                 val original = chain.request()
+                val host = original.url.host.lowercase()
+                val firstParty = isFirstPartyHost(host)
                 val path = original.url.encodedPath
                 val isPublic = isPublicPath(path)
-                val token = if (!isPublic) secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) else null
+                val token = if (firstParty && !isPublic) secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) else null
                 val builder = original.newBuilder()
                     .header("X-App-Version", BuildConfig.VERSION_NAME)
                     .header("X-Platform", "android")
@@ -244,7 +252,9 @@ object NetworkModule {
                 if (!token.isNullOrBlank()) {
                     builder.header("Authorization", "Bearer $token")
                 }
-                val isUpload = path.contains("/media/upload") || path.contains("/reels")
+                val method = original.method.uppercase()
+                val isUpload = firstParty && method == "POST" &&
+                    (path.contains("/media/upload") || path.contains("/reels"))
                 val activeChain = if (isUpload) {
                     chain.withConnectTimeout(60, TimeUnit.SECONDS)
                         .withReadTimeout(180, TimeUnit.SECONDS)
@@ -256,6 +266,13 @@ object NetworkModule {
             }
             .authenticator(authenticator)
             .build()
+    }
+
+    private fun isFirstPartyHost(host: String): Boolean {
+        if (BuildConfig.DEBUG) return true
+        if (host == "api.ghassanstore.ma" || host.endsWith(".ghassanstore.ma")) return true
+        val configured = runCatching { java.net.URI(BuildConfig.BASE_URL).host }.getOrNull()
+        return configured != null && host == configured.lowercase()
     }
 
     @Provides

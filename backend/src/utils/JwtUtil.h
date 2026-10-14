@@ -4,7 +4,7 @@
 #include <chrono>
 #include <mutex>
 #include <list>
-#include <unordered_map>
+#include <array>
 
 namespace utils {
 
@@ -32,11 +32,18 @@ private:
         std::chrono::steady_clock::time_point cachedAt{};
         std::list<std::string>::iterator lruIt{};
     };
-    mutable std::mutex cacheMtx_;
-    mutable std::unordered_map<std::string, VerifyCacheEntry> verifyCache_;
-    mutable std::list<std::string> verifyLru_;
-    static constexpr std::size_t kVerifyCacheMax = 4096;
-    static constexpr long kVerifyCacheTtlSec = 60;
+    struct CacheShard {
+        mutable std::mutex mtx;
+        std::unordered_map<std::string, VerifyCacheEntry> map;
+        std::list<std::string> lru;
+    };
+    static constexpr std::size_t kShards = 4;
+    static constexpr std::size_t kVerifyCacheMax = 4096 / kShards;
+    static constexpr long kVerifyCacheTtlSec = 20;
+    mutable std::array<CacheShard, kShards> shards_;
+    size_t shardFor(const std::string& token) const {
+        return std::hash<std::string>{}(token) % kShards;
+    }
 };
 
 }

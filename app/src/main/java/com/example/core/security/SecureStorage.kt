@@ -94,7 +94,12 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             memFallback.remove(key)
             try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
         } catch (e: Exception) {
-            android.util.Log.w("SecureStorage", "secure putString failed, keeping value in memory only: $key", e)
+            android.util.Log.w("SecureStorage", "secure putString failed for key=$key", e)
+            if (isCriticalKey(key)) {
+                secureBroken = true
+                android.util.Log.e("SecureStorage", "ABORT: refusing to keep critical key in memory only: $key", e)
+                throw SecureStorageUnavailableException("Secure storage unavailable", e)
+            }
             memFallback[key] = value
         }
     }
@@ -130,6 +135,11 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             memFallback.remove(key)
             try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
         } catch (e: Exception) {
+            android.util.Log.w("SecureStorage", "secure putBoolean failed for key=$key", e)
+            if (isCriticalKey(key)) {
+                secureBroken = true
+                throw SecureStorageUnavailableException("Secure storage unavailable", e)
+            }
             memFallback[key] = value
         }
     }
@@ -301,5 +311,16 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             StorageKeys.DRAFT_DESCRIPTION,
             StorageKeys.DRAFT_CATEGORY_INDEX
         )
+
+        private val CRITICAL_KEYS: Set<String> = setOf(
+            StorageKeys.AUTH_TOKEN,
+            StorageKeys.REFRESH_TOKEN,
+            StorageKeys.USER_ID,
+            StorageKeys.BIOMETRIC_ENABLED,
+            StorageKeys.PIN_HASH,
+            StorageKeys.ENCRYPTION_KEY
+        )
+
+        private fun isCriticalKey(key: String): Boolean = key in CRITICAL_KEYS
     }
 }

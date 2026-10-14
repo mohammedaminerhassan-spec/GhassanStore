@@ -6,9 +6,11 @@
 #include "../utils/Globals.h"
 #include "../utils/MediaCleanup.h"
 #include "../utils/JwtUtil.h"
+#include "../utils/Cache.h"
 #include <json/json.h>
 #include <unordered_map>
 #include <mutex>
+#include <iterator>
 #include <chrono>
 #include <cctype>
 using namespace drogon;
@@ -28,27 +30,53 @@ std::string userIdOf(const HttpRequestPtr& req) {
 
 class AiQuota {
 public:
-    bool allow(const std::string& userId) {
+    bool allow(const std::string& userId, int cap) {
         if (userId.empty()) return false;
         const long day = std::chrono::duration_cast<std::chrono::hours>(
             std::chrono::system_clock::now().time_since_epoch()).count() / 24;
         std::lock_guard<std::mutex> lk(mtx_);
-        if (counts_.size() > 50000) counts_.clear();
+        if (counts_.size() >= 50000) {
+            purgeLocked(day);
+            if (counts_.size() >= 50000)
+                counts_.erase(counts_.begin(),
+                              std::next(counts_.begin(),
+                                        static_cast<long>(counts_.size() / 4)));
+        }
         auto& e = counts_[userId];
         if (e.day != day) { e.day = day; e.n = 0; }
-        if (e.n >= kDailyCap) return false;
+        if (e.n >= cap) return false;
         ++e.n;
         return true;
     }
 private:
-    static constexpr int kDailyCap = 200;
+    void purgeLocked(long day) {
+        for (auto it = counts_.begin(); it != counts_.end();) {
+            if (it->second.day != day) it = counts_.erase(it);
+            else ++it;
+        }
+    }
     struct Entry { long day{-1}; int n{0}; };
     std::mutex mtx_;
     std::unordered_map<std::string, Entry> counts_;
 };
-bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>& cb) {
+bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>& cb,
+                  int cap = 200, const std::string& endpoint = "chat") {
     static AiQuota quota;
-    if (quota.allow(userIdOf(req))) return true;
+    long long n = 0;
+    const std::string uid = userIdOf(req);
+    if (!uid.empty()) {
+        const std::string key = "ai:quota:" + endpoint + ":" + uid;
+        if (::utils::RedisCache::instance().incrWithTtl(key, 86400, n) && n <= cap)
+            return true;
+        if (n > cap) {
+            Json::Value e; e["error"] = "ai_quota_exceeded";
+            auto r = HttpResponse::newHttpJsonResponse(e);
+            r->setStatusCode(k429TooManyRequests);
+            cb(r);
+            return false;
+        }
+    }
+    if (quota.allow(uid, cap)) return true;
     Json::Value e; e["error"] = "ai_quota_exceeded";
     auto r = HttpResponse::newHttpJsonResponse(e);
     r->setStatusCode(k429TooManyRequests);
@@ -67,6 +95,7 @@ void ModerationController::check(const HttpRequestPtr& req, std::function<void(c
         std::move(cb));
 }
 void ModerationController::checkBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    if (!aiQuotaAllow(req, cb, 60, "check")) return;
 
     std::string title = req->getParameter("title");
     std::string cat = req->getParameter("category");
@@ -97,10 +126,20 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     services::ModerationResult r;
     if (g_groq) r = g_groq->moderate(title, cat, desc, lang);
     Json::Value out;
-    out["is_safe"]=r.isSafe;
+    out["evaluated"] = !r.providerFailed;
+    if (r.providerFailed) {
+        // Non-null on purpose, see the note below.
+        out["is_safe"] = false;
+        out["verdict"] = "unavailable";
+    } else {
+        out["is_safe"] = r.isSafe;
+        out["verdict"] = r.isSafe ? "safe" : "unsafe";
+    }
     out["reason"]=r.reason;
     out["generated_description"]=r.generatedDescription;
-    out["evaluated"]=true;
+    // Stay on 200: the Android DTO declares is_safe as a non-null Boolean, so a
+    // null body or a 503 makes the client fail to parse instead of surfacing the
+    // real reason. evaluated/verdict carry the failure signal instead.
     cb(HttpResponse::newHttpJsonResponse(out));
 }
 
@@ -114,7 +153,7 @@ void ModerationController::salesCoach(const HttpRequestPtr& req, std::function<v
         std::move(cb));
 }
 void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    if (!aiQuotaAllow(req, cb)) return;
+    if (!aiQuotaAllow(req, cb, 200, "chat")) return;
     auto j = req->getJsonObject();
     std::string merchant = j?(*j)["merchant_name"].asString():"";
     int products = j?(*j)["products_count"].asInt():0;
@@ -228,7 +267,7 @@ void ModerationController::groqChat(const HttpRequestPtr& req, std::function<voi
         std::move(cb));
 }
 void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    if (!aiQuotaAllow(req, cb)) return;
+    if (!aiQuotaAllow(req, cb, 200, "chat")) return;
     if (!g_groq) {
         Json::Value e; e["error"]="ai_unavailable";
         auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;

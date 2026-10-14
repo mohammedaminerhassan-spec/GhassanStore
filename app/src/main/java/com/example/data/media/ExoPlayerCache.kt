@@ -20,6 +20,10 @@ class ExoPlayerCache @Inject constructor(
         try { releaseShared() } catch (_: Exception) {}
     }
 
+    fun trim() {
+        try { shared?.removeAll() } catch (_: Exception) {}
+    }
+
     companion object {
         @Volatile private var shared: SimpleCache? = null
 
@@ -36,6 +40,12 @@ class ExoPlayerCache @Inject constructor(
                     shared = created
                     created
                 }
+            }
+        }
+
+        fun trimShared() {
+            synchronized(this) {
+                try { shared?.removeAll() } catch (_: Exception) {}
             }
         }
 

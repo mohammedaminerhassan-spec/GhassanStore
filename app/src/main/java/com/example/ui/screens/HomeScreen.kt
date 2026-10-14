@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,14 +95,14 @@ fun HomeScreen(
         }
     }
 
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(searchQuery) {
         delay(300)
         productViewModel.setSearchQuery(searchQuery)
         if (searchQuery.trim().length >= 2) productViewModel.addSearchQuery(searchQuery.trim())
     }
-    var activeCategory by remember { mutableStateOf("الكل") }
+    var activeCategory by rememberSaveable { mutableStateOf("الكل") }
 
     val filteredProducts by remember(products, activeCategory, searchQuery, showOnlyFavorites, favoriteProductIds) {
         derivedStateOf {
@@ -676,7 +677,7 @@ fun ProductsSection(
     onShowAllClick: () -> Unit,
     lang: AppLanguage
 ) {
-    var skeletonTimeout by remember { mutableStateOf(false) }
+    var skeletonTimeout by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(isLoading, products.size) {
         if (isLoading && products.isEmpty()) {

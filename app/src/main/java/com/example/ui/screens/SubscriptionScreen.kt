@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,11 +59,15 @@ fun SubscriptionScreen(
     var selectedPlanName by remember { mutableStateOf("") }
     var selectedPlanPrice by remember { mutableStateOf("") }
     var selectedPlanPeriod by remember { mutableStateOf("") }
+    val paySnackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var confirmCancel by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { viewModel.checkSubscriptionStatus() }
 
     Scaffold(
         containerColor = BgPrimary,
+        snackbarHost = { SnackbarHost(paySnackbar) },
         topBar = {
             TopAppBar(
                 title = {
@@ -115,7 +120,7 @@ fun SubscriptionScreen(
             }
 
             if (isPremium) {
-                ProfessionalActiveBanner(planId = subscriptionPlan) { viewModel.cancelSubscription() }
+                ProfessionalActiveBanner(planId = subscriptionPlan) { confirmCancel = subscriptionPlan }
             }
 
             if (!isPremium) {
@@ -188,8 +193,29 @@ fun SubscriptionScreen(
                         context = context,
                         planId = selectedPlan,
                         onSuccess = { showPaymentDialog = false },
-                        onError = { showPaymentDialog = false }
+                        onError = { msg ->
+                            showPaymentDialog = false
+                            scope.launch { paySnackbar.showSnackbar(msg) }
+                        }
                     )
+                }
+            )
+        }
+
+        if (confirmCancel != null) {
+            AlertDialog(
+                onDismissRequest = { confirmCancel = null },
+                title = { Text("إلغاء الاشتراك") },
+                text = { Text("هل تريد فعلاً إلغاء اشتراكك؟ ستفقد مزايا الخطة الاحترافية.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmCancel = null
+                        viewModel.cancelSubscription()
+                        scope.launch { paySnackbar.showSnackbar("تم إلغاء الاشتراك") }
+                    }) { Text("إلغاء الاشتراك", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmCancel = null }) { Text("تراجع") }
                 }
             )
         }

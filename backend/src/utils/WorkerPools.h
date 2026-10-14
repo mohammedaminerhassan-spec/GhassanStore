@@ -8,14 +8,19 @@ class WorkerPools {
 public:
     static AsyncWorker& cpuPool();
     static AsyncWorker& criticalPool();
+    static AsyncWorker& callPool();
+    static AsyncWorker& adminPool();
+    static AsyncWorker& healthPool();
     static AsyncWorker& readPool();
     static AsyncWorker& chatPool();
     static AsyncWorker& notificationPool();
     static AsyncWorker& mediaPool();
     static AsyncWorker& webhookPool();
     static AsyncWorker& aiPool();
+    static AsyncWorker& providerPool();
     static AsyncWorker& authPool();
     static AsyncWorker& analyticsPool();
+    static AsyncWorker& metricsPool();
     static void startAll();
     static void stopAll();
 };

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <string>
 #include <sstream>
+#include <vector>
 
 namespace {
 using namespace drogon;
@@ -98,24 +99,27 @@ std::string truncateUtf8(const std::string& s, size_t maxChars) {
 }
 
 void pushChatNotification(const std::string& senderId, const std::string& targetId,
-                          const std::string& conversationId, const std::string& preview) {
+                          const std::string& conversationId, const std::string& preview,
+                          const std::string& cachedSenderName, const std::string& cachedSenderAvatar) {
     if (targetId.empty()) return;
     const bool accepted = ::utils::WorkerPools::notificationPool().enqueue(
-        [senderId, targetId, conversationId, preview]() {
+        [senderId, targetId, conversationId, preview, cachedSenderName, cachedSenderAvatar]() {
             try {
                 auto db = g_db;
-                if (!db || !g_fcm) return;
+                if (!db) return;
 
-                std::string senderName = senderId;
-                std::string senderAvatar;
-                try {
-                    auto sr = db->execSqlSync(
-                        "SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", senderId);
-                    if (!sr.empty()) {
-                        senderName = sr[0]["name"].as<std::string>();
-                        senderAvatar = sr[0]["avatar_uri"].as<std::string>();
-                    }
-                } catch (...) {}
+                std::string senderName = cachedSenderName.empty() ? senderId : cachedSenderName;
+                std::string senderAvatar = cachedSenderAvatar;
+                if (cachedSenderName.empty()) {
+                    try {
+                        auto sr = db->execSqlSync(
+                            "SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", senderId);
+                        if (!sr.empty()) {
+                            senderName = sr[0]["name"].as<std::string>();
+                            senderAvatar = sr[0]["avatar_uri"].as<std::string>();
+                        }
+                    } catch (...) {}
+                }
 
                 Json::Value ex;
                 ex["conversation_id"] = conversationId;
@@ -139,16 +143,22 @@ void pushChatNotification(const std::string& senderId, const std::string& target
                         Json::writeString(wb, meta));
                 } catch (...) {}
 
+                if (!g_fcm) return;
+                std::vector<std::string> tokens;
                 auto toks = db->execSqlSync(
                     "SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 10", targetId);
                 for (auto& row : toks) {
-                    try {
-                        g_fcm->sendToToken(row["token"].as<std::string>(), senderName, body, "message", extra);
-                    } catch (...) {}
+                    std::string tok = row["token"].as<std::string>();
+                    if (!tok.empty()) tokens.push_back(tok);
+                }
+                if (!tokens.empty()) {
+                    try { g_fcm->sendBatch(tokens, senderName, body, "message", extra); }
+                    catch (...) {}
                 }
             } catch (...) {}
         });
-    (void)accepted;
+    if (!accepted)
+        LOG_WARN << "pushChatNotification dropped (queue full) conv=" << conversationId;
 }
 
 }
@@ -157,8 +167,29 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                                    std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
+
+    int limit = 100;
+    try {
+        if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
+    } catch (...) { limit = 100; }
+    limit = std::clamp(limit, 1, 100);
+
+    long long cursorAt = 0;
+    std::string cursorId;
+    const std::string cursorParam = req->getParameter("cursor");
+    if (!cursorParam.empty()) {
+        if (cursorParam.size() > 512) { cb(errorResp(k400BadRequest, "invalid_cursor")); return; }
+        const std::string raw = ::utils::JwtUtil::base64UrlDecode(cursorParam);
+        const auto sep = raw.find(':');
+        if (sep == std::string::npos || sep == 0 || sep + 1 >= raw.size()) { cb(errorResp(k400BadRequest, "invalid_cursor")); return; }
+        try { cursorAt = std::stoll(raw.substr(0, sep)); } catch (...) { cb(errorResp(k400BadRequest, "invalid_cursor")); return; }
+        cursorId = raw.substr(sep + 1);
+        if (!validId(cursorId)) { cb(errorResp(k400BadRequest, "invalid_cursor")); return; }
+    }
+    const bool hasCursor = !cursorId.empty();
+
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
-        [uid](auto&& done) {
+        [uid, limit, hasCursor, cursorAt, cursorId](auto&& done) {
             try {
                 auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
@@ -167,19 +198,28 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                     "SELECT c.id, c.user1_id, c.user2_id, "
                     "COALESCE(o.name,'' ) AS other_name, COALESCE(o.avatar_uri,'') AS other_avatar, "
                     "COALESCE(c.last_message,'') AS last_message, COALESCE(c.last_message_at,0) AS last_message_at, COALESCE(c.is_online,false) AS is_online, "
-                    "COALESCE(u.uc,0) AS unread_count "
+                    "GREATEST(0, COALESCE(u.total,0)) AS unread_count "
                     "FROM conversations c "
                     "JOIN merchants o ON o.id = CASE WHEN c.user1_id=$1 THEN c.user2_id ELSE c.user1_id END "
                     "LEFT JOIN conversation_reads cr ON cr.conversation_id=c.id AND cr.user_id=$1 "
                     "LEFT JOIN LATERAL ("
-                    "  SELECT COUNT(*) AS uc FROM messages m"
+                    "  SELECT COUNT(*) AS total FROM messages m"
                     "  WHERE m.conversation_id=c.id AND m.sender_id<>$1"
-                    "    AND m.conversation_seq>COALESCE(cr.last_read_seq,0)"
+                    "    AND m.conversation_seq > COALESCE(cr.last_read_seq,0)"
                     ") u ON TRUE "
-                    "WHERE c.user1_id=$1 OR c.user2_id=$1 "
-                    "ORDER BY c.last_message_at DESC LIMIT 100", uid);
+                    "WHERE (c.user1_id=$1 OR c.user2_id=$1) AND COALESCE(o.is_banned,false)=false "
+                    + std::string(hasCursor ? "AND (c.last_message_at,c.id) < ($2::bigint,$3) " : "") +
+                    "ORDER BY c.last_message_at DESC, c.id DESC LIMIT $4",
+                    uid,
+                    std::to_string(cursorAt),
+                    cursorId,
+                    std::to_string(limit + 1));
+
                 Json::Value out(Json::arrayValue);
-                for (const auto& r : rows) {
+                const bool hasMore = static_cast<int>(rows.size()) > limit;
+                const std::size_t count = hasMore ? static_cast<std::size_t>(limit) : rows.size();
+                for (std::size_t i = 0; i < count; ++i) {
+                    const auto& r = rows[i];
                     Json::Value v;
                     v["id"] = r["id"].as<std::string>();
                     v["name"] = r["other_name"].as<std::string>();
@@ -194,7 +234,17 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                     v["unreadCount"] = Json::Int64(unread < 0 ? 0 : unread);
                     out.append(std::move(v));
                 }
-                done(HttpResponse::newHttpJsonResponse(out));
+
+                std::string nextCursor;
+                if (hasMore && count > 0) {
+                    const auto& last = rows[count - 1];
+                    nextCursor = ::utils::JwtUtil::base64UrlEncode(
+                        std::to_string(last["last_message_at"].as<long long>()) + ":" + last["id"].as<std::string>());
+                }
+                auto resp = HttpResponse::newHttpJsonResponse(out);
+                resp->addHeader("X-Next-Cursor", nextCursor);
+                resp->addHeader("X-Has-More", hasMore ? "1" : "0");
+                done(resp);
             } catch (...) { done(errorResp(k503ServiceUnavailable, "conversation_list_failed")); }
         }, std::move(cb));
 }
@@ -264,10 +314,11 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                 bool descRows = false;
 
                 if (hasCursor) {
+                    descRows = true;
                     rows = db->execSqlSync(
                         base +
-                        " AND (m.conversation_seq, m.id) > ($2::bigint, $3) "
-                        "ORDER BY m.conversation_seq ASC, m.id ASC LIMIT $4",
+                        " AND (m.conversation_seq, m.id) < ($2::bigint, $3) "
+                        "ORDER BY m.conversation_seq DESC, m.id DESC LIMIT $4",
                         id, std::to_string(cursorSeq), cursorMsgId, static_cast<long long>(limit + 1));
                 } else if (legacyOffset) {
                     descRows = true;
@@ -309,18 +360,31 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                     m["fileSize"] = Json::Int64(r["file_size"].as<long long>());
                     m["mimeType"] = r["mime_type"].as<std::string>();
                     m["thumbnailUrl"] = r["thumbnail_url"].as<std::string>();
-                    const auto product = parseProductJson(r["product_json"].as<std::string>());
-                    if (!product.isNull() && product.isObject()) m["product"] = product;
-    if (m["messageType"].asString() == "location" && product.isObject()) m["location"] = product;
+                    if (r["message_type"].as<std::string>() == "product" ||
+                        r["message_type"].as<std::string>() == "location") {
+                        const auto product = parseProductJson(r["product_json"].as<std::string>());
+                        if (!product.isNull() && product.isObject()) {
+                            m["product"] = product;
+                            if (r["message_type"].as<std::string>() == "location") m["location"] = product;
+                        }
+                    }
                     const long long seq = r["conversation_seq"].as<long long>();
                     m["conversation_seq"] = Json::Int64(seq);
                     m["conversationSeq"] = Json::Int64(seq);
                     m["isRead"] = r["is_read"].as<bool>();
                     m["createdAt"] = Json::Int64(r["timestamp"].as<long long>());
-                    oldestSeq = seq;
-                    oldestId = r["id"].as<std::string>();
-                    newestSeq = seq;
-                    newestId = r["id"].as<std::string>();
+                    // Rows are read as rows[n-1-k] out of a DESC-ordered result, so k==0 is the
+                    // oldest row of the page and k==n-1 is the newest. next_cursor
+                    // must carry the oldest so the next "< cursor" page walks back
+                    // through history instead of re-serving the newest rows.
+                    if (k == 0) {
+                        oldestSeq = seq;
+                        oldestId = r["id"].as<std::string>();
+                    }
+                    if (k + 1 == n) {
+                        newestSeq = seq;
+                        newestId = r["id"].as<std::string>();
+                    }
                     out["messages"].append(std::move(m));
                 }
 
@@ -328,7 +392,7 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                     out["next_cursor"] =
                         ::utils::JwtUtil::base64UrlEncode(std::to_string(oldestSeq) + ":" + oldestId);
                 }
-                if (!descRows && !newestId.empty()) {
+                if (hasCursor && !newestId.empty()) {
                     out["prev_cursor"] =
                         ::utils::JwtUtil::base64UrlEncode(std::to_string(newestSeq) + ":" + newestId);
                 }
@@ -392,7 +456,10 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
 
                 auto memberRows = trx->execSqlSync(
-                    "SELECT user1_id,user2_id FROM conversations WHERE id=$1 FOR UPDATE", id);
+                    "SELECT user1_id,user2_id,"
+                    "COALESCE(other_user_name,'') AS peer_name,"
+                    "COALESCE(other_user_avatar,'') AS peer_avatar "
+                    "FROM conversations WHERE id=$1 FOR UPDATE", id);
                 if (memberRows.empty()) {
                     try { trx->rollback(); } catch (...) {}
                     done(errorResp(k404NotFound, "conversation_not_found"));
@@ -400,6 +467,8 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 }
                 const auto u1 = memberRows[0]["user1_id"].as<std::string>();
                 const auto u2 = memberRows[0]["user2_id"].as<std::string>();
+                const std::string peerName = memberRows[0]["peer_name"].as<std::string>();
+                const std::string peerAvatar = memberRows[0]["peer_avatar"].as<std::string>();
                 if (uid != u1 && uid != u2) {
                     try { trx->rollback(); } catch (...) {}
                     done(errorResp(k403Forbidden, "forbidden"));
@@ -499,7 +568,8 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
 
                 if (!duplicate) {
                     pushChatNotification(uid, target, id,
-                                         text.empty() ? std::string("\xF0\x9F\x93\x8E مرفق") : text);
+                                         text.empty() ? std::string("\xF0\x9F\x93\x8E مرفق") : text,
+                                         peerName, peerAvatar);
                 }
 
                 Json::Value ack;
@@ -575,19 +645,16 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
 
                 std::string conv;
                 try {
-                    trx->execSqlSync("SELECT pg_advisory_xact_lock(hashtext($1 || ':' || $2))", a, b);
-                    auto existing = trx->execSqlSync(
-                        "SELECT id FROM conversations WHERE user1_id=$1 AND user2_id=$2 LIMIT 1", a, b);
-                    if (!existing.empty()) {
-                        conv = existing[0]["id"].as<std::string>();
+                    conv = drogon::utils::getUuid();
+                    auto inserted = trx->execSqlSync(
+                        "INSERT INTO conversations(id,user1_id,user2_id,other_user_name,other_user_avatar) "
+                        "VALUES($1,$2,$3,$4,$5) "
+                        "ON CONFLICT ON CONSTRAINT ux_conversations_pair DO NOTHING "
+                        "RETURNING id",
+                        conv, a, b, target[0]["name"].as<std::string>(), target[0]["avatar_uri"].as<std::string>());
+                    if (!inserted.empty()) {
+                        conv = inserted[0]["id"].as<std::string>();
                     } else {
-                        conv = drogon::utils::getUuid();
-                        try {
-                            trx->execSqlSync(
-                                "INSERT INTO conversations(id,user1_id,user2_id,other_user_name,other_user_avatar) "
-                                "VALUES($1,$2,$3,$4,$5)",
-                                conv, a, b, target[0]["name"].as<std::string>(), target[0]["avatar_uri"].as<std::string>());
-                        } catch (const std::exception&) {}
                         auto persisted = trx->execSqlSync(
                             "SELECT id FROM conversations "
                             "WHERE LEAST(user1_id,user2_id)=LEAST($1::text,$2::text) "
@@ -599,6 +666,11 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                         }
                         conv = persisted[0]["id"].as<std::string>();
                     }
+                } catch (const drogon::orm::DrogonDbException& e) {
+                    LOG_ERROR << "getOrCreate conversation db error: " << e.base().what();
+                    try { trx->rollback(); } catch (...) {}
+                    done(errorResp(k503ServiceUnavailable, "conversation_create_failed"));
+                    return;
                 } catch (...) {
                     try { trx->rollback(); } catch (...) {}
                     done(errorResp(k503ServiceUnavailable, "conversation_create_failed"));

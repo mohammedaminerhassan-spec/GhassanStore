@@ -158,6 +158,15 @@ class SessionState(
         secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
         secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)
         secureStorage.remove(SecureStorage.KEY_USER_ID)
+        secureStorage.remove(StorageKeys.IS_PREMIUM)
+        secureStorage.remove(StorageKeys.SUBSCRIPTION_PLAN)
+        secureStorage.remove(StorageKeys.PREMIUM_SINCE)
+        secureStorage.remove(StorageKeys.PENDING_PAYPAL_ORDER_ID)
+        secureStorage.remove(StorageKeys.PENDING_PAYPAL_PLAN_ID)
+        secureStorage.remove(StorageKeys.PENDING_FCM_TOKEN)
+        secureStorage.remove(StorageKeys.BIOMETRIC_ENABLED)
+        secureStorage.remove(StorageKeys.PIN_HASH)
+        secureStorage.remove(StorageKeys.ENCRYPTION_KEY)
         com.example.core.di.RefreshFailFast.reset()
         com.example.data.ai.remote.TokenStore.clearToken()
         com.example.data.calls.CallSignaling.stop()
@@ -165,6 +174,8 @@ class SessionState(
         try { chatWsClient?.disconnect() } catch (_: Exception) {}
 
         try { context.getSharedPreferences("ghassanstore_cursor", android.content.Context.MODE_PRIVATE).edit().clear().apply() } catch (_: Exception) {}
+        try { secureStorage.remove("active_conversation_id") } catch (_: Exception) {}
+        try { context.getSharedPreferences("ghassanstore_views", android.content.Context.MODE_PRIVATE).edit().clear().apply() } catch (_: Exception) {}
 
         try { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() } catch (_: Exception) {}
         _currentUser.value = null

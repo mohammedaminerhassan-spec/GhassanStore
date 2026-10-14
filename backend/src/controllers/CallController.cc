@@ -47,7 +47,7 @@ private:
 
 void CallController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::callPool(),
         [this, req](auto&& workerCb) {
             this->createBlocking(req, std::move(workerCb));
         },
@@ -107,7 +107,7 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
 
         std::vector<std::string> tokens;
         try {
-            auto tr = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1", calleeId);
+            auto tr = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 10", calleeId);
             for (auto &row : tr) {
                 std::string t = row["token"].as<std::string>();
                 if (!t.empty()) tokens.push_back(t);
@@ -163,7 +163,7 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
 
 void CallController::respond(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::callPool(),
         [this, req, id](auto&& workerCb) {
             this->respondBlocking(req, std::move(workerCb), id);
         },
@@ -230,7 +230,7 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
 
 void CallController::end(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::callPool(),
         [this, req, id](auto&& workerCb) {
             this->endBlocking(req, std::move(workerCb), id);
         },
@@ -273,7 +273,7 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
 
 void CallController::history(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::callPool(),
         [this, req](auto&& workerCb) {
             this->historyBlocking(req, std::move(workerCb));
         },

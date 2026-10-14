@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
@@ -124,7 +124,6 @@ fun MerchantProfileScreen(
         modifier = modifier
             .fillMaxSize()
             .background(LocalAppColors.current.background)
-            .verticalScroll(rememberScrollState())
     ) {
 
         Row(
@@ -343,10 +342,10 @@ fun MerchantProfileScreen(
                                 val displayPhone = merchant?.phone ?: user?.phone ?: "غير محدد"
                                 StoreInfoRow(Icons.Default.Phone, "رقم الهاتف (واتساب)", displayPhone, Color(0xFF25D366))
 
-                                val displayResponse = remember { prefs.getString("merchant_response_${user?.id}", null) ?: "يرد خلال ساعات" }
+                                val displayResponse = remember(merchant?.id) { prefs.getString("store_response_${merchant?.id ?: user?.id}", null) ?: prefs.getString("merchant_response_${merchant?.id ?: user?.id}", null) ?: "يرد خلال ساعات" }
                                 StoreInfoRow(Icons.Default.Schedule, "أوقات الاستجابة", displayResponse, Color(0xFF8B5CF6))
 
-                                val displayPayment = remember { prefs.getString("merchant_payment_${user?.id}", null) ?: "الدفع عند الاستلام / تحويل بنكي" }
+                                val displayPayment = remember(merchant?.id) { prefs.getString("store_payment_${merchant?.id ?: user?.id}", null) ?: prefs.getString("merchant_payment_${merchant?.id ?: user?.id}", null) ?: "الدفع عند الاستلام / تحويل بنكي" }
                                 StoreInfoRow(Icons.Default.Payment, "طريقة الدفع", displayPayment, Color(0xFF10B981))
 
                                 StoreInfoRow(Icons.Default.VerifiedUser, "حالة الحساب", merchantBadgeText, Color(0xFF3B82F6))
@@ -362,18 +361,18 @@ fun MerchantProfileScreen(
         EditProfileSheet(
             currentName = user?.name ?: "",
             currentPhone = user?.phone ?: "",
-            currentBio = prefs.getString("merchant_bio_${user?.id}", null) ?: "تاجر مغربي موثوق على منصة غسان ستور",
-            currentResponseTime = prefs.getString("merchant_response_${user?.id}", null) ?: "يرد خلال ساعات",
-            currentPaymentMethod = prefs.getString("merchant_payment_${user?.id}", null) ?: "الدفع عند الاستلام / تحويل بنكي آمن",
+            currentBio = prefs.getString("store_bio_${merchant?.id ?: user?.id}", null) ?: prefs.getString("merchant_bio_${merchant?.id ?: user?.id}", null) ?: "تاجر مغربي موثوق على منصة غسان ستور",
+            currentResponseTime = prefs.getString("store_response_${merchant?.id ?: user?.id}", null) ?: prefs.getString("merchant_response_${merchant?.id ?: user?.id}", null) ?: "يرد خلال ساعات",
+            currentPaymentMethod = prefs.getString("store_payment_${merchant?.id ?: user?.id}", null) ?: prefs.getString("merchant_payment_${merchant?.id ?: user?.id}", null) ?: "الدفع عند الاستلام / تحويل بنكي آمن",
             onDismiss = { showEditSheet = false },
             onSave = { name, phone, bio, response, payment ->
 
                 profileViewModel.updateProfile(name, phone, user?.avatarUri ?: "", user?.coverUri ?: "")
 
                 prefs.edit()
-                    .putString("merchant_bio_${user?.id}", bio)
-                    .putString("merchant_response_${user?.id}", response)
-                    .putString("merchant_payment_${user?.id}", payment)
+                    .putString("store_bio_${merchant?.id ?: user?.id}", bio)
+                    .putString("store_response_${merchant?.id ?: user?.id}", response)
+                    .putString("store_payment_${merchant?.id ?: user?.id}", payment)
                     .apply()
                 showEditSheet = false
                 Toast.makeText(context, "✓ تم حفظ التغييرات", Toast.LENGTH_SHORT).show()

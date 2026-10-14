@@ -5,6 +5,7 @@ import com.example.core.security.SecureStorage
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -52,6 +53,7 @@ data class ChatMessageDto(
     val conversationSeq: Long = 0L,
     val isRead: Boolean = false,
     val createdAt: String = "",
+    val isMine: Boolean = false,
     val product: ProductShareDto? = null,
     val location: LocationShareDto? = null
 )
@@ -89,6 +91,8 @@ class ChatWebSocketClient @Inject constructor(
     private var scope: CoroutineScope? = null
     private var targetUrl: String = ""
     private var reconnectAttempt = 0
+    @Volatile
+    private var hadConnectedBefore = false
     private val maxReconnectDelay = 30_000L
 
     private val generation = java.util.concurrent.atomic.AtomicLong(0)
@@ -96,17 +100,33 @@ class ChatWebSocketClient @Inject constructor(
     private val subscribedConversations: MutableSet<String> =
         java.util.Collections.synchronizedSet(java.util.LinkedHashSet())
 
-    private val _events = MutableSharedFlow<ChatWsEvent>(replay = 0, extraBufferCapacity = 64)
+    // replay stays 0 on purpose: this client is a @Singleton that outlives any
+    // single ViewModel, so a replay cache would hand a fresh subscriber stale
+    // NewMessage/AuthExpired/Error events from a previous session. The caller
+    // compensates with idempotent message dedup plus the onReconnected resync.
+    private val _events = MutableSharedFlow<ChatWsEvent>(
+        replay = 0,
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     val events: SharedFlow<ChatWsEvent> = _events.asSharedFlow()
 
     private val _connectionState = MutableStateFlow(false)
     val connectionState: StateFlow<Boolean> = _connectionState.asStateFlow()
 
-    private val _liveEvents = MutableSharedFlow<ChatLiveEvent>(replay = 0, extraBufferCapacity = 64)
+    private val _liveEvents = MutableSharedFlow<ChatLiveEvent>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     val liveEvents: SharedFlow<ChatLiveEvent> = _liveEvents.asSharedFlow()
+
+    @Volatile
+    var onReconnected: (() -> Unit)? = null
 
     fun connect(url: String) {
         if (secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) return
+        if (targetUrl == url && webSocket != null && _connectionState.value) return
         targetUrl = url
         scope = appScope
         reconnectAttempt = 0
@@ -131,7 +151,9 @@ class ChatWebSocketClient @Inject constructor(
                 if (gen != generation.get()) return
                 _connectionState.value = true
                 _events.tryEmit(ChatWsEvent.Connected)
+                val wasReconnect = reconnectAttempt > 0 || hadConnectedBefore
                 reconnectAttempt = 0
+                hadConnectedBefore = true
 
                 val snapshot: List<String> = synchronized(subscribedConversations) {
                     subscribedConversations.toList()
@@ -141,6 +163,13 @@ class ChatWebSocketClient @Inject constructor(
                         put("type", "subscribe")
                         put("conversationId", convId)
                     })
+                }
+
+                if (wasReconnect) {
+                    scope?.launch(Dispatchers.IO) {
+                        runCatching { onReconnected?.invoke() }
+                            .onFailure { Log.w("ChatWS", "reconnect hook failed: ${it.message}") }
+                    }
                 }
             }
 
@@ -403,6 +432,7 @@ class ChatWebSocketClient @Inject constructor(
         webSocket = null
         synchronized(subscribedConversations) { subscribedConversations.clear() }
         reconnectAttempt = 0
+        hadConnectedBefore = false
         _connectionState.value = false
     }
 

@@ -87,9 +87,14 @@ std::string clientIp(const HttpRequestPtr& req) {
     auto isPrivate172 = [&]() {
         if (peerIp.rfind("172.", 0) != 0) return false;
         auto dot = peerIp.find('.', 4);
-        if (dot == std::string::npos) return false;
-        try { int oct = std::stoi(peerIp.substr(4, dot - 4)); return oct >= 16 && oct <= 31; }
-        catch (...) { return false; }
+        if (dot == std::string::npos || dot == 4 || dot > 7) return false;
+        int oct = 0;
+        for (size_t i = 4; i < dot; ++i) {
+            char c = peerIp[i];
+            if (c < '0' || c > '9') return false;
+            oct = oct * 10 + (c - '0');
+        }
+        return oct >= 16 && oct <= 31;
     };
     const bool trustedProxy = peerIp == "127.0.0.1" || peerIp == "::1" || peerIp == "::ffff:127.0.0.1" ||
         peerIp.rfind("10.", 0) == 0 || peerIp.rfind("192.168.", 0) == 0 || isPrivate172() ||
@@ -877,15 +882,21 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
     if (channel.empty()) channel = req->getParameter("channelName");
     if (channel.empty() || channel.size() > 64) { Json::Value e; e["error"]="invalid_channel"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
 
-    auto uidFromUser = [](const std::string& userId)->int {
-        uint32_t crc = 0xFFFFFFFF;
-        for (unsigned char c : userId) { crc ^= c; for(int i=0;i<8;i++) crc = (crc>>1) ^ (0xEDB88320 & -(crc & 1)); }
-        crc = ~crc;
-        return (int)((crc % 1999999999) + 1);
-    };
-    int uid = uidFromUser(uidStr);
+    long long agoraHits = 0;
+    if (::utils::RedisCache::instance().incrWithTtl("agora:tok:" + uidStr, 60, agoraHits) && agoraHits > 10) {
+        Json::Value e; e["error"]="too_many_agora_tokens";
+        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+    }
+    unsigned char uidBytes[4] = {0, 0, 0, 0};
+    if (RAND_bytes(uidBytes, sizeof(uidBytes)) != 1) {
+        Json::Value e; e["error"]="agora_token_unavailable";
+        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+    }
+    uint32_t raw = (static_cast<uint32_t>(uidBytes[0]) << 24) | (static_cast<uint32_t>(uidBytes[1]) << 16) |
+                   (static_cast<uint32_t>(uidBytes[2]) << 8) | static_cast<uint32_t>(uidBytes[3]);
+    int uid = static_cast<int>((raw % 2000000000u) + 1u);
 
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [uidStr, channel, uid]() {
+    ::utils::offloadResponse(::utils::WorkerPools::callPool(), [uidStr, channel, uid]() {
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
             if (!db || !g_agora) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); return r; }

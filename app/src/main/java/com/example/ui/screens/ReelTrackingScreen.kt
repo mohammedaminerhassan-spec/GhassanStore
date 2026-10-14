@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,27 +51,37 @@ fun ReelTrackingScreen(
     val reels by reelViewModel.reels.collectAsStateWithLifecycle()
     val reel = remember(reels, reelId) { reels.find { it.id == reelId } }
 
-    var editTitle by remember { mutableStateOf("") }
-    var editDesc by remember { mutableStateOf("") }
-    var editHashtags by remember { mutableStateOf("") }
+var editTitle by rememberSaveable { mutableStateOf("") }
+    var editDesc by rememberSaveable { mutableStateOf("") }
+    var editHashtags by rememberSaveable { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
-    var savedOnce by remember { mutableStateOf(false) }
+    var savedOnce by rememberSaveable { mutableStateOf(false) }
+    var initializedFor by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(reel) {
-        reel?.let {
-            val parts = it.description.split("\n")
-            if (parts.size >= 2 && parts.last().trimStart().startsWith("#")) {
-                editHashtags = parts.last().trim()
-                editTitle = parts.dropLast(1).joinToString("\n").trim()
-            } else {
-                editTitle = it.description.trim()
-            }
-            editDesc = editTitle
+    LaunchedEffect(reelId, reel?.id) {
+        if (reel == null || initializedFor == reelId) return@LaunchedEffect
+        val parts = reel.description.split("\n")
+        if (parts.size >= 2 && parts.last().trimStart().startsWith("#")) {
+            editHashtags = parts.last().trim()
+            editTitle = parts.dropLast(1).joinToString("\n").trim()
+        } else {
+            editTitle = reel.description.trim()
         }
+        editDesc = editTitle
+        initializedFor = reelId
     }
 
-    val progress = reelUploadState?.progress?.coerceIn(0f, 1f) ?: 1f
-    val isDone = reelUploadState?.isDone ?: (progress >= 1f)
+    val uploaded = remember(reel, reelUploadState) {
+        reelUploadState?.isDone == true ||
+            (
+                reelUploadState == null &&
+                    reel != null &&
+                    reel.videoUri.isNotBlank() &&
+                    !reel.videoUri.equals("null", ignoreCase = true)
+                )
+    }
+    val progress = if (uploaded) 1f else (reelUploadState?.progress?.coerceIn(0f, 1f) ?: 0f)
+    val isDone = uploaded
     val hasFailed = reelUploadState?.hasFailed == true
 
     var visible by remember { mutableStateOf(false) }

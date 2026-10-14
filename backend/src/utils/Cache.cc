@@ -73,9 +73,11 @@ bool LruCache::Shard::isExpired(const Entry& e) const {
     return std::chrono::steady_clock::now() > e.expiry;
 }
 void LruCache::Shard::evictIfNeeded() {
-    const size_t perShardMax = 1000 / kShards + 10;
+    // Tuned for Oracle Free Tier (12 GB RAM):
+    // 10,000 entries across 16 shards (~675/shard) with 40MB total L1 cache.
+    const size_t perShardMax = 10000 / kShards + 50;
 
-    constexpr size_t PER_SHARD_BYTES = (20*1024*1024) / 16;
+    constexpr size_t PER_SHARD_BYTES = (40*1024*1024) / 16;
     while ((map.size() > perShardMax || bytes > PER_SHARD_BYTES) && !lru.empty()) {
         const std::string& key = lru.back();
         auto it = map.find(key);
@@ -399,6 +401,7 @@ bool RedisCache::publish(const std::string& channel, const std::string& msg){
 void RedisCache::subscribeLoop(const std::string& channel, SubCallback cb){
 #ifdef HAVE_HIREDIS
     if (channel.empty() || channel.size() > 256 || !cb) return;
+    int backoffSec = 1;
     for(;;){
         redisContext* c = nullptr;
         try {
@@ -424,9 +427,12 @@ void RedisCache::subscribeLoop(const std::string& channel, SubCallback cb){
                 try { cb(std::string((const char*)ch->str, ch->len), std::string((const char*)pl->str, pl->len)); }
                 catch (...) {}
             }
+            backoffSec = 1;
         } catch (...) {
             if (c) redisFree(c);
-            std::this_thread::sleep_for(std::chrono::seconds(2));
+            recordFailure();
+            std::this_thread::sleep_for(std::chrono::seconds(backoffSec));
+            if (backoffSec < 60) backoffSec *= 2;
         }
     }
 #else

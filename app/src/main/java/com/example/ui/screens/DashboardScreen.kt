@@ -46,7 +46,6 @@ import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.DashboardViewModel
-import com.example.ui.viewmodel.LiveAnalyticsViewModel
 import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.ReelViewModel
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -77,7 +76,6 @@ enum class TimePeriod(val labelAr: String, val days: Int, val apiPath: String) {
 @Composable
 fun DashboardScreen(
     authViewModel: AuthViewModel = hiltViewModel(),
-    liveAnalyticsViewModel: LiveAnalyticsViewModel = hiltViewModel(),
     dashboardViewModel: DashboardViewModel = hiltViewModel(),
     productViewModel: ProductViewModel = hiltViewModel(),
     reelViewModel: ReelViewModel = hiltViewModel(),
@@ -86,10 +84,6 @@ fun DashboardScreen(
     onNavigateToSubscription: () -> Unit = {}
 ) {
     val scrollState = rememberLazyListState()
-
-    val liveViews by liveAnalyticsViewModel.liveViews.collectAsStateWithLifecycle()
-    val liveLikes by liveAnalyticsViewModel.liveLikes.collectAsStateWithLifecycle()
-    val isConnected by liveAnalyticsViewModel.isConnected.collectAsStateWithLifecycle()
 
     val dashboardState by dashboardViewModel.state.collectAsStateWithLifecycle()
     val dashboardOverview = dashboardState.overview

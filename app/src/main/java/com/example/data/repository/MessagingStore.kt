@@ -3,11 +3,14 @@ package com.example.data.repository
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ShopDao
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MessagingStore(
     private val shopDao: ShopDao,
     private val aiApiService: AiApiService,
@@ -279,12 +282,20 @@ class MessagingStore(
 
     suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto) {
         val myId = session.currentUserValue()?.id
+        val messageId = message.id.ifBlank { java.util.UUID.randomUUID().toString() }
+
+        if (shopDao.findMessageById(messageId) != null) return
+
+        // Do NOT filter by conversationSeq range: messages can arrive out of
+        // order (push before HTTP sync), and dropping seq <= latest would
+        // permanently lose gap-filling messages. The findMessageById check
+        // above is the only dedup needed.
 
         val serverTs = message.createdAt.toLongOrNull()
             ?: message.createdAt.toDoubleOrNull()?.toLong()
             ?: System.currentTimeMillis()
         val msgEntity = com.example.data.database.MessageEntity(
-            id = message.id.ifBlank { java.util.UUID.randomUUID().toString() },
+            id = messageId,
             conversationId = conversationId,
             senderId = message.senderId,
             messageText = message.text,
@@ -316,7 +327,7 @@ class MessagingStore(
             } else ""
         )
         shopDao.insertMessage(msgEntity)
-        shopDao.updateConversationLastMessage(
+        shopDao.updateConversationLastMessageIfNewer(
             conversationId,
             message.text.ifBlank { "📎 مرفق" },
             msgEntity.timestamp
@@ -330,9 +341,14 @@ class MessagingStore(
         try {
             val response = aiApiService.getConversationMessages(conversationId, limit = limit.coerceIn(1, 100), offset = 0)
             if (!response.isSuccessful) return@withContext false
-            response.body()?.messages.orEmpty().forEach { message ->
-                val product = message.product
-                shopDao.insertMessage(
+            val myId = session.currentUserValue()?.id
+            val remote = response.body()?.messages.orEmpty()
+            if (remote.isEmpty()) return@withContext true
+            val entities = remote.asSequence()
+                .filter { it.id.isNotBlank() }
+                .filter { shopDao.findMessageById(it.id) == null }
+                .map { message ->
+                    val product = message.product
                     com.example.data.database.MessageEntity(
                         id = message.id,
                         conversationId = conversationId,
@@ -340,7 +356,7 @@ class MessagingStore(
                         messageText = message.text,
                         messageType = message.messageType,
                         mediaUrl = message.mediaUrl,
-                        isRead = message.isRead || message.senderId == session.currentUserValue()?.id,
+                        isRead = message.isRead || message.senderId == myId,
                         timestamp = message.createdAt.toLongOrNull() ?: System.currentTimeMillis(),
                         status = "SENT",
                         conversationSeq = message.conversationSeq,
@@ -361,11 +377,89 @@ class MessagingStore(
                             }.toString()
                         } ?: ""
                     )
+                }
+                .sortedBy { it.conversationSeq }
+                .toList()
+            if (entities.isNotEmpty()) {
+                shopDao.insertMessages(entities)
+                val newest = entities.maxBy { it.timestamp }
+                shopDao.updateConversationLastMessageIfNewer(
+                    conversationId,
+                    newest.messageText.ifBlank { "📎 مرفق" },
+                    newest.timestamp
                 )
             }
             true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) { false }
     }
 
-    fun getMessages(conversationId: String) = shopDao.getMessages(conversationId)
+    private val recentWindow = kotlinx.coroutines.flow.MutableStateFlow(60)
+
+    fun getMessages(conversationId: String): Flow<List<com.example.data.database.MessageEntity>> =
+        recentWindow.flatMapLatest { window ->
+            shopDao.getRecentMessages(conversationId, window)
+        }
+
+    fun widenRecentWindow() {
+        val next = (recentWindow.value + 100).coerceAtMost(500)
+        if (next != recentWindow.value) recentWindow.value = next
+    }
+
+    suspend fun loadOlderMessages(conversationId: String, limit: Int = 100): Int = withContext(Dispatchers.IO) {
+        try {
+            val page = limit.coerceIn(1, 100)
+            val localOldest = shopDao.latestConversationSeq(conversationId) ?: 0L
+            val offset = if (localOldest > 0L) page else 0
+            val response = aiApiService.getConversationMessages(conversationId, limit = page, offset = offset)
+            if (!response.isSuccessful) return@withContext 0
+            val remote = response.body()?.messages.orEmpty()
+            if (remote.isEmpty()) return@withContext 0
+            val minSeq = shopDao.latestConversationSeq(conversationId) ?: Long.MAX_VALUE
+            val myId = session.currentUserValue()?.id
+            val entities = remote.asSequence()
+                .filter { it.id.isNotBlank() && shopDao.findMessageById(it.id) == null }
+                .filter { it.conversationSeq <= 0L || it.conversationSeq < minSeq }
+                .map { message ->
+                    val product = message.product
+                    com.example.data.database.MessageEntity(
+                        id = message.id,
+                        conversationId = conversationId,
+                        senderId = message.senderId,
+                        messageText = message.text,
+                        messageType = message.messageType,
+                        mediaUrl = message.mediaUrl,
+                        isRead = message.isRead || message.senderId == myId,
+                        timestamp = message.createdAt.toLongOrNull() ?: System.currentTimeMillis(),
+                        status = "SENT",
+                        conversationSeq = message.conversationSeq,
+                        durationSeconds = message.durationSeconds,
+                        fileName = message.fileName,
+                        fileSize = message.fileSize,
+                        mimeType = message.mimeType,
+                        thumbnailUrl = message.thumbnailUrl,
+                        productJson = message.location?.let { l ->
+                            org.json.JSONObject().apply {
+                                put("lat", l.lat); put("lng", l.lng)
+                                put("address", l.address); put("name", l.name)
+                            }.toString()
+                        } ?: product?.let { p ->
+                            org.json.JSONObject().apply {
+                                put("id", p.id); put("title", p.title); put("price", p.price)
+                                put("currency", p.currency); put("image", p.image)
+                            }.toString()
+                        } ?: ""
+                    )
+                }
+                .sortedBy { it.conversationSeq }
+                .toList()
+            if (entities.isEmpty()) return@withContext 0
+            shopDao.insertMessages(entities)
+            widenRecentWindow()
+            entities.size
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) { 0 }
+    }
 }

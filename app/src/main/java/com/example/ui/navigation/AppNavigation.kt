@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -64,7 +65,7 @@ fun AppNavigation() {
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val isDarkTheme by authViewModel.isDarkTheme.collectAsStateWithLifecycle()
-    var showSplash by remember { mutableStateOf(true) }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
     val notifications by notificationViewModel.notifications.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -85,7 +86,7 @@ fun AppNavigation() {
             }
         )
     } else {
-        var showAddDialog by remember { mutableStateOf(false) }
+        var showAddDialog by rememberSaveable { mutableStateOf(false) }
 
         val drawerBackStackEntry by navController.currentBackStackEntryAsState()
         val drawerRoute = drawerBackStackEntry?.destination?.route
@@ -157,13 +158,11 @@ fun AppNavigation() {
                     return false
                 }
 
-                LaunchedEffect(user, currentRoute) {
-                    try {
+LaunchedEffect(user, currentRoute) {
                         if (user == null) {
-                            authViewModel.clearResults()
                             if (currentRoute != null && !isPublicRoute(currentRoute) && currentRoute != Screen.Login.route) {
                                 navController.navigate(Screen.Login.route) {
-                                    popUpTo(0) { inclusive = true }
+                                    popUpTo(navController.graph.id) { inclusive = true }
                                     launchSingleTop = true
                                 }
                             }
@@ -173,17 +172,16 @@ fun AppNavigation() {
                                 launchSingleTop = true
                             }
                         }
-                    } catch (_: Exception) {}
+                    }
+
+                LaunchedEffect(user?.id) {
+                    if (user == null) authViewModel.clearResults()
                 }
 
                 val deepLink by com.example.data.push.DeepLinkManager.pending.collectAsStateWithLifecycle()
-                LaunchedEffect(deepLink) {
+                LaunchedEffect(deepLink, user?.id) {
                     val target = deepLink ?: return@LaunchedEffect
-                    val currentUser = user
-                    if (currentUser == null) {
-                        com.example.data.push.DeepLinkManager.consume()
-                        return@LaunchedEffect
-                    }
+                    val currentUser = user ?: return@LaunchedEffect
                     try {
                         when (target) {
                             is com.example.data.push.DeepLinkManager.Target.Follow -> {
@@ -241,7 +239,8 @@ fun AppNavigation() {
                                 val route = when (index) {
                                     1 -> Screen.Explore.route
                                     2 -> Screen.Dashboard.route
-                                    3 -> Screen.Settings.route
+                                    3 -> Screen.Dashboard.route
+                                    4 -> Screen.Profile.route
                                     else -> Screen.Home.route
                                 }
                                 navController.navigate(route) {

@@ -435,26 +435,43 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         out["height"] = height;
         cb(HttpResponse::newHttpJsonResponse(out));
 
-        std::string ctitle=title, ccat=cat, cdesc=desc, clang=lang, cid=id;
-        ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid]{
+        ::utils::LruCache::instance().del("reel:" + id);
+        ::utils::RedisCache::instance().del("reel:" + id);
+
+        const std::string ctitle=title, ccat=cat, cdesc=desc, clang=lang, cid=id;
+        auto hideReel = [](const std::string& rid){
+            try { g_db->execSqlSync("UPDATE reels SET is_visible=false WHERE id=$1", rid); } catch(...){}
+            ::utils::LruCache::incrementReelVersion();
+        };
+        // Only a definitive "unsafe" verdict hides the reel. Infrastructure
+        // problems (no key, provider outage, queue saturation, DB hiccup) must
+        // not hide user content: a single Groq outage would otherwise unlist
+        // every reel on the platform.
+        const bool queued = ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid, hideReel]{
             try {
-                if (!g_db || !g_groq) return;
-                services::ModerationResult mod;
-                if (g_groq) mod = g_groq->moderate(ctitle, ccat, cdesc, clang);
-                if (mod.providerFailed) return;
-                if (!mod.isSafe) {
-                    try { g_db->execSqlSync("UPDATE reels SET is_visible=false WHERE id=$1", cid); } catch(...){}
-                    ::utils::LruCache::incrementReelVersion();
+                if (!g_db || !g_groq) {
+                    LOG_WARN << "reel-moderation: skipped, moderator unavailable, id=" << cid;
                     return;
                 }
+                services::ModerationResult mod = g_groq->moderate(ctitle, ccat, cdesc, clang);
+                if (mod.providerFailed) {
+                    LOG_WARN << "reel-moderation: provider failed, keeping reel visible, id=" << cid;
+                    return;
+                }
+                if (!mod.isSafe) { hideReel(cid); return; }
                 if (!mod.generatedDescription.empty() && mod.generatedDescription != cdesc) {
                     std::string finalDesc = mod.generatedDescription;
                     if (finalDesc.size() > 2000) finalDesc.resize(2000);
                     try { g_db->execSqlSync("UPDATE reels SET description=$1 WHERE id=$2", finalDesc, cid); } catch(...){}
                     ::utils::LruCache::incrementReelVersion();
                 }
-            } catch (...) { ::utils::LruCache::incrementReelVersion(); }
+            } catch (const std::exception& e) {
+                LOG_WARN << "reel-moderation: exception, keeping reel visible, id=" << cid << " err=" << e.what();
+            } catch (...) {
+                LOG_WARN << "reel-moderation: unknown exception, keeping reel visible, id=" << cid;
+            }
         });
+        if (!queued) LOG_WARN << "reel-moderation: ai queue full, keeping reel visible, id=" << id;
         return;
     } catch (const std::exception& e) {
         Json::Value err; err["error"] = "internal";

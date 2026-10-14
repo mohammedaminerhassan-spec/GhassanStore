@@ -37,6 +37,8 @@ class SyncWorker @AssistedInject constructor(
                 else -> { syncProducts(); syncReels() }
             }
             Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.e(e, "SyncWorker failed")
             if (runAttemptCount < 3) Result.retry() else Result.failure()

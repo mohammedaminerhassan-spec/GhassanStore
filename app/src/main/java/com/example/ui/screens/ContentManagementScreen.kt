@@ -21,6 +21,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,9 +63,9 @@ fun ContentManagementScreen(
     val reels by reelViewModel.reels.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedTab by remember { mutableStateOf(0) }
+    var selectedTab by rememberSaveable { mutableStateOf(0) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
-    var showAddProductSheet by remember { mutableStateOf(false) }
+    var showAddProductSheet by rememberSaveable { mutableStateOf(false) }
 
     val animProgress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
@@ -287,16 +289,16 @@ private fun SimpleAddProductSheet(
     onNavigateToReelEditor: () -> Unit
 ) {
     val context = LocalContext.current
-    var title by remember { mutableStateOf("") }
-    var price by remember { mutableStateOf("") }
-    var stock by remember { mutableStateOf("10") }
-    var category by remember { mutableStateOf("إلكترونيات") }
-    var currency by remember { mutableStateOf("MAD") }
-    var description by remember { mutableStateOf("") }
-    var whatsappNumber by remember { mutableStateOf("+212") }
-    var categoryExpanded by remember { mutableStateOf(false) }
-    var currencyExpanded by remember { mutableStateOf(false) }
-    var productImages by remember { mutableStateOf(listOf<String>()) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var price by rememberSaveable { mutableStateOf("") }
+    var stock by rememberSaveable { mutableStateOf("10") }
+    var category by rememberSaveable { mutableStateOf("إلكترونيات") }
+    var currency by rememberSaveable { mutableStateOf("MAD") }
+    var description by rememberSaveable { mutableStateOf("") }
+    var whatsappNumber by rememberSaveable { mutableStateOf("+212") }
+    var categoryExpanded by rememberSaveable { mutableStateOf(false) }
+    var currencyExpanded by rememberSaveable { mutableStateOf(false) }
+    var productImages by rememberSaveable(stateSaver = listSaver<List<String>, String>(save = { it }, restore = { it })) { mutableStateOf(listOf<String>()) }
     val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) productImages = productImages + uris.map { it.toString() }
     }

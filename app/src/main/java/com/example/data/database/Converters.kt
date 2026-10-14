@@ -8,5 +8,6 @@ class Converters {
     fun fromAiCacheType(type: AiCacheType): String = type.name
 
     @TypeConverter
-    fun toAiCacheType(value: String): AiCacheType = AiCacheType.valueOf(value)
+    fun toAiCacheType(value: String): AiCacheType =
+        runCatching { AiCacheType.valueOf(value) }.getOrDefault(AiCacheType.ANALYTICS_REPORT)
 }

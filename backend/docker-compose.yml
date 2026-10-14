@@ -44,6 +44,7 @@ services:
       - ./database/18_media_assets.sql:/docker-entrypoint-initdb.d/18-media-assets.sql:ro
       - ./database/19_refresh_reuse_family.sql:/docker-entrypoint-initdb.d/19-refresh-reuse-family.sql:ro
       - ./database/20_merchants_phone_unique.sql:/docker-entrypoint-initdb.d/20-merchants-phone-unique.sql:ro
+      - ./database/21_performance_and_correctness.sql:/docker-entrypoint-initdb.d/21-performance-and-correctness.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
@@ -105,7 +106,7 @@ services:
       RESERVE_POOL_TIMEOUT: "3"
       SERVER_IDLE_TIMEOUT: "30"
       SERVER_LIFETIME: "3600"
-      QUERY_TIMEOUT: "10"
+      QUERY_TIMEOUT: "25"
       QUERY_WAIT_TIMEOUT: "10"
       CLIENT_IDLE_TIMEOUT: "60"
     expose:
@@ -139,10 +140,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 2G
-          cpus: "2.0"
+          memory: 4G
+          cpus: "4.0"
         reservations:
-          memory: 512M
+          memory: 1G
+          cpus: "2.0"
     depends_on:
       redis:
         condition: service_healthy
@@ -176,27 +178,36 @@ services:
       DROGON_THREADS: "${DROGON_THREADS:-4}"
       CPU_THREADS: "${CPU_THREADS:-2}"
       CRITICAL_THREADS: "${CRITICAL_THREADS:-2}"
+      CALL_THREADS: "${CALL_THREADS:-2}"
+      ADMIN_THREADS: "${ADMIN_THREADS:-1}"
+      HEALTH_THREADS: "${HEALTH_THREADS:-1}"
       READ_THREADS: "${READ_THREADS:-3}"
       CHAT_THREADS: "${CHAT_THREADS:-2}"
-      NOTIF_THREADS: "${NOTIF_THREADS:-8}"
+      NOTIF_THREADS: "${NOTIF_THREADS:-4}"
       MEDIA_THREADS: "${MEDIA_THREADS:-2}"
-      WEBHOOK_THREADS: "${WEBHOOK_THREADS:-8}"
-      AI_THREADS: "${AI_THREADS:-8}"
-      ANALYTICS_THREADS: "${ANALYTICS_THREADS:-1}"
+      WEBHOOK_THREADS: "${WEBHOOK_THREADS:-2}"
+      AI_THREADS: "${AI_THREADS:-2}"
+      PROVIDER_THREADS: "${PROVIDER_THREADS:-2}"
+      AUTH_THREADS: "${AUTH_THREADS:-3}"
+      ANALYTICS_THREADS: "${ANALYTICS_THREADS:-2}"
+      METRICS_THREADS: "${METRICS_THREADS:-1}"
       DB_CONNS: "${DB_CONNS:-10}"
       UPLOAD_DAILY_QUOTA_MB: "${UPLOAD_DAILY_QUOTA_MB:-512}"
       GEMINI_MODEL: "${GEMINI_MODEL:-gemini-1.5-flash}"
       MODERATION_PERMISSIVE_WITHOUT_KEY: "${MODERATION_PERMISSIVE_WITHOUT_KEY:-}"
-      CPU_QUEUE_CAPACITY: "500"
-      CRITICAL_QUEUE_CAPACITY: "1024"
-      READ_QUEUE_CAPACITY: "2048"
-      CHAT_QUEUE_CAPACITY: "2048"
-      NOTIF_QUEUE_CAPACITY: "2048"
-      MEDIA_QUEUE_CAPACITY: "256"
-      WEBHOOK_QUEUE_CAPACITY: "1024"
-      AI_QUEUE_CAPACITY: "128"
-      ANALYTICS_QUEUE_CAPACITY: "1000"
-      MIMALLOC_ARENA_LIMIT: "2"
+      CPU_QUEUE_CAPACITY: "${CPU_QUEUE_CAPACITY:-512}"
+      CRITICAL_QUEUE_CAPACITY: "${CRITICAL_QUEUE_CAPACITY:-1024}"
+      READ_QUEUE_CAPACITY: "${READ_QUEUE_CAPACITY:-2048}"
+      CHAT_QUEUE_CAPACITY: "${CHAT_QUEUE_CAPACITY:-2048}"
+      NOTIF_QUEUE_CAPACITY: "${NOTIF_QUEUE_CAPACITY:-4096}"
+      MEDIA_QUEUE_CAPACITY: "${MEDIA_QUEUE_CAPACITY:-256}"
+      WEBHOOK_QUEUE_CAPACITY: "${WEBHOOK_QUEUE_CAPACITY:-1024}"
+      AI_QUEUE_CAPACITY: "${AI_QUEUE_CAPACITY:-64}"
+      PROVIDER_QUEUE_CAPACITY: "${PROVIDER_QUEUE_CAPACITY:-64}"
+      AUTH_QUEUE_CAPACITY: "${AUTH_QUEUE_CAPACITY:-256}"
+      ANALYTICS_QUEUE_CAPACITY: "${ANALYTICS_QUEUE_CAPACITY:-1000}"
+      METRICS_QUEUE_CAPACITY: "${METRICS_QUEUE_CAPACITY:-2048}"
+      MIMALLOC_ARENA_LIMIT: "${MIMALLOC_ARENA_LIMIT:-8}"
       MIMALLOC_LARGE_OS_PAGES: "1"
     expose:
       - "8080"

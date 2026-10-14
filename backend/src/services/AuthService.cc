@@ -14,6 +14,7 @@
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <mutex>
 #include <memory>
@@ -318,10 +319,11 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
             }
             return o;
         };
+        const std::vector<std::string> fbAuth = {"Authorization: Bearer " + accessToken};
         const std::string encToken = urlEncode(accessToken);
 
-        std::string url = "https://graph.facebook.com/v21.0/me?fields=id,name,email,picture.width(200).height(200)&access_token=" + encToken;
-        auto resp = hc.get(url, "");
+        std::string url = "https://graph.facebook.com/v21.0/me?fields=id,name,email,picture.width(200).height(200)";
+        auto resp = hc.getWithHeaders(url, fbAuth);
         noteFbResult(resp.code);
         if (resp.code != 200 || resp.body.empty()) {
 
@@ -333,8 +335,8 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
             }
             std::string fbAppId = appId;
             std::string appToken = urlEncode(fbAppId) + "|" + urlEncode(std::string(appSecret));
-            std::string debugUrl = "https://graph.facebook.com/debug_token?input_token=" + encToken + "&access_token=" + appToken;
-            auto dbg = hc.get(debugUrl, "");
+            std::string debugUrl = "https://graph.facebook.com/debug_token?input_token=" + encToken;
+            auto dbg = hc.getWithHeaders(debugUrl, {"Authorization: Bearer " + appToken});
             noteFbResult(dbg.code);
             if (dbg.code != 200) return {false,"","","","Invalid Facebook token",{}};
             Json::Value dj; std::string errs; std::istringstream dss(dbg.body);
@@ -346,8 +348,8 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
             std::string userId = dj["data"]["user_id"].asString();
             if (userId.empty()) return {false,"","","","Invalid Facebook token",{}};
 
-            url = "https://graph.facebook.com/v21.0/" + userId + "?fields=id,name,email,picture.width(200).height(200)&access_token=" + encToken;
-            resp = hc.get(url, "");
+            url = "https://graph.facebook.com/v21.0/" + userId + "?fields=id,name,email,picture.width(200).height(200)";
+            resp = hc.getWithHeaders(url, fbAuth);
             noteFbResult(resp.code);
             if (resp.code != 200) return {false,"","","","Invalid Facebook token",{}};
         }
@@ -522,61 +524,143 @@ static std::string googleCertPem(const Json::Value& certs, const std::string& ki
     return {};
 }
 
+namespace {
+
+struct CertCache {
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::string body;
+    long cachedAt = 0;
+    bool inFlight = false;
+    bool lastOk = false;
+
+    bool readIfFresh(long now) {
+        return !body.empty() && (now - cachedAt) < 3600;
+    }
+};
+
+}  // namespace
+
 static std::string fetchGoogleCerts(bool forceRefresh) {
-    static std::mutex mtx;
-    static std::string cached;
-    static long cachedAt = 0;
+    static CertCache cache;
     static ::utils::CircuitBreaker breaker(5, std::chrono::seconds(60));
 
-    std::lock_guard<std::mutex> lk(mtx);
     const long now = epochSeconds();
-    if (!forceRefresh && !cached.empty() && (now - cachedAt) < 3600) return cached;
-    if (!breaker.allow()) return cached;
+    {
+        std::lock_guard<std::mutex> lk(cache.mtx);
+        if (!forceRefresh && cache.readIfFresh(now)) return cache.body;
+    }
+    if (!breaker.allow()) {
+        std::lock_guard<std::mutex> lk(cache.mtx);
+        return cache.body;
+    }
+    // The guard must be taken immediately after allow(): every early return below
+    // grants a probe when the breaker is HalfOpen, and without this the probe
+    // would stay in flight forever and freeze the breaker for the process.
+    ::utils::CircuitBreaker::ProbeGuard probeGuard(breaker);
 
-    ::utils::HttpClient hc;
-    auto v1 = hc.get(kGoogleCertsV1, "", 8L);
-    if (v1.code == 200 && !v1.body.empty()) {
-        cached = v1.body;
-        cachedAt = now;
-        breaker.onSuccess();
-        return cached;
+    std::string fetched;
+    bool ok = false;
+    {
+        std::unique_lock<std::mutex> lk(cache.mtx);
+        if (!forceRefresh && cache.readIfFresh(now)) return cache.body;
+        if (cache.inFlight) {
+            cache.cv.wait_for(lk, std::chrono::seconds(20), [&] { return !cache.inFlight; });
+            return cache.body;
+        }
+        cache.inFlight = true;
     }
-    LOG_WARN << "google-verify: certs v1 fetch code=" << v1.code << " err=" << v1.error;
-    auto v3 = hc.get(kGoogleCertsV3, "", 8L);
-    if (v3.code == 200 && !v3.body.empty()) {
-        cached = v3.body;
-        cachedAt = now;
-        breaker.onSuccess();
-        return cached;
+
+    try {
+        ::utils::HttpClient hc;
+        auto v1 = hc.get(kGoogleCertsV1, "", 8L);
+        if (v1.code == 200 && !v1.body.empty()) {
+            fetched = v1.body;
+            ok = true;
+        } else {
+            LOG_WARN << "google-verify: certs v1 fetch code=" << v1.code << " err=" << v1.error;
+            auto v3 = hc.get(kGoogleCertsV3, "", 8L);
+            if (v3.code == 200 && !v3.body.empty()) {
+                fetched = v3.body;
+                ok = true;
+            } else if (v1.code == 0 || v1.code >= 500 || v3.code == 0 || v3.code >= 500) {
+                breaker.onFailure();
+            }
+        }
+    } catch (...) {
+        breaker.onFailure();
     }
-    if (v1.code == 0 || v1.code >= 500 || v3.code == 0 || v3.code >= 500) breaker.onFailure();
-    return forceRefresh ? std::string() : cached;
+
+    {
+        std::lock_guard<std::mutex> lk(cache.mtx);
+        if (ok) {
+            cache.body = std::move(fetched);
+            cache.cachedAt = now;
+        }
+        cache.lastOk = ok;
+        cache.inFlight = false;
+        cache.cv.notify_all();
+    }
+    if (ok) breaker.onSuccess();
+    std::lock_guard<std::mutex> lk(cache.mtx);
+    return forceRefresh ? (ok ? cache.body : std::string()) : cache.body;
 }
 
 static std::string fetchFirebaseCerts(bool forceRefresh) {
-    static std::mutex mtx;
-    static std::string cached;
-    static long cachedAt = 0;
+    static CertCache cache;
     static ::utils::CircuitBreaker breaker(5, std::chrono::seconds(60));
 
-    std::lock_guard<std::mutex> lk(mtx);
     const long now = epochSeconds();
-    if (!forceRefresh && !cached.empty() && (now - cachedAt) < 3600) return cached;
+    {
+        std::lock_guard<std::mutex> lk(cache.mtx);
+        if (!forceRefresh && cache.readIfFresh(now)) return cache.body;
+    }
     if (!breaker.allow()) {
         LOG_WARN << "firebase-verify: cert breaker open";
-        return cached;
+        std::lock_guard<std::mutex> lk(cache.mtx);
+        return cache.body;
     }
-    ::utils::HttpClient hc;
-    auto r = hc.get(kFirebaseCertsUrl, "", 8L);
-    if (r.code == 200 && !r.body.empty()) {
-        cached = r.body;
-        cachedAt = now;
-        breaker.onSuccess();
-        return cached;
+    ::utils::CircuitBreaker::ProbeGuard probeGuard(breaker);
+
+    std::string fetched;
+    bool ok = false;
+    {
+        std::unique_lock<std::mutex> lk(cache.mtx);
+        if (!forceRefresh && cache.readIfFresh(now)) return cache.body;
+        if (cache.inFlight) {
+            cache.cv.wait_for(lk, std::chrono::seconds(20), [&] { return !cache.inFlight; });
+            return cache.body;
+        }
+        cache.inFlight = true;
     }
-    LOG_WARN << "firebase-verify: cert fetch code=" << r.code;
-    if (r.code == 0 || r.code >= 500) breaker.onFailure();
-    return forceRefresh ? std::string() : cached;
+
+    try {
+        ::utils::HttpClient hc;
+        auto r = hc.get(kFirebaseCertsUrl, "", 8L);
+        if (r.code == 200 && !r.body.empty()) {
+            fetched = r.body;
+            ok = true;
+        } else {
+            LOG_WARN << "firebase-verify: cert fetch code=" << r.code;
+            if (r.code == 0 || r.code >= 500) breaker.onFailure();
+        }
+    } catch (...) {
+        breaker.onFailure();
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(cache.mtx);
+        if (ok) {
+            cache.body = std::move(fetched);
+            cache.cachedAt = now;
+        }
+        cache.lastOk = ok;
+        cache.inFlight = false;
+        cache.cv.notify_all();
+    }
+    if (ok) breaker.onSuccess();
+    std::lock_guard<std::mutex> lk(cache.mtx);
+    return forceRefresh ? (ok ? cache.body : std::string()) : cache.body;
 }
 
 bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string& outEmail, std::string& outName, std::string& outAvatar) {

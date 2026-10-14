@@ -66,6 +66,7 @@ fun ProductDetailsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val products by productViewModel.products.collectAsStateWithLifecycle()
+    val orderSnackbar = remember { SnackbarHostState() }
 
     var remoteProduct by remember(productId) { mutableStateOf<com.example.data.database.ProductEntity?>(null) }
     var remoteLoading by remember(productId) { mutableStateOf(false) }
@@ -125,6 +126,7 @@ fun ProductDetailsScreen(
 
     Scaffold(
         containerColor = LocalAppColors.current.background,
+        snackbarHost = { SnackbarHost(orderSnackbar) },
         topBar = {
             TopAppBar(
                 title = { Text("تفاصيل المنتج", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = LocalAppColors.current.onSurface) },
@@ -144,6 +146,13 @@ fun ProductDetailsScreen(
             val shopRepo = shopViewModel.repository
             var isOrdering by remember { mutableStateOf(false) }
             var isChatting by remember { mutableStateOf(false) }
+            val orderFeedback = remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(orderFeedback.value) {
+                orderFeedback.value?.let { msg ->
+                    orderSnackbar.showSnackbar(msg)
+                    orderFeedback.value = null
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -156,11 +165,14 @@ fun ProductDetailsScreen(
                     onClick = {
                         if (isOrdering) return@Button
                         isOrdering = true
-                        try {
-                            ordersRepo.addOrder(product, 1)
-                            android.widget.Toast.makeText(context, "✓ تمت إضافة الطلب", android.widget.Toast.LENGTH_SHORT).show()
-                        } catch (_: Exception) {}
-                        isOrdering = false
+                        scope.launch {
+                            val result = ordersRepo.submitOrder(product, 1)
+                            isOrdering = false
+                            orderFeedback.value = result.fold(
+                                onSuccess = { "✓ تمت إضافة الطلب" },
+                                onFailure = { "تعذر إنشاء الطلب: ${it.message ?: "خطأ غير معروف"}" }
+                            )
+                        }
                     },
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(AppRadius.md),

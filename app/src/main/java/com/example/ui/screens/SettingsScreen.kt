@@ -41,7 +41,9 @@ import com.example.core.localization.Localization
 import androidx.hilt.navigation.compose.hiltViewModel
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 private val Purple1 = Color(0xFF7C3AED)
 private val Purple2 = Color(0xFF6366F1)
 private val Purple3 = Color(0xFF8B5CF6)
@@ -696,11 +698,20 @@ fun SettingsScreen(
                                     loader.memoryCache?.clear()
                                 }
                             } catch (_: Exception) {  }
+                            cacheScope.launch(Dispatchers.IO) {
+                                try {
+                                    com.example.data.media.ExoPlayerCache.trimShared()
+                                } catch (_: Exception) {}
+                                runCatching {
+                                    context.cacheDir.listFiles()?.forEach { file ->
+                                        if (file.name != "reel_video_cache") runCatching { file.deleteRecursively() }
+                                    }
+                                }
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(context, Localization.getString("cache_cleared", lang), Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         }
-                        try {
-                            context.cacheDir.listFiles()?.forEach { it.delete() }
-                        } catch (_: Exception) {}
-                        Toast.makeText(context, Localization.getString("cache_cleared", lang), Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BrandLight),
                     shape = RoundedCornerShape(12.dp)

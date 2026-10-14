@@ -74,7 +74,11 @@ class MerchantStore(
                                 ).resolved()
                             )
                         }
-                    } catch (_: Exception) { }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        android.util.Log.w("MerchantStore", "skip merchant ${dto.id}", e)
+                    }
                     }
                 }
                 if (users.size < 50) break

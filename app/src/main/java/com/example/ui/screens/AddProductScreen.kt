@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -24,6 +24,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,25 +58,25 @@ fun AddProductScreen(
     val isLoading by productViewModel.isLoading.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
 
-    var title by remember { mutableStateOf("") }
-    var price by remember { mutableStateOf("") }
-    var stock by remember { mutableStateOf("10") }
-    var category by remember { mutableStateOf("إلكترونيات") }
-    var currency by remember { mutableStateOf("MAD") }
-    var description by remember { mutableStateOf("") }
-    var whatsappNumber by remember { mutableStateOf("+212") }
-    var categoryExpanded by remember { mutableStateOf(false) }
-    var currencyExpanded by remember { mutableStateOf(false) }
-    var productImages by remember { mutableStateOf(listOf<String>()) }
-    var useDelivery by remember { mutableStateOf(false) }
-    var facebookLink by remember { mutableStateOf("") }
-    var instagramLink by remember { mutableStateOf("") }
-    var geoLat by remember { mutableStateOf(0.0) }
-    var geoLng by remember { mutableStateOf(0.0) }
-    var geoAddress by remember { mutableStateOf("") }
-    var geoZone by remember { mutableStateOf("") }
-    var zoneExpanded by remember { mutableStateOf(false) }
-    var isLocating by remember { mutableStateOf(false) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var price by rememberSaveable { mutableStateOf("") }
+    var stock by rememberSaveable { mutableStateOf("10") }
+    var category by rememberSaveable { mutableStateOf("إلكترونيات") }
+    var currency by rememberSaveable { mutableStateOf("MAD") }
+    var description by rememberSaveable { mutableStateOf("") }
+    var whatsappNumber by rememberSaveable { mutableStateOf("+212") }
+    var categoryExpanded by rememberSaveable { mutableStateOf(false) }
+    var currencyExpanded by rememberSaveable { mutableStateOf(false) }
+    var productImages by rememberSaveable(stateSaver = listSaver<List<String>, String>(save = { it }, restore = { it })) { mutableStateOf(listOf<String>()) }
+    var useDelivery by rememberSaveable { mutableStateOf(false) }
+    var facebookLink by rememberSaveable { mutableStateOf("") }
+    var instagramLink by rememberSaveable { mutableStateOf("") }
+    var geoLat by rememberSaveable { mutableStateOf(0.0) }
+    var geoLng by rememberSaveable { mutableStateOf(0.0) }
+    var geoAddress by rememberSaveable { mutableStateOf("") }
+    var geoZone by rememberSaveable { mutableStateOf("") }
+    var zoneExpanded by rememberSaveable { mutableStateOf(false) }
+    var isLocating by rememberSaveable { mutableStateOf(false) }
     var selectedCompanies by remember { mutableStateOf(setOf<String>()) }
     var hasLocationPermission by remember {
         mutableStateOf(com.example.core.util.GeoUtils.hasLocationPermission(context))
@@ -677,7 +679,7 @@ private fun EditorSectionCard(
     subtitle: String,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    var visible by remember { mutableStateOf(false) }
+    var visible by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
     AnimatedVisibility(
         visible = visible,

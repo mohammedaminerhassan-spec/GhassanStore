@@ -442,10 +442,13 @@ fun ReelFullScreenItem(
     val isPlaying = isActive && isLocalPlaying
     var isMuted by remember { mutableStateOf(false) }
     var videoError by remember { mutableStateOf(false) }
+    var budgetRetry by remember { mutableIntStateOf(0) }
+    var waitingForBudget by remember { mutableStateOf(false) }
 
     LaunchedEffect(isActive, reel.id) {
         if (!isActive) return@LaunchedEffect
         kotlinx.coroutines.delay(3000)
+        if (!isActive) return@LaunchedEffect
         try { viewModel.reportReelViewOncePerDay(reel.id) } catch (_: Exception) {}
     }
 
@@ -459,14 +462,12 @@ fun ReelFullScreenItem(
         reel.videoUri.isNotBlank() && !reel.videoUri.equals("null", ignoreCase = true)
     }
 
-    DisposableEffect(reel.videoUri) {
+    DisposableEffect(reel.videoUri, budgetRetry) {
         var player: androidx.media3.exoplayer.ExoPlayer? = null
         var holdsBudget = false
         if (hasValidVideo && !videoError) {
             holdsBudget = com.example.data.media.ReelPlayerBudget.tryAcquire()
-            if (!holdsBudget) {
-                videoError = false
-            }
+            if (holdsBudget) waitingForBudget = false
         }
         if (hasValidVideo && !videoError && holdsBudget) {
             try {
@@ -521,6 +522,21 @@ fun ReelFullScreenItem(
         }
     }
 
+    LaunchedEffect(waitingForBudget, reel.videoUri) {
+        if (!waitingForBudget) return@LaunchedEffect
+        var tries = 0
+        while (tries < 25 && waitingForBudget) {
+            kotlinx.coroutines.delay(400)
+            if (com.example.data.media.ReelPlayerBudget.tryAcquire()) {
+                com.example.data.media.ReelPlayerBudget.release()
+                budgetRetry++
+                return@LaunchedEffect
+            }
+            tries++
+        }
+        waitingForBudget = false
+    }
+
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -528,6 +544,11 @@ fun ReelFullScreenItem(
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
                 isLocalPlaying = false
                 try { exoPlayer?.playWhenReady = false } catch (_: Exception) {}
+            } else if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                if (isActive) {
+                    isLocalPlaying = true
+                    try { exoPlayer?.playWhenReady = true } catch (_: Exception) {}
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -594,7 +615,18 @@ fun ReelFullScreenItem(
 
         } else {
 
-            if (reel.thumbnailUri.isNotBlank()) {
+            if (waitingForBudget && isActive) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(40.dp),
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
+                        strokeWidth = 3.dp
+                    )
+                }
+            } else if (reel.thumbnailUri.isNotBlank()) {
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(reel.thumbnailUri)

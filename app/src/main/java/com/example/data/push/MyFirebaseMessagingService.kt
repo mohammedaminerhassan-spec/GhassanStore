@@ -13,6 +13,7 @@ import android.graphics.Paint
 import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
 import com.example.data.calls.CallRepository
@@ -26,7 +27,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
@@ -198,11 +198,13 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
 
         if (actorAvatar.isNotBlank()) {
 
-            val avatar = fetchAvatarSync(actorAvatar)
-            if (avatar != null) {
-                builder.setLargeIcon(avatar)
-                builder.setOnlyAlertOnce(true)
-                manager.notify(actorId.hashCode() and 0x7FFFFFFF, builder.build())
+            serviceScope.launch {
+                val avatar = fetchAvatar(actorAvatar)
+                if (avatar != null) {
+                    builder.setLargeIcon(avatar)
+                    builder.setOnlyAlertOnce(true)
+                    manager.notify(actorId.hashCode() and 0x7FFFFFFF, builder.build())
+                }
             }
         }
     }
@@ -340,13 +342,15 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
 
         if (peerAvatar.isNotBlank()) {
 
-            val avatar = fetchAvatarSync(peerAvatar)
-            if (avatar != null) {
+            serviceScope.launch {
+                val avatar = fetchAvatar(peerAvatar)
+                if (avatar != null) {
 
-                showCallNotification(
-                    callId, channel, callType, peerId, peerName, peerAvatar,
-                    avatar = avatar, onlyAlertOnce = true
-                )
+                    showCallNotification(
+                        callId, channel, callType, peerId, peerName, peerAvatar,
+                        avatar = avatar, onlyAlertOnce = true
+                    )
+                }
             }
         }
     }
@@ -433,15 +437,12 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         manager.notify(notifTag, 0, builder.build())
     }
 
-    private fun fetchAvatarSync(url: String): Bitmap? = try {
-        runBlocking { fetchAvatar(url) }
-    } catch (_: Exception) {
-        null
-    }
-
     private suspend fun fetchAvatar(url: String): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank() || url.length > 2048) return@withContext null
-        if (!url.startsWith("https://") && !url.startsWith("http://")) return@withContext null
+        val isHttps = url.startsWith("https://")
+        val isHttp = url.startsWith("http://")
+        if (!isHttps && !isHttp) return@withContext null
+        if (isHttp && !BuildConfig.DEBUG) return@withContext null
         var conn: HttpURLConnection? = null
         try {
             conn = URL(url).openConnection() as HttpURLConnection

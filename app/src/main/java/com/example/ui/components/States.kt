@@ -258,7 +258,7 @@ fun ErrorState(
             text = "حدث خطأ ما",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            color = Color.White
+            color = LocalAppColors.current.onBackground
         )
         Text(
             text = message,

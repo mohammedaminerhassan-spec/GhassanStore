@@ -123,7 +123,7 @@ void notifyStatusChange(drogon::orm::DbClientPtr db, const std::string& recipien
         [db, recipient, orderId, status]() {
             try {
                 std::vector<std::string> tokens;
-                auto r = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1", recipient);
+                auto r = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 10", recipient);
                 for (auto& row : r) {
                     const std::string t = row["token"].as<std::string>();
                     if (!t.empty() && tokens.size() < 10) tokens.push_back(t);

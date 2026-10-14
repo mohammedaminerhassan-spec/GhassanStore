@@ -24,10 +24,15 @@ public:
 
     Response get(const std::string& url, const std::string& bearer, long timeoutSec = 8L);
 
+    Response getWithHeaders(const std::string& url, const std::vector<std::string>& headers,
+                            long timeoutSec = 8L);
+
 private:
     static size_t writeCb(char* ptr, size_t size, size_t nmemb, void* userdata);
     static void ensureGlobalInit();
     static CURL* getThreadCurl();
+    static void applyCommon(CURL* curl, long timeoutSec);
+    static Response perform(CURL* curl, Response&& res);
     static std::once_flag initFlag_;
 };
 

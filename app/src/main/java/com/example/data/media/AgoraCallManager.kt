@@ -121,16 +121,14 @@ class AgoraCallManager(
     fun leave() {
         val eng = engine
         engine = null
+        if (eng == null) return
         try {
-            eng?.stopPreview()
-            eng?.leaveChannel()
-        } catch (_: Exception) {}
-        try {
-            CoroutineScope(Dispatchers.IO).launch {
-                try { RtcEngine.destroy() } catch (_: Exception) {}
-            }
+            eng.stopPreview()
+            eng.leaveChannel()
         } catch (_: Exception) {
-            try { RtcEngine.destroy() } catch (_: Exception) {}
+        }
+        try {
+            eng.release()
+        } catch (_: Exception) {
         }
     }
-}

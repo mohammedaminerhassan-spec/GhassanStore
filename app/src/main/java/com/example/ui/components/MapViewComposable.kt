@@ -85,23 +85,24 @@ fun OsmMapView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val updatedOnTap by rememberUpdatedState(onTap)
     val updatedOnReady by rememberUpdatedState(onMapReady)
 
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val mapView = remember(context) {
+    val mapView = remember(appContext) {
 
-        Configuration.getInstance().userAgentValue = context.packageName
-        Configuration.getInstance().load(context, context.getSharedPreferences("osmdroid", Context.MODE_PRIVATE))
-        Configuration.getInstance().osmdroidBasePath = java.io.File(context.filesDir, "osmdroid")
-        Configuration.getInstance().osmdroidTileCache = java.io.File(context.filesDir, "osmdroid/tiles")
+        Configuration.getInstance().userAgentValue = appContext.packageName
+        Configuration.getInstance().load(appContext, appContext.getSharedPreferences("osmdroid", Context.MODE_PRIVATE))
+        Configuration.getInstance().osmdroidBasePath = java.io.File(appContext.filesDir, "osmdroid")
+        Configuration.getInstance().osmdroidTileCache = java.io.File(appContext.filesDir, "osmdroid/tiles")
         try { Configuration.getInstance().osmdroidBasePath.mkdirs(); Configuration.getInstance().osmdroidTileCache.mkdirs() } catch(_:Exception){}
 
         Configuration.getInstance().tileFileSystemCacheMaxBytes = 64L * 1024 * 1024
         Configuration.getInstance().tileFileSystemCacheTrimBytes = 32L * 1024 * 1024
         Configuration.getInstance().isDebugMapView = false
-        MapView(context).apply {
+        MapView(appContext).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             controller.setZoom(15.0)
 
@@ -115,8 +116,27 @@ fun OsmMapView(
         }
     }
 
-    val pinIcon = remember(context) { buildPinIcon(context) }
+    val pinIcon = remember(appContext) { buildPinIcon(appContext) }
+    val myLocationIcon = remember(appContext) { buildMyLocationDot(appContext) }
     var centered by remember(mapView, recenterKey) { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, mapView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            mapView.onPause()
+            mapView.overlays.clear()
+            mapView.setTileSource(null as org.osmdroid.tileprovider.tilesource.TileSource?)
+            mapView.onDetach()
+        }
+    }
 
     AndroidView(
         factory = { mapView },
@@ -153,11 +173,19 @@ fun OsmMapView(
                 mv.overlays.add(Marker(mv).apply {
                     position = gp
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                    icon = buildMyLocationDot(mv.context)
+                    icon = myLocationIcon
                     setInfoWindow(null)
                 })
             }
             mv.invalidate()
+        },
+        onRelease = { mv ->
+            runCatching {
+                mv.onPause()
+                mv.overlays.clear()
+                mv.setTileSource(null as org.osmdroid.tileprovider.tilesource.TileSource?)
+                mv.onDetach()
+            }
         },
         modifier = modifier
     )

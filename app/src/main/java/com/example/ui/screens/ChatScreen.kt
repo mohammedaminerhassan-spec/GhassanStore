@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,8 +99,16 @@ fun ChatScreen(
     val isLoading by chatViewModel.isLoading.collectAsStateWithLifecycle()
     val connectionState by chatViewModel.connectionState.collectAsStateWithLifecycle()
     val typingUserId by chatViewModel.typingUserId.collectAsStateWithLifecycle()
+    val chatError by chatViewModel.error.collectAsStateWithLifecycle()
+    val chatSnackbar = remember { SnackbarHostState() }
+    LaunchedEffect(chatError) {
+        chatError?.let {
+            chatSnackbar.showSnackbar(it)
+            chatViewModel.clearError()
+        }
+    }
 
-    var textMessage by remember { mutableStateOf("") }
+    var textMessage by rememberSaveable { mutableStateOf("") }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showProductPicker by remember { mutableStateOf(false) }
     var showLocationPicker by remember { mutableStateOf(false) }
@@ -107,6 +116,9 @@ fun ChatScreen(
     val voiceRecorder = remember { VoiceRecorder(context) }
     DisposableEffect(Unit) {
         onDispose { voiceRecorder.release() }
+    }
+    DisposableEffect(conversationId) {
+        onDispose { chatViewModel.leaveConversation(conversationId) }
     }
     var isRecording by remember { mutableStateOf(false) }
     var recorderDuration by remember { mutableIntStateOf(0) }
@@ -367,6 +379,7 @@ fun ChatScreen(
 
     Scaffold(
         containerColor = WaBgDark,
+        snackbarHost = { SnackbarHost(chatSnackbar) },
         topBar = {
             TopAppBar(
                 title = {
@@ -510,8 +523,31 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     reverseLayout = true
                 ) {
+                    item(key = "__history_loader__") {
+                        val oldestVisible = remember(messages) {
+                            messages.getOrNull(messages.lastIndex - scrollState.firstVisibleItemIndex)
+                        }
+                        val reachedTop = scrollState.firstVisibleItemIndex <= 2
+                        if (reachedTop && oldestVisible != null) {
+                            LaunchedEffect(messages.size) {
+                                chatViewModel.loadOlderMessages(conversationId)
+                            }
+                            Box(
+                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.dp,
+                                    color = LocalAppColors.current.onSurfaceMuted
+                                )
+                            }
+                        } else {
+                            androidx.compose.foundation.layout.Spacer(Modifier.height(1.dp))
+                        }
+                    }
                     items(messages, key = { it.id }) { msg ->
-                        WhatsAppMessageBubble(msg, otherUserId, onProductClick)
+                        WhatsAppMessageBubble(msg, otherUserId, chatViewModel.currentUserId, onProductClick)
                     }
                 }
             }
@@ -685,9 +721,10 @@ fun ChatScreen(
 private fun WhatsAppMessageBubble(
     message: ChatMessageDto,
     otherUserId: String,
+    myId: String,
     onProductClick: ((String) -> Unit)? = null
 ) {
-    val isMine = message.senderName == "أنا" || message.senderId == "me" || (message.senderId.isNotBlank() && otherUserId.isNotBlank() && message.senderId != otherUserId)
+    val isMine = message.isMine || (myId.isNotBlank() && message.senderId == myId)
     val bubbleColor = if (isMine) WaOutgoingDark else WaIncomingDark
     val shape = if (isMine) RoundedCornerShape(14.dp, 4.dp, 14.dp, 14.dp)
     else RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp)
@@ -841,51 +878,85 @@ private fun WaVoiceBubble(
     val context = LocalContext.current
     var isPlaying by remember(msg.id) { mutableStateOf(false) }
     var progress by remember(msg.id) { mutableFloatStateOf(0f) }
+    var playError by remember(msg.id) { mutableStateOf(false) }
+
+    val player = remember(msg.id) { android.media.MediaPlayer() }
 
     DisposableEffect(msg.id) {
-        onDispose {
-            if (WaVoiceManager.currentId == msg.id) {
-                try { WaVoiceManager.player?.pause() } catch (_: Exception) {}
+        val onActiveChanged: (String?) -> Unit = { activeId ->
+            if (activeId != msg.id && isPlaying) {
+                isPlaying = false
+                progress = 0f
             }
+        }
+        WaVoiceManager.observe(onActiveChanged)
+        onDispose {
+            WaVoiceManager.unobserve(onActiveChanged)
+            runCatching { if (player.isPlaying) player.stop() }
+            runCatching { player.release() }
+            WaVoiceManager.stopIfActive(msg.id)
         }
     }
 
     LaunchedEffect(isPlaying) {
-        if (isPlaying) {
+        if (!isPlaying) {
+            runCatching { if (player.isPlaying) player.pause() }
+            runCatching { player.seekTo(0) }
+            progress = 0f
+            return@LaunchedEffect
+        }
+        val prepared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
-                val mp = WaVoiceManager.obtain()
-                WaVoiceManager.currentId = msg.id
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    mp.reset()
-                    val uri = Uri.parse(msg.mediaUrl)
-                    if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
-                        mp.setDataSource(context, uri)
-                    } else if (msg.mediaUrl.startsWith("http")) {
-                        val token = try { com.example.data.ai.remote.TokenStore.getToken() } catch (_: Exception) { null }
-                        if (!token.isNullOrBlank()) {
-                            mp.setDataSource(context, uri, mapOf("Authorization" to "Bearer $token"))
-                        } else {
-                            mp.setDataSource(msg.mediaUrl)
-                        }
+                player.reset()
+                val uri = Uri.parse(msg.mediaUrl)
+                if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
+                    player.setDataSource(context.applicationContext, uri)
+                } else if (msg.mediaUrl.startsWith("http")) {
+                    val token = try { com.example.data.ai.remote.TokenStore.getToken() } catch (_: Exception) { null }
+                    if (!token.isNullOrBlank()) {
+                        player.setDataSource(context.applicationContext, uri, mapOf("Authorization" to "Bearer $token"))
                     } else {
-                        mp.setDataSource(msg.mediaUrl)
+                        player.setDataSource(msg.mediaUrl)
                     }
-                    mp.prepare()
+                } else {
+                    player.setDataSource(msg.mediaUrl)
                 }
-                mp.setOnCompletionListener {
-                    isPlaying = false
-                    progress = 0f
-                }
-                mp.start()
-                while (mp.isPlaying && isPlaying && WaVoiceManager.currentId == msg.id) {
-                    val d = mp.duration.takeIf { it > 0 } ?: 1
-                    progress = (mp.currentPosition.toFloat() / d.toFloat()).coerceIn(0f, 1f)
-                    delay(100)
-                }
+                player.prepare()
+                true
             } catch (_: Exception) {
-                isPlaying = false
-                progress = 0f
+                false
             }
+        }
+        if (!prepared) {
+            playError = true
+            isPlaying = false
+            progress = 0f
+            return@LaunchedEffect
+        }
+        WaVoiceManager.claim(msg.id, player)
+        player.setOnCompletionListener {
+            playError = false
+            isPlaying = false
+            progress = 0f
+        }
+        val started = runCatching { player.start() }.isSuccess
+        if (!started) {
+            playError = true
+            isPlaying = false
+            return@LaunchedEffect
+        }
+        while (kotlinx.coroutines.isActive && isPlaying) {
+            val playing = runCatching { player.isPlaying }.getOrDefault(false)
+            if (!playing) break
+            val d = runCatching { player.duration }.getOrDefault(0).coerceAtLeast(1)
+            val p = runCatching { player.currentPosition }.getOrDefault(0)
+            progress = (p.toFloat() / d.toFloat()).coerceIn(0f, 1f)
+            delay(100)
+        }
+        if (!isPlaying) {
+            runCatching { player.pause() }
+            runCatching { player.seekTo(0) }
+            progress = 0f
         }
     }
 
@@ -1117,9 +1188,41 @@ private fun WaAttachmentItem(
 }
 
 private object WaVoiceManager {
-    var player: android.media.MediaPlayer? = null
-    var currentId: String? = null
-    fun obtain(): android.media.MediaPlayer = player ?: android.media.MediaPlayer().also { player = it }
+    @Volatile
+    private var currentId: String? = null
+    @Volatile
+    private var activePlayer: android.media.MediaPlayer? = null
+
+    private val listeners = java.util.concurrent.CopyOnWriteArraySet<(String?) -> Unit>()
+
+    fun claim(id: String, player: android.media.MediaPlayer) {
+        if (currentId != null && currentId != id) {
+            runCatching { if (activePlayer?.isPlaying == true) activePlayer?.pause() }
+        }
+        currentId = id
+        activePlayer = player
+        listeners.forEach { runCatching { it(currentId) } }
+    }
+
+    fun stopIfActive(id: String) {
+        if (currentId == id) {
+            runCatching { if (activePlayer?.isPlaying == true) activePlayer?.pause() }
+            currentId = null
+            activePlayer = null
+            listeners.forEach { runCatching { it(null) } }
+        }
+    }
+
+    fun current(): String? = currentId
+
+    fun observe(onChange: (String?) -> Unit) {
+        listeners.add(onChange)
+        onChange(currentId)
+    }
+
+    fun unobserve(onChange: (String?) -> Unit) {
+        listeners.remove(onChange)
+    }
 }
 
 private fun formatFileSize(bytes: Long): String {
@@ -1376,15 +1479,37 @@ private fun WaLocationBubble(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(150.dp)
-                    .clickable { openFull = true }
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(WaBubbleIncoming)
+                    .clickable { openFull = true },
+                contentAlignment = Alignment.Center
             ) {
-                OsmMapView(
-                    center = point,
-                    markers = listOf(point),
-                    zoom = 15.0,
-                    modifier = Modifier.fillMaxSize(),
-                    recenterKey = "${point.latitude},${point.longitude}"
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.clickable { openFull = true }
+                ) {
+                    Icon(
+                        Icons.Default.LocationOn,
+                        contentDescription = null,
+                        tint = WaActionGreen,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "موقع",
+                        color = WaTextSecondary,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "${point.latitude}, ${point.longitude}",
+                        color = WaTextPrimary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
         Column(Modifier.padding(10.dp)) {

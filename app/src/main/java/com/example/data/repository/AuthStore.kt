@@ -356,12 +356,16 @@ class AuthStore(
     }
 
     private fun persistUserSession(merchant: MerchantEntity) {
-        secureStorage.putString(SecureStorage.KEY_USER_ID, merchant.id)
-        secureStorage.putString(StorageKeys.LOGGED_IN_EMAIL, merchant.email.ifBlank { merchant.id })
-        secureStorage.putString(StorageKeys.LOGGED_IN_NAME, merchant.name)
-        secureStorage.putString(StorageKeys.LOGGED_IN_PHONE, merchant.phone)
-        secureStorage.putString(StorageKeys.LOGGED_IN_AVATAR, merchant.avatarUri)
-        secureStorage.putString(StorageKeys.LOGGED_IN_COVER, merchant.coverUri)
+        try {
+            secureStorage.putString(SecureStorage.KEY_USER_ID, merchant.id)
+            secureStorage.putString(StorageKeys.LOGGED_IN_EMAIL, merchant.email.ifBlank { merchant.id })
+            secureStorage.putString(StorageKeys.LOGGED_IN_NAME, merchant.name)
+            secureStorage.putString(StorageKeys.LOGGED_IN_PHONE, merchant.phone)
+            secureStorage.putString(StorageKeys.LOGGED_IN_AVATAR, merchant.avatarUri)
+            secureStorage.putString(StorageKeys.LOGGED_IN_COVER, merchant.coverUri)
+        } catch (e: Exception) {
+            android.util.Log.e("AuthStore", "session persist failed for ${merchant.id}", e)
+        }
     }
 
     suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) {

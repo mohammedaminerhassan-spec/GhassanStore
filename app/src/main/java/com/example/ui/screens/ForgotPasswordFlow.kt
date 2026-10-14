@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,7 +61,7 @@ fun ForgotPasswordScreen(
     onBack: () -> Unit = {},
     onResetComplete: () -> Unit = {}
 ) {
-    var step by remember { mutableIntStateOf(1) }
+    var step by rememberSaveable { mutableIntStateOf(1) }
     var currentEmail by remember(email) { mutableStateOf(email) }
     Box(
         modifier = Modifier
@@ -106,9 +107,9 @@ fun ForgotPasswordFlow(
     val passwordResetResult by authViewModel.passwordResetResult.collectAsStateWithLifecycle()
     val passwordResetVerified by authViewModel.passwordResetVerified.collectAsStateWithLifecycle()
     val passwordUpdateResult by authViewModel.passwordUpdateResult.collectAsStateWithLifecycle()
-    var code by remember { mutableStateOf("") }
-    var newPassword by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
+    var newPassword by rememberSaveable { mutableStateOf("") }
+    var confirmPassword by rememberSaveable { mutableStateOf("") }
 
     var verificationId by remember { mutableStateOf<String?>(null) }
     var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }

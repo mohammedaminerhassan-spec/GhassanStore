@@ -34,7 +34,7 @@ std::string AdminController::checkAdmin(const HttpRequestPtr& req){
 
 void AdminController::stats(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::adminPool(),
         [this, req](auto&& workerCb) {
             this->statsBlocking(req, std::move(workerCb));
         },
@@ -85,7 +85,7 @@ void AdminController::statsBlocking(const HttpRequestPtr& req, std::function<voi
 }
 void AdminController::users(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::adminPool(),
         [this, req](auto&& workerCb) {
             this->usersBlocking(req, std::move(workerCb));
         },
@@ -117,7 +117,7 @@ void AdminController::usersBlocking(const HttpRequestPtr& req, std::function<voi
 }
 void AdminController::revenue(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
 
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::adminPool(),
         [this, req](auto&& workerCb) {
             this->revenueBlocking(req, std::move(workerCb));
         },

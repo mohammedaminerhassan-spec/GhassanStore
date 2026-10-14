@@ -3,6 +3,7 @@
 #include "../utils/TextUtil.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/Globals.h"
+#include "../utils/WorkerPools.h"
 #include <drogon/drogon.h>
 #include <json/json.h>
 #include <openssl/evp.h>
@@ -17,6 +18,67 @@
 #include <algorithm>
 
 namespace services {
+
+namespace {
+
+const char* channelIdFor(const std::string& type) {
+    if (type == "call_incoming") return "calls";
+    if (type == "message" || type == "new_message" || type == "chat") return "messages";
+    if (type == "comment" || type == "like" || type == "social") return "social";
+    if (type == "follow") return "follows";
+    return "social";
+}
+
+void flattenExtraData(const std::string& extraJson, Json::Value& data) {
+    if (extraJson.empty() || extraJson.size() > 4096) return;
+    Json::Value extra;
+    if (!::utils::parseFast(extraJson, extra) || !extra.isObject()) return;
+    for (auto& k : extra.getMemberNames()) {
+        if (k.size() > 64) continue;
+        const Json::Value& v = extra[k];
+        std::string s;
+        if (v.isString()) s = v.asString();
+        else if (v.isBool()) s = v.asBool() ? "true" : "false";
+        else if (v.isIntegral()) s = std::to_string(v.asInt64());
+        else if (v.isDouble()) s = std::to_string(v.asDouble());
+        else if (v.isNumeric()) s = v.asString();
+        else if (v.isNull()) s.clear();
+        else {
+            Json::StreamWriterBuilder nested;
+            nested["indentation"] = "";
+            s = Json::writeString(nested, v);
+        }
+        data[k] = ::utils::truncateUtf8(s, 256);
+    }
+}
+
+Json::Value buildMessage(const std::string& token, const std::string& title,
+                         const std::string& body, const std::string& type,
+                         const std::string& extraJson) {
+    Json::Value msg;
+    msg["message"]["token"] = token;
+    msg["message"]["notification"]["title"] = ::utils::truncateUtf8(title, 200);
+    msg["message"]["notification"]["body"] = ::utils::truncateUtf8(body, 500);
+    msg["message"]["data"]["type"] = ::utils::truncateUtf8(type, 64);
+    flattenExtraData(extraJson, msg["message"]["data"]);
+    msg["message"]["android"]["priority"] = "HIGH";
+    msg["message"]["android"]["notification"]["channel_id"] = channelIdFor(type);
+    return msg;
+}
+
+void pruneStaleToken(const std::string& token) {
+    LOG_WARN << "FCM stale token detected, scheduling removal: " << token;
+    ::utils::WorkerPools::metricsPool().enqueue([token] {
+        try {
+            auto db = g_db;
+            if (db) db->execSqlSync("DELETE FROM push_tokens WHERE token=$1", token);
+        } catch (const std::exception& e) {
+            LOG_WARN << "FCM stale token cleanup failed: " << e.what();
+        } catch (...) {}
+    });
+}
+
+}
 
 FcmService::FcmService(std::string projectId, std::string serviceAccountJson)
     : projectId_(std::move(projectId)),
@@ -132,46 +194,7 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
     std::string access = getAccessToken();
     if (access.empty()) return false;
     std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
-    Json::Value msg;
-    msg["message"]["token"]=token;
-    msg["message"]["notification"]["title"]=::utils::truncateUtf8(title, 200);
-    msg["message"]["notification"]["body"]=::utils::truncateUtf8(body, 500);
-    msg["message"]["data"]["type"]=::utils::truncateUtf8(type, 64);
-
-    Json::Value extra;
-    std::istringstream iss(extraJson);
-    Json::CharReaderBuilder rb;
-    std::string errs;
-    if (extraJson.size() <= 4096 && utils::parseFast(extraJson, extra) && extra.isObject()) {
-        for (auto &k : extra.getMemberNames()) {
-            if (k.size() > 64) continue;
-            const Json::Value &v = extra[k];
-            std::string s;
-            if (v.isString()) s = v.asString();
-            else if (v.isBool()) s = v.asBool() ? "true" : "false";
-            else if (v.isIntegral()) s = std::to_string(v.asInt64());
-            else if (v.isDouble()) s = std::to_string(v.asDouble());
-            else if (v.isNumeric()) s = v.asString();
-            else if (v.isNull()) s.clear();
-            else {
-                Json::StreamWriterBuilder nested;
-                nested["indentation"] = "";
-                s = Json::writeString(nested, v);
-            }
-            msg["message"]["data"][k]=::utils::truncateUtf8(s, 256);
-        }
-    }
-    msg["message"]["android"]["priority"]="HIGH";
-
-    {
-        std::string channelId = "follows";
-        if (type == "call_incoming") channelId = "calls";
-        else if (type == "message" || type == "new_message" || type == "chat") channelId = "messages";
-        else if (type == "comment" || type == "like" || type == "social") channelId = "social";
-        else if (type == "follow") channelId = "follows";
-        else if (type == "order" || type == "product" || type == "reel" || type == "new_product" || type == "new_reel") channelId = "social";
-        msg["message"]["android"]["notification"]["channel_id"] = channelId;
-    }
+    Json::Value msg = buildMessage(token, title, body, type, extraJson);
     Json::StreamWriterBuilder wb; wb["indentation"]="";
     const std::string jsonStr = Json::writeString(wb, msg);
     std::vector<std::string> hdrs = {"Content-Type: application/json", "Authorization: Bearer " + access};
@@ -186,13 +209,7 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
         if (resp.code == 200) return true;
 
         if (resp.code == 404 || resp.code == 410) {
-            LOG_WARN << "FCM stale token detected (code=" << resp.code << "), removing from push_tokens";
-            try {
-                auto db = g_db;
-                if (db) db->execSqlSync("DELETE FROM push_tokens WHERE token=$1", token);
-            } catch (const std::exception& e) {
-                LOG_WARN << "FCM stale token cleanup failed: " << e.what();
-            } catch (...) {}
+            pruneStaleToken(token);
             return false;
         }
 
@@ -211,6 +228,57 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
     }
 
     return false;
+}
+
+bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::string& title,
+                           const std::string& body, const std::string& type,
+                           const std::string& extraJson) {
+    if (tokens.empty() || projectId_.empty()) return false;
+    std::string access = getAccessToken();
+    if (access.empty()) return false;
+
+    const std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
+    static constexpr size_t kChunk = 100;
+    size_t delivered = 0;
+    bool anyOk = false;
+
+    std::vector<std::string> hdrs = {"Content-Type: application/json",
+                                      "Authorization: Bearer " + access};
+    const std::string authPrefix = "Authorization: Bearer ";
+    bool didRefresh = false;
+
+    for (size_t offset = 0; offset < tokens.size(); offset += kChunk) {
+        const size_t end = std::min(offset + kChunk, tokens.size());
+        for (size_t i = offset; i < end; ++i) {
+            const std::string& t = tokens[i];
+            if (t.empty() || t.size() > 4096) continue;
+            Json::Value msg = buildMessage(t, title, body, type, extraJson);
+            Json::StreamWriterBuilder wb; wb["indentation"] = "";
+            const std::string bodyStr = Json::writeString(wb, msg);
+
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                auto resp = http_->postJsonWithHeaders(url, bodyStr, hdrs, 8L);
+                if (resp.code == 200) { anyOk = true; ++delivered; break; }
+                if (resp.code == 404 || resp.code == 410) {
+                    pruneStaleToken(t);
+                    break;
+                }
+                if (resp.code == 401 && !didRefresh) {
+                    didRefresh = true;
+                    { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
+                    access = getAccessToken();
+                    if (access.empty()) return anyOk;
+                    hdrs[1] = authPrefix + access;
+                    continue;
+                }
+                if (resp.code == 0 || resp.code >= 500) continue;
+                break;
+            }
+        }
+    }
+
+    if (delivered) LOG_DEBUG << "FCM batch delivered " << delivered << "/" << tokens.size();
+    return anyOk;
 }
 
 bool FcmService::sendCallIncoming(const std::string& token, long callId, const std::string& channel,
