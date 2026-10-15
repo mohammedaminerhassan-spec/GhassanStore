@@ -98,13 +98,23 @@ class SyncStore(
                     val orphanedReels = shopDao.getAllReelsSync()
                         .filter { it.productId == localId }
                     for (reel in orphanedReels) {
-                        try { shopDao.insertReel(reel.copy(productId = serverId)) } catch (_: Exception) { }
+                        try {
+                            shopDao.insertReel(reel.copy(productId = serverId))
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) { }
                     }
                     try {
                         shopDao.updateReelOutboxProductId(localId, serverId)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (_: Exception) {}
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (_: Exception) { ok = false }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) { ok = false }
 
         // P1.4 FIX: Single source of truth. Ensure any local reels are tracked in
@@ -142,6 +152,8 @@ class SyncStore(
                     SyncManager(context).enqueueReelUpload(stuck.id, replace = true)
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) { ok = false }
         ok
     }

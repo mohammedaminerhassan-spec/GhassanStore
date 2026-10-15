@@ -137,6 +137,8 @@ class ReelStore(
         appScope.launch(Dispatchers.IO) {
             try {
                 aiApiService.updateReelDescription(reelId, mapOf("description" to newDescription))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) { }
         }
     }
@@ -151,6 +153,8 @@ class ReelStore(
                 if (local != null) shopDao.updateReelViews(reelId, local.viewsCount + 1)
                 true
             } else false
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) { false }
     }
 

@@ -164,6 +164,8 @@ class ProductStore(
                     }
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) { }
 
         if (!confirmed) {
@@ -173,6 +175,8 @@ class ProductStore(
             val pendingId = "local_" + productId
             try {
                 shopDao.insertProduct(product.copy(id = pendingId))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) { }
         }
         // Always link the reel outbox with the canonical productId
@@ -236,6 +240,8 @@ class ProductStore(
             )
             val resp = aiApiService.updateProductOnServer(product.id, body)
             resp.isSuccessful
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) { false }
         if (!serverOk) return@withContext false
 
@@ -245,6 +251,8 @@ class ProductStore(
         // kept showing old data until the next background sync.
         try {
             shopDao.insertProduct(product.resolved())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {}
         true
     }
@@ -291,8 +299,12 @@ class ProductStore(
                         }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {}
             true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) { false }
     }
 
@@ -334,6 +346,8 @@ class ProductStore(
             ).resolved()
             shopDao.insertProduct(entity)
             entity
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) { null }
     }
 
@@ -384,6 +398,8 @@ class ProductStore(
                     )
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {  }
     }
 
