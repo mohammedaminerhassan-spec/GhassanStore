@@ -66,6 +66,24 @@ Json::Value buildMessage(const std::string& token, const std::string& title,
     return msg;
 }
 
+// Data-only message for call_incoming: no "notification" block so that
+// FCM delivers as a high-priority data message that wakes the app even
+// when it is in the killed/background state (required for call ringing).
+Json::Value buildCallDataOnlyMessage(const std::string& token,
+                                     const std::string& extraJson) {
+    Json::Value msg;
+    msg["message"]["token"] = token;
+    // NO notification block — data-only wakes killed app
+    msg["message"]["data"]["type"] = "call_incoming";
+    flattenExtraData(extraJson, msg["message"]["data"]);
+    msg["message"]["android"]["priority"] = "HIGH";
+    msg["message"]["android"]["direct_boot_ok"] = "true";
+    // iOS: content-available=1 wakes app in background
+    msg["message"]["apns"]["headers"]["apns-priority"] = "10";
+    msg["message"]["apns"]["payload"]["aps"]["content-available"] = 1;
+    return msg;
+}
+
 void pruneStaleToken(const std::string& token) {
     LOG_WARN << "FCM stale token detected, scheduling removal: " << token;
     ::utils::WorkerPools::metricsPool().enqueue([token] {
@@ -296,9 +314,32 @@ bool FcmService::sendCallIncoming(const std::string& token, long callId, const s
     extra["actor_avatar"]=peerAvatar;
     Json::StreamWriterBuilder wb; wb["indentation"]="";
     std::string ej = Json::writeString(wb, extra);
-    std::string title = peerName;
-    std::string body = (callType=="video"?"مكالمة فيديو / Video call":"مكالمة صوتية / Voice call");
-    return sendToToken(token, title, body, "call_incoming", ej);
+    // Use data-only payload so the app wakes up even when killed
+    if (token.empty() || projectId_.empty() || token.size() > 4096) return false;
+    std::string access = getAccessToken();
+    if (access.empty()) return false;
+    std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
+    Json::Value msg = buildCallDataOnlyMessage(token, ej);
+    Json::StreamWriterBuilder wb2; wb2["indentation"]="";
+    const std::string jsonStr = Json::writeString(wb2, msg);
+    std::vector<std::string> hdrs = {"Content-Type: application/json", "Authorization: Bearer " + access};
+    bool didRefresh = false;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        auto resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
+        if (resp.code == 200) return true;
+        if (resp.code == 404 || resp.code == 410) { pruneStaleToken(token); return false; }
+        if (resp.code == 401 && !didRefresh) {
+            didRefresh = true;
+            { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
+            access = getAccessToken();
+            if (access.empty()) return false;
+            hdrs[1] = "Authorization: Bearer " + access;
+            continue;
+        }
+        if (resp.code != 0 && resp.code != 429 && resp.code < 500) return false;
+        if (attempt < 2) std::this_thread::sleep_for(std::chrono::milliseconds(200LL * (attempt + 1)));
+    }
+    return false;
 }
 
 }

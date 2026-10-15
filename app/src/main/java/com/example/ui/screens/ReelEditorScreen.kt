@@ -264,9 +264,15 @@ fun ReelEditorScreen(
                     likesCount = 0,
                     merchantId = user?.id ?: "",
                     merchantName = user?.name ?: "تاجر",
-                    merchantAvatar = user?.avatarUri ?: ""
+                    merchantAvatar = user?.avatarUri ?: "",
+                    isVisible = false
                 )
                 viewModel.repository.insertReel(newReel)
+                // The outbox worker was just scheduled by insertReel. This screen also
+                // uploads inline for immediate feedback, so the worker must be cancelled
+                // or both run for the same reelId: the loser gets 409 and reports failure
+                // even though the reel is published.
+                viewModel.repository.cancelScheduledReelUpload(reelId)
 
                 var remoteVideoForError = ""
                 if (online) {
@@ -286,7 +292,7 @@ fun ReelEditorScreen(
                         val ra = if (persistentAudio.isNotBlank()) {
                             viewModel.repository.uploadToCdn(persistentAudio)
                         } else ""
-                        val ok = viewModel.repository.createReelOnServer(
+                        val (code, body) = viewModel.repository.createReelOnServerDetailed(
                             reelId = reelId,
                             productId = linkedProductId,
                             videoUrl = rv,
@@ -294,6 +300,10 @@ fun ReelEditorScreen(
                             thumbnailUrl = rt.ifBlank { rv },
                             audioUrl = ra
                         )
+                        // 409 = the row already exists (worker or a previous tap got there
+                        // first). The reel is published either way.
+                        val ok = code == 409 || (code in 200..299)
+                        val serverVisible = body?.isVisible ?: true
                         if (ok) {
                             viewModel.repository.refreshReelRemoteUrls(
                                 reelId,
@@ -301,6 +311,9 @@ fun ReelEditorScreen(
                                 rt.ifBlank { rv },
                                 ra
                             )
+                            if (!serverVisible) {
+                                viewModel.repository.markReelVisible(reelId, false)
+                            }
                         }
                         kotlinx.coroutines.delay(50)
                         viewModel.updateReelUploadProgress(reelId, 0.95f)

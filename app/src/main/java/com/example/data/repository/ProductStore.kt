@@ -8,21 +8,14 @@ import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ProductEntity
 import com.example.data.database.ShopDao
 import com.example.data.media.MediaStorage
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.workDataOf
 import com.example.data.database.ReelEntity
 import com.example.data.database.ReelOutboxEntity
-import com.example.data.sync.ReelUploadWorker
+import com.example.data.sync.SyncManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
 class ProductStore(
     private val shopDao: ShopDao,
@@ -220,16 +213,7 @@ class ProductStore(
             )
 
             // Schedule WorkManager upload
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val uploadRequest = OneTimeWorkRequestBuilder<ReelUploadWorker>()
-                .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                .setInputData(workDataOf(ReelUploadWorker.KEY_REEL_ID to reelId))
-                .addTag("reel_upload_$reelId")
-                .build()
-            WorkManager.getInstance(context).enqueue(uploadRequest)
+            SyncManager(context).enqueueReelUpload(reelId)
 
             val finalUser = updatedUser.copy(reelsCount = updatedUser.reelsCount + 1)
             shopDao.insertMerchant(finalUser)

@@ -66,7 +66,7 @@ fun VideoCallScreen(
     var isMuted by remember { mutableStateOf(false) }
     var isCameraOn by remember { mutableStateOf(true) }
     var isSpeakerOn by remember { mutableStateOf(true) }
-    var callDuration by remember { mutableIntStateOf(0) }
+    var callDuration by remember { mutableLongStateOf(0L) }  // P2 FIX: Long to avoid overflow on long calls
     var isCallConnected by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
     var finished by remember { mutableStateOf(false) }

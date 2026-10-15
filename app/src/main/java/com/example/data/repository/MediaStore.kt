@@ -46,6 +46,8 @@ class MediaStore(
 
             val response = aiApiService.uploadMedia(if (privateMedia) "private" else "product", body)
             if (response.isSuccessful) response.body()?.cdn_url else null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         } finally {
@@ -108,9 +110,18 @@ class MediaStore(
         description: String,
         thumbnailUrl: String = videoUrl,
         audioUrl: String = ""
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (reelId.isBlank() || videoUrl.isBlank()) return@withContext false
-        return@withContext try {
+    ): Boolean = createReelOnServerDetailed(reelId, productId, videoUrl, description, thumbnailUrl, audioUrl).first in 200..299
+
+    suspend fun createReelOnServerDetailed(
+        reelId: String,
+        productId: String,
+        videoUrl: String,
+        description: String,
+        thumbnailUrl: String = videoUrl,
+        audioUrl: String = ""
+    ): Pair<Int, com.example.data.ai.dto.CreateReelResponseDto?> = withContext(Dispatchers.IO) {
+        if (reelId.isBlank() || videoUrl.isBlank()) return@withContext (400 to null)
+        try {
             val user = session.currentUserValue()
             val resp = aiApiService.createReelOnServer(
                 com.example.data.ai.dto.CreateReelRequest(
@@ -124,9 +135,11 @@ class MediaStore(
                     merchantName = user?.name ?: ""
                 )
             )
-            resp.isSuccessful
+            resp.code() to resp.body()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
-            false
+            0 to null
         }
     }
 }

@@ -4,6 +4,7 @@
 #include "../utils/WorkerPools.h"
 #include "../utils/Cache.h"
 #include "../utils/TextUtil.h"
+#include "../services/FcmService.h"
 #include <json/json.h>
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
@@ -13,6 +14,7 @@
 #include <thread>
 #include <mutex>
 #include <condition_variable>
+#include <vector>
 #include <queue>
 #include <memory>
 using namespace drogon;
@@ -123,7 +125,11 @@ void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnecti
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
             if (db) {
-                auto r = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
+                // merchants is the only table carrying is_banned.
+                // The result is cached below, so a failed lookup would poison
+                // the cache with "not banned" and silently disable enforcement.
+                auto r = db->execSqlSync(
+                    "SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
                 if (!r.empty()) {
                     try { banned = !r[0]["is_banned"].isNull() && r[0]["is_banned"].as<bool>(); }
                     catch (...) {
@@ -132,7 +138,12 @@ void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnecti
                     }
                 }
             }
-        } catch (...) {}
+        } catch (const std::exception& e) {
+            LOG_ERROR << "WS ban check failed for " << userId << ": " << e.what();
+            return;
+        } catch (...) {
+            return;
+        }
         try { ::utils::LruCache::instance().put("ban:" + userId, banned ? "1" : "0", 60); } catch (...) {}
         if (banned) {
             LOG_WARN << "WS async-rejected banned user " << userId;
@@ -607,7 +618,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
 
                 auto trx = db->newTransaction();
                 if (!trx) return;
-                try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
+                try { trx->execSqlSync("SET LOCAL statement_timeout='8s'"); } catch (...) {}
 
                 auto existing = trx->execSqlSync(
                     "SELECT id,conversation_id,sender_id,conversation_seq,timestamp "
@@ -736,6 +747,41 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 } else {
                     ChatWsController::sendToUser(result.targetId, jsonStr);
                     ChatWsController::sendToUser(senderId, jsonStr);
+
+                    // P0 FIX: If target is offline, send FCM push notification
+                    if (!ChatWsController::isUserConnected(result.targetId)) {
+                        const std::string tid = result.targetId;
+                        const std::string sid = senderId;
+                        const std::string preview = text.size() > 60
+                            ? text.substr(0, ::utils::utf8SafeCut(text, 60)) + "\xe2\x80\xa6"
+                            : text;
+                        const std::string cid = convId;
+                        ::utils::WorkerPools::notificationPool().enqueue(
+                            [tid, sid, preview, cid]() {
+                                try {
+                                    if (!g_fcm) return;
+                                    auto db = g_db ? g_db : drogon::app().getDbClient();
+                                    if (!db) return;
+                                    auto tokRows = db->execSqlSync(
+                                        "SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 5",
+                                        tid);
+                                    if (tokRows.empty()) return;
+                                    Json::Value extra;
+                                    extra["conversation_id"] = cid;
+                                    extra["sender_id"] = sid;
+                                    Json::StreamWriterBuilder ewb; ewb["indentation"] = "";
+                                    const std::string ej = Json::writeString(ewb, extra);
+                                    std::vector<std::string> toks;
+                                    toks.reserve(tokRows.size());
+                                    for (const auto& row : tokRows) {
+                                        const std::string tok = row["token"].as<std::string>();
+                                        if (!tok.empty()) toks.push_back(tok);
+                                    }
+                                    if (toks.empty()) return;
+                                    g_fcm->sendBatch(toks, sid, preview, "new_message", ej);
+                                } catch (...) {}
+                            });
+                    }
                 }
             };
 

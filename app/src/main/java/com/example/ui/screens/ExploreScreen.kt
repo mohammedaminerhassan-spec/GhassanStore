@@ -157,7 +157,7 @@ fun ExploreScreen(
                 VerticalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
-                    beyondViewportPageCount = 1,
+                    beyondViewportPageCount = 0,  // P1 FIX: prevent 3 simultaneous video players
                     pageSpacing = 0.dp
                 ) { pageIndex ->
                     val reel = reels[pageIndex]

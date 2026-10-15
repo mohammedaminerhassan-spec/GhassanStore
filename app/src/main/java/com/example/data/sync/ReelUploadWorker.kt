@@ -33,7 +33,7 @@ class ReelUploadWorker @AssistedInject constructor(
     @Assisted params: WorkerParameters,
     private val shopDao: ShopDao,
     private val aiApiService: AiApiService,
-    private val mediaStore: MediaStore,
+    private val shopRepository: com.example.data.repository.ShopRepository,
     private val secureStorage: SecureStorage
 ) : CoroutineWorker(appContext, params) {
 
@@ -41,20 +41,36 @@ class ReelUploadWorker @AssistedInject constructor(
         const val KEY_REEL_ID = "reel_id"
         private const val TAG = "ReelUploadWorker"
         private const val MAX_RETRIES = 5
+        private const val CHANNEL_ID = "reel_upload_progress"
+
+        fun ensureChannel(context: Context) {
+            runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    val mgr = context.getSystemService(android.app.NotificationManager::class.java) ?: return
+                    if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
+                        mgr.createNotificationChannel(
+                            android.app.NotificationChannel(
+                                CHANNEL_ID,
+                                "رفع الريل",
+                                android.app.NotificationManager.IMPORTANCE_LOW
+                            )
+                        )
+                    }
+                }
+            }
+        }
     }
 
     override suspend fun doWork(): Result {
+        ensureChannel(applicationContext)
         val reelId = inputData.getString(KEY_REEL_ID)
         if (reelId.isNullOrBlank()) {
             Log.e(TAG, "No reel_id in input data")
             return Result.failure()
         }
 
-        if (runAttemptCount >= MAX_RETRIES) {
-            Log.e(TAG, "Max retries reached for reel=$reelId, marking FAILED")
-            shopDao.markReelOutboxFailed(reelId, "max_retries_exceeded")
-            return Result.failure()
-        }
+        // Every failure branch below already checks `runAttemptCount + 1 >= MAX_RETRIES`,
+        // so this guard is unreachable and was dead code.
 
         // P1.3 FIX: Look up the outbox row directly by ID so that retry attempts
         // always find the item regardless of transient state.
@@ -71,6 +87,23 @@ class ReelUploadWorker @AssistedInject constructor(
         }
 
         Log.i(TAG, "Processing reel outbox id=$reelId attempt=$runAttemptCount status=${outbox.status}")
+
+        // Go foreground before the long upload: WorkManager stops a plain worker at
+        // roughly 10 minutes, which used to leave the row stuck in UPLOADING.
+        runCatching {
+            setForeground(
+                androidx.work.ForegroundInfo(
+                    androidx.work.ForegroundInfo.DEFAULT_NOTIFICATION_ID + reelId.hashCode().and(0x0FFF),
+                    androidx.core.app.NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+                        .setContentTitle("جارٍ رفع الريل")
+                        .setSmallIcon(android.R.drawable.stat_sys_upload)
+                        .setOngoing(true)
+                        .setProgress(0, 0, true)
+                        .build()
+                )
+            )
+        }.onFailure { Log.w(TAG, "setForeground failed for reel=$reelId: ${it.message}") }
+
         shopDao.updateReelOutboxStatus(reelId, "UPLOADING")
 
         return try {
@@ -78,11 +111,11 @@ class ReelUploadWorker @AssistedInject constructor(
             if (token.isNullOrEmpty()) {
                 Log.w(TAG, "No auth token — will retry later")
                 shopDao.markReelOutboxRetryable(reelId, "missing_auth_token")
-                return Result.retry()
+                return@try Result.retry()
             }
 
             // Step 1: Upload video to CDN
-            val remoteVideo = mediaStore.uploadToCdn(outbox.localVideoUri)
+            val remoteVideo = shopRepository.uploadToCdn(outbox.localVideoUri)
             if (remoteVideo.isBlank()) {
                 Log.w(TAG, "CDN upload returned empty URL for reel=$reelId")
                 if (runAttemptCount + 1 >= MAX_RETRIES) {
@@ -107,33 +140,55 @@ class ReelUploadWorker @AssistedInject constructor(
                 )
             )
 
+            val body = resp.body()
             if (resp.isSuccessful) {
-                // Step 3: Flip local reel to visible with remote URLs
+                // Step 3: Flip local reel to remote URLs. Honour the server flag: a 200
+                // with pending_moderation means the backend kept is_visible=false, so
+                // forcing true locally would publish a reel the server still hides.
+                val serverVisible = body?.isVisible ?: true
                 shopDao.getReelById(reelId)?.let { local ->
                     shopDao.insertReel(
                         local.copy(
                             videoUri = remoteVideo,
                             thumbnailUri = remoteVideo,
-                            isVisible = true
+                            isVisible = serverVisible
                         ).resolved()
                     )
                 }
                 shopDao.deleteReelOutbox(reelId)
-                Log.i(TAG, "Reel $reelId published successfully")
+                Log.i(TAG, "Reel $reelId published (visible=$serverVisible)")
                 Result.success()
             } else {
                 val code = resp.code()
                 Log.w(TAG, "Server returned HTTP $code for reel=$reelId")
-                if (code in 400..499) {
-                    // Non-retryable client error (e.g. 422 moderation failure or 400 validation)
-                    shopDao.markReelOutboxFailed(reelId, "client_error_$code")
-                    Result.failure()
-                } else {
-                    // Transient server/network error (5xx)
-                    if (runAttemptCount + 1 >= MAX_RETRIES) {
-                        shopDao.markReelOutboxFailed(reelId, "server_error_$code")
+                when {
+                    // Already exists: an earlier attempt or the editor screen won the race.
+                    code == 409 -> {
+                        shopDao.getReelById(reelId)?.let { local ->
+                            shopDao.insertReel(
+                                local.copy(videoUri = remoteVideo, thumbnailUri = remoteVideo).resolved()
+                            )
+                        }
+                        shopDao.deleteReelOutbox(reelId)
+                        Log.i(TAG, "Reel $reelId already published (409), treated as success")
+                        Result.success()
+                    }
+                    // The linked product may not have reached the server yet (it is pushed by
+                    // SyncWorker, not here), so 404/425 are expected and must be retried.
+                    code == 404 || code == 425 || code == 429 || code in 500..599 -> {
+                        if (runAttemptCount + 1 >= MAX_RETRIES) {
+                            shopDao.markReelOutboxFailed(reelId, "server_error_$code")
+                            Result.failure()
+                        } else {
+                            shopDao.markReelOutboxRetryable(reelId, "server_error_$code")
+                            Result.retry()
+                        }
+                    }
+                    code in 400..499 -> {
+                        shopDao.markReelOutboxFailed(reelId, "client_error_$code")
                         Result.failure()
-                    } else {
+                    }
+                    else -> {
                         shopDao.markReelOutboxRetryable(reelId, "server_error_$code")
                         Result.retry()
                     }

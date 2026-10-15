@@ -2,24 +2,18 @@ package com.example.data.repository
 
 import android.content.Context
 import androidx.room.withTransaction
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.workDataOf
 import com.example.core.security.SecureStorage
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ReelEntity
 import com.example.data.database.ReelOutboxEntity
 import com.example.data.database.ShopDao
 import com.example.data.sync.ReelUploadWorker
+import com.example.data.sync.SyncManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
 class ReelStore(
     private val shopDao: ShopDao,
@@ -58,16 +52,7 @@ class ReelStore(
                     status = "PENDING"
                 )
             )
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val uploadRequest = OneTimeWorkRequestBuilder<ReelUploadWorker>()
-                .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                .setInputData(workDataOf(ReelUploadWorker.KEY_REEL_ID to reel.id))
-                .addTag("reel_upload_${reel.id}")
-                .build()
-            WorkManager.getInstance(context).enqueue(uploadRequest)
+            SyncManager(context).enqueueReelUpload(reel.id)
         }
     }
 
@@ -75,6 +60,13 @@ class ReelStore(
         val existing = try { shopDao.getReelById(reelId) } catch (_: Exception) { null } ?: return
         shopDao.insertReel(existing.copy(videoUri = videoUri, thumbnailUri = thumbnailUri, audioUri = audioUri, isVisible = true))
         try { shopDao.deleteReelOutbox(reelId) } catch (_: Exception) {}
+        SyncManager(context).cancelReelUpload(reelId)
+    }
+
+    suspend fun markReelVisible(reelId: String, visible: Boolean) {
+        val existing = try { shopDao.getReelById(reelId) } catch (_: Exception) { null } ?: return
+        if (existing.isVisible == visible) return
+        shopDao.insertReel(existing.copy(isVisible = visible))
     }
 
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>> =
@@ -117,16 +109,7 @@ class ReelStore(
         // Schedule WorkManager upload with network constraint + exponential backoff.
         // This replaces the old fire-and-forget appScope.launch which was lost on
         // app kill and had no retry mechanism.
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
-        val uploadRequest = OneTimeWorkRequestBuilder<ReelUploadWorker>()
-            .setConstraints(constraints)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-            .setInputData(workDataOf(ReelUploadWorker.KEY_REEL_ID to reelId))
-            .addTag("reel_upload_$reelId")
-            .build()
-        WorkManager.getInstance(context).enqueue(uploadRequest)
+        SyncManager(context).enqueueReelUpload(reelId)
 
         val updatedUser = user.copy(reelsCount = user.reelsCount + 1)
         shopDao.insertMerchant(updatedUser)
@@ -135,20 +118,7 @@ class ReelStore(
 
     suspend fun retryReelUpload(reelId: String) {
         shopDao.resetReelOutboxToPending(reelId)
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
-        val uploadRequest = OneTimeWorkRequestBuilder<ReelUploadWorker>()
-            .setConstraints(constraints)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-            .setInputData(workDataOf(ReelUploadWorker.KEY_REEL_ID to reelId))
-            .addTag("reel_upload_$reelId")
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            "reel_upload_$reelId",
-            ExistingWorkPolicy.REPLACE,
-            uploadRequest
-        )
+        SyncManager(context).enqueueReelUpload(reelId, replace = true)
     }
 
     suspend fun softDeleteReel(reelId: String) {

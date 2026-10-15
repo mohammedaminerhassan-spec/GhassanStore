@@ -276,5 +276,20 @@ class ShopRepository @Inject constructor(
         audioUrl: String = ""
     ): Boolean = media.createReelOnServer(reelId, productId, videoUrl, description, thumbnailUrl, audioUrl)
 
+    suspend fun markReelVisible(reelId: String, visible: Boolean) = reels.markReelVisible(reelId, visible)
+
+    suspend fun createReelOnServerDetailed(
+        reelId: String,
+        productId: String,
+        videoUrl: String,
+        description: String,
+        thumbnailUrl: String = videoUrl,
+        audioUrl: String = ""
+    ): Pair<Int, com.example.data.ai.dto.CreateReelResponseDto?> =
+        media.createReelOnServerDetailed(reelId, productId, videoUrl, description, thumbnailUrl, audioUrl)
+
+    fun cancelScheduledReelUpload(reelId: String) =
+        com.example.data.sync.SyncManager(context).cancelReelUpload(reelId)
+
     suspend fun flushOfflineQueue(): Boolean = sync.flushOfflineQueue()
 }

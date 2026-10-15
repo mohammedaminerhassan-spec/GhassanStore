@@ -63,7 +63,9 @@ data class VerifyEmailResponseDto(
 data class CreateReelResponseDto(
     val id: String = "",
     val message: String = "",
-    val status: String = ""
+    val status: String = "",
+    val moderationStatus: String = "",
+    val isVisible: Boolean = true
 )
 
 @JsonClass(generateAdapter = true)

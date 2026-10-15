@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ShopDao
+import com.example.data.sync.SyncManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -13,6 +14,10 @@ class SyncStore(
     private val session: SessionState,
     private val media: MediaStore
 ) {
+
+    private companion object {
+        const val STALE_UPLOAD_MS = 15L * 60L * 1000L
+    }
 
     suspend fun flushOfflineQueue(): Boolean = withContext(Dispatchers.IO) {
         var ok = true
@@ -52,9 +57,41 @@ class SyncStore(
                     if (!resp.isSuccessful && resp.code() != 409) { ok = false; continue }
 
                     shopDao.deleteProductById(localId)
-                    shopDao.insertProduct(
-                        p.copy(id = serverId, logoUri = remoteLogo, imagesUris = remoteImages, barcodeImageUri = remoteBarcode)
-                    )
+                    if (resp.isSuccessful) {
+                        shopDao.insertProduct(
+                            p.copy(id = serverId, logoUri = remoteLogo, imagesUris = remoteImages, barcodeImageUri = remoteBarcode)
+                        )
+                    } else {
+                        // 409 means the server already owns this id. Writing the local
+                        // snapshot over it would clobber authoritative server fields
+                        // (likes, rating, dateAdded, merchantPhone, ...), so re-read the
+                        // server row and only fill in the media URLs we uploaded.
+                        val serverDto = runCatching { aiApiService.getProductById(serverId).body() }.getOrNull()
+                        if (serverDto != null && serverDto.id.isNotBlank()) {
+                            shopDao.insertProduct(
+                                com.example.data.database.ProductEntity(
+                                    id = serverDto.id, title = serverDto.title, description = serverDto.description,
+                                    price = serverDto.price, currency = serverDto.currency, category = serverDto.category,
+                                    quantity = serverDto.quantity,
+                                    logoUri = remoteLogo ?: serverDto.logoUri,
+                                    imagesUris = remoteImages ?: serverDto.imagesUris,
+                                    reelsUri = "", merchantId = serverDto.merchantId, merchantName = serverDto.merchantName,
+                                    merchantPhone = serverDto.merchantPhone, likes = serverDto.likes, rating = serverDto.rating,
+                                    dateAdded = if (serverDto.dateAdded != 0L) serverDto.dateAdded else p.dateAdded,
+                                    latitude = serverDto.latitude, longitude = serverDto.longitude, address = serverDto.address,
+                                    commercialZone = serverDto.commercialZone, facebookLink = serverDto.facebookLink,
+                                    instagramLink = serverDto.instagramLink, whatsappNumber = serverDto.whatsappNumber,
+                                    barcodeValue = serverDto.barcodeValue,
+                                    barcodeImageUri = remoteBarcode ?: serverDto.barcodeImageUri,
+                                    barcodeType = serverDto.barcodeType
+                                ).resolved()
+                            )
+                        } else {
+                            shopDao.insertProduct(
+                                p.copy(id = serverId, logoUri = remoteLogo, imagesUris = remoteImages, barcodeImageUri = remoteBarcode)
+                            )
+                        }
+                    }
 
                     // P1.5 FIX: Update both ReelEntity AND ReelOutboxEntity so ReelUploadWorker
                     // uses the correct serverId and doesn't get rejected by the server.
@@ -90,6 +127,19 @@ class SyncStore(
                             status = "PENDING"
                         )
                     )
+                }
+                SyncManager(context).enqueueReelUpload(r.id)
+            }
+
+            // Recover rows whose worker was stopped mid-flight (WorkManager caps a
+            // running worker, so UPLOADING can outlive the process). Without this
+            // sweep those reels stay stuck forever because the row still exists and
+            // the per-reel enqueue above is a no-op for existing rows.
+            val staleCutoff = System.currentTimeMillis() - STALE_UPLOAD_MS
+            for (stuck in shopDao.getPendingReelOutbox()) {
+                if (stuck.status == "UPLOADING" && stuck.updatedAt < staleCutoff) {
+                    shopDao.resetReelOutboxToPending(stuck.id)
+                    SyncManager(context).enqueueReelUpload(stuck.id, replace = true)
                 }
             }
         } catch (_: Exception) { ok = false }

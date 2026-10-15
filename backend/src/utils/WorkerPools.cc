@@ -54,11 +54,11 @@ void WorkerPools::startAll() {
     const int adminThreads = envThreads("ADMIN_THREADS", 1);
     const int healthThreads = envThreads("HEALTH_THREADS", 1);
     const int readThreads = envThreads("READ_THREADS", 3);
-    const int chatThreads = envThreads("CHAT_THREADS", 2);
+    const int chatThreads = envThreads("CHAT_THREADS", 4);      // Raised: 3-4 SQL syncs per msg
     const int notifThreads = envThreads("NOTIF_THREADS", 4);
     const int mediaThreads = envThreads("MEDIA_THREADS", 2);
     const int webhookThreads = envThreads("WEBHOOK_THREADS", 2);
-    const int aiThreads = envThreads("AI_THREADS", 2);
+    const int aiThreads = envThreads("AI_THREADS", 3);          // Raised: Groq latency blocks
     const int providerThreads = envThreads("PROVIDER_THREADS", 2);
     const int authThreads = envThreads("AUTH_THREADS", 3);
     const int analyticsThreads = envThreads("ANALYTICS_THREADS", 2);

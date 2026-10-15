@@ -71,14 +71,21 @@ var editTitle by rememberSaveable { mutableStateOf("") }
         initializedFor = reelId
     }
 
+    // `videoUri.isNotBlank()` is NOT a success signal: the local row keeps a local file
+    // path while the upload is still pending or has failed, so deriving from it reported
+    // failures as "uploaded". Success = the tracker says done, or (after process death,
+    // when the tracker is gone) the server accepted it, which leaves either a remote
+    // video URL or a visible row behind.
+    val hasRemoteVideo = remember(reel) {
+        reel?.videoUri?.startsWith("http://") == true || reel?.videoUri?.startsWith("https://") == true
+    }
     val uploaded = remember(reel, reelUploadState) {
-        reelUploadState?.isDone == true ||
-            (
-                reelUploadState == null &&
-                    reel != null &&
-                    reel.videoUri.isNotBlank() &&
-                    !reel.videoUri.equals("null", ignoreCase = true)
-                )
+        when {
+            reelUploadState?.hasFailed == true -> false
+            reelUploadState?.isDone == true -> true
+            reelUploadState == null && reel != null -> reel.isVisible || hasRemoteVideo
+            else -> false
+        }
     }
     val progress = if (uploaded) 1f else (reelUploadState?.progress?.coerceIn(0f, 1f) ?: 0f)
     val isDone = uploaded

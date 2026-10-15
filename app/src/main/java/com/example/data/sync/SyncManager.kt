@@ -1,10 +1,15 @@
 package com.example.data.sync
 
 import android.content.Context
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.example.data.sync.SyncWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,5 +77,33 @@ class SyncManager(private val context: Context) {
         workManager.cancelAllWorkByTag("manual_sync")
     }
 
+    fun enqueueReelUpload(reelId: String, replace: Boolean = false) {
+        if (reelId.isBlank()) return
+        val request = OneTimeWorkRequestBuilder<ReelUploadWorker>()
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+            )
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .setInputData(workDataOf(ReelUploadWorker.KEY_REEL_ID to reelId))
+            .addTag(TAG_REEL_UPLOAD)
+            .build()
+
+        workManager.enqueueUniqueWork(
+            "reel_upload_$reelId",
+            if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
+
+    fun cancelReelUpload(reelId: String) {
+        workManager.cancelUniqueWork("reel_upload_$reelId")
+    }
+
     fun getWorkStatus() = workManager.getWorkInfosByTagLiveData("periodic_sync")
+
+    companion object {
+        const val TAG_REEL_UPLOAD = "reel_upload"
+    }
 }

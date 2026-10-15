@@ -26,7 +26,17 @@ class SyncWorker @AssistedInject constructor(
 
             flushPendingPushToken()
 
-            try { shopRepository.flushOfflineQueue() } catch (_: Exception) {}
+            // The queue result decides the outcome: a failed flush must be retried, not
+            // reported as success, otherwise pending writes stay stuck forever.
+            var queueFlushed = true
+            try {
+                queueFlushed = shopRepository.flushOfflineQueue()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "flushOfflineQueue failed")
+                queueFlushed = false
+            }
             try { aiCacheDao.pruneExpired() } catch (_: Exception) {}
 
             try { com.example.data.media.MediaStorage.trimAgedCache(applicationContext) } catch (_: Exception) {}
@@ -35,6 +45,10 @@ class SyncWorker @AssistedInject constructor(
                 "products" -> syncProducts()
                 "reels" -> syncReels()
                 else -> { syncProducts(); syncReels() }
+            }
+            if (!queueFlushed) {
+                Timber.w("SyncWorker: offline queue flush reported failure, retrying")
+                if (runAttemptCount < 3) return Result.retry() else return Result.failure()
             }
             Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) {
