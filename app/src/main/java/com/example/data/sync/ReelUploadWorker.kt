@@ -69,7 +69,7 @@ class ReelUploadWorker @AssistedInject constructor(
             return Result.failure()
         }
 
-        // Every failure branch below already checks `runAttemptCount + 1 >= MAX_RETRIES`,
+        // Every failure branch below already checks `attempts + 1 >= MAX_RETRIES`,
         // so this guard is unreachable and was dead code.
 
         // P1.3 FIX: Look up the outbox row directly by ID so that retry attempts
@@ -81,12 +81,18 @@ class ReelUploadWorker @AssistedInject constructor(
             return Result.success()
         }
 
-        if (outbox.status == "FAILED" && runAttemptCount > 0) {
+        // runAttemptCount is scoped to a WorkManager request and restarts at zero
+        // after a process death, while retryCount lives in the outbox row and
+        // survives. Take the higher of the two so the retry budget cannot be
+        // reset just by restarting the app.
+        val attempts = maxOf(runAttemptCount, outbox.retryCount)
+
+        if (outbox.status == "FAILED" && attempts > 0) {
             Log.w(TAG, "Reel=$reelId is permanently failed, aborting retry")
             return Result.failure()
         }
 
-        Log.i(TAG, "Processing reel outbox id=$reelId attempt=$runAttemptCount status=${outbox.status}")
+        Log.i(TAG, "Processing reel outbox id=$reelId attempt=$attempts status=${outbox.status}")
 
         // Go foreground before the long upload: WorkManager stops a plain worker at
         // roughly 10 minutes, which used to leave the row stuck in UPLOADING.
@@ -118,7 +124,7 @@ class ReelUploadWorker @AssistedInject constructor(
             val remoteVideo = shopRepository.uploadToCdn(outbox.localVideoUri)
             if (remoteVideo.isBlank()) {
                 Log.w(TAG, "CDN upload returned empty URL for reel=$reelId")
-                if (runAttemptCount + 1 >= MAX_RETRIES) {
+                if (attempts + 1 >= MAX_RETRIES) {
                     shopDao.markReelOutboxFailed(reelId, "cdn_upload_empty_url")
                     return Result.failure()
                 } else {
@@ -176,7 +182,7 @@ class ReelUploadWorker @AssistedInject constructor(
                     // The linked product may not have reached the server yet (it is pushed by
                     // SyncWorker, not here), so 404/425 are expected and must be retried.
                     code == 404 || code == 425 || code == 429 || code in 500..599 -> {
-                        if (runAttemptCount + 1 >= MAX_RETRIES) {
+                        if (attempts + 1 >= MAX_RETRIES) {
                             shopDao.markReelOutboxFailed(reelId, "server_error_$code")
                             Result.failure()
                         } else {
@@ -198,7 +204,7 @@ class ReelUploadWorker @AssistedInject constructor(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Exception uploading reel=$reelId: ${e.message}", e)
-            if (runAttemptCount + 1 >= MAX_RETRIES) {
+            if (attempts + 1 >= MAX_RETRIES) {
                 shopDao.markReelOutboxFailed(reelId, e.message?.take(120) ?: "unknown_error")
                 Result.failure()
             } else {
