@@ -45,6 +45,7 @@ services:
       - ./database/19_refresh_reuse_family.sql:/docker-entrypoint-initdb.d/19-refresh-reuse-family.sql:ro
       - ./database/20_merchants_phone_unique.sql:/docker-entrypoint-initdb.d/20-merchants-phone-unique.sql:ro
       - ./database/21_performance_and_correctness.sql:/docker-entrypoint-initdb.d/21-performance-and-correctness.sql:ro
+      - ./database/22_p1_fixes.sql:/docker-entrypoint-initdb.d/22-p1-fixes.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s

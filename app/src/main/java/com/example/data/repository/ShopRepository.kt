@@ -171,6 +171,8 @@ class ShopRepository @Inject constructor(
 
     suspend fun updateReelDescription(reelId: String, newDescription: String) = reels.updateReelDescription(reelId, newDescription)
 
+    suspend fun retryReelUpload(reelId: String) = reels.retryReelUpload(reelId)
+
     suspend fun reportReelView(reelId: String): Boolean = reels.reportReelView(reelId)
 
     suspend fun syncReelsFromServer(maxPages: Int = 20): Boolean =

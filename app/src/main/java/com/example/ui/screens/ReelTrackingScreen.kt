@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import android.widget.Toast
 import androidx.compose.animation.*
@@ -144,7 +144,12 @@ var editTitle by rememberSaveable { mutableStateOf("") }
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Spacer(Modifier.height(4.dp))
-                UploadProgressCard(progress = progress, isDone = isDone, hasFailed = hasFailed)
+                UploadProgressCard(
+                    progress = progress,
+                    isDone = isDone,
+                    hasFailed = hasFailed,
+                    onRetry = { reelViewModel.retryReelUpload(reelId) }
+                )
                 reel?.let { r -> ReelPreviewInfoCard(reel = r) }
                 TrackingEditorCard(
                     editTitle = editTitle,
@@ -210,7 +215,12 @@ private fun ReelTrackingTopBar(onBack: () -> Unit, isDone: Boolean, hasFailed: B
 }
 
 @Composable
-private fun UploadProgressCard(progress: Float, isDone: Boolean, hasFailed: Boolean) {
+private fun UploadProgressCard(
+    progress: Float,
+    isDone: Boolean,
+    hasFailed: Boolean,
+    onRetry: (() -> Unit)? = null
+) {
     val animatedProgress by animateFloatAsState(targetValue = progress, animationSpec = tween(600, easing = FastOutSlowInEasing), label = "progress")
     Column(
         modifier = Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp))
@@ -233,13 +243,25 @@ private fun UploadProgressCard(progress: Float, isDone: Boolean, hasFailed: Bool
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = when { hasFailed -> "فشل الرفع"; isDone -> "تم الرفع إلى Cloudflare ✓"; else -> "جاري الرفع إلى السحابة..." },
+                    text = when { hasFailed -> "فشل الرفع"; isDone -> "تم الرفع إلى السحابة بنجاح ✓"; else -> "جاري الرفع إلى السحابة..." },
                     fontWeight = FontWeight.Bold, fontSize = 15.sp, color = LocalAppColors.current.onBackground
                 )
                 Text(
-                    text = when { hasFailed -> "تحقق من الاتصال والمحاولة مجدداً"; isDone -> "الريلز متاح الآن بسرعة عالية"; else -> "${(animatedProgress * 100).toInt()}% مكتمل" },
+                    text = when { hasFailed -> "تحقق من الاتصال واضغط إعادة المحاولة"; isDone -> "الريلز متاح الآن بسرعة عالية"; else -> "${(animatedProgress * 100).toInt()}% مكتمل" },
                     fontSize = 12.sp, color = LocalAppColors.current.onSurfaceMuted
                 )
+            }
+        }
+        if (hasFailed && onRetry != null) {
+            Button(
+                onClick = onRetry,
+                colors = ButtonDefaults.buttonColors(containerColor = BrandLight),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(42.dp)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                Spacer(Modifier.width(8.dp))
+                Text("إعادة محاولة الرفع الآن", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
             }
         }
         if (!isDone && !hasFailed) {

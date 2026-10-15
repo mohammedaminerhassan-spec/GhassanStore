@@ -56,21 +56,28 @@ class ReelUploadWorker @AssistedInject constructor(
             return Result.failure()
         }
 
-        val outbox = shopDao.getPendingReelOutbox().firstOrNull { it.id == reelId }
+        // P1.3 FIX: Look up the outbox row directly by ID so that retry attempts
+        // always find the item regardless of transient state.
+        val outbox = shopDao.getReelOutboxById(reelId)
         if (outbox == null) {
-            // Already processed by a previous run
+            // Already processed and cleaned up by a previous run or refreshReelRemoteUrls
             Log.i(TAG, "Outbox row not found for reel=$reelId — already processed")
             return Result.success()
         }
 
-        Log.i(TAG, "Processing reel outbox id=$reelId attempt=$runAttemptCount")
+        if (outbox.status == "FAILED" && runAttemptCount > 0) {
+            Log.w(TAG, "Reel=$reelId is permanently failed, aborting retry")
+            return Result.failure()
+        }
+
+        Log.i(TAG, "Processing reel outbox id=$reelId attempt=$runAttemptCount status=${outbox.status}")
         shopDao.updateReelOutboxStatus(reelId, "UPLOADING")
 
         return try {
             val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
             if (token.isNullOrEmpty()) {
                 Log.w(TAG, "No auth token — will retry later")
-                shopDao.updateReelOutboxStatus(reelId, "PENDING")
+                shopDao.markReelOutboxRetryable(reelId, "missing_auth_token")
                 return Result.retry()
             }
 
@@ -78,8 +85,13 @@ class ReelUploadWorker @AssistedInject constructor(
             val remoteVideo = mediaStore.uploadToCdn(outbox.localVideoUri)
             if (remoteVideo.isBlank()) {
                 Log.w(TAG, "CDN upload returned empty URL for reel=$reelId")
-                shopDao.markReelOutboxFailed(reelId, "cdn_upload_empty_url")
-                return Result.retry()
+                if (runAttemptCount + 1 >= MAX_RETRIES) {
+                    shopDao.markReelOutboxFailed(reelId, "cdn_upload_empty_url")
+                    return Result.failure()
+                } else {
+                    shopDao.markReelOutboxRetryable(reelId, "cdn_upload_empty_url")
+                    return Result.retry()
+                }
             }
 
             // Step 2: Create reel on backend
@@ -112,15 +124,32 @@ class ReelUploadWorker @AssistedInject constructor(
             } else {
                 val code = resp.code()
                 Log.w(TAG, "Server returned HTTP $code for reel=$reelId")
-                shopDao.markReelOutboxFailed(reelId, "server_error_$code")
-                if (code in 400..499) Result.failure() else Result.retry()
+                if (code in 400..499) {
+                    // Non-retryable client error (e.g. 422 moderation failure or 400 validation)
+                    shopDao.markReelOutboxFailed(reelId, "client_error_$code")
+                    Result.failure()
+                } else {
+                    // Transient server/network error (5xx)
+                    if (runAttemptCount + 1 >= MAX_RETRIES) {
+                        shopDao.markReelOutboxFailed(reelId, "server_error_$code")
+                        Result.failure()
+                    } else {
+                        shopDao.markReelOutboxRetryable(reelId, "server_error_$code")
+                        Result.retry()
+                    }
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Exception uploading reel=$reelId: ${e.message}", e)
-            shopDao.markReelOutboxFailed(reelId, e.message?.take(120) ?: "unknown")
-            Result.retry()
+            if (runAttemptCount + 1 >= MAX_RETRIES) {
+                shopDao.markReelOutboxFailed(reelId, e.message?.take(120) ?: "unknown_error")
+                Result.failure()
+            } else {
+                shopDao.markReelOutboxRetryable(reelId, e.message?.take(120) ?: "unknown_error")
+                Result.retry()
+            }
         }
     }
 }

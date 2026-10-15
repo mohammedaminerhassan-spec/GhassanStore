@@ -205,12 +205,18 @@ object FFmpegEngine {
                         val holder = ProgressHolder()
                         while (isActive) {
                             try {
-                                // getProgress must be called from the Transformer's Looper.
+                                // P2.4 FIX: Read holder.progress and invoke onProgress INSIDE
+                                // the mainHandler runnable so progress is read after getProgress()
+                                // executes on the Transformer Looper, guaranteeing real-time progress.
                                 mainHandler.post {
-                                    try { built.getProgress(holder) } catch (_: Exception) {}
+                                    try {
+                                        val state = built.getProgress(holder)
+                                        if (state != Transformer.PROGRESS_STATE_NOT_STARTED) {
+                                            val f = (holder.progress / 100f).coerceIn(0f, 1f)
+                                            onProgress?.invoke(f)
+                                        }
+                                    } catch (_: Exception) {}
                                 }
-                                val f = (holder.progress / 100f).coerceIn(0f, 1f)
-                                if (onProgress != null) onProgress(f)
                             } catch (_: Exception) {
                             }
                             delay(200)
@@ -333,6 +339,11 @@ object FFmpegEngine {
                 return@withContext Result.failure(transformResult.exceptionOrNull() ?: Exception("Transform failed"))
             }
             val sizeAfter = outputFile.length()
+            // P2.5 FIX: Verify transcoded file does not exceed the backend limit (16MB max)
+            if (sizeAfter > 16L * 1024 * 1024) {
+                outputFile.let { if (it.exists()) it.delete() }
+                return@withContext Result.failure(Exception("Transcoded video exceeds maximum server limit (16MB max)"))
+            }
             Log.i(TAG, "Reel transcoded successfully (${formatSize(srcFile)} → ${formatSize(sizeAfter)})")
             if (onProgress != null) onProgress(1f)
             Result.success(

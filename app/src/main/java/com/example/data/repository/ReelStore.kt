@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.withTransaction
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -130,6 +131,24 @@ class ReelStore(
         val updatedUser = user.copy(reelsCount = user.reelsCount + 1)
         shopDao.insertMerchant(updatedUser)
         session.setCurrentUser(updatedUser)
+    }
+
+    suspend fun retryReelUpload(reelId: String) {
+        shopDao.resetReelOutboxToPending(reelId)
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val uploadRequest = OneTimeWorkRequestBuilder<ReelUploadWorker>()
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .setInputData(workDataOf(ReelUploadWorker.KEY_REEL_ID to reelId))
+            .addTag("reel_upload_$reelId")
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "reel_upload_$reelId",
+            ExistingWorkPolicy.REPLACE,
+            uploadRequest
+        )
     }
 
     suspend fun softDeleteReel(reelId: String) {

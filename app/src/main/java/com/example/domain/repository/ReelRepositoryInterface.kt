@@ -17,4 +17,5 @@ interface ReelRepositoryInterface {
     fun getReaction(reelId: String): String?
     suspend fun softDeleteReel(reelId: String)
     suspend fun updateReelDescription(reelId: String, newDescription: String)
+    suspend fun retryReelUpload(reelId: String)
 }

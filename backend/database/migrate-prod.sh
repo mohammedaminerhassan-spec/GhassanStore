@@ -75,7 +75,9 @@ apply "17/21" "17_chat_order_payment_hardening.sql" "SELECT count(*) FROM pg_ind
 apply "18/21" "18_media_assets.sql" "SELECT count(*) FROM information_schema.tables WHERE table_name='media_assets'" "1"
 apply "19/21" "19_refresh_reuse_family.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='refresh_token_reuse' AND column_name='family_id'" "1"
 apply "20/21" "20_merchants_phone_unique.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='ux_merchants_phone_ci'" "1"
-apply "21/21" "21_performance_and_correctness.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_likes_rank'" "1"
+apply "21/22" "21_performance_and_correctness.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_likes_rank'" "1"
+apply "22/22" "22_p1_fixes.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='calls' AND column_name='ring_expires_at'" "1"
 
-echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup + money type + architecture fixes + analytics + backend P0 indexes + refresh family + FTS backfill + reels feed cover + chat/order/payment hardening + media_assets + reuse family + phone unique + performance/correctness verified."
+echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup + money type + architecture fixes + analytics + backend P0 indexes + refresh family + FTS backfill + reels feed cover + chat/order/payment hardening + media_assets + reuse family + phone unique + performance/correctness + call ring_expires_at verified."
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"
+

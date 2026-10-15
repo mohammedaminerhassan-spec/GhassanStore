@@ -71,6 +71,10 @@ class ReelRepositoryImpl(
     override suspend fun updateReelDescription(reelId: String, newDescription: String) {
         shopRepository.updateReelDescription(reelId, newDescription)
     }
+
+    override suspend fun retryReelUpload(reelId: String) {
+        shopRepository.retryReelUpload(reelId)
+    }
 }
 
 class MessageRepositoryImpl(

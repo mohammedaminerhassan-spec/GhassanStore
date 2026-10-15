@@ -29,7 +29,11 @@ class SyncStore(
                             .joinToString(",")
                     } else ""
                     val remoteBarcode = if (p.barcodeImageUri.isNotBlank()) media.uploadToCdn(p.barcodeImageUri) else ""
-                    val serverId = java.util.UUID.randomUUID().toString()
+                    // P2.3 FIX: Use stable serverId derived from localId to prevent duplicate
+                    // products if previous request succeeded but response timed out.
+                    val localId = p.id
+                    val serverId = if (localId.startsWith("local_")) localId.removePrefix("local_") else localId
+
                     val resp = aiApiService.createProductOnServer(
                         com.example.data.ai.dto.CreateProductRequest(
                             id = serverId,
@@ -44,51 +48,49 @@ class SyncStore(
                             barcodeImageUri = remoteBarcode, barcodeType = p.barcodeType
                         )
                     )
-                    if (!resp.isSuccessful) { ok = false; continue }
-                    val localId = p.id
+                    // If successful OR 409 Conflict (already created on server in previous attempt)
+                    if (!resp.isSuccessful && resp.code() != 409) { ok = false; continue }
+
                     shopDao.deleteProductById(localId)
                     shopDao.insertProduct(
                         p.copy(id = serverId, logoUri = remoteLogo, imagesUris = remoteImages, barcodeImageUri = remoteBarcode)
                     )
 
+                    // P1.5 FIX: Update both ReelEntity AND ReelOutboxEntity so ReelUploadWorker
+                    // uses the correct serverId and doesn't get rejected by the server.
                     val orphanedReels = shopDao.getAllReelsSync()
                         .filter { it.productId == localId }
                     for (reel in orphanedReels) {
                         try { shopDao.insertReel(reel.copy(productId = serverId)) } catch (_: Exception) { }
                     }
+                    try {
+                        shopDao.updateReelOutboxProductId(localId, serverId)
+                    } catch (_: Exception) {}
                 } catch (_: Exception) { ok = false }
             }
         } catch (_: Exception) { ok = false }
-        try {
 
-            val pendingReels = shopDao.getAllReelsSync(limit = 50)
-                .filter { !isRemoteUri(it.videoUri) }
-                .take(20)
-            for (r in pendingReels) {
-                try {
-                    val videoUrl = media.uploadToCdn(r.videoUri)
-                    if (videoUrl.isBlank() || !isRemoteUri(videoUrl)) { ok = false; continue }
-                    val thumbUrl = if (r.thumbnailUri.isNotBlank() && r.thumbnailUri != r.videoUri) {
-                        media.uploadToCdn(r.thumbnailUri).ifBlank { videoUrl }
-                    } else videoUrl
-                    val audioUrl = if (r.audioUri.isNotBlank() && !isRemoteUri(r.audioUri)) {
-                        media.uploadToCdn(r.audioUri)
-                    } else r.audioUri
-                    val created = media.createReelOnServer(
-                        reelId = r.id, productId = r.productId, videoUrl = videoUrl,
-                        description = r.description, thumbnailUrl = thumbUrl, audioUrl = audioUrl
-                    )
-                    if (!created) { ok = false; continue }
-                    try {
-                        shopDao.insertReel(
-                            r.copy(
-                                videoUri = videoUrl,
-                                thumbnailUri = thumbUrl,
-                                audioUri = audioUrl
-                            )
+        // P1.4 FIX: Single source of truth. Ensure any local reels are tracked in
+        // reel_outbox and processed by ReelUploadWorker via WorkManager, rather than
+        // uploading them here in parallel and creating race conditions / duplicates.
+        try {
+            val unqueuedLocalReels = shopDao.getAllReelsSync(limit = 50)
+                .filter { !isRemoteUri(it.videoUri) && it.videoUri.isNotBlank() }
+            for (r in unqueuedLocalReels) {
+                if (shopDao.getReelOutboxById(r.id) == null) {
+                    shopDao.insertReelOutbox(
+                        com.example.data.database.ReelOutboxEntity(
+                            id = r.id,
+                            productId = r.productId,
+                            localVideoUri = r.videoUri,
+                            description = r.description,
+                            merchantId = r.merchantId,
+                            merchantName = r.merchantName,
+                            merchantAvatar = r.merchantAvatar,
+                            status = "PENDING"
                         )
-                    } catch (_: Exception) { }
-                } catch (_: Exception) { ok = false }
+                    )
+                }
             }
         } catch (_: Exception) { ok = false }
         ok

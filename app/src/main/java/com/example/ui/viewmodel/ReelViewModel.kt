@@ -155,4 +155,10 @@ class ReelViewModel @Inject constructor(
             loadReels()
         }
     }
+
+    fun retryReelUpload(reelId: String) {
+        viewModelScope.launch {
+            reelRepository.retryReelUpload(reelId)
+        }
+    }
 }

@@ -470,14 +470,26 @@ interface ShopDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReelOutbox(item: ReelOutboxEntity)
 
+    @Query("SELECT * FROM reel_outbox WHERE id = :id")
+    suspend fun getReelOutboxById(id: String): ReelOutboxEntity?
+
     @Query("SELECT * FROM reel_outbox WHERE status IN ('PENDING','UPLOADING') ORDER BY createdAt ASC")
     suspend fun getPendingReelOutbox(): List<ReelOutboxEntity>
 
     @Query("UPDATE reel_outbox SET status = :status, updatedAt = :now WHERE id = :id")
     suspend fun updateReelOutboxStatus(id: String, status: String, now: Long = System.currentTimeMillis())
 
+    @Query("UPDATE reel_outbox SET status = 'PENDING', failureReason = :reason, retryCount = retryCount + 1, updatedAt = :now WHERE id = :id")
+    suspend fun markReelOutboxRetryable(id: String, reason: String, now: Long = System.currentTimeMillis())
+
     @Query("UPDATE reel_outbox SET status = 'FAILED', failureReason = :reason, retryCount = retryCount + 1, updatedAt = :now WHERE id = :id")
     suspend fun markReelOutboxFailed(id: String, reason: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE reel_outbox SET status = 'PENDING', failureReason = '', retryCount = 0, updatedAt = :now WHERE id = :id")
+    suspend fun resetReelOutboxToPending(id: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE reel_outbox SET productId = :newProductId, updatedAt = :now WHERE productId = :oldProductId")
+    suspend fun updateReelOutboxProductId(oldProductId: String, newProductId: String, now: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM reel_outbox WHERE id = :id")
     suspend fun deleteReelOutbox(id: String)

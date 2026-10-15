@@ -174,14 +174,16 @@ class ProductStore(
         } catch (_: Exception) { }
 
         if (!confirmed) {
-            // P1-2.4: Save as pending local product so offline or network failures
-            // are preserved and can be flushed later by SyncWorker / SyncStore
-            val pendingId = "local_" + productId.replace("-", "").take(12)
-            activeProductId = pendingId
+            // P1-2.4 & P2.3: Save as pending local product using predictable ID
+            // "local_" + productId so SyncStore always retries with the SAME idempotent
+            // serverId, preventing duplicate product creation on network drops.
+            val pendingId = "local_" + productId
             try {
                 shopDao.insertProduct(product.copy(id = pendingId))
             } catch (_: Exception) { }
         }
+        // Always link the reel outbox with the canonical productId
+        activeProductId = productId
 
         val updatedUser = user.copy(productsCount = user.productsCount + 1)
         shopDao.insertMerchant(updatedUser)

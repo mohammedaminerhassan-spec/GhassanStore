@@ -160,7 +160,9 @@ ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS file_size BIGINT NOT NULL D
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS duration_seconds INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS width INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS height INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
 CREATE INDEX IF NOT EXISTS idx_reels_media_metadata ON reels(media_type, duration_seconds) WHERE is_deleted=false AND is_visible=true;
+CREATE INDEX IF NOT EXISTS idx_reels_moderation_status ON reels(moderation_status) WHERE is_deleted=false;
 
 CREATE TABLE IF NOT EXISTS followers (
     id TEXT PRIMARY KEY,
@@ -288,11 +290,14 @@ CREATE TABLE IF NOT EXISTS calls (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     accepted_at TIMESTAMPTZ,
     ended_at TIMESTAMPTZ,
-    duration_seconds INTEGER
+    duration_seconds INTEGER,
+    ring_expires_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_calls_caller ON calls(caller_id);
 CREATE INDEX IF NOT EXISTS idx_calls_callee ON calls(callee_id);
 CREATE INDEX IF NOT EXISTS idx_calls_channel ON calls(channel);
+CREATE INDEX IF NOT EXISTS idx_calls_ring_expires ON calls(ring_expires_at) WHERE status = 'ringing';
+ALTER TABLE IF EXISTS calls ADD COLUMN IF NOT EXISTS ring_expires_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_calls_caller_created ON calls(caller_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_calls_callee_created ON calls(callee_id, created_at DESC);

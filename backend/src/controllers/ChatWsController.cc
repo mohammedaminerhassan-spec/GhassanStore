@@ -23,6 +23,11 @@ static std::atomic<std::size_t> g_liveConns{0};
 
 namespace {
 
+inline const std::string& processInstanceId() {
+    static const std::string id = drogon::utils::getUuid();
+    return id;
+}
+
 void startWsFanoutOnce();
 
 struct ConversationMembers {
@@ -831,10 +836,9 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
     // the local instance ID to avoid double-delivery here.
     if (!userId.empty() && !rawJson.empty() && rawJson.size() <= 128u * 1024u) {
         try {
-            // Use the Drogon app uuid as a stable per-process instance id.
-            // Any unique-per-process string works here.
-            static const std::string instanceId = drogon::utils::getUuid();
-            const std::string payload = instanceId + "\t" + userId + "\n" + rawJson;
+            // P1.2 FIX: Use single shared process-level instance id so origin
+            // matches local process correctly and skips duplicate local delivery.
+            const std::string payload = processInstanceId() + "\t" + userId + "\n" + rawJson;
             ::utils::RedisCache::instance().publish("ws_fanout", payload);
         } catch (...) {}
     }
@@ -843,11 +847,6 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
 
 namespace {
 void deliverRemoteFanout(const std::string& payload) {
-    // P2-2.9: New payload format: "<originInstanceId>\t<userId>\n<json>"
-    // If the origin matches our local instance we already delivered locally
-    // in sendToUser(), so skip to avoid double-delivery.
-    static const std::string localInstanceId = drogon::utils::getUuid();
-
     // Try to parse new format first (has a tab separator before the newline)
     const auto tabSep = payload.find('\t');
     const auto nlSep  = payload.find('\n');
@@ -856,7 +855,8 @@ void deliverRemoteFanout(const std::string& payload) {
     if (tabSep != std::string::npos && nlSep != std::string::npos && tabSep < nlSep) {
         // New format: instanceId\tuserId\njson
         const std::string originId = payload.substr(0, tabSep);
-        if (originId == localInstanceId) return; // skip — we already sent locally
+        // P1.2 FIX: Compare against processInstanceId() to reliably skip our own messages
+        if (originId == processInstanceId()) return; // skip — we already sent locally
         uid     = payload.substr(tabSep + 1, nlSep - (tabSep + 1));
         jsonStr = payload.substr(nlSep + 1);
     } else if (nlSep != std::string::npos && nlSep > 0 && nlSep + 1 < payload.size()) {

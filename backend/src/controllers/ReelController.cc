@@ -37,6 +37,7 @@ const char* const kReelDetailCols =
     "COALESCE(width,0) AS width,COALESCE(height,0) AS height,"
     "views_count,likes_count,comments_count,merchant_id,merchant_name,"
     "COALESCE(NULLIF(merchant_avatar,''),COALESCE((SELECT avatar_uri FROM merchants WHERE id = reels.merchant_id),'')) AS merchant_avatar,"
+    "COALESCE(moderation_status,'approved') AS moderation_status,"
     "date_added,created_at FROM reels ";
 
 void buildReelJson(const drogon::orm::Row& r, Json::Value& j) {
@@ -56,6 +57,7 @@ void buildReelJson(const drogon::orm::Row& r, Json::Value& j) {
     try { j["width"] = r["width"].as<int>(); } catch (...) { j["width"] = 0; }
     try { j["height"] = r["height"].as<int>(); } catch (...) { j["height"] = 0; }
     j["is_visible"] = true;
+    j["moderation_status"] = r["moderation_status"].isNull() ? "approved" : r["moderation_status"].as<std::string>();
     try { j["created_at"] = r["created_at"].isNull() ? "" : r["created_at"].as<std::string>(); } catch (...) { j["created_at"] = ""; }
     if (!r["merchant_id"].isNull()) j["merchant_id"] = r["merchant_id"].as<std::string>();
     if (!r["merchant_name"].isNull()) j["merchant_name"] = r["merchant_name"].as<std::string>();
@@ -425,29 +427,30 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
 
         const std::string sqlWithProduct =
             "INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
-            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,is_visible) "
-            "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,$19::boolean) RETURNING id";
+            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,is_visible,moderation_status) "
+            "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,$19::boolean,$20) RETURNING id";
         const std::string sqlWithoutProduct =
             "INSERT INTO reels (id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
-            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,is_visible) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::boolean) RETURNING id";
+            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,is_visible,moderation_status) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::boolean,$19) RETURNING id";
 
         auto trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         drogon::orm::Result ins{nullptr};
         const std::string visibleStr = isVisible ? "true" : "false";
+        const std::string moderationStatus = isVisible ? "approved" : "pending";
         if (product_id.empty()) {
             ins = trx->execSqlSync(sqlWithoutProduct,
                                    id, video_uri, thumb, audio, finalDesc, title, cat, lang,
                                    mediaType, mimeType, std::to_string(fileSize),
                                    std::to_string(duration), std::to_string(width), std::to_string(height),
-                                   merchant_id, merchant_name, merchant_avatar, visibleStr);
+                                   merchant_id, merchant_name, merchant_avatar, visibleStr, moderationStatus);
         } else {
             ins = trx->execSqlSync(sqlWithProduct,
                                    id, product_id, video_uri, thumb, audio, finalDesc, title, cat, lang,
                                    mediaType, mimeType, std::to_string(fileSize),
                                    std::to_string(duration), std::to_string(width), std::to_string(height),
-                                   merchant_id, merchant_name, merchant_avatar, visibleStr);
+                                   merchant_id, merchant_name, merchant_avatar, visibleStr, moderationStatus);
         }
         if (ins.empty()) { trx->rollback(); Json::Value e; e["error"]="reel not created"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return; }
 
@@ -463,6 +466,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         out["id"] = id;
         out["message"] = publishMessage;
         out["status"] = publishStatus;
+        out["moderation_status"] = moderationStatus;
         out["is_visible"] = isVisible;
         out["video_uri"] = video_uri;
         out["thumbnail_uri"] = thumb;
@@ -482,21 +486,27 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         ::utils::LruCache::instance().del("reel:" + id);
         ::utils::RedisCache::instance().del("reel:" + id);
 
-        // If moderation was pending due to temporary provider outage, schedule
-        // background retry to verify and flip to visible once provider recovers.
+        // P1.6: Non-blocking scheduled retry via Drogon event loop timer.
+        // Does not block any worker thread in WorkerPools::aiPool() during the delay.
         if (!isVisible && g_groq) {
             const std::string ctitle=title, ccat=cat, cdesc=finalDesc, clang=lang, cid=id;
-            ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid]{
-                try {
-                    std::this_thread::sleep_for(std::chrono::seconds(5));
-                    if (!g_db || !g_groq) return;
-                    services::ModerationResult mod = g_groq->moderate(ctitle, ccat, cdesc, clang);
-                    if (!mod.providerFailed && mod.isSafe) {
-                        g_db->execSqlSync("UPDATE reels SET is_visible=true WHERE id=$1", cid);
-                        ::utils::LruCache::incrementReelVersion();
-                        LOG_INFO << "reel-moderation: background retry confirmed safe, published id=" << cid;
-                    }
-                } catch (...) {}
+            drogon::app().getLoop()->runAfter(5.0, [ctitle, ccat, cdesc, clang, cid] {
+                ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid]{
+                    try {
+                        if (!g_db || !g_groq) return;
+                        services::ModerationResult mod = g_groq->moderate(ctitle, ccat, cdesc, clang);
+                        if (!mod.providerFailed) {
+                            if (mod.isSafe) {
+                                g_db->execSqlSync("UPDATE reels SET is_visible=true, moderation_status='approved' WHERE id=$1", cid);
+                                ::utils::LruCache::incrementReelVersion();
+                                LOG_INFO << "reel-moderation: background retry confirmed safe, published id=" << cid;
+                            } else {
+                                g_db->execSqlSync("UPDATE reels SET is_visible=false, moderation_status='rejected' WHERE id=$1", cid);
+                                LOG_WARN << "reel-moderation: background retry confirmed unsafe, rejected id=" << cid;
+                            }
+                        }
+                    } catch (...) {}
+                });
             });
         }
         return;

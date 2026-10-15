@@ -49,8 +49,9 @@ private:
  * Marks them as 'missed' in PostgreSQL and notifies both parties via WebSocket.
  * Called at the start of every createBlocking() so stale rows are cleaned up
  * on each new call attempt without needing a separate cron job.
- */
-static void expireStaleRingingCalls() noexcept {
+}
+
+void CallController::expireStaleRingingCalls() noexcept {
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) return;
@@ -77,15 +78,10 @@ static void expireStaleRingingCalls() noexcept {
         }
     } catch (...) {}
 }
-}
 
 void CallController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     ::utils::offloadCallback(::utils::WorkerPools::callPool(),
         [this, req](auto&& workerCb) {
-            // P2-2.13: Expire stale ringing calls before creating a new one.
-            // This keeps the calls table clean without a separate cron job.
-            expireStaleRingingCalls();
             this->createBlocking(req, std::move(workerCb));
         },
         std::move(cb));
@@ -116,6 +112,9 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
         Json::Value err; err["error"]="unauthorized";
         auto r=HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
+
+    // P2.1: Expire stale ringing calls only after authenticating caller to prevent unauth side-effects
+    expireStaleRingingCalls();
 
     if (!callInitiateLimiter.allow(callerId)) {
         Json::Value err; err["error"]="too_many_calls";

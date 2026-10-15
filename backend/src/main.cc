@@ -12,6 +12,7 @@
 #include "controllers/AuthController.h"
 #include "controllers/ChatWsController.h"
 #include "controllers/MediaController.h"
+#include "controllers/CallController.h"
 #include <memory>
 #include <cstdlib>
 #include <chrono>
@@ -299,6 +300,11 @@ int main() {
                         } catch (...) {}
                     }))
                     LOG_WARN << "main: push_tokens prune skipped (metrics queue full)";
+            });
+            // P2.1: Periodic sweep of stale ringing calls every 30s independently of incoming requests
+            drogon::app().getLoop()->runEvery(30, [] {
+                if (!::utils::WorkerPools::callPool().enqueue([] { CallController::expireStaleRingingCalls(); }))
+                    LOG_WARN << "main: call expiry sweep skipped (call queue full)";
             });
             drogon::app().getLoop()->runEvery(600, [] {
                 if (!::utils::WorkerPools::mediaPool().enqueue([] { sweepStaleUploadTmp(); }))

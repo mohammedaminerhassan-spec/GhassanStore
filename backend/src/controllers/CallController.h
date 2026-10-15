@@ -13,6 +13,7 @@ public:
     void respond(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
     void end(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
     void history(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
+    static void expireStaleRingingCalls() noexcept;
 private:
     void createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void respondBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);

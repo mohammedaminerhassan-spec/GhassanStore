@@ -23,3 +23,11 @@ CREATE INDEX IF NOT EXISTS idx_calls_ring_expires_at
 --                       'idx_products_desc_trgm',
 --                       'idx_products_title_desc_trgm');
 DROP INDEX CONCURRENTLY IF EXISTS idx_products_title_desc_trgm;
+
+-- P1-1.6: Add moderation_status to reels for durable moderation tracking
+ALTER TABLE reels
+    ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
+
+CREATE INDEX IF NOT EXISTS idx_reels_moderation_status
+    ON reels (moderation_status)
+    WHERE is_deleted = false;
