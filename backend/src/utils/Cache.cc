@@ -8,6 +8,9 @@
 #include <trantor/utils/Logger.h>
 #ifdef HAVE_HIREDIS
 #include <sw/redis++/redis++.h>
+#include <hiredis/hiredis.h>
+#include <hiredis/read.h>
+#include <cerrno>
 #endif
 
 namespace utils {
@@ -15,7 +18,19 @@ namespace utils {
 namespace {
 
 #ifdef HAVE_HIREDIS
-constexpr long kSubscriberIdleTimeoutSec = 300;
+constexpr long kSubscriberIdleTimeoutSec = 60;
+
+static bool subscriberIdleTimeout(redisContext* c){
+    if (!c || c->err != REDIS_ERR_IO) return false;
+    const int e = errno;
+    if (e != EAGAIN && e != EWOULDBLOCK) return false;
+    return c->reader && c->reader->pos == c->reader->len;
+}
+
+static void subscriberClearIoError(redisContext* c){
+    c->err = REDIS_OK;
+    c->errstr[0] = '\0';
+}
 
 static bool redisAuthIfNeeded(redisContext* c) {
     if (!c || c->err) return false;
@@ -429,17 +444,31 @@ void RedisCache::subscribeLoop(const std::string& channel, SubCallback cb){
             if (!redisAuthIfNeeded(c)) { redisFree(c); c = nullptr; throw std::runtime_error("auth"); }
             redisReply* sr = (redisReply*)redisCommand(c, "SUBSCRIBE %b", channel.data(), channel.size());
             if (sr) freeReplyObject(sr);
+            long keepalivePings = 0;
+            int awaitingPong = 0;
             for(;;){
                 void* raw = nullptr;
-                if (redisGetReply(c, &raw) != REDIS_OK || !raw) throw std::runtime_error("getreply");
+                if (redisGetReply(c, &raw) != REDIS_OK){
+                    if (subscriberIdleTimeout(c)){
+                        if (++awaitingPong > 1) throw std::runtime_error("keepalive stalled");
+                        subscriberClearIoError(c);
+                        if (redisAppendCommand(c, "PING") != REDIS_OK) throw std::runtime_error("keepalive ping");
+                        if (++keepalivePings % 60 == 0)
+                            LOG_INFO << "redis subscriber keepalive pings: " << keepalivePings;
+                        continue;
+                    }
+                    throw std::runtime_error("getreply");
+                }
+                if (!raw) continue;
                 std::unique_ptr<redisReply, decltype(&freeReplyObject)> rep((redisReply*)raw, &freeReplyObject);
-                if (rep->type != REDIS_REPLY_ARRAY || rep->elements != 3) continue;
+                if (rep->type != REDIS_REPLY_ARRAY || rep->elements != 3){ awaitingPong = 0; continue; }
                 redisReply* kind = rep->element[0];
                 if (!kind || kind->type != REDIS_REPLY_STRING) continue;
                 if (std::string((const char*)kind->str, kind->len) != "message") continue;
                 redisReply* ch = rep->element[1];
                 redisReply* pl = rep->element[2];
                 if (!ch || !pl || ch->type != REDIS_REPLY_STRING || pl->type != REDIS_REPLY_STRING) continue;
+                awaitingPong = 0;
                 try { cb(std::string((const char*)ch->str, ch->len), std::string((const char*)pl->str, pl->len)); }
                 catch (...) {}
             }

@@ -23,7 +23,6 @@ AsyncWorker& WorkerPools::analyticsPool() { static AsyncWorker analyticsWorker; 
 AsyncWorker& WorkerPools::metricsPool() { static AsyncWorker metricsWorker; return metricsWorker; }
 
 namespace {
-constexpr int kMaxThreads = 1024;
 int envThreads(const char* name, int fallback, int ceiling) {
     if (const char* e = std::getenv(name)) {
         try {
@@ -54,43 +53,61 @@ void WorkerPools::startAll() {
     if (hw == 0) hw = 4;
     if (hw > 16) hw = 16;
 
-    // Tuned for Oracle Cloud Free Tier (4 vCPUs / 12 GB RAM)
-    // Avoids heavy thread oversubscription: ~31 worker threads total instead of ~60.
-    // Worker pools park a thread for the whole duration of a remote call
-    // (Postgres round trip ~200ms, provider HTTP up to 20s), so the pool size is
-    // the in-flight capacity of that work class. Sizing is env-driven; kMaxThreads
-    // only guards a typo asking for an absurd thread count.
-    const int cpuThreads = envThreads("CPU_THREADS", 2, kMaxThreads);
-    const int critThreads = envThreads("CRITICAL_THREADS", 2, kMaxThreads);
-    const int callThreads = envThreads("CALL_THREADS", 2, kMaxThreads);
-    const int adminThreads = envThreads("ADMIN_THREADS", 1, kMaxThreads);
-    const int healthThreads = envThreads("HEALTH_THREADS", 1, kMaxThreads);
-    const int readThreads = envThreads("READ_THREADS", 3, kMaxThreads);
-    const int chatThreads = envThreads("CHAT_THREADS", 4, kMaxThreads);      // Raised: 3-4 SQL syncs per msg
-    const int notifThreads = envThreads("NOTIF_THREADS", 4, kMaxThreads);
-    const int mediaThreads = envThreads("MEDIA_THREADS", 2, kMaxThreads);
-    const int webhookThreads = envThreads("WEBHOOK_THREADS", 2, kMaxThreads);
-    const int aiThreads = envThreads("AI_THREADS", 3, kMaxThreads);          // Raised: Groq latency blocks
-    const int providerThreads = envThreads("PROVIDER_THREADS", 2, kMaxThreads);
-    const int authThreads = envThreads("AUTH_THREADS", 3, kMaxThreads);
-    const int analyticsThreads = envThreads("ANALYTICS_THREADS", 2, kMaxThreads);
-    const int metricsThreads = envThreads("METRICS_THREADS", 1, kMaxThreads);
+    // A pool parks its thread for the whole duration of a remote call, so its
+    // size is the in-flight capacity of that work class. Two ceilings apply: per
+    // pool (a typo must not spawn hundreds of threads) and a total budget (15
+    // pools times generous per-pool values oversubscribe the box and cost ~15x
+    // the RSS). Past the budget the pools scale down proportionally so the
+    // configured ratios survive.
+    const int poolCeiling = std::max(2, static_cast<int>(hw) * 4);
+    const int totalBudget = std::max(30, static_cast<int>(hw) * 12);
 
-    cpuPool().start(cpuThreads, readCap("CPU_QUEUE_CAPACITY", 512, 16384));
-    criticalPool().start(critThreads, readCap("CRITICAL_QUEUE_CAPACITY", 1024, 16384));
-    callPool().start(callThreads, readCap("CALL_QUEUE_CAPACITY", 256, 8192));
-    adminPool().start(adminThreads, readCap("ADMIN_QUEUE_CAPACITY", 64, 4096));
-    healthPool().start(healthThreads, readCap("HEALTH_QUEUE_CAPACITY", 64, 2048));
-    readPool().start(readThreads, readCap("READ_QUEUE_CAPACITY", 2048, 32768));
-    chatPool().start(chatThreads, readCap("CHAT_QUEUE_CAPACITY", 2048, 16384));
-    notificationPool().start(notifThreads, readCap("NOTIF_QUEUE_CAPACITY", 4096, 32768));
-    mediaPool().start(mediaThreads, readCap("MEDIA_QUEUE_CAPACITY", 256, 8192));
-    webhookPool().start(webhookThreads, readCap("WEBHOOK_QUEUE_CAPACITY", 1024, 8192));
-    aiPool().start(aiThreads, readCap("AI_QUEUE_CAPACITY", 128, 8192));
-    providerPool().start(providerThreads, readCap("PROVIDER_QUEUE_CAPACITY", 64, 4096));
-    authPool().start(authThreads, readCap("AUTH_QUEUE_CAPACITY", 256, 8192));
-    analyticsPool().start(analyticsThreads, readCap("ANALYTICS_QUEUE_CAPACITY", 1000, 16384));
-    metricsPool().start(metricsThreads, readCap("METRICS_QUEUE_CAPACITY", 2048, 8192));
+    int t[15] = {
+        envThreads("CPU_THREADS", 2, poolCeiling),
+        envThreads("CRITICAL_THREADS", 2, poolCeiling),
+        envThreads("CALL_THREADS", 2, poolCeiling),
+        envThreads("ADMIN_THREADS", 1, poolCeiling),
+        envThreads("HEALTH_THREADS", 1, poolCeiling),
+        envThreads("READ_THREADS", 3, poolCeiling),
+        envThreads("CHAT_THREADS", 4, poolCeiling),
+        envThreads("NOTIF_THREADS", 4, poolCeiling),
+        envThreads("MEDIA_THREADS", 2, poolCeiling),
+        envThreads("WEBHOOK_THREADS", 2, poolCeiling),
+        envThreads("AI_THREADS", 3, poolCeiling),
+        envThreads("PROVIDER_THREADS", 2, poolCeiling),
+        envThreads("AUTH_THREADS", 3, poolCeiling),
+        envThreads("ANALYTICS_THREADS", 2, poolCeiling),
+        envThreads("METRICS_THREADS", 1, poolCeiling),
+    };
+
+    int total = 0;
+    for (const int v : t) total += v;
+    if (total > totalBudget) {
+        std::cerr << "[WorkerPools] worker thread total " << total << " exceeds budget "
+                  << totalBudget << " for " << hw << " cores - scaling all pools down proportionally"
+                  << std::endl;
+        int scaled = 0;
+        for (int& v : t) { v = std::max(1, (v * totalBudget) / total); scaled += v; }
+        total = scaled;
+    }
+    std::cerr << "[WorkerPools] total worker threads = " << total << " (cores=" << hw
+              << ", per-pool ceiling=" << poolCeiling << ", budget=" << totalBudget << ")" << std::endl;
+
+    cpuPool().start(t[0], readCap("CPU_QUEUE_CAPACITY", 512, 16384));
+    criticalPool().start(t[1], readCap("CRITICAL_QUEUE_CAPACITY", 1024, 16384));
+    callPool().start(t[2], readCap("CALL_QUEUE_CAPACITY", 256, 8192));
+    adminPool().start(t[3], readCap("ADMIN_QUEUE_CAPACITY", 64, 4096));
+    healthPool().start(t[4], readCap("HEALTH_QUEUE_CAPACITY", 64, 2048));
+    readPool().start(t[5], readCap("READ_QUEUE_CAPACITY", 2048, 32768));
+    chatPool().start(t[6], readCap("CHAT_QUEUE_CAPACITY", 2048, 16384));
+    notificationPool().start(t[7], readCap("NOTIF_QUEUE_CAPACITY", 4096, 32768));
+    mediaPool().start(t[8], readCap("MEDIA_QUEUE_CAPACITY", 256, 8192));
+    webhookPool().start(t[9], readCap("WEBHOOK_QUEUE_CAPACITY", 1024, 8192));
+    aiPool().start(t[10], readCap("AI_QUEUE_CAPACITY", 128, 8192));
+    providerPool().start(t[11], readCap("PROVIDER_QUEUE_CAPACITY", 64, 4096));
+    authPool().start(t[12], readCap("AUTH_QUEUE_CAPACITY", 256, 8192));
+    analyticsPool().start(t[13], readCap("ANALYTICS_QUEUE_CAPACITY", 1000, 16384));
+    metricsPool().start(t[14], readCap("METRICS_QUEUE_CAPACITY", 2048, 8192));
 }
 
 void WorkerPools::stopAll() {
