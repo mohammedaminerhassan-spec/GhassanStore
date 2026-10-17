@@ -18,6 +18,8 @@
 #include <chrono>
 #include <filesystem>
 #include <thread>
+#include <atomic>
+#include <cstdio>
 
 static bool envFlag(const char* name) {
     const char* v = std::getenv(name);
@@ -199,6 +201,26 @@ int main() {
         return 1;
     }
 
+    // LOG_LEVEL overrides the baked config level so production can run at WARN
+    // without editing the image, and ops can still get INFO for one restart.
+    {
+        const char* llEnv = std::getenv("LOG_LEVEL");
+        if (llEnv && *llEnv) {
+            std::string lvl;
+            lvl.reserve(8);
+            for (const char* p = llEnv; *p && lvl.size() < 8; ++p) {
+                lvl.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(*p))));
+            }
+            if (lvl == "TRACE") drogon::app().setLogLevel(trantor::Logger::kTrace);
+            else if (lvl == "DEBUG") drogon::app().setLogLevel(trantor::Logger::kDebug);
+            else if (lvl == "INFO") drogon::app().setLogLevel(trantor::Logger::kInfo);
+            else if (lvl == "WARN") drogon::app().setLogLevel(trantor::Logger::kWarn);
+            else if (lvl == "ERROR") drogon::app().setLogLevel(trantor::Logger::kError);
+            else if (lvl == "FATAL") drogon::app().setLogLevel(trantor::Logger::kFatal);
+            LOG_WARN << "LOG_LEVEL override applied: " << lvl;
+        }
+    }
+
     {
         const char* dbUrlEnv = std::getenv("DATABASE_URL");
         std::string connInfo;
@@ -253,11 +275,9 @@ int main() {
         try {
 
             int dbConns = 5;
-            if (const char* envConns = std::getenv("DB_CONNS")) { try{ dbConns = std::stoi(envConns); if(dbConns<1) dbConns=1; if(dbConns>50) dbConns=50; } catch(...){ LOG_ERROR<<"Invalid DB_CONNS, using 5"; } }
+            if (const char* envConns = std::getenv("DB_CONNS")) { try{ dbConns = std::stoi(envConns); if(dbConns<1) dbConns=1; if(dbConns>250) dbConns=250; } catch(...){ LOG_ERROR<<"Invalid DB_CONNS, using 5"; } }
             g_db = drogon::orm::DbClient::newPgClient(connInfo, dbConns);
             LOG_INFO << "DB client created (" << dbConns << " conns, RAM-aware) -> " << connInfo.substr(0, connInfo.find("password")) << "***";
-
-            if (dbConns > 10) LOG_WARN << "DB_CONNS=" << dbConns << " exceeds Neon-safe default 10 — monitor pool wait before scaling";
         } catch (const std::exception& e) {
             LOG_FATAL << "Failed to create DB client: " << e.what();
             return 1;
@@ -376,12 +396,25 @@ int main() {
         drogon::app().quit();
     });
 
+    // Correlation id: counter+clock beats a uuid here (no OpenSSL RNG, no locks) and
+    // stays unique per process, which is all a trace id needs.
+    static std::atomic<unsigned long long> g_corrSeq{0};
     drogon::app().registerPostHandlingAdvice([](const drogon::HttpRequestPtr& req, const drogon::HttpResponsePtr& resp){
 
         std::string corr = req->getHeader("X-Correlation-ID");
         if (corr.empty()) corr = req->getHeader("X-Request-ID");
 
-        if (corr.empty() || corr.size() > 128 || corr.find('\r') != std::string::npos || corr.find('\n') != std::string::npos) corr = drogon::utils::getUuid();
+        if (corr.empty() || corr.size() > 128 || corr.find('\r') != std::string::npos || corr.find('\n') != std::string::npos) {
+            char buf[40];
+            const auto seq = g_corrSeq.fetch_add(1, std::memory_order_relaxed);
+            const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::system_clock::now().time_since_epoch())
+                                .count();
+            std::snprintf(buf, sizeof(buf), "%llx%08llx",
+                          static_cast<unsigned long long>(us),
+                          static_cast<unsigned long long>(seq & 0xffffffffULL));
+            corr.assign(buf);
+        }
         resp->addHeader("X-Request-ID", corr);
         const std::string origin = req->getHeader("Origin");
         const bool dev = g_isDev;

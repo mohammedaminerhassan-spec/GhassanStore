@@ -6,6 +6,7 @@
 #include <json/json.h>
 #include <chrono>
 #include <mutex>
+#include "../utils/JsonWrite.h"
 using namespace drogon;
 
 namespace {
@@ -64,7 +65,7 @@ drogon::HttpResponsePtr probeResponse() {
             g_probe.at = now;
         }
     }
-    auto r = drogon::HttpResponse::newHttpJsonResponse(out);
+    auto r = ::utils::jsonResponse(out);
     if (out["status"].asString() != "ready") r->setStatusCode(drogon::k503ServiceUnavailable);
     return r;
 }
@@ -74,7 +75,7 @@ drogon::HttpResponsePtr probeResponse() {
 void HealthController::live(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     Json::Value out;
     out["status"] = "ok";
-    cb(drogon::HttpResponse::newHttpJsonResponse(out));
+    cb(::utils::jsonResponse(out));
 }
 
 void HealthController::ready(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {

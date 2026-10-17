@@ -10,6 +10,24 @@
 
 namespace utils {
 
+namespace {
+// parseFromStream builds an istringstream per call, which is the slowest jsoncpp
+// entry point; parseFromString on a pre-tuned builder avoids it. This runs on
+// every authenticated request, so the difference is measurable under load.
+bool parseJsonFast(const std::string& text, Json::Value& out) {
+    static const Json::CharReaderBuilder builder = [] {
+        Json::CharReaderBuilder b;
+        b["collectComments"] = false;
+        b["allowComments"] = false;
+        b["failIfExtra"] = false;
+        return b;
+    }();
+    std::unique_ptr<Json::CharReader> rd(builder.newCharReader());
+    std::string errs;
+    return rd->parse(text.c_str(), text.c_str() + text.size(), &out, &errs);
+}
+}  // namespace
+
 const std::string JwtUtil::kIssuer = "ghassanstore";
 const std::string JwtUtil::kAudience = "ghassanstore-api";
 
@@ -151,20 +169,21 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
 
     std::string headerJson = base64UrlDecode(encH);
     if (headerJson.empty()) return "";
-    Json::Value h; std::string e; std::istringstream hs(headerJson);
-    if (!Json::parseFromStream(Json::CharReaderBuilder(), hs, &h, &e)) return "";
-    if (h.get("alg","").asString() != "HS256") return "";
-    if (h.get("typ","").asString() != "JWT") return "";
+    // Every token we sign carries the same header, so compare the decoded bytes
+    // directly and only fall back to a JSON parse for foreign issuers.
+    if (headerJson != "{\"alg\":\"HS256\",\"typ\":\"JWT\"}") {
+        Json::Value h;
+        if (!parseJsonFast(headerJson, h)) return "";
+        if (h.get("alg", "").asString() != "HS256") return "";
+        if (h.get("typ", "").asString() != "JWT") return "";
+    }
     std::string signing = encH + "." + encP;
     std::string expected = base64UrlEncode(hmacSha256(secret_, signing));
     if (expected.size() != sig.size() || CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return "";
     std::string payloadJson = base64UrlDecode(encP);
     if (payloadJson.empty()) return "";
-    Json::CharReaderBuilder r;
     Json::Value payload;
-    std::string errs;
-    std::istringstream iss(payloadJson);
-    if (!Json::parseFromStream(r, iss, &payload, &errs)) return "";
+    if (!parseJsonFast(payloadJson, payload)) return "";
     long exp = payload.get("exp", 0).asInt64();
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     if (exp < now) return "";

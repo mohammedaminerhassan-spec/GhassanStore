@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include "../utils/JsonWrite.h"
 using namespace drogon;
 
 namespace {
@@ -25,7 +26,7 @@ drogon::orm::DbClientPtr dbClient() {
 
 HttpResponsePtr err(int code, const std::string& e) {
     Json::Value v; v["error"] = e;
-    auto r = HttpResponse::newHttpJsonResponse(v);
+    auto r = ::utils::jsonResponse(v);
     r->setStatusCode(static_cast<HttpStatusCode>(code));
     return r;
 }
@@ -165,13 +166,13 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         const std::string productId = (*j).get("product_id", "").asString().empty()
             ? (*j).get("productId", "").asString()
             : (*j).get("product_id", "").asString();
-        const int qty = (*j).get("quantity", 1).asInt();
+        bool qtyOk = true; const int qty = ::utils::asIntStrict((*j).get("quantity", Json::Value()), 1, 0, 1000000000, qtyOk);
         std::string idem = (*j).get("idempotency_key", "").asString();
         if (idem.empty()) idem = (*j).get("idempotencyKey", "").asString();
         std::string orderId = (*j).get("id", "").asString();
 
         if (productId.empty() || productId.size() > 128) return err(k400BadRequest, "invalid_product");
-        if (qty < 1 || qty > 999) return err(k400BadRequest, "invalid_quantity");
+        if (!qtyOk || qty < 1 || qty > 999) return err(k400BadRequest, "invalid_quantity");
         if (idem.size() > 128) return err(k400BadRequest, "invalid_idempotency_key");
         if (orderId.empty()) orderId = drogon::utils::getUuid();
         if (!validOrderId(orderId)) return err(k400BadRequest, "invalid_id");
@@ -189,7 +190,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 Json::Value out;
                 out["order"] = rowToOrder(existing[0]);
                 out["duplicate"] = true;
-                return HttpResponse::newHttpJsonResponse(out);
+                return ::utils::jsonResponse(out);
             }
 
             auto trx = db->newTransaction();
@@ -257,7 +258,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                     Json::Value out;
                     out["order"] = rowToOrder(prev[0]);
                     out["duplicate"] = true;
-                    return HttpResponse::newHttpJsonResponse(out);
+                    return ::utils::jsonResponse(out);
                 }
             }
             trx.reset();
@@ -273,7 +274,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             Json::Value out;
             out["order"] = rowToOrder(res[0]);
             out["duplicate"] = duplicate;
-            auto r = HttpResponse::newHttpJsonResponse(out);
+            auto r = ::utils::jsonResponse(out);
             r->setStatusCode(k201Created);
             return r;
         } catch (const drogon::orm::DrogonDbException& e) {
@@ -369,7 +370,7 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
                     out["nextCursor"] = last["created_at"].as<std::string>() + "," + last["id"].as<std::string>();
                 } catch (...) {}
             }
-            auto resp = HttpResponse::newHttpJsonResponse(out);
+            auto resp = ::utils::jsonResponse(out);
             if (!cursorUsed) resp->addHeader("Deprecation", "true");
             return resp;
         } catch (const drogon::orm::DrogonDbException& e) {
@@ -406,7 +407,7 @@ void OrderController::getOne(const HttpRequestPtr& req, std::function<void(const
             if (buyer != uid && merchant != uid) return err(k403Forbidden, "forbidden");
             Json::Value out;
             out["order"] = rowToOrder(r0);
-            return HttpResponse::newHttpJsonResponse(out);
+            return ::utils::jsonResponse(out);
         } catch (...) { return err(k500InternalServerError, "internal"); }
     }, std::move(cb));
 }
@@ -469,7 +470,7 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
         const std::string buyer2 = res2[0]["buyer_id"].as<std::string>();
         const std::string merchant2 = res2[0]["merchant_id"].as<std::string>();
         notifyStatusChange(db, buyer2 == uid ? merchant2 : buyer2, id, to);
-        return HttpResponse::newHttpJsonResponse(out);
+        return ::utils::jsonResponse(out);
     } catch (...) { return err(k500InternalServerError, "internal"); }
 }
 

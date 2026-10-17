@@ -14,6 +14,7 @@
 #include <string>
 #include <sstream>
 #include <vector>
+#include "../utils/JsonWrite.h"
 
 namespace {
 using namespace drogon;
@@ -34,7 +35,7 @@ drogon::orm::DbClientPtr dbClient() {
 HttpResponsePtr errorResp(HttpStatusCode code, const std::string& value) {
     Json::Value e;
     e["error"] = value;
-    auto r = HttpResponse::newHttpJsonResponse(e);
+    auto r = ::utils::jsonResponse(e);
     r->setStatusCode(code);
     return r;
 }
@@ -259,7 +260,7 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                     nextCursor = ::utils::JwtUtil::base64UrlEncode(
                         std::to_string(last["last_message_at"].as<long long>()) + ":" + last["id"].as<std::string>());
                 }
-                auto resp = HttpResponse::newHttpJsonResponse(out);
+                auto resp = ::utils::jsonResponse(out);
                 resp->addHeader("X-Next-Cursor", nextCursor);
                 resp->addHeader("X-Has-More", hasMore ? "1" : "0");
                 done(resp);
@@ -415,10 +416,16 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                         ::utils::JwtUtil::base64UrlEncode(std::to_string(newestSeq) + ":" + newestId);
                 }
 
-                auto resp = HttpResponse::newHttpJsonResponse(out);
+                auto resp = ::utils::jsonResponse(out);
                 if (legacyOffset) resp->addHeader("Deprecation", "true");
                 done(resp);
-            } catch (...) { done(errorResp(k503ServiceUnavailable, "messages_failed")); }
+            } catch (const std::exception& ex) {
+                LOG_ERROR << "messages list failed: " << ex.what();
+                done(errorResp(k503ServiceUnavailable, "messages_failed"));
+            } catch (...) {
+                LOG_ERROR << "messages list failed: unknown exception";
+                done(errorResp(k503ServiceUnavailable, "messages_failed"));
+            }
         }, std::move(cb));
 }
 
@@ -434,12 +441,12 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     const std::string text = json.get("text", "").asString();
     const std::string type = json.get("messageType", json.get("message_type", "text")).asString();
     const std::string media = json.get("mediaUrl", json.get("media_url", "")).asString();
-    const int durationSeconds = std::clamp(json.get("durationSeconds", json.get("duration_seconds", 0)).asInt(), 0, 86400);
+    const int durationSeconds = ::utils::asIntClamped(json.get("durationSeconds", json.get("duration_seconds", Json::Value())), 0, 0, 86400);
     const std::string fileName = json.get("fileName", json.get("file_name", "")).asString();
     const std::string mimeType = json.get("mimeType", json.get("mime_type", "")).asString();
     const std::string thumbnailUrl = json.get("thumbnailUrl", json.get("thumbnail_url", "")).asString();
 
-    const long long fileSizeRaw = json.get("fileSize", json.get("file_size", 0)).asInt64();
+    const long long fileSizeRaw = ::utils::asInt64Clamped(json.get("fileSize", json.get("file_size", Json::Value())), 0, 0, 16777216);
     if (fileSizeRaw < 0 || fileSizeRaw > 16777216) { cb(errorResp(k400BadRequest, "file_too_large")); return; }
     const long long fileSize = fileSizeRaw;
 
@@ -468,6 +475,17 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
             try {
                 auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
+
+                if (g_groq && !text.empty()) {
+                    services::ModerationResult mod;
+                    try {
+                        mod = g_groq->moderate("رسالة", "", text, "ar", 5);
+                    } catch (...) {}
+                    if (!mod.providerFailed && !mod.isSafe) {
+                        done(errorResp(k422UnprocessableEntity, "content_policy_violation"));
+                        return;
+                    }
+                }
 
                 auto trx = db->newTransaction();
                 if (!trx) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
@@ -512,17 +530,6 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 }
 
                 if (!duplicate) {
-                    // Moderation: reject unsafe message text before writing
-                    if (g_groq && !text.empty()) {
-                        try {
-                            services::ModerationResult mod = g_groq->moderate("رسالة", "", text, "ar");
-                            if (!mod.providerFailed && !mod.isSafe) {
-                                try { trx->rollback(); } catch (...) {}
-                                done(errorResp(k422UnprocessableEntity, "content_policy_violation"));
-                                return;
-                            }
-                        } catch (...) {}
-                    }
                     msgId = drogon::utils::getUuid();
                     auto sr = trx->execSqlSync(
                         "UPDATE conversations SET last_seq=last_seq+1,last_message=$1,"
@@ -606,8 +613,14 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 ack["createdAt"] = Json::Int64(ts);
                 ack["duplicate"] = duplicate;
                 ack["conversation_seq"] = Json::Int64(seq);
-                done(HttpResponse::newHttpJsonResponse(ack));
-            } catch (...) { done(errorResp(k503ServiceUnavailable, "message_send_failed")); }
+                done(::utils::jsonResponse(ack));
+            } catch (const std::exception& ex) {
+                LOG_ERROR << "send message failed: " << ex.what();
+                done(errorResp(k503ServiceUnavailable, "message_send_failed"));
+            } catch (...) {
+                LOG_ERROR << "send message failed: unknown exception";
+                done(errorResp(k503ServiceUnavailable, "message_send_failed"));
+            }
         }, std::move(cb));
 }
 
@@ -645,7 +658,7 @@ void ConversationController::markRead(const drogon::HttpRequestPtr& req,
                 Json::Value out;
                 out["unreadCount"] = 0;
                 out["last_read_seq"] = Json::Int64(target);
-                done(HttpResponse::newHttpJsonResponse(out));
+                done(::utils::jsonResponse(out));
             } catch (...) { done(errorResp(k503ServiceUnavailable, "mark_read_failed")); }
         }, std::move(cb));
 }
@@ -713,7 +726,7 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                 out["otherUserName"] = target[0]["name"].as<std::string>();
                 out["otherUserAvatar"] = target[0]["avatar_uri"].as<std::string>();
                 out["otherUserOnline"] = false;
-                done(HttpResponse::newHttpJsonResponse(out));
+                done(::utils::jsonResponse(out));
             } catch (...) { done(errorResp(k503ServiceUnavailable, "conversation_create_failed")); }
         }, std::move(cb));
 }

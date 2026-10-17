@@ -140,7 +140,8 @@ std::string GroqService::chat(const std::string& userMessage, const std::string&
 }
 
 ModerationResult GroqService::moderate(const std::string& title, const std::string& category,
-                                       const std::string& description, const std::string& lang) {
+                                       const std::string& description, const std::string& lang,
+                                       long timeoutSeconds) {
     ModerationResult r;
     r.generatedDescription = description;
     if (apiKey_.empty() || apiKey_=="YOUR_GROQ_API_KEY_HERE") {
@@ -185,7 +186,7 @@ ModerationResult GroqService::moderate(const std::string& title, const std::stri
     Json::StreamWriterBuilder wb; wb["indentation"]="";
     ::utils::CircuitBreaker::ProbeGuard probe(groqModBreaker);
     auto resp = http_->postJson("https://api.groq.com/openai/v1/chat/completions",
-                                Json::writeString(wb, req), apiKey_, true, 20L);
+                                Json::writeString(wb, req), apiKey_, true, timeoutSeconds);
     if (resp.code != 200) {
         LOG_WARN << "Groq moderation failed: HTTP " << resp.code
                   << " model=" << req["model"].asString()

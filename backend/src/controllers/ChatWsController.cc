@@ -9,6 +9,7 @@
 #include <json/json.h>
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
+#include "../utils/JsonWrite.h"
 #include <sstream>
 #include <algorithm>
 #include <atomic>
@@ -499,7 +500,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
         if (targetId.empty()) targetId = j.get("target_user_id", "").asString();
         const std::string signalType = j.get("signalType", "").asString();
         const std::string roomName = j.get("roomName", "").asString();
-        long long callId = j.get("callId", j.get("call_id", 0)).asInt64();
+        long long callId = ::utils::asInt64Clamped(j.get("callId", j.get("call_id", Json::Value())), 0, 0, 9223372036854775807LL);
         if (targetId.empty() || targetId == senderId || targetId.size() > 128 || signalType.empty() || signalType.size() > 64 ||
             roomName.size() > 128 || callId <= 0) return;
         const Json::Value payload = j.get("payload", Json::Value(Json::objectValue));
@@ -546,9 +547,9 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     std::string mediaUrl = j.get("media_url", "").asString();
     if (mediaUrl.empty()) mediaUrl = j.get("mediaUrl", "").asString();
     if (mediaUrl.size() > 4096) { sendWsError("media_url_too_long"); return; }
-    const int durationSeconds = std::clamp(j.get("durationSeconds", j.get("duration_seconds", 0)).asInt(), 0, 86400);
+    const int durationSeconds = ::utils::asIntClamped(j.get("durationSeconds", j.get("duration_seconds", Json::Value())), 0, 0, 86400);
     const std::string fileName = j.get("fileName", j.get("file_name", "")).asString();
-    const int64_t fileSizeRaw = j.get("fileSize", j.get("file_size", 0)).asInt64();
+    const int64_t fileSizeRaw = ::utils::asInt64Clamped(j.get("fileSize", j.get("file_size", Json::Value())), 0, 0, 16777216);
     if (fileSizeRaw < 0 || fileSizeRaw > 16777216LL) { sendWsError("file_too_large"); return; }
     const int64_t fileSize = fileSizeRaw;
     const std::string mimeType = j.get("mimeType", j.get("mime_type", "")).asString();
@@ -619,7 +620,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
 
                 if (g_groq && !text.empty()) {
                     try {
-                        services::ModerationResult mod = g_groq->moderate("رسالة", "", text, "ar");
+                        services::ModerationResult mod = g_groq->moderate("رسالة", "", text, "ar", 5);
                         if (!mod.providerFailed && !mod.isSafe) {
                             Json::Value err;
                             err["type"] = "error";

@@ -354,18 +354,24 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
     if (!available_.load() && !probe()) return false;
     if (!pool_) return false;
     try {
+        // INCR + first-hit EXPIRE in one atomic round trip: a crash between the two
+        // commands used to leave a key with no TTL (permanent rate limit + leak).
+        static const std::string kIncrExpireLua =
+            "local n = redis.call('INCR', KEYS[1]) "
+            "if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end "
+            "return n";
+        std::vector<std::string> keys;
+        keys.push_back(key);
+        std::vector<std::string> args;
+        args.push_back(std::to_string(ttlSec));
         auto conn = pool_->conns->fetch();
-        sw::redis::cmd::incr(conn, key);
+        sw::redis::cmd::eval(conn, kIncrExpireLua, keys.begin(), keys.end(), args.begin(), args.end());
         auto reply = conn.recv();
         if (!reply || reply->type != REDIS_REPLY_INTEGER) {
             recordFailure();
             return false;
         }
         out = reply->integer;
-        if (out == 1) {
-            sw::redis::cmd::expire(conn, key, ttlSec);
-            conn.recv();
-        }
         recordSuccess();
         return true;
     } catch (...) {

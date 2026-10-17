@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <utility>
+#include "../utils/JsonWrite.h"
 
 namespace utils {
 
@@ -30,7 +31,7 @@ inline void queueToLoopSafe(std::shared_ptr<std::function<void(const drogon::Htt
     if (!response) {
         Json::Value err;
         err["error"] = "internal_error";
-        response = drogon::HttpResponse::newHttpJsonResponse(err);
+        response = ::utils::jsonResponse(err);
         response->setStatusCode(drogon::k500InternalServerError);
     }
     try {
@@ -63,7 +64,7 @@ private:
 inline drogon::HttpResponsePtr makeError(const char* code, drogon::HttpStatusCode status) {
     Json::Value err;
     err["error"] = code;
-    auto response = drogon::HttpResponse::newHttpJsonResponse(err);
+    auto response = ::utils::jsonResponse(err);
     response->setStatusCode(status);
     return response;
 }

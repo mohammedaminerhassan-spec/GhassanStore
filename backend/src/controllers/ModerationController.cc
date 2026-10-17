@@ -13,6 +13,7 @@
 #include <iterator>
 #include <chrono>
 #include <cctype>
+#include "../utils/JsonWrite.h"
 using namespace drogon;
 
 namespace {
@@ -70,7 +71,7 @@ bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpRespon
             return true;
         if (n > cap) {
             Json::Value e; e["error"] = "ai_quota_exceeded";
-            auto r = HttpResponse::newHttpJsonResponse(e);
+            auto r = ::utils::jsonResponse(e);
             r->setStatusCode(k429TooManyRequests);
             cb(r);
             return false;
@@ -78,7 +79,7 @@ bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpRespon
     }
     if (quota.allow(uid, cap)) return true;
     Json::Value e; e["error"] = "ai_quota_exceeded";
-    auto r = HttpResponse::newHttpJsonResponse(e);
+    auto r = ::utils::jsonResponse(e);
     r->setStatusCode(k429TooManyRequests);
     cb(r);
     return false;
@@ -88,7 +89,7 @@ bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpRespon
 void ModerationController::check(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) {
         Json::Value e; e["error"]="unauthorized";
-        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+        auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
         [req](auto&& workerCb){ checkBlocking(req, std::move(workerCb)); },
@@ -120,7 +121,7 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     if (desc.size() > 4000) desc.resize(4000);
     if (!g_groq) {
         Json::Value e; e["error"] = "moderation_unavailable";
-        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
+        auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
         cb(r); return;
     }
     services::ModerationResult r;
@@ -140,13 +141,13 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     // Stay on 200: the Android DTO declares is_safe as a non-null Boolean, so a
     // null body or a 503 makes the client fail to parse instead of surfacing the
     // real reason. evaluated/verdict carry the failure signal instead.
-    cb(HttpResponse::newHttpJsonResponse(out));
+    cb(::utils::jsonResponse(out));
 }
 
 void ModerationController::salesCoach(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) {
         Json::Value e; e["error"]="unauthorized";
-        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+        auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
         [req](auto&& workerCb){ salesCoachBlocking(req, std::move(workerCb)); },
@@ -156,11 +157,11 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     if (!aiQuotaAllow(req, cb, 200, "chat")) return;
     auto j = req->getJsonObject();
     std::string merchant = j?(*j)["merchant_name"].asString():"";
-    int products = j?(*j)["products_count"].asInt():0;
-    int reels = j?(*j)["reels_count"].asInt():0;
-    int followers = j?(*j)["followers_count"].asInt():0;
-    int totalViews = j?(*j)["total_views"].asInt():0;
-    int totalLikes = j?(*j)["total_likes"].asInt():0;
+    int products = j?::utils::asIntClamped((*j)["products_count"], 0, 0, 1000000000):0;
+    int reels = j?::utils::asIntClamped((*j)["reels_count"], 0, 0, 1000000000):0;
+    int followers = j?::utils::asIntClamped((*j)["followers_count"], 0, 0, 1000000000):0;
+    int totalViews = j?::utils::asIntClamped((*j)["total_views"], 0, 0, 2000000000):0;
+    int totalLikes = j?::utils::asIntClamped((*j)["total_likes"], 0, 0, 2000000000):0;
     std::string language = j?(*j)["language"].asString():"";
     std::string msg = j?(*j)["message"].asString():"";
     if (merchant.size() > 200) merchant.resize(200);
@@ -215,8 +216,8 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
                 std::string d = it["description"].asString();
                 if (!d.empty()) { if (d.size() > 80) d.resize(80); s += " - " + d; }
             }
-            if (it.isMember("views")) { try { s += " views:" + std::to_string(it["views"].asInt()); } catch (...) {} }
-            if (it.isMember("likes")) { try { s += " likes:" + std::to_string(it["likes"].asInt()); } catch (...) {} }
+            if (it.isMember("views")) { s += " views:" + std::to_string(::utils::asIntClamped(it["views"], 0, 0, 2000000000)); }
+            if (it.isMember("likes")) { s += " likes:" + std::to_string(::utils::asIntClamped(it["likes"], 0, 0, 2000000000)); }
             if (s.size() > 1500) break;
         }
         if (n > 0 && storeCtx.size() + s.size() < 1900) storeCtx += s;
@@ -226,7 +227,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
 
     if (msg.empty()) {
         Json::Value e; e["error"]="message_required";
-        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
 
     std::string reply;
@@ -249,18 +250,18 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     }
     if (reply.empty()) {
         Json::Value e; e["error"]="ai_unavailable";
-        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
     }
 
     Json::Value out; out["reply"]=reply;
     out["is_business_plan"]=is_plan;
-    cb(HttpResponse::newHttpJsonResponse(out));
+    cb(::utils::jsonResponse(out));
 }
 
 void ModerationController::groqChat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) {
         Json::Value e; e["error"]="unauthorized";
-        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+        auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
         [req](auto&& workerCb){ groqChatBlocking(req, std::move(workerCb)); },
@@ -270,7 +271,7 @@ void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::func
     if (!aiQuotaAllow(req, cb, 200, "chat")) return;
     if (!g_groq) {
         Json::Value e; e["error"]="ai_unavailable";
-        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
     }
     auto j = req->getJsonObject();
     std::string msg = j?(*j)["message"].asString():"";
@@ -291,7 +292,7 @@ void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::func
     }
     std::string reply = g_groq->chat(msg, history, storeCtx);
     Json::Value out; out["reply"]=reply;
-    cb(HttpResponse::newHttpJsonResponse(out));
+    cb(::utils::jsonResponse(out));
 }
 
 void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -299,7 +300,7 @@ void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std:
 }
 
 void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    if (!requireAuth(req)) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (!requireAuth(req)) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!aiQuotaAllow(req, cb, 60, "analyze_images")) return;
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [req](auto&& done) {
         auto j = req->getJsonObject();
@@ -327,6 +328,6 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         out["evaluated"] = !r.providerFailed;
         out["image_count"] = count;
         out["image_urls"] = urls;
-        done(HttpResponse::newHttpJsonResponse(out));
+        done(::utils::jsonResponse(out));
     }, std::move(cb));
 }

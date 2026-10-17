@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <string>
+#include "../utils/JsonWrite.h"
 
 namespace {
 using namespace drogon;
@@ -21,7 +22,7 @@ std::string userId(const HttpRequestPtr& req) {
 
 HttpResponsePtr err(HttpStatusCode code, const char* msg) {
     Json::Value e; e["error"] = msg;
-    auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(code); return r;
+    auto r = ::utils::jsonResponse(e); r->setStatusCode(code); return r;
 }
 
 long long nowMs() {
@@ -74,7 +75,7 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
     if (auto c = ::utils::LruCache::instance().getShared(cacheKey)) {
         auto r = HttpResponse::newHttpResponse();
         r->setBody(*c);
-        r->addHeader("Content-Type", "application/json");
+        ::utils::markJson(r);
         r->addHeader("X-Cache", "HIT");
         cb(r);
         return;
@@ -85,7 +86,7 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             ::utils::LruCache::instance().put(cacheKey, rv, 60);
             auto r = HttpResponse::newHttpResponse();
             r->setBody(rv);
-            r->addHeader("Content-Type", "application/json");
+            ::utils::markJson(r);
             r->addHeader("X-Cache", "HIT-REDIS");
             cb(r);
             return;
@@ -241,7 +242,7 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
         out["series"] = series;
         out["top_products"] = topArr;
 
-        auto resp = HttpResponse::newHttpJsonResponse(out);
+        auto resp = ::utils::jsonResponse(out);
         resp->addHeader("X-Cache", "MISS");
         thread_local Json::StreamWriterBuilder wb;
         wb["indentation"] = "";

@@ -12,6 +12,7 @@
 #include <thread>
 #if defined(__linux__)
 #include <sys/resource.h>
+#include "../utils/JsonWrite.h"
 #endif
 using namespace drogon;
 
@@ -119,7 +120,7 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
     }
     auto resp = HttpResponse::newHttpResponse();
     resp->setBody(out.str());
-    resp->addHeader("Content-Type", "text/plain; version=0.0.4");
+    ::utils::setContentType(resp, "text/plain; version=0.0.4");
     resp->addHeader("Cache-Control", "no-store");
     cb(resp);
 }

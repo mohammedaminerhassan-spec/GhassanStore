@@ -15,6 +15,7 @@
 #include "../utils/JwtUtil.h"
 #include "../services/GroqService.h"
 #include <fmt/format.h>
+#include "../utils/JsonWrite.h"
 using namespace drogon;
 
 namespace {
@@ -126,9 +127,9 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     std::string merchantId = req->getParameter("merchant_id");
     if (merchantId.empty()) merchantId = req->getParameter("merchantId");
 
-    if (merchantId.size() > 128) { Json::Value e; e["error"] = "invalid_merchant"; auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (merchantId.size() > 128) { Json::Value e; e["error"] = "invalid_merchant"; auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string category = req->getParameter("category");
-    if (category.size() > 100) { Json::Value e; e["error"] = "invalid_category"; auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (category.size() > 100) { Json::Value e; e["error"] = "invalid_category"; auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string search = req->getParameter("search");
     if (search.size() > 200) search.resize(200);
 
@@ -136,7 +137,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
 
     if (cursor.size() > 512) {
         Json::Value e; e["error"] = "invalid_cursor";
-        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     bool hasCursor = false;
     long long cursorDate = 0;
@@ -146,19 +147,19 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         const auto sep = decoded.find(':');
         if (sep == std::string::npos) {
             Json::Value e; e["error"] = "invalid_cursor";
-            auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
         }
         try {
             cursorDate = std::stoll(decoded.substr(0, sep));
             cursorId = decoded.substr(sep + 1);
             if (cursorId.size() > 128) {
                 Json::Value e; e["error"] = "invalid_cursor";
-                auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
             }
             hasCursor = !cursorId.empty();
         } catch (...) {
             Json::Value e; e["error"] = "invalid_cursor";
-            auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
         }
     }
 
@@ -186,7 +187,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         } else { bodyOut = cached; }
         auto resp = HttpResponse::newHttpResponse();
         resp->setBody(bodyOut);
-        resp->addHeader("Content-Type", "application/json");
+        ::utils::markJson(resp);
         resp->addHeader("Cache-Control", "public, max-age=10, stale-while-revalidate=30");
         resp->addHeader("X-Cache", hitVal);
         resp->addHeader("X-Has-More", hasMoreOut);
@@ -209,7 +210,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
 
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto buildArr = [&](const drogon::orm::Result &res) {
             Json::Value arr(Json::arrayValue);
             const std::size_t count = std::min<std::size_t>(res.size(), static_cast<std::size_t>(limit));
@@ -313,7 +314,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         const std::string body = Json::writeString(wb, arr);
         auto resp = HttpResponse::newHttpResponse();
         resp->setBody(body);
-        resp->addHeader("Content-Type", "application/json");
+        ::utils::markJson(resp);
         resp->addHeader("Cache-Control", "public, max-age=10, stale-while-revalidate=30");
         resp->addHeader("X-Cache", "MISS");
         resp->addHeader("X-Has-More", hasMore ? "true" : "false");
@@ -328,7 +329,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     } catch (const std::exception& e) {
         LOG_ERROR << "Product list error: " << e.what();
         Json::Value err; err["error"] = "internal";
-        auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
@@ -346,19 +347,19 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ",0)==0) { extern std::shared_ptr<::utils::JwtUtil> g_jwt; uid = g_jwt->verifyAccessToken(auth.substr(7)); }
-    if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     auto j = req->getJsonObject();
-    if (!j) { Json::Value e; e["error"]="invalid json"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string id = (*j).get("id","").asString();
     if (id.empty()) id = drogon::utils::getUuid();
 
-    if (id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string title = (*j).get("title","").asString();
-    if (title.empty() || title.size() > 200) { Json::Value e; e["error"]="invalid title"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (title.empty() || title.size() > 200) { Json::Value e; e["error"]="invalid title"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string category = trimAscii((*j).get("category","").asString());
-    if (category.empty() || category.size() > 100) { Json::Value e; e["error"]="invalid category"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (category.empty() || category.size() > 100) { Json::Value e; e["error"]="invalid category"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     double price = (*j).get("price",0).asDouble();
-    if (!std::isfinite(price) || price < 0 || price > 1000000) { Json::Value e; e["error"]="invalid price"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (!std::isfinite(price) || price < 0 || price > 1000000) { Json::Value e; e["error"]="invalid price"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     price = std::round(price * 100.0) / 100.0;
     std::string currency = (*j).get("currency","MAD").asString();
     if (currency.size() > 8) currency.resize(8);
@@ -368,7 +369,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (merchant_id.empty()) merchant_id = (*j).get("merchantId","").asString();
 
     if (merchant_id.empty()) merchant_id = uid;
-    if (merchant_id != uid) { Json::Value e; e["error"]="forbidden: merchant mismatch"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
+    if (merchant_id != uid) { Json::Value e; e["error"]="forbidden: merchant mismatch"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
     std::string merchant_name = (*j).get("merchant_name","").asString();
     if (merchant_name.empty()) merchant_name = (*j).get("merchantName","").asString();
     if (merchant_name.empty()) merchant_name = merchant_id;
@@ -376,15 +377,15 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (description.size() > 5000) description = description.substr(0,5000);
     std::string logo_uri = trimAscii((*j).get("logo_uri","").asString());
     if (logo_uri.empty()) logo_uri = trimAscii((*j).get("logoUri","").asString());
-    if (!singleMediaUrlOk(logo_uri, true)) { Json::Value e; e["error"]="invalid logo_uri"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (!singleMediaUrlOk(logo_uri, true)) { Json::Value e; e["error"]="invalid logo_uri"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     const std::vector<std::string> imageList = readImageList(*j, kMaxProductImages);
     std::string images_uris = joinComma(imageList);
     std::string images_uris_json = toJsonbArrayLiteral(imageList);
     std::string reels_uri = trimAscii((*j).get("reels_uri","").asString());
     if (reels_uri.empty()) reels_uri = trimAscii((*j).get("reelsUri","").asString());
-    if (!singleMediaUrlOk(reels_uri, true)) { Json::Value e; e["error"]="invalid reels_uri"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-    int quantity = (*j).get("quantity",0).asInt();
-    if (quantity < 0 || quantity > 100000000) { Json::Value e; e["error"]="invalid quantity"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (!singleMediaUrlOk(reels_uri, true)) { Json::Value e; e["error"]="invalid reels_uri"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    bool quantityOk = true; int quantity = ::utils::asIntStrict((*j).get("quantity", Json::Value()), 0, -1000000000, 1000000000, quantityOk);
+    if (!quantityOk || quantity < 0 || quantity > 100000000) { Json::Value e; e["error"]="invalid quantity"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
 
     double latitude = (*j).get("latitude", 0).asDouble();
     double longitude = (*j).get("longitude", 0).asDouble();
@@ -402,7 +403,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (barcode_value.empty()) barcode_value = (*j).get("barcodeValue","").asString();
     std::string barcode_image_uri = trimAscii((*j).get("barcode_image_uri","").asString());
     if (barcode_image_uri.empty()) barcode_image_uri = trimAscii((*j).get("barcodeImageUri","").asString());
-    if (!singleMediaUrlOk(barcode_image_uri, true)) { Json::Value e; e["error"]="invalid barcode_image_uri"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (!singleMediaUrlOk(barcode_image_uri, true)) { Json::Value e; e["error"]="invalid barcode_image_uri"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string barcode_type = (*j).get("barcode_type","").asString();
     if (barcode_type.empty()) barcode_type = (*j).get("barcodeType","").asString();
     if (barcode_type.size() > 32) barcode_type.resize(32);
@@ -416,9 +417,9 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (!std::isfinite(longitude) || longitude < -180.0 || longitude > 180.0) longitude = 0.0;
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto chk = db->execSqlSync("SELECT name,COALESCE(phone,'') AS phone FROM merchants WHERE id=$1", merchant_id);
-        if (chk.empty()) { Json::Value e; e["error"]="merchant not found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (chk.empty()) { Json::Value e; e["error"]="merchant not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
         const std::string merchantPhone = chk[0]["phone"].isNull() ? "" : chk[0]["phone"].as<std::string>();
         if (merchant_name == merchant_id) merchant_name = chk[0]["name"].as<std::string>();
 
@@ -436,7 +437,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
                     Json::Value err;
                     err["error"] = "content_policy_violation";
                     err["reason"] = mod.reason.empty() ? "content violated community safety guidelines" : mod.reason;
-                    auto r = HttpResponse::newHttpJsonResponse(err);
+                    auto r = ::utils::jsonResponse(err);
                     r->setStatusCode(k422UnprocessableEntity);
                     cb(r);
                     return;
@@ -449,14 +450,14 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         }
 
         auto trx = db->newTransaction();
-        if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         const std::string visibleStr = isVisible ? "true" : "false";
         auto ins = trx->execSqlSync("INSERT INTO products (id,title,description,category,price,merchant_id,merchant_name,merchant_phone,quantity,currency,logo_uri,images_uris,images_uris_json,reels_uri,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,is_visible,moderation_status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26) ON CONFLICT(id) DO NOTHING RETURNING id",
                         id, title, description, category, price, merchant_id, merchant_name, merchantPhone,
                         quantity, currency, logo_uri, images_uris, images_uris_json, reels_uri,
                         latitude, longitude, address, commercial_zone, facebook_link, instagram_link,
                         whatsapp_number, barcode_value, barcode_image_uri, barcode_type, visibleStr, moderationStatus);
-        if (ins.empty()) { trx->rollback(); Json::Value e; e["error"]="product_exists"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
+        if (ins.empty()) { trx->rollback(); Json::Value e; e["error"]="product_exists"; auto r=::utils::jsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
 
         ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Product, uid, "products", id, logo_uri);
         ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Product, uid, "products", id, reels_uri);
@@ -475,11 +476,11 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         Json::Value imgs(Json::arrayValue);
         for (const auto& u : imageList) imgs.append(u);
         out["images_uris_list"]=imgs;
-        cb(HttpResponse::newHttpJsonResponse(out));
+        cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
         LOG_ERROR << "Product create error: " << e.what();
         Json::Value err; err["error"]="internal";
-        auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
@@ -495,7 +496,7 @@ void ProductController::getOne(const HttpRequestPtr& req, std::function<void(con
 void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     if (id.empty() || id.size() > 128) {
         Json::Value e; e["error"]="invalid id";
-        auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
 
@@ -503,11 +504,11 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
         if (auto c = ::utils::LruCache::instance().getShared(cacheKey)) {
             if (*c == "__404__") {
                 Json::Value e; e["error"]="not found";
-                auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+                auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
             }
             auto r = HttpResponse::newHttpResponse();
             r->setBody(*c);
-            r->addHeader("Content-Type", "application/json");
+            ::utils::markJson(r);
             r->addHeader("X-Cache", "HIT");
             cb(r);
             return;
@@ -517,20 +518,20 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
             ::utils::LruCache::instance().put(cacheKey, rv, 60);
             auto r = HttpResponse::newHttpResponse();
             r->setBody(rv);
-            r->addHeader("Content-Type", "application/json");
+            ::utils::markJson(r);
             r->addHeader("X-Cache", "HIT-REDIS");
             cb(r);
             return;
         }
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
 
         auto res = db->execSqlSync("SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,COALESCE(images_uris_json,'[]'::jsonb) AS images_uris_json,reels_uri,merchant_id,merchant_name,COALESCE(merchant_phone,'') AS merchant_phone,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,likes,rating,date_added,created_at FROM products WHERE id=$1 AND is_deleted=false", id);
         if (res.empty()) {
             ::utils::LruCache::instance().put(cacheKey, "__404__", 5);
             ::utils::RedisCache::instance().set(cacheKey, "__404__", 5);
             Json::Value e; e["error"]="not found";
-            auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+            auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
         }
         auto row = res[0];
         Json::Value p;
@@ -600,7 +601,7 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
         const std::string body = Json::writeString(wbOnce, p);
         auto resp = HttpResponse::newHttpResponse();
         resp->setBody(body);
-        resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
+        ::utils::markJson(resp);
         resp->addHeader("X-Cache", "MISS");
 
         ::utils::LruCache::instance().put(cacheKey, body, 60);
@@ -608,7 +609,7 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
         cb(resp);
     } catch (const std::exception& e) {
         Json::Value err; err["error"]="internal";
-        auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
@@ -621,16 +622,16 @@ void ProductController::update(const HttpRequestPtr& req, std::function<void(con
 }
 
 void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ",0)==0) { extern std::shared_ptr<::utils::JwtUtil> g_jwt; uid = g_jwt->verifyAccessToken(auth.substr(7)); }
-    if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     auto j = req->getJsonObject();
-    if (!j) { Json::Value e; e["error"]="invalid json"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         std::vector<std::string> sets;
         std::vector<std::string> vals;
         std::vector<std::string> mediaToAttach;
@@ -641,11 +642,11 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
             if (hasDesc) description = (*j).get("description","").asString();
             std::string category = trimAscii((*j).get("category","").asString());
             double price = (*j).isMember("price") ? (*j).get("price",0).asDouble() : -1;
-            int quantity = (*j).isMember("quantity") ? (*j).get("quantity",-1).asInt() : -1;
-            if (!title.empty() && title.size() > 200) { Json::Value e; e["error"]="invalid title"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-            if (!category.empty() && category.size() > 100) { Json::Value e; e["error"]="invalid category"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-            if (price != -1 && (!std::isfinite(price) || price < 0 || price > 1000000)) { Json::Value e; e["error"]="invalid price"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-            if (quantity != -1 && (quantity < 0 || quantity > 100000000)) { Json::Value e; e["error"]="invalid quantity"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+            bool quantityOk = true; int quantity = (*j).isMember("quantity") ? ::utils::asIntStrict((*j).get("quantity",Json::Value()), -1, -1000000000, 1000000000, quantityOk) : -1;
+            if (!title.empty() && title.size() > 200) { Json::Value e; e["error"]="invalid title"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+            if (!category.empty() && category.size() > 100) { Json::Value e; e["error"]="invalid category"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+            if (price != -1 && (!std::isfinite(price) || price < 0 || price > 1000000)) { Json::Value e; e["error"]="invalid price"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+            if (!quantityOk || (quantity != -1 && (quantity < 0 || quantity > 100000000))) { Json::Value e; e["error"]="invalid quantity"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
             if (hasDesc && description.size() > 5000) description = description.substr(0, 5000);
             if (price != -1) price = std::round(price * 100.0) / 100.0;
 
@@ -654,21 +655,21 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
             if (hasLogo) {
                 logoV = trimAscii((*j).get("logo_uri","").asString());
                 if (logoV.empty()) logoV = trimAscii((*j).get("logoUri","").asString());
-                if (!singleMediaUrlOk(logoV, true)) { Json::Value e; e["error"]="invalid logo_uri"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+                if (!singleMediaUrlOk(logoV, true)) { Json::Value e; e["error"]="invalid logo_uri"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
             }
             std::string barcodeV;
             const bool hasBarcodeImg = (*j).isMember("barcode_image_uri") || (*j).isMember("barcodeImageUri");
             if (hasBarcodeImg) {
                 barcodeV = trimAscii((*j).get("barcode_image_uri","").asString());
                 if (barcodeV.empty()) barcodeV = trimAscii((*j).get("barcodeImageUri","").asString());
-                if (!singleMediaUrlOk(barcodeV, true)) { Json::Value e; e["error"]="invalid barcode_image_uri"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+                if (!singleMediaUrlOk(barcodeV, true)) { Json::Value e; e["error"]="invalid barcode_image_uri"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
             }
             std::string reelsV;
             const bool hasReels = (*j).isMember("reels_uri") || (*j).isMember("reelsUri");
             if (hasReels) {
                 reelsV = trimAscii((*j).get("reels_uri","").asString());
                 if (reelsV.empty()) reelsV = trimAscii((*j).get("reelsUri","").asString());
-                if (!singleMediaUrlOk(reelsV, true)) { Json::Value e; e["error"]="invalid reels_uri"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+                if (!singleMediaUrlOk(reelsV, true)) { Json::Value e; e["error"]="invalid reels_uri"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
             }
             const bool hasImg = (*j).isMember("images_uris_list") || (*j).isMember("images") ||
                                 (*j).isMember("images_uris") || (*j).isMember("imagesUris");
@@ -707,7 +708,7 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 if (chk.empty()) {
                     auto exists = db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND is_deleted=false", id);
                     Json::Value e; e["error"] = exists.empty() ? "not found" : "forbidden";
-                    auto r = HttpResponse::newHttpJsonResponse(e);
+                    auto r = ::utils::jsonResponse(e);
                     r->setStatusCode(exists.empty() ? k404NotFound : k403Forbidden);
                     cb(r); return;
                 }
@@ -722,7 +723,7 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 const std::string sql = "UPDATE products SET " + setSql + " WHERE id=" + idPh + " AND merchant_id=" + uidPh + " AND is_deleted=false RETURNING id";
                 drogon::orm::Result upd{nullptr};
                 const std::size_t n = vals.size();
-                if (n > 10) { Json::Value e; e["error"]="too many fields"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+                if (n > 10) { Json::Value e; e["error"]="too many fields"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
                 std::string p0 = id, p1 = id, p2 = id, p3 = id, p4 = id, p5 = id, p6 = id, p7 = id, p8 = id, p9 = id;
                 if (n > 0) p0 = vals[0];
                 if (n > 1) p1 = vals[1];
@@ -750,9 +751,9 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 if (upd.empty()) {
                     auto exists = db->execSqlSync("SELECT merchant_id FROM products WHERE id=$1 AND is_deleted=false", id);
                     Json::Value e;
-                    if (exists.empty()) { e["error"]="not found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
+                    if (exists.empty()) { e["error"]="not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
                     e["error"]="forbidden";
-                    auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+                    auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
                 }
                 for (const auto& u : mediaToAttach) {
                     ::utils::MediaCleanup::attachUrl(db, ::utils::AssetKind::Product, uid, "products", id, u);
@@ -763,11 +764,11 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
         ::utils::RedisCache::instance().del("product:" + id);
         ::utils::LruCache::incrementProductVersion();
         Json::Value out; out["id"]=id; out["message"]="updated";
-        cb(HttpResponse::newHttpJsonResponse(out));
+        cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
         LOG_ERROR << "Product update error: " << e.what();
         Json::Value err; err["error"]="internal";
-        auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 
@@ -784,14 +785,14 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
-    if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
-    if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto chk = db->execSqlSync("SELECT merchant_id FROM products WHERE id=$1 AND is_deleted=false", id);
-        if (chk.empty()) { Json::Value e; e["error"]="not found"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
-        if (chk[0]["merchant_id"].as<std::string>() != uid) { Json::Value e; e["error"]="forbidden"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
+        if (chk.empty()) { Json::Value e; e["error"]="not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
+        if (chk[0]["merchant_id"].as<std::string>() != uid) { Json::Value e; e["error"]="forbidden"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
         db->execSqlSync("UPDATE products SET is_deleted=true WHERE id=$1", id);
         ::utils::MediaCleanup::markDeletedByRef(db, "products", id);
 
@@ -799,10 +800,10 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
         ::utils::RedisCache::instance().del("product:" + id);
         ::utils::LruCache::incrementProductVersion();
         Json::Value out; out["message"]="deleted"; out["id"]=id; out["media_purge"]="scheduled";
-        cb(HttpResponse::newHttpJsonResponse(out));
+        cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
         LOG_ERROR << "Product delete error: " << e.what();
         Json::Value err; err["error"]="internal";
-        auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
