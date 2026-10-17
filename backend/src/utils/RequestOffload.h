@@ -6,9 +6,7 @@
 #include <memory>
 #include <utility>
 #include "../utils/JsonWrite.h"
-
 namespace utils {
-
 inline trantor::EventLoop* reactorLoop() {
     trantor::EventLoop* loop = nullptr;
     try {
@@ -25,7 +23,6 @@ inline trantor::EventLoop* reactorLoop() {
     }
     return loop;
 }
-
 inline void queueToLoopSafe(std::shared_ptr<std::function<void(const drogon::HttpResponsePtr&)>> responseCb,
                              drogon::HttpResponsePtr response) {
     if (!response) {
@@ -47,7 +44,6 @@ inline void queueToLoopSafe(std::shared_ptr<std::function<void(const drogon::Htt
     } catch (...) {}
     (*responseCb)(response);
 }
-
 class OnceResponder {
 public:
     void send(const std::shared_ptr<std::function<void(const drogon::HttpResponsePtr&)>>& cb,
@@ -56,11 +52,9 @@ public:
         if (fired_.exchange(true, std::memory_order_acq_rel)) return;
         queueToLoopSafe(cb, response);
     }
-
 private:
     std::atomic<bool> fired_{false};
 };
-
 inline drogon::HttpResponsePtr makeError(const char* code, drogon::HttpStatusCode status) {
     Json::Value err;
     err["error"] = code;
@@ -68,13 +62,11 @@ inline drogon::HttpResponsePtr makeError(const char* code, drogon::HttpStatusCod
     response->setStatusCode(status);
     return response;
 }
-
 template <typename Worker, typename Fn>
 inline void offloadResponse(Worker& worker,
                             Fn&& operation,
                             std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     auto responseCb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(cb));
-
     const bool accepted = worker.enqueue([op = std::forward<Fn>(operation), responseCb]() mutable {
         auto once = std::make_shared<OnceResponder>();
         drogon::HttpResponsePtr response;
@@ -96,14 +88,12 @@ inline void offloadResponse(Worker& worker,
         once->send(responseCb, response);
     }
 }
-
 template <typename Worker, typename Fn>
 inline void offloadCallback(Worker& worker,
                             Fn&& operation,
                             std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     auto responseCb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(cb));
     auto once = std::make_shared<OnceResponder>();
-
     const bool accepted = worker.enqueue([
         op = std::forward<Fn>(operation), responseCb, once]() mutable {
         auto safeCb = [responseCb, once](const drogon::HttpResponsePtr& response) {
@@ -122,12 +112,10 @@ inline void offloadCallback(Worker& worker,
             once->send(responseCb, makeError("internal_error", drogon::k500InternalServerError));
         }
     });
-
     if (!accepted) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
         response->addHeader("Retry-After", "2");
         once->send(responseCb, response);
     }
 }
-
 }

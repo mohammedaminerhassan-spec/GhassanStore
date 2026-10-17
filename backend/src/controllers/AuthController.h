@@ -2,7 +2,6 @@
 #include <drogon/HttpController.h>
 #include <memory>
 #include "../services/AuthService.h"
-
 class AuthController : public drogon::HttpController<AuthController> {
 public:
     METHOD_LIST_BEGIN
@@ -23,7 +22,6 @@ public:
         ADD_METHOD_TO(AuthController::pushRegister, "/api/v1/auth/push/register", drogon::Post);
         ADD_METHOD_TO(AuthController::agoraToken, "/api/v1/agora/token", drogon::Post);
     METHOD_LIST_END
-
     void login(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
     void registerUser(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
     void googleLogin(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
@@ -40,6 +38,5 @@ public:
     void resetPassword(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
     void pushRegister(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
     void agoraToken(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
-
     static void periodicCleanup();
 };

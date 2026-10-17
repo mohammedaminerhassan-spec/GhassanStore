@@ -4,29 +4,21 @@
 #include <vector>
 #include <mutex>
 #include <curl/curl.h>
-
 namespace utils {
-
 class HttpClient {
 public:
     HttpClient();
     ~HttpClient() = default;
     HttpClient(const HttpClient&) = delete;
     HttpClient& operator=(const HttpClient&) = delete;
-
     struct Response { long code = 0; std::string body; std::string error; };
-
     Response postJson(const std::string& url, const std::string& jsonBody,
                       const std::string& bearerOrKey, bool isBearer = true, long timeoutSec = 8L);
-
     Response postJsonWithHeaders(const std::string& url, const std::string& jsonBody,
                                  const std::vector<std::string>& headers, long timeoutSec = 8L);
-
     Response get(const std::string& url, const std::string& bearer, long timeoutSec = 8L);
-
     Response getWithHeaders(const std::string& url, const std::vector<std::string>& headers,
                             long timeoutSec = 8L);
-
 private:
     static size_t writeCb(char* ptr, size_t size, size_t nmemb, void* userdata);
     static void ensureGlobalInit();
@@ -35,5 +27,4 @@ private:
     static Response perform(CURL* curl, Response&& res);
     static std::once_flag initFlag_;
 };
-
 }

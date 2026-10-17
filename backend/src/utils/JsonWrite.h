@@ -1,8 +1,6 @@
 #pragma once
-
 #include <drogon/HttpResponse.h>
 #include <json/json.h>
-
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -11,7 +9,6 @@
 #include <cstring>
 #include <string>
 #include <string_view>
-
 namespace utils
 {
 namespace detail
@@ -30,9 +27,7 @@ inline constexpr std::array<bool, 256> makeEscapeTable()
     t[static_cast<size_t>('\t')] = true;
     return t;
 }
-
 inline constexpr std::array<bool, 256> kNeedEscape = makeEscapeTable();
-
 inline void appendEscaped(std::string &out, const char *p, size_t n)
 {
     out.push_back('"');
@@ -81,7 +76,6 @@ inline void appendEscaped(std::string &out, const char *p, size_t n)
         out.append(p + run, n - run);
     out.push_back('"');
 }
-
 inline void appendNumber(std::string &out, double d)
 {
     if (!std::isfinite(d))
@@ -113,7 +107,6 @@ inline void appendNumber(std::string &out, double d)
     }
     out.append(buf, static_cast<size_t>(n));
 }
-
 template <typename T>
 inline void appendInteger(std::string &out, T v)
 {
@@ -124,7 +117,6 @@ inline void appendInteger(std::string &out, T v)
     else
         appendNumber(out, static_cast<double>(v));
 }
-
 inline void appendAny(std::string &out, const Json::Value &v)
 {
     switch (v.type())
@@ -204,13 +196,11 @@ inline void appendAny(std::string &out, const Json::Value &v)
             return;
     }
 }
-}  // namespace detail
-
+}
 inline void appendJson(std::string &out, const Json::Value &v)
 {
     detail::appendAny(out, v);
 }
-
 inline std::string jsonString(const Json::Value &v)
 {
     std::string out;
@@ -218,7 +208,6 @@ inline std::string jsonString(const Json::Value &v)
     detail::appendAny(out, v);
     return out;
 }
-
 inline int asIntClamped(const Json::Value &v, int fallback, int lo, int hi)
 {
     if (v.isNull() || !v.isNumeric())
@@ -232,7 +221,6 @@ inline int asIntClamped(const Json::Value &v, int fallback, int lo, int hi)
         return lo;
     return static_cast<int>(d);
 }
-
 inline int asIntStrict(const Json::Value &v, int fallback, int lo, int hi, bool &valid)
 {
     valid = true;
@@ -255,7 +243,6 @@ inline int asIntStrict(const Json::Value &v, int fallback, int lo, int hi, bool 
         return lo;
     return static_cast<int>(d);
 }
-
 inline long long asInt64Clamped(const Json::Value &v, long long fallback, long long lo, long long hi)
 {
     if (v.isNull() || !v.isNumeric())
@@ -278,7 +265,6 @@ inline long long asInt64Clamped(const Json::Value &v, long long fallback, long l
         return lo;
     return static_cast<long long>(d);
 }
-
 inline long long asInt64Strict(const Json::Value &v, long long fallback, long long lo, long long hi,
                                bool &valid)
 {
@@ -307,7 +293,6 @@ inline long long asInt64Strict(const Json::Value &v, long long fallback, long lo
         return lo;
     return static_cast<long long>(d);
 }
-
 inline long long asInt64Exact(const Json::Value &v, long long fallback, long long lo, long long hi,
                               bool &valid)
 {
@@ -337,18 +322,15 @@ inline long long asInt64Exact(const Json::Value &v, long long fallback, long lon
     }
     return static_cast<long long>(d);
 }
-
 inline void setContentType(const drogon::HttpResponsePtr &resp, const std::string &mime)
 {
     resp->removeHeader("content-type");
     resp->setContentTypeString(mime);
 }
-
 inline void markJson(const drogon::HttpResponsePtr &resp)
 {
     setContentType(resp, "application/json");
 }
-
 inline drogon::HttpResponsePtr jsonResponse(const Json::Value &v)
 {
     std::string body;
@@ -359,4 +341,4 @@ inline drogon::HttpResponsePtr jsonResponse(const Json::Value &v)
     markJson(resp);
     return resp;
 }
-}  // namespace utils
+}

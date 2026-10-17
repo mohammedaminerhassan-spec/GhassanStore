@@ -1,20 +1,13 @@
 #include "FastJson.h"
-
 #include <cstdlib>
-
 namespace utils {
-
 #ifdef GS_HAVE_SIMDJSON
-
 namespace {
-
 simdjson::dom::parser& localParser() {
     thread_local simdjson::dom::parser p;
     return p;
 }
-
-}  // namespace
-
+}
 bool convertTo(const simdjson::dom::element& el, Json::Value& out) {
     switch (el.type()) {
         case simdjson::dom::element_type::ARRAY: {
@@ -59,21 +52,17 @@ bool convertTo(const simdjson::dom::element& el, Json::Value& out) {
             return false;
     }
 }
-
 bool FastDoc::load(std::string_view text) {
     ok_ = false;
     err_ = "empty";
     if (text.empty()) return false;
-
     buf_ = simdjson::padded_string(text.data(), text.size());
-
     auto& parser = localParser();
     auto parsed = parser.parse(buf_.data(), buf_.size());
     if (parsed.error()) {
         err_ = simdjson::error_message(parsed.error());
         return false;
     }
-
     el_ = parsed.value_unsafe();
     if (el_.type() == simdjson::dom::element_type::ARRAY ||
         el_.type() == simdjson::dom::element_type::OBJECT) {
@@ -84,16 +73,13 @@ bool FastDoc::load(std::string_view text) {
     err_ = "not a container";
     return false;
 }
-
 bool parseFast(std::string_view text, Json::Value& out) {
     if (text.empty()) return false;
     FastDoc doc;
     if (!doc.load(text)) return false;
     return convertTo(doc.root(), out);
 }
-
 #else
-
 bool parseFast(std::string_view text, Json::Value& out) {
     if (text.empty()) return false;
     Json::CharReaderBuilder rb;
@@ -101,7 +87,5 @@ bool parseFast(std::string_view text, Json::Value& out) {
     std::unique_ptr<Json::CharReader> reader(rb.newCharReader());
     return reader->parse(text.data(), text.data() + text.size(), &out, nullptr);
 }
-
 #endif
-
-}  // namespace utils
+}

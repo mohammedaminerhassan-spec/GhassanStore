@@ -1,13 +1,10 @@
 #pragma once
 #include <string>
 #include <memory>
-
 namespace services {
-
 class AgoraService {
 public:
     AgoraService(std::string appId, std::string appCertificate);
-
     std::string generateToken(const std::string& channel, int uid = 0);
     std::string getAppId() const { return appId_; }
     bool isConfigured() const { return !appId_.empty() && !appCertificate_.empty(); }
@@ -17,5 +14,4 @@ private:
     static std::string buildToken(const std::string& appId, const std::string& cert,
                                   const std::string& channel, int uid, long expireTs);
 };
-
 }

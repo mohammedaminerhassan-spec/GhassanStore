@@ -17,7 +17,6 @@
 #include "../services/GroqService.h"
 #include "../utils/JsonWrite.h"
 using namespace drogon;
-
 std::string SocialController::extractUserId(const HttpRequestPtr& req) {
     if (!g_jwt) return "";
     const std::string auth = req->getHeader("Authorization");
@@ -26,26 +25,21 @@ std::string SocialController::extractUserId(const HttpRequestPtr& req) {
     if (token.empty() || token.size() > 8192) return "";
     return g_jwt->verifyAccessToken(token);
 }
-
 static long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
-
 static drogon::orm::DbClientPtr resolveDb() {
     auto db = g_db;
     if (db) return db;
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
 }
-
 class ActionLimiter {
 public:
     using steady_time = std::chrono::steady_clock::time_point;
-
     bool allow(const std::string& key, int cap, std::chrono::seconds window) {
         const auto now = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lk(mtx_);
-
         if (++sweep_ >= 64) {
             sweep_ = 0;
             for (auto it = hits_.begin(); it != hits_.end();) {
@@ -68,7 +62,6 @@ public:
                     hits_.erase(ages[i].second);
             }
         }
-
         auto& v = hits_[key];
         v.erase(std::remove_if(v.begin(), v.end(),
             [&](const auto& t) { return now - t > window; }), v.end());
@@ -82,12 +75,10 @@ private:
     unsigned sweep_ = 0;
     std::unordered_map<std::string, std::vector<steady_time>> hits_;
 };
-
 static bool socialActionAllowed(const std::string& uid, const char* action, int cap, int windowSec) {
     static ActionLimiter limiter;
     return limiter.allow(std::string(action) + ":" + uid, cap, std::chrono::seconds(windowSec));
 }
-
 static bool requireDb(const drogon::orm::DbClientPtr& db,
                       std::function<void(const HttpResponsePtr&)>& cb,
                       const char* where) {
@@ -99,7 +90,6 @@ static bool requireDb(const drogon::orm::DbClientPtr& db,
     cb(r);
     return false;
 }
-
 static void pushNotification(const std::string& userId, const std::string& title,
                              const std::string& body, const std::string& type,
                              const std::string& extraJson = "") {
@@ -118,7 +108,6 @@ static void pushNotification(const std::string& userId, const std::string& title
                     LOG_WARN << "pushNotification DB insert failed for user=" << uid << ": " << e.what();
                 } catch (...) {}
             }
-
             if (!g_fcm) return;
             std::vector<std::string> tokens;
             try {
@@ -140,24 +129,19 @@ static void pushNotification(const std::string& userId, const std::string& title
     });
     if (!queued) LOG_WARN << "pushNotification dropped, notification queue full, user=" << uid;
 }
-
 static void unauthorized(std::function<void(const HttpResponsePtr&)>& cb) {
-
     Json::Value e; e["error"] = "unauthorized";
     auto r = ::utils::jsonResponse(e);
     r->setStatusCode(k401Unauthorized);
     cb(r);
 }
-
 void SocialController::follow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req](auto&& workerCb) {
             this->followBlocking(req, std::move(workerCb));
         },
         std::move(cb));
 }
-
 void SocialController::followBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
@@ -175,7 +159,6 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "followBlocking")) return;
-
         auto exists = db->execSqlSync("SELECT 1 FROM merchants WHERE id=$1 AND is_banned=false", target);
         if (exists.empty()) {
             Json::Value e; e["error"]="user not found";
@@ -189,7 +172,6 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
             ")"
             " SELECT 1 FROM ins",
             fid, me, target, std::to_string(nowMs())).empty();
-
         if (newlyFollowed) {
             std::string myName = me, myAvatar;
             try {
@@ -209,16 +191,13 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void SocialController::unfollow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, id](auto&& workerCb) {
             this->unfollowBlocking(req, std::move(workerCb), id);
         },
         std::move(cb));
 }
-
 void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
@@ -236,7 +215,6 @@ void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function
         db->execSqlSync(
             "DELETE FROM followers WHERE follower_id=$1 AND following_id=$2",
             me, id);
-
         try {
             db->execSqlSync(
                 "DELETE FROM notifications WHERE user_id=$1 AND type='follow' "
@@ -253,20 +231,16 @@ void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void SocialController::following(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req](auto&& workerCb) {
             this->followingBlocking(req, std::move(workerCb));
         },
         std::move(cb));
 }
-
 void SocialController::followingBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
-
     int limit = 5000, offset = 0;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
@@ -289,7 +263,6 @@ void SocialController::followingBlocking(const HttpRequestPtr& req, std::functio
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>& cb) {
     std::string me;
     if (g_jwt) {
@@ -297,14 +270,12 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
         if (auth.rfind("Bearer ", 0) == 0) me = g_jwt->verifyAccessToken(auth.substr(7));
     }
     if (me.empty()) {
-
         Json::Value e; e["error"] = "unauthorized";
         auto r = ::utils::jsonResponse(e);
         r->setStatusCode(k401Unauthorized);
         cb(r);
         return;
     }
-
     int limit = 100, offset = 0;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
@@ -326,7 +297,6 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
             n["title"]=row["title"].as<std::string>();
             n["body"]=row["body"].as<std::string>();
             n["type"]=row["type"].as<std::string>();
-
             try {
                 n["is_read"] = row["is_read"].as<bool>();
             } catch (...) {
@@ -346,16 +316,13 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void SocialController::notificationsById(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req, id](auto&& workerCb) {
             this->notificationsByIdBlocking(req, std::move(workerCb), id);
         },
         std::move(cb));
 }
-
 void SocialController::notificationsByIdBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     const std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
@@ -373,29 +340,23 @@ void SocialController::notificationsByIdBlocking(const HttpRequestPtr& req, std:
     }
     listNotificationsFor(req, cb);
 }
-
 void SocialController::notificationsList(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req](auto&& workerCb) {
             this->notificationsListBlocking(req, std::move(workerCb));
         },
         std::move(cb));
 }
-
 void SocialController::notificationsListBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     listNotificationsFor(req, cb);
 }
-
 void SocialController::markRead(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, id](auto&& workerCb) {
             this->markReadBlocking(req, std::move(workerCb), id);
         },
         std::move(cb));
 }
-
 void SocialController::markReadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
@@ -409,16 +370,13 @@ void SocialController::markReadBlocking(const HttpRequestPtr& req, std::function
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void SocialController::markAllRead(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req](auto&& workerCb) {
             this->markAllReadBlocking(req, std::move(workerCb));
         },
         std::move(cb));
 }
-
 void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
@@ -437,18 +395,14 @@ void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::funct
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void SocialController::listComments(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
-
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req, reelId](auto&& workerCb) {
             this->listCommentsBlocking(req, std::move(workerCb), reelId);
         },
         std::move(cb));
 }
-
 void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
-
     if (reelId.empty() || reelId.size() > 128) {
         Json::Value e; e["error"] = "invalid_id";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -461,7 +415,6 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
     limit = std::clamp(limit, 1, 200);
     offset = std::clamp(offset, 0, 100000);
     try {
-
         auto db = resolveDb();
         if (!requireDb(db, cb, "listCommentsBlocking")) return;
         auto res = db->execSqlSync(
@@ -492,16 +445,13 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void SocialController::addComment(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
-
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req, reelId](auto&& workerCb) {
             this->addCommentBlocking(req, std::move(workerCb), reelId);
         },
         std::move(cb));
 }
-
 void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
@@ -514,7 +464,6 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     if (text.empty()) text = j ? (*j).get("comment","").asString() : "";
     std::string imageUrl = j ? (*j).get("image_url","").asString() : "";
     if (imageUrl.empty() && j) imageUrl = (*j).get("imageUrl","").asString();
-
     if (imageUrl.size() > 2048) {
         Json::Value e; e["error"]="invalid: image url too long";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -531,7 +480,6 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         Json::Value e; e["error"]="rate_limited";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
-    // Moderation: reject unsafe comment text
     if (g_groq && !text.empty()) {
         try {
             services::ModerationResult mod = g_groq->moderate("تعليق", "", text, "ar");
@@ -545,7 +493,6 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "addCommentBlocking")) return;
-
         auto rex = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true", reelId);
         if (rex.empty()) { Json::Value e; e["error"]="reel_not_found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         const std::string ownerId = rex[0]["merchant_id"].as<std::string>();
@@ -557,11 +504,9 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         db->execSqlSync(
             "INSERT INTO comments (id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,image_url,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::bigint)",
             cid, reelId, me, myName, avatar, text, imageUrl, std::to_string(ts));
-
         {
             if (ownerId != me) {
                 std::string preview = text.empty() ? (myName + ": صورة") : (myName + ": " + text);
-
                 size_t count = 0, cut = preview.size();
                 for (size_t i = 0; i < preview.size();) {
                     unsigned char c = static_cast<unsigned char>(preview[i]);
@@ -574,7 +519,6 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
                         Json::StreamWriterBuilder wb; wb["indentation"]=""; return Json::writeString(wb, x); }());
             }
         }
-
         Json::Value out;
         out["id"]=cid; out["reel_id"]=reelId; out["merchant_id"]=me; out["merchant_name"]=myName;
         out["merchant_avatar"]=avatar; out["text"]=text; out["image_url"]=imageUrl; out["timestamp"]=Json::Int64(ts);
@@ -585,7 +529,6 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void SocialController::deleteComment(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId, std::string commentId) {
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, reelId, commentId](auto&& workerCb) {
@@ -593,7 +536,6 @@ void SocialController::deleteComment(const HttpRequestPtr& req, std::function<vo
         },
         std::move(cb));
 }
-
 void SocialController::deleteCommentBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId, std::string commentId) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
@@ -610,7 +552,6 @@ void SocialController::deleteCommentBlocking(const HttpRequestPtr& req, std::fun
         const std::string authorId = cres[0]["merchant_id"].as<std::string>();
         bool allowed = (authorId == me);
         if (!allowed) {
-
             try {
                 auto rres = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1", reelId);
                 if (!rres.empty() && rres[0]["merchant_id"].as<std::string>() == me) allowed = true;
@@ -643,34 +584,26 @@ void SocialController::deleteCommentBlocking(const HttpRequestPtr& req, std::fun
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void SocialController::likeReel(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
-
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, reelId](auto&& workerCb) {
             this->likeReelBlocking(req, std::move(workerCb), reelId);
         },
         std::move(cb));
 }
-
 void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
-
     auto j = req->getJsonObject();
     const bool liked = j ? (*j).get("liked", true).asBool() : true;
-
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "likeReelBlocking")) return;
-
         auto rex = db->execSqlSync("SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true", reelId);
         if (rex.empty()) { Json::Value e; e["error"]="reel_not_found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         int count = 0;
         bool stateChanged = false;
-
         if (liked) {
-
             auto changed = db->execSqlSync(
                 "WITH inserted AS ("
                 " INSERT INTO reel_likes (id,reel_id,user_id) VALUES ($1,$2,$3)"
@@ -680,12 +613,10 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                 " WHERE id IN (SELECT reel_id FROM inserted)"
                 " RETURNING likes_count",
                 drogon::utils::getUuid(), reelId, me);
-
             stateChanged = !changed.empty();
             if (stateChanged) {
                 count = changed[0]["likes_count"].as<int>();
             } else {
-
                 auto current = db->execSqlSync(
                     "SELECT likes_count FROM reels WHERE id=$1", reelId);
                 if (current.empty()) {
@@ -695,7 +626,6 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                 count = current[0]["likes_count"].as<int>();
             }
         } else {
-
             auto changed = db->execSqlSync(
                 "WITH deleted AS ("
                 " DELETE FROM reel_likes WHERE reel_id=$1 AND user_id=$2"
@@ -705,7 +635,6 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                 " WHERE id IN (SELECT reel_id FROM deleted)"
                 " RETURNING likes_count",
                 reelId, me);
-
             stateChanged = !changed.empty();
             if (stateChanged) {
                 count = changed[0]["likes_count"].as<int>();
@@ -715,7 +644,6 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                 count = current.empty() ? 0 : current[0]["likes_count"].as<int>();
             }
         }
-
         if (stateChanged && liked) {
             auto owner = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1", reelId);
             if (!owner.empty()) {
@@ -732,7 +660,6 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                 }
             }
         }
-
         Json::Value out;
         out["likes_count"] = count;
         out["liked"] = liked;
@@ -745,18 +672,14 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
         cb(r);
     }
 }
-
 void SocialController::listMerchants(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req](auto&& workerCb) {
             this->listMerchantsBlocking(req, std::move(workerCb));
         },
         std::move(cb));
 }
-
 void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     const std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     int page = 1, limit = 50;
@@ -768,12 +691,10 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
     if (page > 10000) page = 10000;
     if (limit < 1) limit = 10;
     if (limit > 100) limit = 100;
-
     long long offset = (static_cast<long long>(page) - 1) * limit;
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "listMerchantsBlocking")) return;
-
         auto res = db->execSqlSync(
             "SELECT id,name,email,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
             " COALESCE(cover_uri,'') AS cover_uri,followers_count,products_count,reels_count,"
@@ -794,7 +715,6 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
             try { m["followers_count"]=row["followers_count"].as<int>(); } catch (...) { m["followers_count"]=0; }
             try { m["products_count"]=row["products_count"].as<int>(); } catch (...) { m["products_count"]=0; }
             try { m["reels_count"]=row["reels_count"].as<int>(); } catch (...) { m["reels_count"]=0; }
-
             try { m["is_verified"]=row["is_verified"].as<bool>(); } catch (...) { try { m["is_verified"]=row["is_verified"].as<std::string>()=="t"||row["is_verified"].as<std::string>()=="true"||row["is_verified"].as<std::string>()=="1"; } catch (...) { m["is_verified"]=false; } }
             try { m["has_subscription"]=row["has_subscription"].as<bool>(); } catch (...) { try { m["has_subscription"]=row["has_subscription"].as<std::string>()=="t"||row["has_subscription"].as<std::string>()=="true"||row["has_subscription"].as<std::string>()=="1"; } catch (...) { m["has_subscription"]=false; } }
             arr.append(m);
@@ -808,7 +728,6 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void SocialController::deleteNotification(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, id](auto&& workerCb) {
@@ -816,7 +735,6 @@ void SocialController::deleteNotification(const HttpRequestPtr& req, std::functi
         },
         std::move(cb));
 }
-
 void SocialController::deleteNotificationBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     const std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }

@@ -3,9 +3,7 @@
 #include <algorithm>
 #include <iostream>
 #include <thread>
-
 namespace utils {
-
 AsyncWorker& WorkerPools::cpuPool() { static AsyncWorker cpuWorker; return cpuWorker; }
 AsyncWorker& WorkerPools::criticalPool() { static AsyncWorker criticalWorker; return criticalWorker; }
 AsyncWorker& WorkerPools::callPool() { static AsyncWorker callWorker; return callWorker; }
@@ -21,7 +19,6 @@ AsyncWorker& WorkerPools::providerPool() { static AsyncWorker providerWorker; re
 AsyncWorker& WorkerPools::authPool() { static AsyncWorker authWorker; return authWorker; }
 AsyncWorker& WorkerPools::analyticsPool() { static AsyncWorker analyticsWorker; return analyticsWorker; }
 AsyncWorker& WorkerPools::metricsPool() { static AsyncWorker metricsWorker; return metricsWorker; }
-
 namespace {
 int envThreads(const char* name, int fallback, int ceiling) {
     if (const char* e = std::getenv(name)) {
@@ -47,21 +44,12 @@ std::size_t readCap(const char* name, std::size_t fallback, std::size_t ceiling)
     return std::min(fallback, ceiling);
 }
 }
-
 void WorkerPools::startAll() {
     unsigned hw = std::thread::hardware_concurrency();
     if (hw == 0) hw = 4;
     if (hw > 16) hw = 16;
-
-    // A pool parks its thread for the whole duration of a remote call, so its
-    // size is the in-flight capacity of that work class. Two ceilings apply: per
-    // pool (a typo must not spawn hundreds of threads) and a total budget (15
-    // pools times generous per-pool values oversubscribe the box and cost ~15x
-    // the RSS). Past the budget the pools scale down proportionally so the
-    // configured ratios survive.
     const int poolCeiling = std::max(2, static_cast<int>(hw) * 4);
     const int totalBudget = std::max(30, static_cast<int>(hw) * 12);
-
     int t[15] = {
         envThreads("CPU_THREADS", 2, poolCeiling),
         envThreads("CRITICAL_THREADS", 2, poolCeiling),
@@ -79,7 +67,6 @@ void WorkerPools::startAll() {
         envThreads("ANALYTICS_THREADS", 2, poolCeiling),
         envThreads("METRICS_THREADS", 1, poolCeiling),
     };
-
     int total = 0;
     for (const int v : t) total += v;
     if (total > totalBudget) {
@@ -92,7 +79,6 @@ void WorkerPools::startAll() {
     }
     std::cerr << "[WorkerPools] total worker threads = " << total << " (cores=" << hw
               << ", per-pool ceiling=" << poolCeiling << ", budget=" << totalBudget << ")" << std::endl;
-
     cpuPool().start(t[0], readCap("CPU_QUEUE_CAPACITY", 512, 16384));
     criticalPool().start(t[1], readCap("CRITICAL_QUEUE_CAPACITY", 1024, 16384));
     callPool().start(t[2], readCap("CALL_QUEUE_CAPACITY", 256, 8192));
@@ -109,7 +95,6 @@ void WorkerPools::startAll() {
     analyticsPool().start(t[13], readCap("ANALYTICS_QUEUE_CAPACITY", 1000, 16384));
     metricsPool().start(t[14], readCap("METRICS_QUEUE_CAPACITY", 2048, 8192));
 }
-
 void WorkerPools::stopAll() {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
     cpuPool().stop(deadline);
@@ -128,5 +113,4 @@ void WorkerPools::stopAll() {
     analyticsPool().stop(deadline);
     metricsPool().stop(deadline);
 }
-
 }

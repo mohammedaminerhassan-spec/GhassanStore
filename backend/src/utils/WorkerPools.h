@@ -1,9 +1,7 @@
 #pragma once
 #include "AsyncWorker.h"
 #include <string>
-
 namespace utils {
-
 class WorkerPools {
 public:
     static AsyncWorker& cpuPool();
@@ -24,5 +22,4 @@ public:
     static void startAll();
     static void stopAll();
 };
-
 }

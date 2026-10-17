@@ -18,7 +18,6 @@
 #include <unordered_set>
 #include <vector>
 #include "../utils/JsonWrite.h"
-
 namespace {
 using namespace drogon;
 std::string userId(const HttpRequestPtr& req) {
@@ -31,14 +30,11 @@ std::string userId(const HttpRequestPtr& req) {
 HttpResponsePtr err(HttpStatusCode code,const char* msg){ Json::Value e; e["error"]=msg; auto r=::utils::jsonResponse(e); r->setStatusCode(code); return r; }
 long long nowMs(){ return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 float clamp01(double x){ return static_cast<float>(std::clamp(x,0.0,1.0)); }
-
 std::string escapeLike(const std::string& s){ std::string o; o.reserve(s.size()); for(char c:s){ if(c=='%'||c=='_'||c=='\\') o.push_back('\\'); o.push_back(c);} return o; }
-
 drogon::orm::DbClientPtr dbClient(){
     if(g_db) return g_db;
     try{ return drogon::app().getDbClient(); }catch(...){ return nullptr; }
 }
-
 class AiQuota {
 public:
     bool allow(const std::string& userId, int cap) {
@@ -67,14 +63,12 @@ private:
     struct Entry { long day{-1}; int n{0}; };
     std::unordered_map<std::string, Entry> counts_;
 };
-
 bool aiQuotaAllow(const std::string& uid, int cap, std::function<void(const HttpResponsePtr&)>& cb) {
     static AiQuota quota;
     if (quota.allow(uid, cap)) return true;
     cb(err(k429TooManyRequests, "ai_quota_exceeded"));
     return false;
 }
-
 bool validToken(const std::string& s, size_t maxLen) {
     if (s.empty() || s.size() > maxLen) return false;
     for (char c : s) {
@@ -84,21 +78,18 @@ bool validToken(const std::string& s, size_t maxLen) {
     }
     return true;
 }
-
 constexpr int kRankedMaxPage = 200;
 constexpr int kAiDailyCap = 60;
 constexpr int kTrackDailyCap = 600;
 constexpr int kCheapDailyCap = 2000;
 constexpr int kVisionDailyCap = 20;
 }
-
 void AiController::productAnalyze(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb){
     const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}
     auto j=req->getJsonObject(); if(!j){cb(err(k400BadRequest,"invalid_json"));return;}
     const auto body=*j; const std::string productId=body.get("product_id","").asString();
     const std::string title=body.get("title","").asString(); const std::string desc=body.get("description","").asString();
     const std::string category=body.get("category","").asString(); const double price=body.get("price",0).asDouble();
-
     bool arrayHasImages = false;
     if (body.isMember("image_uris") && body["image_uris"].isArray())
         arrayHasImages = !body["image_uris"].empty();
@@ -133,7 +124,6 @@ void AiController::productAnalyze(const HttpRequestPtr& req, std::function<void(
         }catch(...){done(err(k503ServiceUnavailable,"ai_analysis_failed"));}
     },std::move(cb));
 }
-
 void AiController::productScore(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb,std::string id){
     const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} if(id.empty()||id.size()>128){cb(err(k400BadRequest,"invalid_id"));return;}
     if(!aiQuotaAllow(uid,kTrackDailyCap,cb)) return;
@@ -141,24 +131,20 @@ void AiController::productScore(const HttpRequestPtr& req,std::function<void(con
     if(auto c=::utils::LruCache::instance().getShared(cacheKey)){ auto r=HttpResponse::newHttpResponse(); r->setBody(*c); ::utils::markJson(r); r->addHeader("X-Cache","HIT"); cb(r); return; }
     ::utils::offloadResponse(::utils::WorkerPools::readPool(),[id,cacheKey](){ auto db=g_db?g_db:drogon::app().getDbClient(); if(!db) return err(k503ServiceUnavailable,"database_unavailable"); auto r=db->execSqlSync("SELECT title,description,logo_uri,price,category FROM products WHERE id=$1 AND is_deleted=false",id); if(r.empty()) return err(k404NotFound,"not_found"); bool img=!r[0]["logo_uri"].as<std::string>().empty(); double score=(std::min<size_t>(r[0]["title"].as<std::string>().size(),30)/30.0)*30+(std::min<size_t>(r[0]["description"].as<std::string>().size(),200)/200.0)*40+(img?20:0)+(r[0]["price"].as<double>()>0?10:0); Json::Value o;o["score"]=score/100.0f; o["overall_score"]=score; o["model"]="heuristic-v1"; o["authoritative"]=false; auto resp=::utils::jsonResponse(o); thread_local Json::StreamWriterBuilder wb; wb["indentation"]=""; ::utils::LruCache::instance().put(cacheKey,Json::writeString(wb,o),300); return resp;},std::move(cb));
 }
-
 void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){
     const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=req->getJsonObject(); if(!j){cb(err(k400BadRequest,"invalid_json"));return;}
     if(!aiQuotaAllow(uid,kTrackDailyCap,cb)) return;
     int page=::utils::asIntClamped((*j).get("page",Json::Value()),0,0,100000), size=::utils::asIntClamped((*j).get("page_size",Json::Value()),20,1,50);
-
     std::vector<std::string> cand;
     for (auto &v : (*j).get("product_ids",Json::Value(Json::arrayValue))) {
         if(!v.isString()) continue;
         const std::string s = v.asString();
         if (validToken(s,128) && cand.size() < 200) cand.push_back(s);
     }
-
     if (cand.empty() && page > kRankedMaxPage) { cb(err(k400BadRequest, "page_too_deep")); return; }
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),[page,size,cand](auto&& done){ try{
         auto db=dbClient(); if(!db){done(err(k503ServiceUnavailable,"database_unavailable"));return;}
         Json::Value out; out["section"]="ranked"; out["page"]=page; out["items"]=Json::Value(Json::arrayValue);
-
         drogon::orm::Result rows{nullptr};
         if (cand.empty()) {
             rows=db->execSqlSync(
@@ -172,7 +158,6 @@ void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const
                 "AND id = ANY(string_to_array($1, ',')) "
                 "ORDER BY likes DESC,rating DESC,date_added DESC", joined);
         }
-
         const bool hasMore = rows.size() > static_cast<size_t>(size);
         const size_t n = std::min<size_t>(rows.size(), static_cast<size_t>(size));
         int pos=0;
@@ -194,19 +179,15 @@ void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const
         done(::utils::jsonResponse(out));
     }catch(...){done(err(k503ServiceUnavailable,"ranking_failed"));}},std::move(cb));
 }
-
 void AiController::rankingSignal(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){
     const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=req->getJsonObject(); if(!j){cb(err(k400BadRequest,"invalid_json"));return;} auto ev=*j;
-
     if(ev.get("signal_type","").asString().size()>64||ev.get("product_id","").asString().size()>128||ev.get("session_id","").asString().size()>128||ev.get("query","").asString().size()>200){cb(err(k400BadRequest,"signal_too_large"));return;}
     if(!aiQuotaAllow(uid,kTrackDailyCap,cb)) return;
     ::utils::offloadResponse(::utils::WorkerPools::metricsPool(),[uid,ev](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{db->execSqlSync("INSERT INTO analytics_events(id,event_type,product_id,user_id,query,results_count,session_id,event_at) VALUES($1,lower($2),NULLIF($3,''),$4,$5,$6,$7,NOW())",drogon::utils::getUuid(),ev.get("signal_type","signal").asString(),ev.get("product_id","").asString(),uid,ev.get("query","").asString(),::utils::asIntClamped(ev.get("results_count",Json::Value()),0,0,1000000),ev.get("session_id","").asString());return ::utils::jsonResponse(Json::Value(Json::objectValue));}catch(...){return err(k503ServiceUnavailable,"analytics_failed");}},std::move(cb));
 }
-
 void AiController::search(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){
     const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=req->getJsonObject();if(!j){cb(err(k400BadRequest,"invalid_json"));return;} std::string q=(*j).get("query","").asString(); if(q.size()>200){cb(err(k400BadRequest,"query_too_long"));return;} int page=::utils::asIntClamped((*j).get("page",Json::Value()),0,0,10000),size=::utils::asIntClamped((*j).get("page_size",Json::Value()),20,1,50);std::string cat=(*j).get("category","").asString();double minp=(*j).get("min_price",-1).asDouble(),maxp=(*j).get("max_price",-1).asDouble();
     if(!aiQuotaAllow(uid,kTrackDailyCap,cb)) return;
-
     std::string cursor=(*j).get("cursor","").asString(); bool hasCursor=false; long long cursorDate=0; std::string cursorId;
     if(!cursor.empty()){ const std::string dec=::utils::JwtUtil::base64UrlDecode(cursor); const auto sep=dec.find(':'); if(sep==std::string::npos){cb(err(k400BadRequest,"invalid_cursor"));return;} try{cursorDate=std::stoll(dec.substr(0,sep));cursorId=dec.substr(sep+1);hasCursor=!cursorId.empty();}catch(...){cb(err(k400BadRequest,"invalid_cursor"));return;}}
     const int fetch=size+1;
@@ -215,15 +196,11 @@ void AiController::search(const HttpRequestPtr& req,std::function<void(const Htt
         auto rows=db->execSqlSync(sql,q,cat,minp,maxp,hasCursor,cursorDate,cursorId);
         const bool hasMore=rows.size()>static_cast<size_t>(size);Json::Value o;o["query"]=q;o["corrected_query"]=q;o["detected_language"]="MIXED";o["page"]=page;o["page_size"]=size;o["has_next_page"]=hasMore;o["results"]=Json::Value(Json::arrayValue);for(size_t i=0;i<rows.size()&&i<static_cast<size_t>(size);++i){auto r=rows[i];Json::Value x;x["product_id"]=r["id"].as<std::string>();x["title"]=r["title"].as<std::string>();x["description"]=r["description"].as<std::string>();x["category"]=r["category"].as<std::string>();x["price"]=r["price"].as<double>();x["currency"]=r["currency"].as<std::string>();x["logo_uri"]=r["logo_uri"].as<std::string>();x["merchant_name"]=r["merchant_name"].as<std::string>();float s=q.empty()?0.1f:(r["title"].as<std::string>().find(q)!=std::string::npos?1.f:0.5f);x["relevance_score"]=s;x["ranking_score"]=s;x["matched_tokens"]=Json::Value(Json::arrayValue);o["results"].append(x);}o["total_results"]=static_cast<int>(o["results"].size());std::string nextCursor; if(hasMore&&!o["results"].empty()){auto last=rows[static_cast<size_t>(size)-1]; nextCursor=::utils::JwtUtil::base64UrlEncode(std::to_string(last["date_added"].as<long long>())+":"+last["id"].as<std::string>());}o["suggestions"]=Json::Value(Json::arrayValue);o["related_searches"]=Json::Value(Json::arrayValue);o["search_duration_ms"]=0;auto resp=::utils::jsonResponse(o); if(!nextCursor.empty()) resp->addHeader("X-Next-Cursor",nextCursor); return resp;}catch(...){return err(k503ServiceUnavailable,"search_failed");}},std::move(cb));
 }
-
 void AiController::autocomplete(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} if(!aiQuotaAllow(uid,kCheapDailyCap,cb)) return; std::string q=req->getParameter("q"); if(q.size()>200){cb(err(k400BadRequest,"query_too_long"));return;} int limit=std::clamp(req->getParameter("limit").empty()?5:std::atoi(req->getParameter("limit").c_str()),1,10);::utils::offloadResponse(::utils::WorkerPools::readPool(),[q,limit](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{auto r=db->execSqlSync("SELECT title,COUNT(*) AS c FROM products WHERE is_deleted=false AND title ILIKE $1 ESCAPE '\\' GROUP BY title ORDER BY c DESC LIMIT $2","%"+escapeLike(q)+"%",static_cast<long long>(limit));Json::Value a(Json::arrayValue);for(auto&x:r){Json::Value s;s["text"]=x["title"].as<std::string>();s["type"]="AUTOCOMPLETE";s["score"]=0.8f;s["product_count"]=x["c"].as<int>();a.append(s);}return ::utils::jsonResponse(a);}catch(...){return err(k503ServiceUnavailable,"autocomplete_failed");}},std::move(cb));}
-
 void AiController::trending(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} if(!aiQuotaAllow(uid,kCheapDailyCap,cb)) return; int limit=std::clamp(req->getParameter("limit").empty()?10:std::atoi(req->getParameter("limit").c_str()),1,20); const std::string cacheKey="ai:trending:"+std::to_string(limit); if(auto c=::utils::LruCache::instance().getShared(cacheKey)){ auto r=HttpResponse::newHttpResponse(); r->setBody(*c); ::utils::markJson(r); r->addHeader("X-Cache","HIT"); cb(r); return; } ::utils::offloadResponse(::utils::WorkerPools::readPool(),[limit,cacheKey](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{auto r=db->execSqlSync("SELECT category,COUNT(*) AS c FROM products WHERE is_deleted=false AND category<>'' GROUP BY category ORDER BY c DESC LIMIT $1",static_cast<long long>(limit));Json::Value a(Json::arrayValue);for(auto&x:r)a.append(x["category"].as<std::string>());auto resp=::utils::jsonResponse(a); thread_local Json::StreamWriterBuilder twb; twb["indentation"]=""; ::utils::LruCache::instance().put(cacheKey,Json::writeString(twb,a),300); return resp;}catch(...){return err(k503ServiceUnavailable,"trending_failed");}},std::move(cb));}
-
 void AiController::recommendations(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}auto j=req->getJsonObject();if(!j){cb(err(k400BadRequest,"invalid_json"));return;} if(!aiQuotaAllow(uid,kAiDailyCap,cb)) return; int limit=::utils::asIntClamped((*j).get("limit_per_section",Json::Value()),10,1,30);std::vector<std::string> interests;for(auto&v:(*j).get("category_interests",Json::Value(Json::arrayValue))){std::string s=v.asString(); if(!s.empty()&&s.size()<=100&&s.find('\'')==std::string::npos&&s.find(',')==std::string::npos&&interests.size()<10) interests.push_back(s);}::utils::offloadResponse(::utils::WorkerPools::readPool(),[uid,limit,interests](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{
 auto fillItems=[](const drogon::orm::Result& rows,int lim,const std::string& code,const std::string& label){Json::Value arr(Json::arrayValue);int added=0;for(auto&r:rows){if(added>=lim)break;Json::Value x;x["product_id"]=r["id"].as<std::string>();x["title"]=r["title"].as<std::string>();x["price"]=r["price"].as<double>();x["currency"]=r["currency"].as<std::string>();x["logo_uri"]=r["logo_uri"].as<std::string>();x["merchant_name"]=r["merchant_name"].as<std::string>();x["category"]=r["category"].as<std::string>();x["confidence_score"]=0.65f;x["reason_code"]=code;x["reason_label"]=label;arr.append(x);++added;}return arr;};
 Json::Value out;out["user_id"]=uid;out["generated_at"]=Json::Int64(nowMs());out["sections"]=Json::Value(Json::arrayValue);
-
 if(!interests.empty()){
   Json::Value collected(Json::arrayValue);
   {
@@ -236,42 +213,34 @@ if(!interests.empty()){
               x["price"]=row["price"].as<double>(); x["currency"]=row["currency"].as<std::string>();
               x["logo_uri"]=row["logo_uri"].as<std::string>(); x["merchant_name"]=row["merchant_name"].as<std::string>();
               x["category"]=row["category"].as<std::string>(); x["likes"]=row["likes"].as<int>();
-
               try { x["date_added"]=Json::Int64(row["date_added"].as<long long>()); } catch (...) { x["date_added"]=Json::Int64(0); }
               collected.append(x);
           }
       } catch (...) {  }
   }
   Json::Value sec(Json::objectValue);sec["type"]="RECOMMENDED_FOR_YOU";sec["title"]="مقترح لك";sec["subtitle"]="حسب اهتماماتك وتفاعلك الأخير";sec["items"]=Json::Value(Json::arrayValue);
-
   Json::Value items(Json::arrayValue); int added=0;
   for (auto &r : collected) { if (added>=limit) break; Json::Value x; x["product_id"]=r["id"].asString(); x["title"]=r["title"].asString(); x["price"]=r["price"].asDouble(); x["currency"]=r["currency"].asString(); x["logo_uri"]=r["logo_uri"].asString(); x["merchant_name"]=r["merchant_name"].asString(); x["category"]=r["category"].asString(); x["confidence_score"]=0.65f; x["reason_code"]="SAME_CATEGORY"; x["reason_label"]="من فئات تهتم بها"; items.append(x); ++added; }
   sec["items"]=items; out["sections"].append(sec);
 }
 auto rows=db->execSqlSync("SELECT id,title,price,currency,logo_uri,merchant_name,category,likes FROM products WHERE is_deleted=false ORDER BY likes DESC,date_added DESC LIMIT 100");Json::Value sec(Json::objectValue);sec["type"]="TRENDING";sec["title"]="الأكثر رواجاً";sec["subtitle"]="اختيارات حسب التفاعل";sec["algorithm"]="POPULARITY";sec["items"]=fillItems(rows,limit,"TRENDING","منتج رائج");out["sections"].append(sec);out["model"]="heuristic-v1";out["authoritative"]=false;return ::utils::jsonResponse(out);}catch(...){return err(k503ServiceUnavailable,"recommendations_failed");}},std::move(cb));}
-
 void AiController::visionAnalyze(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} if(!aiQuotaAllow(uid,kVisionDailyCap,cb)) return; auto j=req->getJsonObject();if(!j||(*j).get("image_base64","").asString().empty()){cb(err(k400BadRequest,"image_required"));return;}const auto b64=(*j).get("image_base64","").asString();if(b64.size()>12*1024*1024){cb(err(k413RequestEntityTooLarge,"image_too_large"));return;}::utils::offloadCallback(::utils::WorkerPools::aiPool(),[](auto&& done){Json::Value o;o["image_score"]=0.6f;o["is_blurry"]=false;o["blur_score"]=0.4f;o["lighting_score"]=0.6f;o["background_score"]=0.6f;o["visibility_score"]=0.8f;o["angle_score"]=0.6f;o["is_cropped"]=false;o["appears_fake"]=false;o["fake_confidence"]=0.0f;o["resolution_width"]=0;o["resolution_height"]=0;o["resolution_quality"]="UNKNOWN";o["issues"]=Json::Value(Json::arrayValue);o["model"]="heuristic-stub-v1";o["note"]="vision model unavailable — heuristic placeholder, do not use for moderation decisions";o["authoritative"]=false;o["availability"]="disabled";done(::utils::jsonResponse(o));},std::move(cb));}
-
 void AiController::analyticsReport(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} if(!aiQuotaAllow(uid,kTrackDailyCap,cb)) return; std::string type=req->getParameter("type");::utils::offloadResponse(::utils::WorkerPools::analyticsPool(),[uid,type](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{
 auto c=db->execSqlSync("SELECT COUNT(*) AS n,COUNT(*) FILTER (WHERE is_deleted=false) AS active FROM products WHERE merchant_id=$1",uid);
 long total=c.empty()?0:c[0]["n"].as<long>(); long active=c.empty()?0:c[0]["active"].as<long>();
-
 auto ev=db->execSqlSync("SELECT COALESCE(SUM(CASE WHEN e.event_type='view' THEN 1 ELSE 0 END),0) AS views,COALESCE(SUM(CASE WHEN e.event_type='click' THEN 1 ELSE 0 END),0) AS clicks,COALESCE(SUM(CASE WHEN e.event_type='favorite' THEN 1 ELSE 0 END),0) AS favs FROM analytics_events e JOIN products p ON p.id=e.product_id WHERE p.merchant_id=$1",uid);
 long views=ev.empty()?0:ev[0]["views"].as<long>(); long clicks=ev.empty()?0:ev[0]["clicks"].as<long>(); long favs=ev.empty()?0:ev[0]["favs"].as<long>();
 double ctr=views>0?static_cast<double>(clicks)/static_cast<double>(views):0.0;
 auto cats=db->execSqlSync("SELECT p.category AS cat,COUNT(DISTINCT p.id) AS n,COALESCE(SUM(CASE WHEN e.event_type='view' THEN 1 ELSE 0 END),0) AS v FROM products p LEFT JOIN analytics_events e ON e.product_id=p.id WHERE p.merchant_id=$1 AND p.is_deleted=false AND p.category<>'' GROUP BY p.category ORDER BY v DESC,n DESC LIMIT 10",uid);
 Json::Value best(Json::arrayValue), weak(Json::arrayValue);
-
 for(auto&r:cats){Json::Value x;x["name"]=r["cat"].as<std::string>();x["product_count"]=r["n"].as<int>();x["total_views"]=Json::Int64(r["v"].as<long long>());x["conversion_rate"]=0.0;x["avg_product_score"]=0.0;x["trend"]=(r["v"].as<long>()>0?"up":"stable");(r["v"].as<long>()>0?best:weak).append(x);}
 Json::Value ins(Json::arrayValue);
 if(total==0){Json::Value i;i["type"]="EMPTY_CATALOG";i["title"]="ابدأ بإضافة منتجات";i["description"]="لا توجد منتجات بعد — أضف منتجك الأول لبدء البيع";i["impact"]="high";i["action_required"]=true;ins.append(i);}
 else if(views==0){Json::Value i;i["type"]="NO_TRAFFIC";i["title"]="منتجات بلا مشاهدات";i["description"]="شارك منتجاتك لجلب أول المشاهدات";i["impact"]="medium";i["action_required"]=true;ins.append(i);}
 else if(!best.empty()){Json::Value i;i["type"]="TOP_CATEGORY";i["title"]="أفضل فئة: "+best[0]["name"].asString();i["description"]="ركز على هذه الفئة لزيادة المبيعات";i["impact"]="medium";i["action_required"]=false;ins.append(i);}
-
 double health=0.0;
 if(total>0){ health+=30.0*static_cast<double>(active)/static_cast<double>(total); health+=std::min(40.0,static_cast<double>(views)); if(clicks>0) health+=15.0; if(favs>0) health+=15.0; }
 Json::Value o;o["report_type"]=type.empty()?"WEEKLY":type;o["generated_at"]=Json::Int64(nowMs());o["total_products"]=static_cast<int>(total);o["active_products"]=static_cast<int>(active);o["inactive_products"]=static_cast<int>(total-active);o["abandoned_products"]=0;o["total_views"]=Json::Int64(views);o["total_clicks"]=Json::Int64(clicks);o["total_favorites"]=Json::Int64(favs);o["avg_ctr"]=ctr;o["conversion_rate"]=0.0;o["daily_growth_rate"]=0.0;o["weekly_growth_rate"]=0.0;o["monthly_growth_rate"]=0.0;o["best_categories"]=best;o["weak_categories"]=weak;o["insights"]=ins;o["health_score"]=static_cast<float>(std::clamp(health,0.0,100.0));return ::utils::jsonResponse(o);}catch(...){return err(k503ServiceUnavailable,"analytics_failed");}},std::move(cb));}
-
 void AiController::analyticsTrack(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}auto j=req->getJsonObject();if(!j){cb(err(k400BadRequest,"invalid_json"));return;}auto e=*j;
 if(e.get("event_type","").asString().size()>64||e.get("product_id","").asString().size()>128||e.get("session_id","").asString().size()>128||e.get("query","").asString().size()>200){cb(err(k400BadRequest,"event_too_large"));return;}
 if(!aiQuotaAllow(uid,kTrackDailyCap,cb)) return;
@@ -281,15 +250,11 @@ if(!aiQuotaAllow(uid,kTrackDailyCap,cb)) return;
         std::string evt = e.get("event_type","").asString();
         std::string pid = e.get("product_id","").asString();
         if (evt.empty() || evt.size() > 64) return ::utils::jsonResponse(Json::Value(Json::objectValue));
-
         if (!pid.empty()) {
             auto owns = db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", pid, uid);
             if (owns.empty()) return ::utils::jsonResponse(Json::Value(Json::objectValue));
         }
-
         db->execSqlSync("INSERT INTO analytics_events(id,event_type,product_id,user_id,query,results_count,session_id,event_at) VALUES($1,lower($2),NULLIF($3,''),$4,$5,$6,$7,NOW())",drogon::utils::getUuid(),evt,pid,uid,e.get("query","").asString(),::utils::asIntClamped(e.get("results_count",Json::Value()),0,0,1000000),e.get("session_id","").asString());
         return ::utils::jsonResponse(Json::Value(Json::objectValue));
     }catch(...){return err(k503ServiceUnavailable,"analytics_failed");}},std::move(cb));}
-
 void AiController::priceRange(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} if(!aiQuotaAllow(uid,kTrackDailyCap,cb)) return; auto j=req->getJsonObject();if(!j){cb(err(k400BadRequest,"invalid_json"));return;}std::string cat=(*j).get("category","").asString(); if(cat.size()>100){cb(err(k400BadRequest,"invalid_category"));return;} const std::string cacheKey="ai:price_range:"+cat; if(auto c=::utils::LruCache::instance().getShared(cacheKey)){ auto r=HttpResponse::newHttpResponse(); r->setBody(*c); ::utils::markJson(r); r->addHeader("X-Cache","HIT"); cb(r); return; } ::utils::offloadResponse(::utils::WorkerPools::readPool(),[cat,cacheKey](){auto db=g_db?g_db:drogon::app().getDbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{auto r=db->execSqlSync("SELECT MIN(price) AS min_price,MAX(price) AS max_price,AVG(price) AS avg_price FROM products WHERE is_deleted=false AND category=$1 AND price>0",cat);double mn=0,mx=0,av=0;if(!r.empty()){if(!r[0]["min_price"].isNull())mn=r[0]["min_price"].as<double>();if(!r[0]["max_price"].isNull())mx=r[0]["max_price"].as<double>();if(!r[0]["avg_price"].isNull())av=r[0]["avg_price"].as<double>();}if(av<=0){mn=0;mx=0;av=0;}Json::Value o;o["price_range"]=mn>0?(std::to_string(static_cast<int>(mn))+" - "+std::to_string(static_cast<int>(mx))+" MAD"):"غير متوفر";o["advice"]=av>0?("متوسط السوق حوالي "+std::to_string(static_cast<int>(av))+" MAD"):"أدخل منتجات مشابهة أولاً للحصول على تقدير أدق";o["model"]="heuristic-v1";o["authoritative"]=false;auto resp=::utils::jsonResponse(o); thread_local Json::StreamWriterBuilder pwb; pwb["indentation"]=""; ::utils::LruCache::instance().put(cacheKey,Json::writeString(pwb,o),300); return resp;}catch(...){return err(k503ServiceUnavailable,"price_range_failed");}},std::move(cb));}
-

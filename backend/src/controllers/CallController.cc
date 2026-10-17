@@ -16,9 +16,7 @@
 #include "../utils/JwtUtil.h"
 #include "../utils/JsonWrite.h"
 using namespace drogon;
-
 namespace {
-
 class CallInitiateLimiter {
 public:
     bool allow(const std::string& caller) {
@@ -43,20 +41,11 @@ private:
     std::mutex mtx_;
     std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> calls_;
 } callInitiateLimiter;
-
-/**
- * P2-2.13: Expire ringing calls that have passed their ring window.
- * Marks them as 'missed' in PostgreSQL and notifies both parties via WebSocket.
- * Called at the start of every createBlocking() so stale rows are cleaned up
- * on each new call attempt without needing a separate cron job.
- */
 }
-
 void CallController::expireStaleRingingCalls() noexcept {
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) return;
-        // Select calls that are still ringing but past their expiry time
         auto stale = db->execSqlSync(
             "UPDATE calls SET status='missed' "
             "WHERE status='ringing' AND ring_expires_at IS NOT NULL AND ring_expires_at < NOW() "
@@ -68,7 +57,6 @@ void CallController::expireStaleRingingCalls() noexcept {
             try { callId  = row["id"].as<long long>(); } catch (...) {}
             try { callerId = row["caller_id"].as<std::string>(); } catch (...) {}
             try { calleeId = row["callee_id"].as<std::string>(); } catch (...) {}
-            // Notify both parties so their UI updates to "missed"
             Json::Value ws;
             ws["type"]    = "call_missed";
             ws["call_id"] = Json::Int64(callId);
@@ -79,7 +67,6 @@ void CallController::expireStaleRingingCalls() noexcept {
         }
     } catch (...) {}
 }
-
 void CallController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ::utils::offloadCallback(::utils::WorkerPools::callPool(),
         [this, req](auto&& workerCb) {
@@ -87,7 +74,6 @@ void CallController::create(const HttpRequestPtr& req, std::function<void(const 
         },
         std::move(cb));
 }
-
 void CallController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     auto j = req->getJsonObject();
     std::string calleeId = j?(*j).get("callee_id","").asString():"";
@@ -103,7 +89,6 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
         Json::Value err; err["error"]="invalid call_type";
         auto r=::utils::jsonResponse(err); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-
     std::string auth = req->getHeader("Authorization");
     std::string callerId;
     if (auth.rfind("Bearer ",0)==0 && g_jwt) {
@@ -113,10 +98,7 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
         Json::Value err; err["error"]="unauthorized";
         auto r=::utils::jsonResponse(err); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-
-    // P2.1: Expire stale ringing calls only after authenticating caller to prevent unauth side-effects
     expireStaleRingingCalls();
-
     if (!callInitiateLimiter.allow(callerId)) {
         Json::Value err; err["error"]="too_many_calls";
         auto r=::utils::jsonResponse(err); r->setStatusCode(k429TooManyRequests); cb(r); return;
@@ -125,7 +107,6 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
         Json::Value err; err["error"]="invalid callee_id";
         auto r=::utils::jsonResponse(err); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-
     if (calleeId.size() > 128) {
         Json::Value err; err["error"]="invalid callee_id";
         auto r=::utils::jsonResponse(err); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -133,20 +114,16 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value err; err["error"]="database_unavailable"; auto r=::utils::jsonResponse(err); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-
         auto chk = db->execSqlSync("SELECT id FROM merchants WHERE id=$1 AND is_banned=false", calleeId);
         if (chk.empty()) { Json::Value err; err["error"]="callee not found"; auto r=::utils::jsonResponse(err); r->setStatusCode(k404NotFound); cb(r); return; }
         auto callerChk = db->execSqlSync("SELECT 1 FROM merchants WHERE id=$1 AND is_banned=false", callerId);
         if (callerChk.empty()) { Json::Value err; err["error"]="forbidden"; auto r=::utils::jsonResponse(err); r->setStatusCode(k403Forbidden); cb(r); return; }
         std::string channel = "call_" + drogon::utils::getUuid();
-        // P2-2.13: Store ring_expires_at (60 s from now) so the expiry helper
-        // can flip status to 'missed' without a dedicated cron/scheduler.
         auto res = db->execSqlSync(
             "INSERT INTO calls (channel,caller_id,callee_id,call_type,status,ring_expires_at) "
             "VALUES ($1,$2,$3,$4,'ringing', NOW() + INTERVAL '60 seconds') RETURNING id",
             channel, callerId, calleeId, callType);
         long long callId = res[0]["id"].as<long long>();
-
         std::vector<std::string> tokens;
         try {
             auto tr = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 10", calleeId);
@@ -167,8 +144,6 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
             } catch (...) {}
             long long cid = callId;
             std::string ch = channel, ct = callType, cn = callerName, av = avatar, crid = callerId;
-            // P2-2.14 FIX: Ensure call push notifications are not silently dropped
-            // when notificationPool is saturated, and add retry logic with backoff.
             for (const auto& tok : tokens) {
                 const auto sendTask = [tok, cid, ch, ct, cn, av, crid] {
                     bool sent = false;
@@ -184,17 +159,14 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
                         LOG_WARN << "call_push: failed to deliver push notification after retries for callId=" << cid;
                     }
                 };
-
                 if (!::utils::WorkerPools::notificationPool().enqueue(sendTask)) {
                     LOG_WARN << "call_push: notificationPool full, offloading to criticalPool for callId=" << cid;
                     if (!::utils::WorkerPools::criticalPool().enqueue(sendTask)) {
-                        // If criticalPool is also saturated, execute inline so call push is never lost
                         sendTask();
                     }
                 }
             }
         }
-
         {
             Json::Value ws;
             ws["type"]="call_incoming";
@@ -223,21 +195,17 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void CallController::respond(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-
     ::utils::offloadCallback(::utils::WorkerPools::callPool(),
         [this, req, id](auto&& workerCb) {
             this->respondBlocking(req, std::move(workerCb), id);
         },
         std::move(cb));
 }
-
 void CallController::respondBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     auto j = req->getJsonObject();
     std::string action = j?(*j).get("action","accept").asString():"accept";
     if (action.empty() && j && (*j).isMember("status")) action = (*j)["status"].asString();
-
     if (action != "accept" && action != "decline") {
         Json::Value e; e["error"]="invalid action (must be 'accept' or 'decline')";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -246,18 +214,15 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
     std::string userId;
     if (auth.rfind("Bearer ",0)==0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
     if (userId.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
-
     long long callId = 0;
     try {
         callId = std::stoll(id);
     } catch (...) {
         Json::Value e; e["error"]="invalid_call_id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-
         auto chk = db->execSqlSync("SELECT caller_id, callee_id, channel FROM calls WHERE id=$1::bigint", std::to_string(callId));
         if (chk.empty()) {
             Json::Value e; e["error"]="call_not_found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
@@ -265,14 +230,11 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
         if (chk[0]["callee_id"].as<std::string>() != userId) {
             Json::Value e; e["error"]="forbidden"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
         }
-
         std::string status = (action=="accept" ? "accepted" : "declined");
-
         auto changed = action == "accept"
             ? db->execSqlSync("UPDATE calls SET status='accepted', accepted_at=COALESCE(accepted_at,NOW()) WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' RETURNING id", std::to_string(callId), userId)
             : db->execSqlSync("UPDATE calls SET status='declined' WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' RETURNING id", std::to_string(callId), userId);
         if (changed.empty()) { Json::Value e; e["error"]="call_not_ringing"; auto r=::utils::jsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
-
         std::string callerId = chk[0]["caller_id"].as<std::string>();
         std::string ch = chk[0]["channel"].as<std::string>();
         Json::Value ws;
@@ -280,9 +242,7 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
         ws["call_id"] = Json::Int64(callId);
         ws["channel"] = ch;
         ChatWsController::sendToUser(callerId, ws);
-
         Json::Value out; out["message"]=status;
-
         out["status"]=status;
         cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
@@ -290,16 +250,13 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void CallController::end(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-
     ::utils::offloadCallback(::utils::WorkerPools::callPool(),
         [this, req, id](auto&& workerCb) {
             this->endBlocking(req, std::move(workerCb), id);
         },
         std::move(cb));
 }
-
 void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string auth = req->getHeader("Authorization");
     std::string userId;
@@ -314,7 +271,6 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
         if (chk[0]["caller_id"].as<std::string>() != userId && chk[0]["callee_id"].as<std::string>() != userId) { Json::Value e; e["error"]="forbidden"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
         auto changed = db->execSqlSync("UPDATE calls SET status='ended', ended_at=NOW(), duration_seconds=CASE WHEN accepted_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW()-accepted_at))::INTEGER) ELSE NULL END WHERE id=$1::bigint AND status IN ('ringing','accepted') RETURNING id", std::to_string(cid));
         if (changed.empty()) { Json::Value e; e["error"]="call_already_ended"; auto r=::utils::jsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
-
         {
             std::string callerId = chk[0]["caller_id"].as<std::string>();
             std::string calleeId = chk[0]["callee_id"].as<std::string>();
@@ -325,7 +281,6 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
             if (calleeId != callerId) ChatWsController::sendToUser(calleeId, ws);
         }
         Json::Value out; out["message"]="ended";
-
         out["status"]="ended";
         cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
@@ -333,16 +288,13 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void CallController::history(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     ::utils::offloadCallback(::utils::WorkerPools::callPool(),
         [this, req](auto&& workerCb) {
             this->historyBlocking(req, std::move(workerCb));
         },
         std::move(cb));
 }
-
 void CallController::historyBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string auth = req->getHeader("Authorization");
     std::string userId;
@@ -351,7 +303,6 @@ void CallController::historyBlocking(const HttpRequestPtr& req, std::function<vo
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-
         auto res = db->execSqlSync("SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM (SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM calls WHERE caller_id=$1 UNION ALL SELECT id,channel,call_type,status,caller_id,callee_id,created_at FROM calls WHERE callee_id=$1) q ORDER BY created_at DESC LIMIT 50", userId);
         Json::Value arr(Json::arrayValue);
         for (auto &r: res) {

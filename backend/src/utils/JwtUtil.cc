@@ -7,13 +7,8 @@
 #include <chrono>
 #include <sstream>
 #include <iomanip>
-
 namespace utils {
-
 namespace {
-// parseFromStream builds an istringstream per call, which is the slowest jsoncpp
-// entry point; parseFromString on a pre-tuned builder avoids it. This runs on
-// every authenticated request, so the difference is measurable under load.
 bool parseJsonFast(const std::string& text, Json::Value& out) {
     static const Json::CharReaderBuilder builder = [] {
         Json::CharReaderBuilder b;
@@ -26,19 +21,14 @@ bool parseJsonFast(const std::string& text, Json::Value& out) {
     std::string errs;
     return rd->parse(text.c_str(), text.c_str() + text.size(), &out, &errs);
 }
-}  // namespace
-
+}
 const std::string JwtUtil::kIssuer = "ghassanstore";
 const std::string JwtUtil::kAudience = "ghassanstore-api";
-
 JwtUtil::JwtUtil(std::string secret) : secret_(std::move(secret)) {}
-
 JwtUtil::~JwtUtil() {
     try { OPENSSL_cleanse(secret_.data(), secret_.size()); } catch (...) {}
 }
-
 std::string JwtUtil::base64UrlEncode(const std::string& input) {
-
     int inLen = static_cast<int>(input.size());
     int outLen = 4 * ((inLen + 2) / 3);
     std::string out;
@@ -50,14 +40,11 @@ std::string JwtUtil::base64UrlEncode(const std::string& input) {
     while (!out.empty() && out.back() == '=') out.pop_back();
     return out;
 }
-
 std::string JwtUtil::base64UrlDecode(const std::string& input) {
     if (input.empty()) return "";
-
     if (input.size() > 8192) return "";
     std::string b64 = input;
     for (auto &c : b64) { if (c == '-') c = '+'; else if (c == '_') c = '/'; }
-
     size_t mod = b64.size() % 4;
     if (mod) b64.append(4 - mod, '=');
     std::string out;
@@ -65,7 +52,6 @@ std::string JwtUtil::base64UrlDecode(const std::string& input) {
     int len = EVP_DecodeBlock(reinterpret_cast<unsigned char*>(out.data()),
                               reinterpret_cast<const unsigned char*>(b64.data()), static_cast<int>(b64.size()));
     if (len < 0) return "";
-
     size_t padCount = 0;
     if (!b64.empty() && b64.back() == '=') padCount++;
     if (b64.size() >= 2 && b64[b64.size()-2] == '=') padCount++;
@@ -73,7 +59,6 @@ std::string JwtUtil::base64UrlDecode(const std::string& input) {
     out.resize(len);
     return out;
 }
-
 std::string JwtUtil::hmacSha256(const std::string& key, const std::string& data) {
     unsigned char result[EVP_MAX_MD_SIZE];
     unsigned int len = 0;
@@ -85,7 +70,6 @@ std::string JwtUtil::hmacSha256(const std::string& key, const std::string& data)
     OPENSSL_cleanse(result, sizeof(result));
     return out;
 }
-
 std::string JwtUtil::generateAccessToken(const std::string& userId, const std::string& email) {
     Json::Value header; header["alg"]="HS256"; header["typ"]="JWT";
     Json::StreamWriterBuilder w; w["indentation"]="";
@@ -104,7 +88,6 @@ std::string JwtUtil::generateAccessToken(const std::string& userId, const std::s
     std::string sig = base64UrlEncode(hmacSha256(secret_, signing));
     return signing + "." + sig;
 }
-
 std::string JwtUtil::generateRefreshToken(const std::string& userId) {
     Json::Value header; header["alg"]="HS256"; header["typ"]="JWT";
     Json::StreamWriterBuilder w; w["indentation"]="";
@@ -113,7 +96,6 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
     long expSec = std::chrono::duration_cast<std::chrono::seconds>(exp.time_since_epoch()).count();
     long iatSec = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
     Json::Value payload;
-
     unsigned char jbuf[16] = {0};
     std::string jti;
     if (RAND_bytes(jbuf, sizeof(jbuf)) == 1) {
@@ -121,7 +103,6 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
         jti.reserve(32);
         for (unsigned char c : jbuf) { jti.push_back(hexd[c >> 4]); jti.push_back(hexd[c & 15]); }
     } else {
-
         OPENSSL_cleanse(jbuf, sizeof(jbuf));
         return "";
     }
@@ -136,9 +117,7 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
     std::string sig = base64UrlEncode(hmacSha256(secret_, signing));
     return signing + "." + sig;
 }
-
 std::string JwtUtil::verifyAccessToken(const std::string& token) const {
-
     if (token.empty() || token.size() > 8192) return "";
     const size_t shIdx = shardFor(token);
     auto& shard = shards_[shIdx];
@@ -166,11 +145,8 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     std::string encH = token.substr(0,p1);
     std::string encP = token.substr(p1+1, p2-p1-1);
     std::string sig = token.substr(p2+1);
-
     std::string headerJson = base64UrlDecode(encH);
     if (headerJson.empty()) return "";
-    // Every token we sign carries the same header, so compare the decoded bytes
-    // directly and only fall back to a JSON parse for foreign issuers.
     if (headerJson != "{\"alg\":\"HS256\",\"typ\":\"JWT\"}") {
         Json::Value h;
         if (!parseJsonFast(headerJson, h)) return "";
@@ -187,7 +163,6 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     long exp = payload.get("exp", 0).asInt64();
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     if (exp < now) return "";
-
     long iat = payload.get("iat", 0).asInt64();
     if (iat > now + 60) return "";
     if (payload.get("type","").asString() != "access") return "";
@@ -212,5 +187,4 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     }
     return sub;
 }
-
 }

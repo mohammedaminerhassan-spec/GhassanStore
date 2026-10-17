@@ -20,32 +20,24 @@
 #include <queue>
 #include <memory>
 using namespace drogon;
-
 std::array<ChatWsController::Shard, ChatWsController::kShards> ChatWsController::shards_;
-
 static std::atomic<std::size_t> g_liveConns{0};
-
 namespace {
-
 inline const std::string& processInstanceId() {
     static const std::string id = drogon::utils::getUuid();
     return id;
 }
-
 void startWsFanoutOnce();
-
 struct ConversationMembers {
     bool valid{false};
     std::string user1;
     std::string user2;
 };
-
 std::string jsonCompact(const Json::Value& value) {
     Json::StreamWriterBuilder wb;
     wb["indentation"] = "";
     return Json::writeString(wb, value);
 }
-
 bool parseMembers(const drogon::orm::Result& rows, ConversationMembers& out) {
     if (rows.empty()) return false;
     out.user1 = rows[0]["user1_id"].as<std::string>();
@@ -53,7 +45,6 @@ bool parseMembers(const drogon::orm::Result& rows, ConversationMembers& out) {
     out.valid = !out.user1.empty() && !out.user2.empty();
     return out.valid;
 }
-
 struct WsSnapshot {
     drogon::WebSocketConnectionPtr conn;
     std::string userId;
@@ -112,7 +103,6 @@ private:
     std::queue<Task> queue_;
     std::thread worker_;
 };
-
 bool isWsBannedCached(const std::string& userId, bool& known) {
     known = false;
     if (userId.empty()) { known = true; return false; }
@@ -120,16 +110,12 @@ bool isWsBannedCached(const std::string& userId, bool& known) {
     if (auto c = ::utils::LruCache::instance().get(key)) { known = true; return *c == "1"; }
     return false;
 }
-
 void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnectionPtr& wsConn) {
     const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId, wsConn]() {
         bool banned = false;
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
             if (db) {
-                // merchants is the only table carrying is_banned.
-                // The result is cached below, so a failed lookup would poison
-                // the cache with "not banned" and silently disable enforcement.
                 auto r = db->execSqlSync(
                     "SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
                 if (!r.empty()) {
@@ -164,9 +150,7 @@ void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnecti
     });
     (void)accepted;
 }
-
 }
-
 void ChatWsController::periodicCleanup() {
     try {
         for (auto& sh : shards_) {
@@ -189,12 +173,10 @@ void ChatWsController::periodicCleanup() {
         }
     } catch (...) {}
 }
-
 bool ChatWsController::checkRateLimit(const std::string& userId){
     const auto now = std::chrono::steady_clock::now();
     auto& s = shards_[shardIdx(userId)];
     std::lock_guard<std::mutex> lk(s.mtx);
-
     if (s.lastMsgTime.size() > 5000) {
         for (auto it = s.lastMsgTime.begin(); it != s.lastMsgTime.end();) {
             const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
@@ -206,31 +188,26 @@ bool ChatWsController::checkRateLimit(const std::string& userId){
             }
         }
     }
-
     auto it = s.lastMsgTime.find(userId);
     if (it == s.lastMsgTime.end()) {
         s.lastMsgTime[userId] = now;
         s.msgCount[userId] = 1;
         return true;
     }
-
     const auto diff = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
     if (diff >= 1) {
         it->second = now;
         s.msgCount[userId] = 1;
         return true;
     }
-
     if (s.msgCount[userId] >= 20) return false;
     ++s.msgCount[userId];
     return true;
 }
-
 void ChatWsController::startHeartbeatOnce() {
     static std::once_flag flag;
     std::call_once(flag, [] {
         startWsFanoutOnce();
-
         drogon::app().getLoop()->runEvery(kPingIntervalSec, [] {
             const auto now = std::chrono::steady_clock::now();
             Json::Value ping;
@@ -251,27 +228,22 @@ void ChatWsController::startHeartbeatOnce() {
                     }
                 }
             }
-
             if (!toPing.empty() || !toClose.empty()) {
                 HeartbeatExecutor::instance().submit(std::move(toPing), std::move(toClose), pingStr);
             }
         });
     });
 }
-
 void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) {
     std::string auth = req->getHeader("Authorization");
     std::string userId;
-
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) {
         userId = g_jwt->verifyAccessToken(auth.substr(7));
     }
-
     if (userId.empty()) {
         wsConn->shutdown();
         return;
     }
-
     bool banKnown = false;
     if (isWsBannedCached(userId, banKnown) && banKnown) {
         LOG_WARN << "WS rejected banned user " << userId;
@@ -281,29 +253,24 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
     if (!banKnown) {
         verifyWsBanAsync(userId, wsConn);
     }
-
     if (g_liveConns.load(std::memory_order_relaxed) >= kMaxConnections) {
         LOG_WARN << "WS over capacity, rejecting user " << userId;
         try { wsConn->shutdown(); } catch (...) {}
         return;
     }
-
     wsConn->setContext(std::make_shared<WsCtx>(WsCtx{userId, req->getPath().find("analytics") != std::string::npos}));
     bool overCapacity = false;
     {
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);
-
         s.conns[userId].insert(wsConn);
         const auto now = std::chrono::steady_clock::now();
         s.lastSeen[userId] = now;
     }
     g_liveConns.fetch_add(1, std::memory_order_relaxed);
     startHeartbeatOnce();
-
     if (g_liveConns.load(std::memory_order_relaxed) > kMaxConnections) overCapacity = true;
     if (overCapacity) {
-
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);
         auto it = s.conns.find(userId);
@@ -318,13 +285,11 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
         try { wsConn->shutdown(); } catch (...) {}
         return;
     }
-
     Json::Value out;
     out["type"] = "connected";
     out["user_id"] = userId;
     wsConn->send(jsonCompact(out));
 }
-
 void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                                          std::string&& message,
                                          const WebSocketMessageType& type) {
@@ -337,24 +302,20 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
         } catch (...) {}
         return;
     }
-
     Json::Value j;
     std::string errs;
     std::istringstream iss(message);
     auto sendWsError = [&wsConn](const std::string& code) {
-
         try {
             Json::Value e; e["type"] = "error"; e["error"] = code;
             if (wsConn && wsConn->connected()) wsConn->send(jsonCompact(e));
         } catch (...) {}
     };
     if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) { sendWsError("invalid_json"); return; }
-
     const auto ctx = wsConn->getContext<WsCtx>();
     const std::string senderId = ctx ? ctx->userId : std::string{};
     if (senderId.empty()) { wsConn->shutdown(); return; }
     if (!checkRateLimit(senderId)) return;
-
     {
         bool banKnown = false;
         const bool banned = isWsBannedCached(senderId, banKnown);
@@ -365,7 +326,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
         }
         if (!banKnown) verifyWsBanAsync(senderId, wsConn);
     }
-
     auto queueSafe = [](auto&& fn) {
         try {
             if (drogon::app().isRunning()) {
@@ -377,32 +337,26 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
         } catch (...) {}
         fn();
     };
-
     {
         auto& s = shards_[shardIdx(senderId)];
         std::lock_guard<std::mutex> lk(s.mtx);
         s.lastSeen[senderId] = std::chrono::steady_clock::now();
     }
-
     const std::string msgType = j.get("type", "").asString();
-
     if (ctx && ctx->analytics && msgType != "pong" && msgType != "ping") {
         sendWsError("forbidden");
         return;
     }
-
     if (msgType == "pong" || msgType == "ping") {
         Json::Value out; out["type"] = "pong";
         wsConn->send(jsonCompact(out));
         return;
     }
-
     if (msgType == "typing") {
         std::string convId = j.get("conversationId", "").asString();
         if (convId.empty()) convId = j.get("conversation_id", "").asString();
         if (convId.empty() || convId.size() > 128) return;
         const bool isTyping = j.get("is_typing", j.get("isTyping", false).asBool()).asBool();
-
         const std::string cacheKey = "conv_members:" + convId;
         ConversationMembers members;
         if (auto cached = ::utils::LruCache::instance().get(cacheKey)) {
@@ -413,7 +367,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 members.valid = !members.user1.empty() && !members.user2.empty();
             }
         }
-
         auto sendTyping = [convId, senderId, isTyping](const std::string& targetId) {
             if (targetId.empty()) return;
             Json::Value t;
@@ -426,13 +379,11 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
             t["isTyping"] = isTyping;
             ChatWsController::sendToUser(targetId, t);
         };
-
         if (members.valid) {
             if (senderId != members.user1 && senderId != members.user2) return;
             sendTyping(senderId == members.user1 ? members.user2 : members.user1);
             return;
         }
-
         const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
             [convId, senderId, isTyping, cacheKey, sendTyping, queueSafe]() {
                 try {
@@ -445,7 +396,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     ::utils::LruCache::instance().put(cacheKey, m.user1 + "|" + m.user2, 60);
                     if (senderId != m.user1 && senderId != m.user2) return;
                     const std::string targetId = senderId == m.user1 ? m.user2 : m.user1;
-
                     queueSafe([targetId, sendTyping]() {
                         sendTyping(targetId);
                     });
@@ -456,7 +406,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
         if (!accepted) return;
         return;
     }
-
     if (msgType == "subscribe" || msgType == "unsubscribe" || msgType == "mark_read") {
         const std::string requestedConv = j.get("conversationId", j.get("conversation_id", "")).asString();
         if (requestedConv.empty() || requestedConv.size() > 128) return;
@@ -483,7 +432,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     LOG_WARN << "WebSocket conversation control failed: " << e.what();
                     return;
                 }
-
                 auto ackFn = [wsConn, msgType, allowed]() {
                     Json::Value out; out["type"] = msgType + "_ack"; out["ok"] = allowed;
                     if (!allowed) out["error"] = "forbidden";
@@ -494,7 +442,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
         if (!accepted) return;
         return;
     }
-
     if (msgType == "signal") {
         std::string targetId = j.get("targetUserId", "").asString();
         if (targetId.empty()) targetId = j.get("target_user_id", "").asString();
@@ -505,7 +452,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
             roomName.size() > 128 || callId <= 0) return;
         const Json::Value payload = j.get("payload", Json::Value(Json::objectValue));
         if (!payload.isObject() || jsonCompact(payload).size() > 65536) return;
-
         const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
             [senderId, targetId, signalType, roomName, callId, payload, callType = j.get("callType", "").asString()]() {
                 try {
@@ -534,16 +480,12 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
         (void)accepted;
         return;
     }
-
     std::string convId = j.get("conversation_id", "").asString();
     if (convId.empty()) convId = j.get("conversationId", "").asString();
     if (convId.empty() || convId.size() > 128) return;
-
     std::string text = j.get("text", "").asString();
     if (text.empty()) text = j.get("message", "").asString();
-
     if (text.size() > 2000) { sendWsError("message_too_long"); return; }
-
     std::string mediaUrl = j.get("media_url", "").asString();
     if (mediaUrl.empty()) mediaUrl = j.get("mediaUrl", "").asString();
     if (mediaUrl.size() > 4096) { sendWsError("media_url_too_long"); return; }
@@ -556,19 +498,16 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     const std::string thumbnailUrl = j.get("thumbnailUrl", j.get("thumbnail_url", "")).asString();
     const std::string productJson = j.isMember("product") && j["product"].isObject() ? jsonCompact(j["product"]) : std::string{};
     if (fileName.size() > 255 || mimeType.size() > 128 || thumbnailUrl.size() > 4096 || productJson.size() > 65536) { sendWsError("attachment_too_large"); return; }
-
     std::string mType = j.get("message_type", "text").asString();
     if (mType == "text" && j.isMember("messageType")) mType = j["messageType"].asString();
     if (msgType == "voice") mType = "voice";
     else if (msgType == "file") mType = "file";
     else if (msgType == "product") mType = "product";
     else if (msgType == "location") mType = "location";
-
     if (mType != "text" && mType != "voice" && mType != "file" && mType != "product" && mType != "image" && mType != "location") {
         sendWsError("invalid_message_type");
         return;
     }
-
     std::string locationJson;
     if (mType == "location") {
         const Json::Value& src = j.isMember("location") && j["location"].isObject() ? j["location"] : j;
@@ -593,16 +532,13 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
         loc["name"] = name;
         locationJson = jsonCompact(loc);
     }
-
     std::string idempotencyKey = j.get("idempotency_key", "").asString();
     if (idempotencyKey.empty()) idempotencyKey = j.get("idempotencyKey", "").asString();
     if (idempotencyKey.empty()) idempotencyKey = drogon::utils::getUuid();
     if (idempotencyKey.size() > 128) { sendWsError("invalid_idempotency_key"); return; }
-
     const std::string msgId = drogon::utils::getUuid();
     const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-
     const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
         [convId, senderId, text, mediaUrl, mType, idempotencyKey, msgId, nowMs, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson, locationJson, queueSafe]() {
             struct PersistResult {
@@ -613,11 +549,9 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 int64_t sequence{0};
                 int64_t timestamp{0};
             } result;
-
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) return;
-
                 if (g_groq && !text.empty()) {
                     try {
                         services::ModerationResult mod = g_groq->moderate("رسالة", "", text, "ar", 5);
@@ -631,15 +565,12 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                         }
                     } catch (...) {}
                 }
-
                 auto trx = db->newTransaction();
                 if (!trx) return;
                 try { trx->execSqlSync("SET LOCAL statement_timeout='8s'"); } catch (...) {}
-
                 auto existing = trx->execSqlSync(
                     "SELECT id,conversation_id,sender_id,conversation_seq,timestamp "
                     "FROM messages WHERE idempotency_key=$1 LIMIT 1 FOR UPDATE", idempotencyKey);
-
                 if (!existing.empty()) {
                     const std::string existingConversation = existing[0]["conversation_id"].as<std::string>();
                     const std::string existingSender = existing[0]["sender_id"].as<std::string>();
@@ -655,7 +586,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                         } catch (...) {}
                         return;
                     }
-
                     auto members = trx->execSqlSync(
                         "SELECT user1_id,user2_id FROM conversations WHERE id=$1", convId);
                     ConversationMembers m;
@@ -668,13 +598,11 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     result.targetId = (senderId == m.user1) ? m.user2 : m.user1;
                     trx.reset();
                 } else {
-
                     auto members = trx->execSqlSync(
                         "SELECT user1_id,user2_id FROM conversations WHERE id=$1 FOR UPDATE", convId);
                     ConversationMembers m;
                     if (!parseMembers(members, m)) { try { trx->rollback(); } catch (...) {} return; }
                     if (senderId != m.user1 && senderId != m.user2) { try { trx->rollback(); } catch (...) {} return; }
-
                     const std::string lastMessageText = text.empty() ? std::string("attached") : text;
                     auto seqRow = trx->execSqlSync(
                         "UPDATE conversations SET last_seq=last_seq+1, "
@@ -683,7 +611,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                         lastMessageText, std::to_string(nowMs), convId);
                     if (seqRow.empty()) { try { trx->rollback(); } catch (...) {} return; }
                     const int64_t seq = seqRow[0]["last_seq"].as<long long>();
-
                     auto insRow = trx->execSqlSync(
                         "INSERT INTO messages "
                         "(id,conversation_id,sender_id,message_text,message_type,media_url,timestamp,idempotency_key,status,conversation_seq,"
@@ -719,7 +646,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
             } catch (...) {
                 return;
             }
-
             std::string senderName = senderId;
             std::string senderAvatar;
             try {
@@ -732,10 +658,8 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     }
                 }
             } catch (...) {}
-
             auto deliverFn = [result, convId, senderId, senderName, senderAvatar, text, mediaUrl, mType, idempotencyKey, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson, locationJson]() {
                 if (!result.ok) return;
-
                 Json::Value ack;
                 ack["type"] = "msg_ack";
                 ack["idempotency_key"] = idempotencyKey;
@@ -744,7 +668,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 ack["timestamp"] = Json::Int64(result.timestamp);
                 ack["duplicate"] = result.duplicate;
                 ChatWsController::sendToUser(senderId, ack);
-
                 Json::Value out;
                 out["type"] = "new_message";
                 out["conversation_id"] = convId;
@@ -772,16 +695,12 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 out["message"]["conversation_seq"] = Json::Int64(result.sequence);
                 out["message"]["created_at"] = Json::Int64(result.timestamp);
                 out["message"]["createdAt"] = Json::Int64(result.timestamp);
-
                 const std::string jsonStr = jsonCompact(out);
-
                 if (result.targetId == senderId) {
                     ChatWsController::sendToUser(senderId, jsonStr);
                 } else {
                     ChatWsController::sendToUser(result.targetId, jsonStr);
                     ChatWsController::sendToUser(senderId, jsonStr);
-
-                    // P0 FIX: If target is offline, send FCM push notification
                     if (!ChatWsController::isUserConnected(result.targetId)) {
                         const std::string tid = result.targetId;
                         const std::string sid = senderId;
@@ -817,10 +736,8 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     }
                 }
             };
-
             queueSafe(std::move(deliverFn));
         });
-
     if (!accepted) {
         Json::Value err;
         err["type"] = "error";
@@ -829,7 +746,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
         wsConn->send(jsonCompact(err));
     }
 }
-
 void ChatWsController::handleConnectionClosed(const WebSocketConnectionPtr& wsConn) {
     const auto ctx = wsConn->getContext<WsCtx>();
     if (ctx) {
@@ -845,7 +761,6 @@ void ChatWsController::handleConnectionClosed(const WebSocketConnectionPtr& wsCo
                 s.lastSeen.erase(uid);
             }
         }
-
         if (s.conns.find(uid) == s.conns.end()) {
             s.msgCount.erase(uid);
             s.lastMsgTime.erase(uid);
@@ -855,7 +770,6 @@ void ChatWsController::handleConnectionClosed(const WebSocketConnectionPtr& wsCo
     }
     try { wsConn->clearContext(); } catch (...) {}
 }
-
 bool ChatWsController::isUserConnected(const std::string& userId) {
     auto& s = shards_[shardIdx(userId)];
     std::lock_guard<std::mutex> lk(s.mtx);
@@ -866,7 +780,6 @@ bool ChatWsController::isUserConnected(const std::string& userId) {
     }
     return false;
 }
-
 bool ChatWsController::sendToUser(const std::string& userId, const std::string& rawJson) {
     std::vector<WebSocketConnectionPtr> targets;
     {
@@ -880,7 +793,6 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
             }
         }
     }
-
     bool queued = false;
     if (!targets.empty()) {
         auto shared = std::make_shared<std::string>(rawJson);
@@ -905,14 +817,6 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
             }
         }
     }
-
-    // P2-2.9 FIX: Always publish to Redis regardless of whether we had local
-    // connections. Without this, a user connected to instance B while the
-    // request arrived at instance A would never receive the message.
-    //
-    // Format: "<origin_instance_id>\t<userId>\n<rawJson>"
-    // The deliverRemoteFanout subscriber skips messages whose origin matches
-    // the local instance ID to avoid double-delivery here.
     if (!userId.empty() && !rawJson.empty() && rawJson.size() <= 128u * 1024u) {
         try {
             const std::string payload = processInstanceId() + "\t" + userId + "\n" + rawJson;
@@ -923,29 +827,22 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
     }
     return queued;
 }
-
 namespace {
 void deliverRemoteFanout(const std::string& payload) {
-    // Try to parse new format first (has a tab separator before the newline)
     const auto tabSep = payload.find('\t');
     const auto nlSep  = payload.find('\n');
-
     std::string uid, jsonStr;
     if (tabSep != std::string::npos && nlSep != std::string::npos && tabSep < nlSep) {
-        // New format: instanceId\tuserId\njson
         const std::string originId = payload.substr(0, tabSep);
-        // P1.2 FIX: Compare against processInstanceId() to reliably skip our own messages
-        if (originId == processInstanceId()) return; // skip — we already sent locally
+        if (originId == processInstanceId()) return;
         uid     = payload.substr(tabSep + 1, nlSep - (tabSep + 1));
         jsonStr = payload.substr(nlSep + 1);
     } else if (nlSep != std::string::npos && nlSep > 0 && nlSep + 1 < payload.size()) {
-        // Legacy format (no tab): userId\njson
         uid     = payload.substr(0, nlSep);
         jsonStr = payload.substr(nlSep + 1);
     } else {
-        return; // Malformed
+        return;
     }
-
     auto json = std::make_shared<std::string>(std::move(jsonStr));
     if (uid.empty() || uid.size() > 128 || json->empty()) return;
     try {
@@ -977,7 +874,6 @@ void startWsFanoutOnce() {
     });
 }
 }
-
 bool ChatWsController::sendToUserOnLoop(const std::string& userId, const std::string& rawJson) {
     std::vector<WebSocketConnectionPtr> targets;
     {
@@ -996,7 +892,6 @@ bool ChatWsController::sendToUserOnLoop(const std::string& userId, const std::st
     }
     return anySent;
 }
-
 bool ChatWsController::sendToUser(const std::string& userId, const Json::Value& message) {
     return sendToUser(userId, jsonCompact(message));
 }

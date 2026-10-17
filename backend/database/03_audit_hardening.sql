@@ -1,9 +1,7 @@
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-
 DO $$
 BEGIN
-
     IF EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_name = 'push_tokens' AND column_name = 'id'
@@ -11,14 +9,12 @@ BEGIN
         SELECT 1 FROM information_schema.columns
         WHERE table_name = 'push_tokens' AND column_name = 'user_id'
     ) THEN
-
         ALTER TABLE push_tokens RENAME COLUMN id TO user_id;
         ALTER TABLE push_tokens DROP CONSTRAINT IF EXISTS push_tokens_pkey;
         ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS device_id UUID DEFAULT gen_random_uuid();
         ALTER TABLE push_tokens ADD PRIMARY KEY (device_id);
     END IF;
 END $$;
-
 CREATE TABLE IF NOT EXISTS push_devices (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -29,7 +25,6 @@ CREATE TABLE IF NOT EXISTS push_devices (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE(user_id, token)
 );
-
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'push_tokens') THEN
@@ -42,10 +37,8 @@ BEGIN
         END IF;
     END IF;
 END $$;
-
 CREATE INDEX IF NOT EXISTS idx_push_tokens_user_id ON push_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_push_tokens_token ON push_tokens(token);
-
 CREATE TABLE IF NOT EXISTS auth_identities (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -57,7 +50,6 @@ CREATE TABLE IF NOT EXISTS auth_identities (
 );
 CREATE INDEX IF NOT EXISTS idx_auth_identities_user ON auth_identities(user_id);
 CREATE INDEX IF NOT EXISTS idx_auth_identities_provider ON auth_identities(provider, provider_subject);
-
 DO $$
 BEGIN
     UPDATE subscriptions
@@ -70,11 +62,9 @@ BEGIN
           ORDER BY user_id, created_at DESC
       );
 END $$;
-
 CREATE UNIQUE INDEX IF NOT EXISTS ux_one_active_subscription_per_user
 ON subscriptions(user_id)
 WHERE status = 'active';
-
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -82,14 +72,12 @@ BEGIN
     ) THEN
         ALTER TABLE calls ADD CONSTRAINT chk_calls_call_type CHECK (call_type IN ('voice','video'));
     END IF;
-
     IF NOT EXISTS (
         SELECT 1 FROM pg_constraint WHERE conname = 'chk_calls_status'
     ) THEN
         ALTER TABLE calls ADD CONSTRAINT chk_calls_status CHECK (status IN ('ringing','accepted','declined','ended','failed','missed'));
     END IF;
 END $$;
-
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -98,9 +86,7 @@ BEGIN
         ALTER TABLE payments ADD CONSTRAINT chk_payments_amount CHECK (amount >= 0);
     END IF;
 END $$;
-
 CREATE UNIQUE INDEX IF NOT EXISTS ux_merchants_email_ci ON merchants (lower(email)) WHERE email IS NOT NULL AND email <> '';
-
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='duration_seconds') THEN ALTER TABLE messages ADD COLUMN duration_seconds INTEGER NOT NULL DEFAULT 0; END IF;
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='file_name') THEN ALTER TABLE messages ADD COLUMN file_name TEXT NOT NULL DEFAULT ''; END IF;

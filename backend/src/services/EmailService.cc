@@ -7,17 +7,13 @@
 #include <cstdlib>
 #include <chrono>
 #include <sstream>
-
 namespace services {
-
 namespace {
-
 long long bumpCounter(const std::string& key, int windowSec) {
     long long n = 0;
     if (::utils::RedisCache::instance().incrWithTtl(key, windowSec, n)) return n;
     return -1;
 }
-
 std::string providerReason(const std::string& body) {
     if (body.empty() || body.size() > 4096) return {};
     Json::CharReaderBuilder rb;
@@ -32,16 +28,13 @@ std::string providerReason(const std::string& body) {
     if (out.size() > 300) out.resize(300);
     return out;
 }
-
 const char* envValue(const char* primary, const char* fallback) {
     const char* v = std::getenv(primary);
     if (v && *v) return v;
     const char* f = std::getenv(fallback);
     return (f && *f) ? f : nullptr;
 }
-
 }
-
 bool EmailService::send(const std::string& to, const std::string& subject, const std::string& textBody) {
     try {
         const char* key = std::getenv("RESEND_API_KEY");
@@ -51,7 +44,6 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
         if (to.find('@') == std::string::npos) return false;
         if (to.find_first_of("\r\n") != std::string::npos) return false;
         if (subject.find_first_of("\r\n") != std::string::npos) return false;
-
         const long long perRecipient = bumpCounter("email:to:" + to, 3600);
         if (perRecipient >= 0 && perRecipient > kPerRecipientHourlyLimit) {
             LOG_WARN << "EmailService: hourly limit reached for recipient";
@@ -62,14 +54,9 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
             LOG_WARN << "EmailService: global per-minute limit reached";
             return false;
         }
-
         static ::utils::CircuitBreaker breaker(10, std::chrono::seconds(30));
         if (!breaker.allow()) return false;
-        // A 4xx/429 response is neither success nor failure for the breaker, so
-        // without this guard the probe granted above would stay in flight and
-        // every later email would be rejected until the process restarts.
         ::utils::CircuitBreaker::ProbeGuard probeGuard(breaker);
-
         Json::Value body;
         body["from"] = from;
         body["to"] = Json::arrayValue;
@@ -108,5 +95,4 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
         return false;
     }
 }
-
 }

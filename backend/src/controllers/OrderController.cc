@@ -12,29 +12,24 @@
 #include <vector>
 #include "../utils/JsonWrite.h"
 using namespace drogon;
-
 namespace {
 std::string verifyBearer(const std::string& bearer) {
     if (bearer.empty() || bearer.size() > 8192 || !g_jwt) return {};
     return g_jwt->verifyAccessToken(bearer);
 }
-
 drogon::orm::DbClientPtr dbClient() {
     if (g_db) return g_db;
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
 }
-
 HttpResponsePtr err(int code, const std::string& e) {
     Json::Value v; v["error"] = e;
     auto r = ::utils::jsonResponse(v);
     r->setStatusCode(static_cast<HttpStatusCode>(code));
     return r;
 }
-
 const char* kOrderColumns =
     "o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,"
     "o.quantity,o.unit_price,o.total_price,o.currency,o.status,o.created_at";
-
 bool validTransition(const std::string& from, const std::string& to) {
     if (from == to) return false;
     if (to == "cancelled") return from == "pending" || from == "confirmed";
@@ -43,7 +38,6 @@ bool validTransition(const std::string& from, const std::string& to) {
     if (from == "shipped" && to == "delivered") return true;
     return false;
 }
-
 bool validOrderId(const std::string& s) {
     if (s.empty() || s.size() > 128) return false;
     for (char c : s) {
@@ -53,7 +47,6 @@ bool validOrderId(const std::string& s) {
     }
     return true;
 }
-
 bool isoTimestampShape(const std::string& s) {
     if (s.size() < 19 || s.size() > 40) return false;
     for (size_t i = 0; i < 19; ++i) {
@@ -70,7 +63,6 @@ bool isoTimestampShape(const std::string& s) {
     }
     return true;
 }
-
 long long parseCents(const std::string& v) {
     if (v.empty() || v.size() > 32) return -1;
     const size_t dot = v.find('.');
@@ -86,7 +78,6 @@ long long parseCents(const std::string& v) {
         return w * 100 + f;
     } catch (...) { return -1; }
 }
-
 std::string centsToStr(long long c) {
     if (c < 0) c = 0;
     std::string s = std::to_string(c / 100);
@@ -96,11 +87,9 @@ std::string centsToStr(long long c) {
     s += std::to_string(r);
     return s;
 }
-
 std::string orderStatusOf(const drogon::orm::Row& r) {
     try { return r["status"].as<std::string>(); } catch (...) { return "pending"; }
 }
-
 Json::Value rowToOrder(const drogon::orm::Row& r) {
     Json::Value o;
     o["id"] = r["id"].as<std::string>();
@@ -116,7 +105,6 @@ Json::Value rowToOrder(const drogon::orm::Row& r) {
     try { o["created_at"] = r["created_at"].as<std::string>(); } catch (...) { o["created_at"] = ""; }
     return o;
 }
-
 void notifyStatusChange(drogon::orm::DbClientPtr db, const std::string& recipient,
                         const std::string& orderId, const std::string& status) {
     if (!db || recipient.empty()) return;
@@ -151,7 +139,6 @@ void notifyStatusChange(drogon::orm::DbClientPtr db, const std::string& recipien
     (void)accepted;
 }
 }
-
 void OrderController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string bearer;
     const std::string auth = req->getHeader("Authorization");
@@ -162,7 +149,6 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         if (uid.empty()) return err(k401Unauthorized, "unauthorized");
         auto j = req->getJsonObject();
         if (!j) return err(k400BadRequest, "invalid_json");
-
         const std::string productId = (*j).get("product_id", "").asString().empty()
             ? (*j).get("productId", "").asString()
             : (*j).get("product_id", "").asString();
@@ -170,16 +156,13 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         std::string idem = (*j).get("idempotency_key", "").asString();
         if (idem.empty()) idem = (*j).get("idempotencyKey", "").asString();
         std::string orderId = (*j).get("id", "").asString();
-
         if (productId.empty() || productId.size() > 128) return err(k400BadRequest, "invalid_product");
         if (!qtyOk || qty < 1 || qty > 999) return err(k400BadRequest, "invalid_quantity");
         if (idem.size() > 128) return err(k400BadRequest, "invalid_idempotency_key");
         if (orderId.empty()) orderId = drogon::utils::getUuid();
         if (!validOrderId(orderId)) return err(k400BadRequest, "invalid_id");
-
         auto db = dbClient();
         if (!db) return err(k503ServiceUnavailable, "database_unavailable");
-
         try {
             auto existing = db->execSqlSync(
                 std::string("SELECT ") + kOrderColumns +
@@ -192,11 +175,9 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 out["duplicate"] = true;
                 return ::utils::jsonResponse(out);
             }
-
             auto trx = db->newTransaction();
             if (!trx) return err(k503ServiceUnavailable, "database_unavailable");
             try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
-
             auto prow = trx->execSqlSync(
                 "SELECT id,merchant_id,title,price,currency,quantity,is_deleted "
                 "FROM products WHERE id=$1 FOR UPDATE", productId);
@@ -208,10 +189,8 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             int stock = 0;
             if (!prow[0]["quantity"].isNull()) { try { stock = prow[0]["quantity"].as<int>(); } catch (...) { stock = 0; } }
             if (stock < qty) { try { trx->rollback(); } catch (...) {} return err(k409Conflict, "insufficient_stock"); }
-
             const std::string merchantId = prow[0]["merchant_id"].as<std::string>();
             if (merchantId == uid) { try { trx->rollback(); } catch (...) {} return err(k400BadRequest, "cannot_order_own_product"); }
-
             std::string unitStr;
             try {
                 if (!prow[0]["price"].isNull()) unitStr = prow[0]["price"].as<std::string>();
@@ -226,20 +205,16 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 return err(k500InternalServerError, "internal");
             }
             const long long totalCents = unitCents * qty;
-
             std::string currency = "MAD";
             try { if (!prow[0]["currency"].isNull()) currency = prow[0]["currency"].as<std::string>(); } catch (...) {}
             if (currency.empty() || currency.size() > 8) currency = "MAD";
-
             trx->execSqlSync("UPDATE products SET quantity = quantity - $1 WHERE id=$2", qty, productId);
-
             trx->execSqlSync(
                 "INSERT INTO orders(id,buyer_id,merchant_id,product_id,quantity,unit_price,total_price,currency,status,idempotency_key) "
                 "VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9) "
                 "ON CONFLICT (buyer_id, idempotency_key) WHERE idempotency_key <> '' DO NOTHING",
                 orderId, uid, merchantId, productId, qty,
                 centsToStr(unitCents), centsToStr(totalCents), currency, idem);
-
             auto persisted = trx->execSqlSync(
                 "SELECT id,buyer_id FROM orders WHERE buyer_id=$1 AND idempotency_key=$2 AND idempotency_key<>'' LIMIT 1",
                 uid, idem);
@@ -261,13 +236,6 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                     return ::utils::jsonResponse(out);
                 }
             }
-
-            // The response is built from the row as seen INSIDE this transaction.
-            // Reading it after trx.reset() meant the client could be answered 500
-            // while the stock decrement was already committed, leaking inventory on
-            // every miss. If the INSERT silently did nothing (ON CONFLICT DO
-            // NOTHING can swallow the row) there is no order to report, so roll the
-            // decrement back instead of committing it.
             auto res = trx->execSqlSync(
                 std::string("SELECT ") + kOrderColumns +
                 " FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 AND o.buyer_id=$2",
@@ -278,13 +246,11 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 try { trx->rollback(); } catch (...) {}
                 return err(k500InternalServerError, "internal");
             }
-
             Json::Value out;
             out["order"] = rowToOrder(res[0]);
             out["duplicate"] = duplicate;
             auto created = ::utils::jsonResponse(out);
             created->setStatusCode(k201Created);
-
             trx.reset();
             notifyStatusChange(db, merchantId, finalId, "pending");
             return created;
@@ -308,32 +274,25 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         }
     }, std::move(cb));
 }
-
 void OrderController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string bearer;
     const std::string auth = req->getHeader("Authorization");
     if (auth.rfind("Bearer ", 0) == 0) bearer = auth.substr(7);
     if (bearer.empty() || bearer.size() > 8192) { cb(err(k401Unauthorized, "unauthorized")); return; }
-
     std::string role = req->getParameter("role");
     if (role != "merchant") role = "buyer";
-
     int limit = 50;
     try { if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit")); } catch (...) {}
     limit = std::clamp(limit, 1, 100);
-
     int offset = 0;
     try { if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset")); } catch (...) {}
     offset = std::clamp(offset, 0, 10000);
-
     const std::string cursor = req->getParameter("cursor");
-
     ::utils::offloadResponse(::utils::WorkerPools::readPool(), [bearer, role, limit, cursor, offset]() {
         const std::string uid = verifyBearer(bearer);
         if (uid.empty()) return err(k401Unauthorized, "unauthorized");
         auto db = dbClient();
         if (!db) return err(k503ServiceUnavailable, "database_unavailable");
-
         const std::string col = (role == "merchant") ? "o.merchant_id" : "o.buyer_id";
         try {
             drogon::orm::Result res{nullptr};
@@ -341,7 +300,6 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
             const std::string base =
                 "SELECT " + cols +
                 " FROM orders o JOIN products p ON p.id=o.product_id WHERE " + col + "=$1";
-
             bool cursorUsed = false;
             std::string cTime, cId;
             if (!cursor.empty()) {
@@ -355,7 +313,6 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
                 if (!isoTimestampShape(cTime)) return err(k400BadRequest, "invalid_cursor");
                 cursorUsed = true;
             }
-
             if (cursorUsed) {
                 res = db->execSqlSync(
                     base + " AND (o.created_at, o.id) < ($2::timestamptz, $3) "
@@ -366,12 +323,10 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
                     base + " ORDER BY o.created_at DESC, o.id DESC LIMIT $2 OFFSET $3",
                     uid, static_cast<long long>(limit + 1), static_cast<long long>(offset));
             }
-
             const bool hasMore = res.size() > static_cast<size_t>(limit);
             Json::Value arr(Json::arrayValue);
             const size_t n = std::min<size_t>(res.size(), static_cast<size_t>(limit));
             for (size_t i = 0; i < n; ++i) arr.append(rowToOrder(res[i]));
-
             Json::Value out;
             out["orders"] = arr;
             out["hasMore"] = hasMore;
@@ -395,7 +350,6 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
         }
     }, std::move(cb));
 }
-
 void OrderController::getOne(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string bearer;
     const std::string auth = req->getHeader("Authorization");
@@ -422,13 +376,11 @@ void OrderController::getOne(const HttpRequestPtr& req, std::function<void(const
         } catch (...) { return err(k500InternalServerError, "internal"); }
     }, std::move(cb));
 }
-
 static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::string& id, const std::string& to) {
     auto db = dbClient();
     if (!db) return err(k503ServiceUnavailable, "database_unavailable");
     if (to != "confirmed" && to != "shipped" && to != "delivered" && to != "cancelled")
         return err(k400BadRequest, "invalid_status");
-
     try {
         auto trx = db->newTransaction();
         if (!trx) return err(k503ServiceUnavailable, "database_unavailable");
@@ -446,13 +398,11 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
             try { productId = r0["product_id"].as<std::string>(); } catch (...) {}
             int qty = 0;
             try { qty = r0["quantity"].as<int>(); } catch (...) { qty = 0; }
-
             const bool isMerchant = (merchant == uid);
             const bool isBuyer = (buyer == uid);
             if (!isMerchant && !isBuyer) { try { trx->rollback(); } catch (...) {} return err(k403Forbidden, "forbidden"); }
             if (!isMerchant && to != "cancelled") { try { trx->rollback(); } catch (...) {} return err(k403Forbidden, "merchant_only"); }
             if (!validTransition(from, to)) { try { trx->rollback(); } catch (...) {} return err(k409Conflict, "invalid_transition"); }
-
             auto upd = trx->execSqlSync("UPDATE orders SET status=$1 WHERE id=$2 AND status=$3 RETURNING id", to, id, from);
             if (upd.empty()) { try { trx->rollback(); } catch (...) {} return err(k409Conflict, "invalid_transition"); }
             if (to == "cancelled" && qty > 0 && !productId.empty()) {
@@ -470,7 +420,6 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
     } catch (...) {
         return err(k500InternalServerError, "internal");
     }
-
     try {
         auto res2 = db->execSqlSync(
             std::string("SELECT ") + kOrderColumns +
@@ -484,7 +433,6 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
         return ::utils::jsonResponse(out);
     } catch (...) { return err(k500InternalServerError, "internal"); }
 }
-
 void OrderController::updateStatus(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string bearer;
     const std::string auth = req->getHeader("Authorization");
@@ -502,7 +450,6 @@ void OrderController::updateStatus(const HttpRequestPtr& req, std::function<void
         return updateStatusImpl(uid, id, to);
     }, std::move(cb));
 }
-
 void OrderController::updateStatusPost(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     updateStatus(req, std::move(cb), std::move(id));
 }

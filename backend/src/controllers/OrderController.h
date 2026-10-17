@@ -1,6 +1,5 @@
 #pragma once
 #include <drogon/HttpController.h>
-
 class OrderController : public drogon::HttpController<OrderController> {
 public:
     METHOD_LIST_BEGIN
@@ -10,7 +9,6 @@ public:
         ADD_METHOD_TO(OrderController::updateStatus, "/api/v1/orders/{id}/status", drogon::Patch);
         ADD_METHOD_TO(OrderController::updateStatusPost, "/api/v1/orders/{id}/status", drogon::Post);
     METHOD_LIST_END
-
     void create(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
     void list(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
     void getOne(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id);

@@ -17,24 +17,19 @@
 #include <fmt/format.h>
 #include "../utils/JsonWrite.h"
 using namespace drogon;
-
 namespace {
-
 std::string escapeLike(const std::string& s) {
     std::string o; o.reserve(s.size());
     for (char c : s) { if (c == '%' || c == '_' || c == '\\') o.push_back('\\'); o.push_back(c); }
     return o;
 }
-
 constexpr size_t kMaxProductImages = 12;
-
 std::string trimAscii(const std::string& s) {
     size_t a = s.find_first_not_of(" \t\r\n");
     if (a == std::string::npos) return {};
     size_t b = s.find_last_not_of(" \t\r\n");
     return s.substr(a, b - a + 1);
 }
-
 bool urlCharsOk(const std::string& u) {
     if (u.empty() || u.size() > 2048) return false;
     for (char c : u) {
@@ -43,7 +38,6 @@ bool urlCharsOk(const std::string& u) {
     }
     return true;
 }
-
 std::vector<std::string> readImageList(const Json::Value& j, size_t cap) {
     std::vector<std::string> out;
     auto push = [&](const std::string& raw) {
@@ -81,7 +75,6 @@ std::vector<std::string> readImageList(const Json::Value& j, size_t cap) {
     }
     return out;
 }
-
 std::string joinComma(const std::vector<std::string>& v) {
     std::string out;
     for (std::size_t i = 0; i < v.size(); ++i) {
@@ -90,7 +83,6 @@ std::string joinComma(const std::vector<std::string>& v) {
     }
     return out;
 }
-
 std::string toJsonbArrayLiteral(const std::vector<std::string>& v) {
     Json::Value arr(Json::arrayValue);
     for (const auto& s : v) arr.append(s);
@@ -98,43 +90,33 @@ std::string toJsonbArrayLiteral(const std::vector<std::string>& v) {
     wb["indentation"] = "";
     return Json::writeString(wb, arr);
 }
-
 bool singleMediaUrlOk(const std::string& u, bool allowEmpty) {
     if (u.empty()) return allowEmpty;
     if (u.rfind("data:", 0) == 0) return false;
     return ::utils::MediaCleanup::isAllowedMediaUrl(u, allowEmpty);
 }
-
 }
-
 void ProductController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req](auto&& workerCb) {
             this->listBlocking(req, std::move(workerCb));
         },
         std::move(cb));
 }
-
 void ProductController::listBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     int limit = 50;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
     } catch (...) {}
     limit = std::clamp(limit, 1, 100);
-
     std::string merchantId = req->getParameter("merchant_id");
     if (merchantId.empty()) merchantId = req->getParameter("merchantId");
-
     if (merchantId.size() > 128) { Json::Value e; e["error"] = "invalid_merchant"; auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string category = req->getParameter("category");
     if (category.size() > 100) { Json::Value e; e["error"] = "invalid_category"; auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string search = req->getParameter("search");
     if (search.size() > 200) search.resize(200);
-
     const std::string cursor = req->getParameter("cursor");
-
     if (cursor.size() > 512) {
         Json::Value e; e["error"] = "invalid_cursor";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -162,16 +144,13 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
         }
     }
-
     const int fetchLimit = std::min(limit + 1, 101);
-
     std::string normSearch = search;
     normSearch.erase(0, normSearch.find_first_not_of(" \t\n\r"));
     normSearch.erase(normSearch.find_last_not_of(" \t\n\r") + 1);
     for (auto &c : normSearch) c = std::tolower((unsigned char)c);
     const std::string rawKey = merchantId + ":" + category + ":" + normSearch + ":" + cursor + ":" + std::to_string(limit);
     const std::string cacheKey = ::utils::LruCache::versionedKey("products", rawKey);
-
     auto serveCached = [&](const std::string& cached, const char* hitVal) -> bool {
         std::string cursorOut, bodyOut, hasMoreOut = "false", totalOut;
         if (!cached.empty() && cached[0] != '[') {
@@ -201,13 +180,11 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     if (auto cached = ::utils::LruCache::instance().getShared(cacheKey)) {
         serveCached(*cached, "HIT"); return;
     }
-
     std::string redisVal;
     if (::utils::RedisCache::instance().get(cacheKey, redisVal)) {
         ::utils::LruCache::instance().put(cacheKey, redisVal, 10);
         serveCached(redisVal, "HIT-REDIS"); return;
     }
-
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -234,13 +211,10 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
             }
             return arr;
         };
-
         const std::string boundary = " AND ($1::boolean = false OR date_added < $2 OR (date_added = $2 AND id < $3))";
         drogon::orm::Result res{nullptr};
-
         std::string cond = "FROM products WHERE is_deleted=false";
         std::vector<std::string> args;
-
         if (!merchantId.empty()) { cond += " AND merchant_id=$" + std::to_string(args.size() + 4); args.push_back(merchantId); }
         if (!category.empty()) { cond += " AND category=$" + std::to_string(args.size() + 4); args.push_back(category); }
         bool useFts = false;
@@ -298,7 +272,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 }
             } catch (...) {}
         }
-
         const bool hasMore = res.size() > static_cast<std::size_t>(limit);
         Json::Value arr = buildArr(res);
         std::string nextCursor;
@@ -308,7 +281,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
             const auto lastId = last["id"].as<std::string>();
             nextCursor = ::utils::JwtUtil::base64UrlEncode(fmt::format("{}:{}", lastDate, lastId));
         }
-
         thread_local Json::StreamWriterBuilder wb;
         wb["indentation"] = ""; wb["emitUTF8"] = true;
         const std::string body = Json::writeString(wb, arr);
@@ -332,18 +304,14 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void ProductController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req](auto&& workerCb) {
             this->createBlocking(req, std::move(workerCb));
         },
         std::move(cb));
 }
-
 void ProductController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ",0)==0) { extern std::shared_ptr<::utils::JwtUtil> g_jwt; uid = g_jwt->verifyAccessToken(auth.substr(7)); }
@@ -352,7 +320,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string id = (*j).get("id","").asString();
     if (id.empty()) id = drogon::utils::getUuid();
-
     if (id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string title = (*j).get("title","").asString();
     if (title.empty() || title.size() > 200) { Json::Value e; e["error"]="invalid title"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
@@ -367,7 +334,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (currency.empty()) currency = "MAD";
     std::string merchant_id = (*j).get("merchant_id","").asString();
     if (merchant_id.empty()) merchant_id = (*j).get("merchantId","").asString();
-
     if (merchant_id.empty()) merchant_id = uid;
     if (merchant_id != uid) { Json::Value e; e["error"]="forbidden: merchant mismatch"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
     std::string merchant_name = (*j).get("merchant_name","").asString();
@@ -386,7 +352,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (!singleMediaUrlOk(reels_uri, true)) { Json::Value e; e["error"]="invalid reels_uri"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     bool quantityOk = true; int quantity = ::utils::asIntStrict((*j).get("quantity", Json::Value()), 0, -1000000000, 1000000000, quantityOk);
     if (!quantityOk || quantity < 0 || quantity > 100000000) { Json::Value e; e["error"]="invalid quantity"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-
     double latitude = (*j).get("latitude", 0).asDouble();
     double longitude = (*j).get("longitude", 0).asDouble();
     std::string address = (*j).get("address","").asString();
@@ -422,8 +387,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         if (chk.empty()) { Json::Value e; e["error"]="merchant not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
         const std::string merchantPhone = chk[0]["phone"].isNull() ? "" : chk[0]["phone"].as<std::string>();
         if (merchant_name == merchant_id) merchant_name = chk[0]["name"].as<std::string>();
-
-        // Moderation: check title/category/description before publishing
         bool isVisible = true;
         std::string moderationStatus = "approved";
         if (g_groq) {
@@ -448,7 +411,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
                 LOG_WARN << "product-moderation: error, pending id=" << id << ": " << e.what();
             }
         }
-
         auto trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         const std::string visibleStr = isVisible ? "true" : "false";
@@ -458,13 +420,11 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
                         latitude, longitude, address, commercial_zone, facebook_link, instagram_link,
                         whatsapp_number, barcode_value, barcode_image_uri, barcode_type, visibleStr, moderationStatus);
         if (ins.empty()) { trx->rollback(); Json::Value e; e["error"]="product_exists"; auto r=::utils::jsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
-
         ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Product, uid, "products", id, logo_uri);
         ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Product, uid, "products", id, reels_uri);
         ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Product, uid, "products", id, barcode_image_uri);
         for (const auto& u : imageList) ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Product, uid, "products", id, u);
         trx.reset();
-
         ::utils::LruCache::instance().del("product:" + id);
         ::utils::RedisCache::instance().del("product:" + id);
         ::utils::LruCache::incrementProductVersion();
@@ -483,23 +443,19 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void ProductController::getOne(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req, id](auto&& workerCb) {
             this->getOneBlocking(req, std::move(workerCb), id);
         },
         std::move(cb));
 }
-
 void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     if (id.empty() || id.size() > 128) {
         Json::Value e; e["error"]="invalid id";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
-
         std::string cacheKey = "product:" + id;
         if (auto c = ::utils::LruCache::instance().getShared(cacheKey)) {
             if (*c == "__404__") {
@@ -525,7 +481,6 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
         }
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-
         auto res = db->execSqlSync("SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,COALESCE(images_uris_json,'[]'::jsonb) AS images_uris_json,reels_uri,merchant_id,merchant_name,COALESCE(merchant_phone,'') AS merchant_phone,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,likes,rating,date_added,created_at FROM products WHERE id=$1 AND is_deleted=false", id);
         if (res.empty()) {
             ::utils::LruCache::instance().put(cacheKey, "__404__", 5);
@@ -603,7 +558,6 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
         resp->setBody(body);
         ::utils::markJson(resp);
         resp->addHeader("X-Cache", "MISS");
-
         ::utils::LruCache::instance().put(cacheKey, body, 60);
         ::utils::RedisCache::instance().set(cacheKey, body, 60);
         cb(resp);
@@ -612,7 +566,6 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
         auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void ProductController::update(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, id](auto&& workerCb) {
@@ -620,7 +573,6 @@ void ProductController::update(const HttpRequestPtr& req, std::function<void(con
         },
         std::move(cb));
 }
-
 void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string auth = req->getHeader("Authorization");
@@ -649,7 +601,6 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
             if (!quantityOk || (quantity != -1 && (quantity < 0 || quantity > 100000000))) { Json::Value e; e["error"]="invalid quantity"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
             if (hasDesc && description.size() > 5000) description = description.substr(0, 5000);
             if (price != -1) price = std::round(price * 100.0) / 100.0;
-
             std::string logoV;
             const bool hasLogo = (*j).isMember("logo_uri") || (*j).isMember("logoUri");
             if (hasLogo) {
@@ -681,7 +632,6 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 imgCsv = joinComma(imageList);
                 imgJson = toJsonbArrayLiteral(imageList);
             }
-
             auto pushSet = [&](const std::string& col, const std::string& v, const char* cast = nullptr) {
                 std::string ph = "$" + std::to_string(vals.size() + 1);
                 if (cast != nullptr && cast[0] != '\0') ph += cast;
@@ -771,16 +721,13 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
         auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-
 void ProductController::remove(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, id](auto&& workerCb) {
             this->removeBlocking(req, std::move(workerCb), id);
         },
         std::move(cb));
 }
-
 void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string auth = req->getHeader("Authorization");
     std::string uid;
@@ -795,7 +742,6 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
         if (chk[0]["merchant_id"].as<std::string>() != uid) { Json::Value e; e["error"]="forbidden"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
         db->execSqlSync("UPDATE products SET is_deleted=true WHERE id=$1", id);
         ::utils::MediaCleanup::markDeletedByRef(db, "products", id);
-
         ::utils::LruCache::instance().del("product:" + id);
         ::utils::RedisCache::instance().del("product:" + id);
         ::utils::LruCache::incrementProductVersion();

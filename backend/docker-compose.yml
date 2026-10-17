@@ -53,7 +53,6 @@ services:
       timeout: 5s
       retries: 15
     command: ["postgres", "-c", "max_connections=60", "-c", "shared_buffers=256MB", "-c", "effective_cache_size=1GB", "-c", "work_mem=4MB", "-c", "maintenance_work_mem=128MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200", "-c", "checkpoint_completion_target=0.9", "-c", "autovacuum=on", "-c", "autovacuum_vacuum_scale_factor=0.05", "-c", "autovacuum_analyze_scale_factor=0.02", "-c", "log_min_duration_statement=500", "-c", "idle_in_transaction_session_timeout=30000", "-c", "statement_timeout=30000"]
-
   redis:
     image: redis:7.2-alpine
     container_name: ghassanstore_redis
@@ -62,8 +61,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    # volatile-lru: only keys carrying a TTL are evictable, so a cache flood can never
-    # drop the rl:* limiter keys (allkeys-lru made rate limiting bypassable under memory pressure).
     command: ["redis-server", "--maxmemory", "768mb", "--maxmemory-policy", "volatile-lru", "--save", "", "--hz", "10", "--tcp-keepalive", "60", "--timeout", "0", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     ports:
       - "127.0.0.1:6379:6379"
@@ -82,11 +79,6 @@ services:
           cpus: "0.5"
         reservations:
           memory: 128M
-
-  # Only for the local `db` stack. Production connects to Neon through Neon's
-  # own pooler (the DATABASE_URL host contains "-pooler."), so running a second
-  # transaction pooler in front of an already-pooled connection buys nothing and
-  # can deadlock. Start it with:  docker compose --profile local-db up -d
   pgbouncer:
     profiles: ["local-db"]
     image: edoburu/pgbouncer:1.22.1-p0
@@ -128,7 +120,6 @@ services:
       interval: 10s
       timeout: 3s
       retries: 6
-
   backend:
     build:
       context: .
@@ -230,7 +221,6 @@ services:
       interval: 10s
       timeout: 3s
       retries: 6
-
   nginx:
     image: nginx:1.27-alpine
     container_name: ghassanstore_nginx
@@ -265,20 +255,6 @@ services:
       nofile:
         soft: 65536
         hard: 65536
-
-  # Named Cloudflare tunnel for the public domain.
-  # Quick tunnels ("tunnel --url") only get a random *.trycloudflare.com host,
-  # which is why the app had no stable domain before. This uses a named tunnel
-  # created once in the Cloudflare dashboard; the token below is what
-  # `cloudflared tunnel create` + the resulting credentials file give you.
-  # Set TUNNEL_TOKEN in backend/.env to the token from
-  # Cloudflare dashboard > Zero Trust > Networks > Tunnels > Add > Docker.
-  # Left empty on purpose so the rest of the stack still comes up without it.
-  # With no token cloudflared prints its help text and exits 0, so
-  # `on-failure:3` keeps it stopped instead of hot-looping: `unless-stopped`
-  # turned that one-shot failure into an unbounded restart loop that pinned a
-  # core and reset the restart counter forever.
-  # To run without any public domain at all:  docker compose up -d db redis backend nginx
   cloudflare:
     image: cloudflare/cloudflared:2025.1.1
     container_name: ghassanstore_cloudflare
@@ -303,14 +279,6 @@ services:
           cpus: "0.25"
         reservations:
           memory: 64M
-
-# Public domain through ngrok with a reserved (stable) hostname, so the app
-  # keeps one API URL instead of a new random host on every restart.
-  # NGROK_DOMAIN is the reserved domain from the ngrok dashboard
-  # (ngrok.com > Domains). NGROK_AUTHTOKEN is the agent token from
-  # ngrok dashboard > Settings > Authtoken; copy it into backend/.env.
-  # Either this service or the host-run tools/ngrok.exe may own the domain, but
-  # never both: the second one to bind fails with ERR_NGROK_334.
   ngrok:
     image: ngrok/ngrok:alpine
     container_name: ghassanstore_ngrok
@@ -330,6 +298,5 @@ services:
           cpus: "0.25"
         reservations:
           memory: 32M
-
 volumes:
   pgdata:

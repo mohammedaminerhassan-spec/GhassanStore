@@ -2,6 +2,5 @@ UPDATE products
 SET search_vector = to_tsvector('simple',
     COALESCE(title,'') || ' ' || COALESCE(description,'') || ' ' || COALESCE(category,''))
 WHERE search_vector IS NULL;
-
 CREATE INDEX IF NOT EXISTS idx_products_title_trgm ON products USING gin (title gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_products_desc_trgm ON products USING gin (description gin_trgm_ops);

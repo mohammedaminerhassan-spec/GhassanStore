@@ -16,20 +16,16 @@
 #    define GS_HAVE_XXHASH 1
 #  endif
 #endif
-
 namespace utils {
-
 class LruCache {
 public:
     static LruCache& instance();
     static LruCache& viewInstance();
     std::optional<std::string> get(const std::string& key);
-
     std::shared_ptr<const std::string> getShared(const std::string& key);
     void put(const std::string& key, const std::string& value, int ttlSec = 10);
     void put(const std::string& key, std::string&& value, int ttlSec = 10);
     void del(const std::string& key);
-
     static int getProductVersion();
     static void incrementProductVersion();
     static int getReelVersion();
@@ -38,7 +34,6 @@ public:
 private:
     LruCache();
     struct Entry {
-
         std::shared_ptr<const std::string> value;
         std::chrono::steady_clock::time_point expiry;
         std::list<std::string>::iterator lruIt;
@@ -47,7 +42,6 @@ private:
         std::unordered_map<std::string, Entry> map;
         std::list<std::string> lru;
         std::mutex mtx;
-
         size_t bytes = 0;
         void evictIfNeeded();
         bool isExpired(const Entry& e) const;
@@ -64,25 +58,18 @@ private:
     static std::atomic<int> productVersion_;
     static std::atomic<int> reelVersion_;
 };
-
 class RedisCache {
 public:
     static RedisCache& instance();
     bool get(const std::string& key, std::string& out);
     bool set(const std::string& key, const std::string& val, int ttlSec);
     bool del(const std::string& key);
-    // Atomic INCR + EXPIRE in one round trip. Returns false when Redis is
-    // unavailable or hiredis was not compiled in, so callers must have a
-    // local fallback. `out` receives the post-increment value.
     bool incrWithTtl(const std::string& key, int ttlSec, long long& out);
     bool isAvailable() const { return available_.load(); }
-
     bool probe();
-
     bool publish(const std::string& channel, const std::string& msg);
     using SubCallback = std::function<void(const std::string& channel, const std::string& msg)>;
     void subscribeLoop(const std::string& channel, SubCallback cb);
-
     size_t poolSize() const { return static_cast<size_t>(poolSize_); }
 private:
     RedisCache();
@@ -92,7 +79,6 @@ private:
     std::mutex initMtx_;
     std::atomic<size_t> poolSize_{0};
     std::atomic<bool> available_{false};
-
     std::atomic<int> consecFails_{0};
     std::atomic<long long> lastProbeSec_{0};
     void recordSuccess();
@@ -105,5 +91,4 @@ private:
     std::shared_ptr<Pool> pool_;
 #endif
 };
-
 }

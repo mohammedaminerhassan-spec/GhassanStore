@@ -1,6 +1,5 @@
 #pragma once
 #include <drogon/HttpController.h>
-
 class AiController : public drogon::HttpController<AiController> {
 public:
     METHOD_LIST_BEGIN
@@ -17,7 +16,6 @@ public:
         ADD_METHOD_TO(AiController::analyticsTrack, "/api/v1/ai/analytics/track", drogon::Post);
         ADD_METHOD_TO(AiController::priceRange, "/api/v1/ai/products/price-range", drogon::Post);
     METHOD_LIST_END
-
     void productAnalyze(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
     void productScore(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&, std::string id);
     void rankedFeed(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);

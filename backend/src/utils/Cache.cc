@@ -12,32 +12,25 @@
 #include <hiredis/read.h>
 #include <cerrno>
 #endif
-
 namespace utils {
-
 namespace {
-
 #ifdef HAVE_HIREDIS
 constexpr long kSubscriberIdleTimeoutSec = 60;
-
 static bool subscriberIdleTimeout(redisContext* c){
     if (!c || c->err != REDIS_ERR_IO) return false;
     const int e = errno;
     if (e != EAGAIN && e != EWOULDBLOCK) return false;
     return c->reader && c->reader->pos == c->reader->len;
 }
-
 static void subscriberClearIoError(redisContext* c){
     c->err = REDIS_OK;
     c->errstr[0] = '\0';
 }
-
 static bool redisAuthIfNeeded(redisContext* c) {
     if (!c || c->err) return false;
     const char* pw = std::getenv("REDIS_PASSWORD");
     std::string password = pw ? pw : "";
     if (password.empty() || password == "dev_only_change_me") {
-
         const char* url = std::getenv("REDIS_URL");
         std::string u = url ? url : "";
         auto at = u.find('@');
@@ -49,14 +42,12 @@ static bool redisAuthIfNeeded(redisContext* c) {
             else if (!userinfo.empty() && userinfo.find('/') == std::string::npos) password = userinfo;
         }
     }
-
     if (password.empty()) return true;
     void* r = redisCommand(c, "AUTH %s", password.c_str());
     if (!r) return false;
     redisReply* reply = static_cast<redisReply*>(r);
     bool ok = (reply->type != REDIS_REPLY_ERROR);
     if (!ok) {
-
         std::string errMsg(reply->str ? reply->str : "", reply->len ? reply->len : 0);
         ok = (errMsg.find("no password is set") != std::string::npos);
     }
@@ -65,14 +56,11 @@ static bool redisAuthIfNeeded(redisContext* c) {
 }
 #endif
 }
-
 std::atomic<int> LruCache::productVersion_{1};
 std::atomic<int> LruCache::reelVersion_{1};
-
 LruCache& LruCache::instance() { static LruCache c; return c; }
 LruCache& LruCache::viewInstance() { static LruCache v; return v; }
 LruCache::LruCache() : shards_(kShards) {}
-
 int LruCache::getProductVersion() { return productVersion_.load(); }
 void LruCache::incrementProductVersion() { productVersion_.fetch_add(1); }
 int LruCache::getReelVersion() { return reelVersion_.load(); }
@@ -83,15 +71,11 @@ std::string LruCache::versionedKey(const std::string& ns, const std::string& key
     else if (ns=="reels") v = getReelVersion();
     return ns + ":v" + std::to_string(v) + ":" + key;
 }
-
 bool LruCache::Shard::isExpired(const Entry& e) const {
     return std::chrono::steady_clock::now() > e.expiry;
 }
 void LruCache::Shard::evictIfNeeded() {
-    // Tuned for Oracle Free Tier (12 GB RAM):
-    // 10,000 entries across 16 shards (~675/shard) with 40MB total L1 cache.
     const size_t perShardMax = 10000 / kShards + 50;
-
     constexpr size_t PER_SHARD_BYTES = (40*1024*1024) / 16;
     while ((map.size() > perShardMax || bytes > PER_SHARD_BYTES) && !lru.empty()) {
         const std::string& key = lru.back();
@@ -100,7 +84,6 @@ void LruCache::Shard::evictIfNeeded() {
         lru.pop_back();
     }
 }
-
 std::shared_ptr<const std::string> LruCache::getShared(const std::string& key) {
     size_t idx = shardFor(key);
     auto &s = shards_[idx];
@@ -113,7 +96,6 @@ std::shared_ptr<const std::string> LruCache::getShared(const std::string& key) {
     it->second.lruIt = s.lru.begin();
     return it->second.value;
 }
-
 std::optional<std::string> LruCache::get(const std::string& key) {
     auto shared = getShared(key);
     if (!shared) return std::nullopt;
@@ -124,9 +106,7 @@ void LruCache::put(const std::string& key, const std::string& value, int ttlSec)
     put(key, std::move(v), ttlSec);
 }
 void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
-
     constexpr size_t MAX_ENTRY_BYTES = 256*1024;
-
     if (value.size() > MAX_ENTRY_BYTES) {
         static std::atomic<long long> lastWarnSec{0};
         const long long now = std::chrono::duration_cast<std::chrono::seconds>(
@@ -140,12 +120,10 @@ void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
     size_t idx = shardFor(key);
     auto &s = shards_[idx];
     std::lock_guard<std::mutex> lk(s.mtx);
-
     auto it = s.map.find(key);
     if (it!=s.map.end()) { s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
     s.lru.push_front(key);
     size_t entryBytes = value.size() + key.size();
-
     auto shared = std::make_shared<const std::string>(std::move(value));
     Entry e; e.value = std::move(shared); e.expiry = std::chrono::steady_clock::now()+std::chrono::seconds(ttlSec); e.lruIt = s.lru.begin();
     s.bytes += entryBytes;
@@ -158,12 +136,10 @@ void LruCache::del(const std::string& key) {
     std::lock_guard<std::mutex> lk(s.mtx);
     auto it=s.map.find(key); if(it!=s.map.end()){ s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
 }
-
 namespace {
 #ifdef HAVE_HIREDIS
 constexpr size_t kRedisPoolSize = 16;
 constexpr long kRedisProbeIntervalSec = 30;
-
 std::string resolveRedisPassword() {
     if (const char* p = std::getenv("REDIS_PASSWORD")) {
         std::string v = p;
@@ -185,17 +161,14 @@ std::string resolveRedisPassword() {
     return {};
 }
 #endif
-} // namespace
-
+}
 #ifdef HAVE_HIREDIS
 struct RedisCache::Pool {
     std::shared_ptr<sw::redis::ConnectionPool> conns;
-
     Pool(const std::string& host, int port, const std::string& pass, size_t size) {
         sw::redis::ConnectionPoolOptions poolOpts;
         poolOpts.size = size;
         poolOpts.wait_timeout = std::chrono::milliseconds(500);
-
         sw::redis::ConnectionOptions connOpts;
         connOpts.host = host;
         connOpts.port = port;
@@ -203,10 +176,8 @@ struct RedisCache::Pool {
         connOpts.keep_alive = true;
         connOpts.connect_timeout = std::chrono::milliseconds(1000);
         connOpts.socket_timeout = std::chrono::milliseconds(1000);
-
         conns = std::make_shared<sw::redis::ConnectionPool>(poolOpts, connOpts);
     }
-
     bool alive() {
         if (!conns) return false;
         try {
@@ -220,9 +191,7 @@ struct RedisCache::Pool {
     }
 };
 #endif
-
 RedisCache& RedisCache::instance(){ static RedisCache c; return c; }
-
 RedisCache::RedisCache(){
     const char* url = std::getenv("REDIS_URL");
     std::string u = url?url:"redis://redis:6379";
@@ -247,9 +216,7 @@ RedisCache::RedisCache(){
 #endif
     initPool();
 }
-
 RedisCache::~RedisCache(){ clearPool(); }
-
 bool RedisCache::initPool(){
 #ifdef HAVE_HIREDIS
     std::lock_guard<std::mutex> lk(initMtx_);
@@ -269,7 +236,6 @@ bool RedisCache::initPool(){
     return false;
 #endif
 }
-
 void RedisCache::clearPool(){
 #ifdef HAVE_HIREDIS
     std::lock_guard<std::mutex> lk(initMtx_);
@@ -277,14 +243,11 @@ void RedisCache::clearPool(){
 #endif
     available_.store(false);
 }
-
 void RedisCache::recordSuccess(){ consecFails_.store(0); available_.store(true); }
-
 void RedisCache::recordFailure(){
     int f = consecFails_.fetch_add(1) + 1;
     if (f > 3) available_.store(false);
 }
-
 bool RedisCache::probe(){
     if (available_.load()) return true;
     long long now = (long long)std::chrono::duration_cast<std::chrono::seconds>(
@@ -294,7 +257,6 @@ bool RedisCache::probe(){
     if (!lastProbeSec_.compare_exchange_strong(last, now)) return available_.load();
     return initPool();
 }
-
 bool RedisCache::get(const std::string& key, std::string& out){
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
@@ -320,7 +282,6 @@ bool RedisCache::get(const std::string& key, std::string& out){
     return false;
 #endif
 }
-
 bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec){
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
@@ -346,7 +307,6 @@ bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec)
     return false;
 #endif
 }
-
 bool RedisCache::del(const std::string& key){
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
@@ -368,7 +328,6 @@ bool RedisCache::del(const std::string& key){
     return false;
 #endif
 }
-
 bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out){
 #ifdef HAVE_HIREDIS
     if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
@@ -376,8 +335,6 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
     if (!pool_) return false;
     bool borrowed = false;
     try {
-        // INCR + first-hit EXPIRE in one atomic round trip: a crash between the two
-        // commands used to leave a key with no TTL (permanent rate limit + leak).
         static const std::string kIncrExpireLua =
             "local n = redis.call('INCR', KEYS[1]) "
             "if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end "
@@ -405,7 +362,6 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
     return false;
 #endif
 }
-
 bool RedisCache::publish(const std::string& channel, const std::string& msg){
 #ifdef HAVE_HIREDIS
     if (channel.empty() || channel.size() > 256 || msg.size() > 131072) return false;
@@ -428,7 +384,6 @@ bool RedisCache::publish(const std::string& channel, const std::string& msg){
     return false;
 #endif
 }
-
 void RedisCache::subscribeLoop(const std::string& channel, SubCallback cb){
 #ifdef HAVE_HIREDIS
     if (channel.empty() || channel.size() > 256 || !cb) return;

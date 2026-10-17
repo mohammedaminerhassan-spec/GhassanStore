@@ -2,14 +2,11 @@
 #include <drogon/drogon.h>
 #include <chrono>
 #include <thread>
-
 namespace utils {
-
 void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
     if (!state_) state_ = std::make_shared<State>();
     bool expected = false;
     if (!state_->running.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
-
     capacity_.store(capacity == 0 ? 1 : capacity, std::memory_order_release);
     workers_.reserve(nThreads);
     auto s = state_;
@@ -38,23 +35,19 @@ void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
         });
     }
 }
-
 void AsyncWorker::stop() {
     stop(std::chrono::steady_clock::now() + std::chrono::seconds(5));
 }
-
 void AsyncWorker::stop(std::chrono::steady_clock::time_point deadline) {
     if (!state_) return;
     bool wasRunning = state_->running.exchange(false, std::memory_order_acq_rel);
     if (!wasRunning && workers_.empty()) return;
-
     std::queue<std::function<void()>> remaining;
     {
         std::lock_guard<std::mutex> lk(state_->mtx);
         remaining.swap(state_->q);
     }
     state_->cv.notify_all();
-
     while (state_->active.load(std::memory_order_acquire) > 0) {
         if (std::chrono::steady_clock::now() >= deadline) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -73,12 +66,10 @@ void AsyncWorker::stop(std::chrono::steady_clock::time_point deadline) {
         }
         return;
     }
-
     for (auto& t : workers_) {
         if (t.joinable()) t.join();
     }
     workers_.clear();
-
     if (!remaining.empty()) {
         LOG_WARN << "AsyncWorker draining " << remaining.size() << " queued tasks synchronously on shutdown";
     }
@@ -94,14 +85,12 @@ void AsyncWorker::stop(std::chrono::steady_clock::time_point deadline) {
         try { task(); ++executed; } catch (const std::exception& e) { LOG_ERROR << "AsyncWorker drain task failed: " << e.what(); } catch (...) { LOG_ERROR << "AsyncWorker drain task failed: unknown"; }
     }
 }
-
 bool AsyncWorker::pushLocked(std::function<void()> task) {
     if (!state_ || !state_->running.load(std::memory_order_acquire) || state_->q.size() >= capacity_.load(std::memory_order_acquire)) return false;
     state_->q.push(std::move(task));
     state_->cv.notify_one();
     return true;
 }
-
 bool AsyncWorker::enqueue(std::function<void()> task) {
     if (!task) return false;
     if (!state_) return false;
@@ -112,13 +101,10 @@ bool AsyncWorker::enqueue(std::function<void()> task) {
     }
     return accepted;
 }
-
 std::size_t AsyncWorker::queueSize() const {
     if (!state_) return 0;
     std::lock_guard<std::mutex> lk(state_->mtx);
     return state_->q.size();
 }
-
 std::size_t AsyncWorker::capacity() const { return capacity_.load(std::memory_order_acquire); }
-
 }

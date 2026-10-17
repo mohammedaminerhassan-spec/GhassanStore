@@ -3,7 +3,6 @@ ALTER TABLE IF EXISTS subscriptions
 DROP INDEX IF EXISTS ux_one_active_subscription_per_user;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_one_active_subscription_per_user
     ON subscriptions (user_id) WHERE status = 'active';
-
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_comment_text_len') THEN
@@ -11,7 +10,6 @@ BEGIN
             CHECK (char_length(comment_text) BETWEEN 1 AND 2000);
     END IF;
 END $$;
-
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_calls_duration') THEN
@@ -19,7 +17,6 @@ BEGIN
             CHECK (duration_seconds IS NULL OR duration_seconds >= 0);
     END IF;
 END $$;
-
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expires ON refresh_tokens (expires_at);
 CREATE OR REPLACE FUNCTION cleanup_expired_refresh_tokens() RETURNS bigint AS $$
 DECLARE n bigint;
@@ -28,7 +25,6 @@ BEGIN
     GET DIAGNOSTICS n = ROW_COUNT;
     RETURN n;
 END $$ LANGUAGE plpgsql;
-
 CREATE OR REPLACE VIEW v_products_full AS
 SELECT p.*, m.name AS merchant_verified_name, m.is_verified, m.has_subscription
 FROM products p JOIN merchants m ON m.id = p.merchant_id

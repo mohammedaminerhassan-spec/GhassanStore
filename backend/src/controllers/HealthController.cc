@@ -8,30 +8,24 @@
 #include <mutex>
 #include "../utils/JsonWrite.h"
 using namespace drogon;
-
 namespace {
-
 struct ReadinessProbe {
     Json::Value body;
     bool ready = false;
     std::chrono::steady_clock::time_point at{};
 };
-
 std::mutex g_probeMtx;
 ReadinessProbe g_probe;
 constexpr auto kProbeTtl = std::chrono::seconds(2);
-
 Json::Value runProbe() {
     Json::Value out;
     out["status"] = "ready";
     out["db"] = "down";
     out["redis"] = false;
-
     try {
         out["redis"] = ::utils::RedisCache::instance().isAvailable() ||
                        ::utils::RedisCache::instance().probe();
     } catch (...) {}
-
     auto db = g_db;
     if (!db) {
         try { db = drogon::app().getDbClient(); } catch (...) { db = nullptr; }
@@ -44,11 +38,9 @@ Json::Value runProbe() {
             out["db"] = "down";
         }
     }
-
     if (out["db"].asString() != "up") out["status"] = "not_ready";
     return out;
 }
-
 drogon::HttpResponsePtr probeResponse() {
     Json::Value out;
     {
@@ -69,21 +61,17 @@ drogon::HttpResponsePtr probeResponse() {
     if (out["status"].asString() != "ready") r->setStatusCode(drogon::k503ServiceUnavailable);
     return r;
 }
-
 }
-
 void HealthController::live(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     Json::Value out;
     out["status"] = "ok";
     cb(::utils::jsonResponse(out));
 }
-
 void HealthController::ready(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     ::utils::offloadResponse(::utils::WorkerPools::healthPool(), []() {
         return probeResponse();
     }, std::move(cb));
 }
-
 void HealthController::health(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     ready(req, std::move(cb));
 }

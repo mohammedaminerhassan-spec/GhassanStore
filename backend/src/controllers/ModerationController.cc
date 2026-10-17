@@ -15,9 +15,7 @@
 #include <cctype>
 #include "../utils/JsonWrite.h"
 using namespace drogon;
-
 namespace {
-
 bool requireAuth(const HttpRequestPtr& req) {
     std::string auth = req->getHeader("Authorization");
     if (auth.rfind("Bearer ", 0) != 0 || !g_jwt) return false;
@@ -28,7 +26,6 @@ std::string userIdOf(const HttpRequestPtr& req) {
     if (auth.rfind("Bearer ", 0) != 0 || !g_jwt) return {};
     return g_jwt->verifyAccessToken(auth.substr(7));
 }
-
 class AiQuota {
 public:
     bool allow(const std::string& userId, int cap) {
@@ -85,7 +82,6 @@ bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpRespon
     return false;
 }
 }
-
 void ModerationController::check(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) {
         Json::Value e; e["error"]="unauthorized";
@@ -97,7 +93,6 @@ void ModerationController::check(const HttpRequestPtr& req, std::function<void(c
 }
 void ModerationController::checkBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!aiQuotaAllow(req, cb, 60, "check")) return;
-
     std::string title = req->getParameter("title");
     std::string cat = req->getParameter("category");
     std::string desc = req->getParameter("description");
@@ -111,11 +106,9 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
         if (!jc.empty()) cat = jc;
         if (!jd.empty()) desc = jd;
         if (!jl.empty()) lang = jl;
-
         if (desc.empty()) desc = (*j).get("video_url", "").asString();
     }
     if (lang.empty()) lang="ar";
-
     if (title.size() > 500) title.resize(500);
     if (cat.size() > 200) cat.resize(200);
     if (desc.size() > 4000) desc.resize(4000);
@@ -129,7 +122,6 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     Json::Value out;
     out["evaluated"] = !r.providerFailed;
     if (r.providerFailed) {
-        // Non-null on purpose, see the note below.
         out["is_safe"] = false;
         out["verdict"] = "unavailable";
     } else {
@@ -138,12 +130,8 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     }
     out["reason"]=r.reason;
     out["generated_description"]=r.generatedDescription;
-    // Stay on 200: the Android DTO declares is_safe as a non-null Boolean, so a
-    // null body or a 503 makes the client fail to parse instead of surfacing the
-    // real reason. evaluated/verdict carry the failure signal instead.
     cb(::utils::jsonResponse(out));
 }
-
 void ModerationController::salesCoach(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) {
         Json::Value e; e["error"]="unauthorized";
@@ -167,7 +155,6 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     if (merchant.size() > 200) merchant.resize(200);
     if (msg.size() > 4000) msg.resize(4000);
     if (language.size() > 60) language.resize(60);
-
     Json::Value groqHist(Json::arrayValue);
     if (j && (*j).isMember("history") && (*j)["history"].isArray()) {
         const auto& h = (*j)["history"];
@@ -186,7 +173,6 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     }
     Json::StreamWriterBuilder hwb; hwb["indentation"]="";
     std::string histStr = Json::writeString(hwb, groqHist);
-
     std::string storeCtx = "Merchant: " + merchant +
         " | products:" + std::to_string(products) +
         " reels:" + std::to_string(reels) +
@@ -224,12 +210,10 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     };
     appendItems("products", "Products", 10);
     appendItems("reels", "Reels", 10);
-
     if (msg.empty()) {
         Json::Value e; e["error"]="message_required";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-
     std::string reply;
     bool is_plan = false;
     {
@@ -243,7 +227,6 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
                   lower.find("خارطة") != std::string::npos ||
                   lower.find("plan") != std::string::npos;
     }
-
     if (reply.empty() && g_groq) {
         try { reply = g_groq->chat(msg, histStr, storeCtx); }
         catch (...) { reply.clear(); }
@@ -252,12 +235,10 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
         Json::Value e; e["error"]="ai_unavailable";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
     }
-
     Json::Value out; out["reply"]=reply;
     out["is_business_plan"]=is_plan;
     cb(::utils::jsonResponse(out));
 }
-
 void ModerationController::groqChat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) {
         Json::Value e; e["error"]="unauthorized";
@@ -276,7 +257,6 @@ void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::func
     auto j = req->getJsonObject();
     std::string msg = j?(*j)["message"].asString():"";
     std::string storeCtx = j?(*j)["store_context"].asString():"";
-
     std::string history = "[]";
     if (j && (*j).isMember("history")) {
         const auto& h = (*j)["history"];
@@ -294,11 +274,9 @@ void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::func
     Json::Value out; out["reply"]=reply;
     cb(::utils::jsonResponse(out));
 }
-
 void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     check(req, std::move(cb));
 }
-
 void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!aiQuotaAllow(req, cb, 60, "analyze_images")) return;

@@ -1,6 +1,5 @@
 #!/bin/sh
 set -e
-
 DO_BACKUP=1
 for arg in "$@"; do
   case "$arg" in
@@ -11,12 +10,10 @@ for arg in "$@"; do
     *) echo "Unknown arg: $arg" >&2; exit 2 ;;
   esac
 done
-
 if [ -z "$DATABASE_URL" ]; then
   echo "[migrate] FATAL: DATABASE_URL is not set — refusing to run." >&2
   exit 1
 fi
-
 case "$DATABASE_URL" in
   *@db:5432/*|*@localhost*|*@127.0.0.1*)
     _db_shape=$(printf '%s' "$DATABASE_URL" | sed -e 's#://[^@]*@#://***@#' -e 's#?.*$##')
@@ -24,12 +21,9 @@ case "$DATABASE_URL" in
     echo "[migrate] This script is for PROD (Neon/Oracle). Use docker-compose volumes for local." >&2
     exit 1 ;;
 esac
-
 command -v psql >/dev/null 2>&1 || { echo "[migrate] FATAL: psql not found on PATH." >&2; exit 1; }
-
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-
 if [ "$DO_BACKUP" = "1" ]; then
   command -v pg_dump >/dev/null 2>&1 || { echo "[migrate] FATAL: pg_dump not found (needed for pre-migration backup)." >&2; exit 1; }
   BACKUP_FILE="$SCRIPT_DIR/backup-pre-migrate-$STAMP.sql"
@@ -39,9 +33,7 @@ if [ "$DO_BACKUP" = "1" ]; then
 else
   echo "[migrate] 0/20 backup SKIPPED (--no-backup)"
 fi
-
 apply() {
-
   label="$1"; file="$2"; verify_sql="$3"; expected="$4"
   echo "[migrate] $label $file"
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$SCRIPT_DIR/$file"
@@ -54,7 +46,6 @@ apply() {
     echo "[migrate] verify OK ($file → $got)"
   fi
 }
-
 apply "1/21" "schema.sql"            "SELECT count(*) FROM information_schema.tables WHERE table_name='merchants'" "1"
 apply "2/21" "02_hardening.sql"      "SELECT count(*) FROM pg_indexes WHERE indexname='ux_conversations_pair'" "1"
 apply "3/21" "03_audit_hardening.sql" "SELECT count(*) FROM information_schema.tables WHERE table_name='refresh_tokens'" "1"
@@ -77,7 +68,5 @@ apply "19/21" "19_refresh_reuse_family.sql" "SELECT count(*) FROM information_sc
 apply "20/21" "20_merchants_phone_unique.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='ux_merchants_phone_ci'" "1"
 apply "21/22" "21_performance_and_correctness.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_likes_rank'" "1"
 apply "22/22" "22_p1_fixes.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='calls' AND column_name='ring_expires_at'" "1"
-
 echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup + money type + architecture fixes + analytics + backend P0 indexes + refresh family + FTS backfill + reels feed cover + chat/order/payment hardening + media_assets + reuse family + phone unique + performance/correctness + call ring_expires_at verified."
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"
-

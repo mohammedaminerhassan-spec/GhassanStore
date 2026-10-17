@@ -10,26 +10,21 @@
 #include <chrono>
 #include <string>
 #include "../utils/JsonWrite.h"
-
 namespace {
 using namespace drogon;
-
 std::string userId(const HttpRequestPtr& req) {
     const auto a = req->getHeader("Authorization");
     if (!g_jwt || a.rfind("Bearer ", 0) != 0) return {};
     return g_jwt->verifyAccessToken(a.substr(7));
 }
-
 HttpResponsePtr err(HttpStatusCode code, const char* msg) {
     Json::Value e; e["error"] = msg;
     auto r = ::utils::jsonResponse(e); r->setStatusCode(code); return r;
 }
-
 long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
-
 struct PeriodCfg {
     const char* unit;
     const char* step;
@@ -37,7 +32,6 @@ struct PeriodCfg {
     const char* since;
     const char* span;
 };
-
 const PeriodCfg& cfgFor(const std::string& p) {
     static const PeriodCfg dayCfg   {"hour",  "1 hour",   "HH24:MI", "date_trunc('hour', now()) - interval '23 hours'",  "24 hours"};
     static const PeriodCfg weekCfg  {"day",   "1 day",    "MM-DD",   "date_trunc('day', now()) - interval '6 days'",    "7 days"};
@@ -48,13 +42,11 @@ const PeriodCfg& cfgFor(const std::string& p) {
     if (p == "year") return yearCfg;
     return weekCfg;
 }
-
 double growthPct(double cur, double prev) {
     if (prev <= 0.0) return cur > 0.0 ? 100.0 : 0.0;
     return (cur - prev) / prev * 100.0;
 }
 }
-
 void AnalyticsController::overview(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ::utils::offloadCallback(::utils::WorkerPools::analyticsPool(),
         [this, req](auto&& workerCb) {
@@ -62,15 +54,12 @@ void AnalyticsController::overview(const HttpRequestPtr& req, std::function<void
         },
         std::move(cb));
 }
-
 void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string uid = userId(req);
     if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
-
     std::string period = req->getParameter("period");
     if (period != "day" && period != "week" && period != "month" && period != "year") period = "week";
     const PeriodCfg& cfg = cfgFor(period);
-
     const std::string cacheKey = "analytics:overview:" + uid + ":" + period;
     if (auto c = ::utils::LruCache::instance().getShared(cacheKey)) {
         auto r = HttpResponse::newHttpResponse();
@@ -92,14 +81,11 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             return;
         }
     }
-
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { cb(err(k503ServiceUnavailable, "database_unavailable")); return; }
-
         const std::string since = cfg.since;
         const std::string span = cfg.span;
-
         const std::string seriesSql =
             std::string("WITH b AS (SELECT generate_series((") + since + "), date_trunc('" + cfg.unit + "', now()), interval '" + cfg.step + "') AS bucket), "
             "ev AS (SELECT date_trunc('" + cfg.unit + "', e.event_at) AS bucket, "
@@ -117,7 +103,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             "FROM b LEFT JOIN ev ON ev.bucket = b.bucket LEFT JOIN od ON od.bucket = b.bucket "
             "ORDER BY b.bucket";
         auto rows = db->execSqlSync(seriesSql, uid);
-
         const std::string prevSql =
             std::string("WITH bounds AS (SELECT (" + since + ") AS s) "
             "SELECT "
@@ -135,7 +120,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             "(SELECT COALESCE(sum(o.total_price) FILTER (WHERE o.status <> 'cancelled'), 0) FROM orders o WHERE o.merchant_id=$1 "
               "AND o.created_at >= (SELECT s FROM bounds) - interval '" + span + "' AND o.created_at < (SELECT s FROM bounds)) AS revenue");
         auto prev = db->execSqlSync(prevSql, uid);
-
         const std::string topSql =
             std::string("SELECT p.id AS id, p.title AS title, COALESCE(p.logo_uri, '') AS logo_uri, "
                    "count(*) FILTER (WHERE lower(e.event_type)='view') AS views, "
@@ -148,7 +132,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
                 "HAVING count(e.id) > 0 "
                 "ORDER BY views DESC, clicks DESC, p.title ASC LIMIT 5");
         auto top = db->execSqlSync(topSql, uid);
-
         const std::string catSql =
             std::string("SELECT count(*) AS total, "
                    "count(*) FILTER (WHERE is_deleted = false) AS active, "
@@ -156,10 +139,8 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
                    "COALESCE((SELECT currency FROM products WHERE merchant_id=$1 AND currency <> '' LIMIT 1), 'MAD') AS currency "
                 "FROM products WHERE merchant_id=$1");
         auto cat = db->execSqlSync(catSql, uid);
-
         long long curViews = 0, curClicks = 0, curFavs = 0, curOrders = 0;
         double curRevenue = 0.0;
-
         Json::Value series(Json::arrayValue);
         for (auto& r : rows) {
             Json::Value pt;
@@ -180,7 +161,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             pt["revenue"] = rev;
             series.append(pt);
         }
-
         double pViews = 0, pClicks = 0, pFavs = 0, pOrders = 0, pRevenue = 0;
         if (!prev.empty()) {
             try { pViews = prev[0]["views"].as<double>(); } catch (...) {}
@@ -189,7 +169,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             try { pOrders = prev[0]["orders"].as<double>(); } catch (...) {}
             try { pRevenue = prev[0]["revenue"].as<double>(); } catch (...) {}
         }
-
         Json::Value topArr(Json::arrayValue);
         for (auto& r : top) {
             Json::Value t;
@@ -201,7 +180,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             try { t["favorites"] = Json::Int64(r["favs"].as<long long>()); } catch (...) { t["favorites"] = Json::Int64(0); }
             topArr.append(t);
         }
-
         long long totalProducts = 0, activeProducts = 0, newProducts = 0;
         std::string currency = "MAD";
         if (!cat.empty()) {
@@ -210,7 +188,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             try { newProducts = cat[0]["fresh"].as<long long>(); } catch (...) {}
             try { currency = cat[0]["currency"].as<std::string>(); } catch (...) {}
         }
-
         Json::Value totals;
         totals["views"] = Json::Int64(curViews);
         totals["clicks"] = Json::Int64(curClicks);
@@ -221,18 +198,15 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
         totals["products"] = static_cast<int>(totalProducts);
         totals["active_products"] = static_cast<int>(activeProducts);
         totals["new_products"] = static_cast<int>(newProducts);
-
         Json::Value rates;
         rates["ctr"] = curViews > 0 ? static_cast<double>(curClicks) / static_cast<double>(curViews) : 0.0;
         rates["conversion"] = curViews > 0 ? static_cast<double>(curOrders) / static_cast<double>(curViews) : 0.0;
-
         Json::Value growth;
         growth["views"] = growthPct(static_cast<double>(curViews), pViews);
         growth["clicks"] = growthPct(static_cast<double>(curClicks), pClicks);
         growth["favorites"] = growthPct(static_cast<double>(curFavs), pFavs);
         growth["orders"] = growthPct(static_cast<double>(curOrders), pOrders);
         growth["revenue"] = growthPct(curRevenue, pRevenue);
-
         Json::Value out;
         out["period"] = period;
         out["generated_at"] = Json::Int64(nowMs());
@@ -241,7 +215,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
         out["growth"] = growth;
         out["series"] = series;
         out["top_products"] = topArr;
-
         auto resp = ::utils::jsonResponse(out);
         resp->addHeader("X-Cache", "MISS");
         thread_local Json::StreamWriterBuilder wb;

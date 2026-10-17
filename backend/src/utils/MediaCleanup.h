@@ -2,12 +2,9 @@
 #include <drogon/orm/DbClient.h>
 #include <cstddef>
 #include <string>
-
 namespace utils {
-
 enum class AssetKind { Product, Reel, Private, Comment, Avatar, Chat };
 enum class StorageKind { Local, Cloudinary };
-
 class MediaCleanup {
 public:
     static std::string uploadBase();
@@ -17,19 +14,13 @@ public:
     static std::string mimeForExtension(const std::string& ext);
     static const char* assetKindName(AssetKind k);
     static const char* storageKindName(StorageKind k);
-
     static std::string localRelativePath(const std::string& url);
     static bool deleteLocalFile(const std::string& urlOrPath);
     static long long fileSizeOf(const std::string& url);
-
     static std::string cloudinaryPublicId(const std::string& url);
-
     static bool isAllowedMediaUrl(const std::string& u, bool allowEmpty);
-
     static bool validateFileSignature(const std::string& path, const std::string& ext, long long fileSize);
-
     static std::string extensionOf(const std::string& url);
-
     static void registerUpload(const drogon::orm::DbClientPtr& db,
                                StorageKind storage,
                                AssetKind kind,
@@ -38,7 +29,6 @@ public:
                                const std::string& remotePublicId,
                                long long byteSize,
                                const std::string& mimeType);
-
     template <typename Exec>
     static void attachUrl(const Exec& exec,
                           AssetKind kind,
@@ -78,12 +68,9 @@ public:
                 refTable, refId, std::to_string(size), mime);
         } catch (...) {}
     }
-
     static void markDeletedByRef(const drogon::orm::DbClientPtr& db,
                                  const std::string& refTable,
                                  const std::string& refId);
-
     static void sweepExpired(int retainDays, int orphanGraceDays, std::size_t batch);
 };
-
 }

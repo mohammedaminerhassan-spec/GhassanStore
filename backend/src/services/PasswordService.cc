@@ -3,14 +3,12 @@
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <cstring>
-
 namespace services {
 namespace {
 constexpr int kIterations = 600000;
 constexpr std::size_t kSaltSize = 16;
 constexpr std::size_t kKeySize = 32;
 constexpr std::size_t kMaxPasswordBytes = 256;
-
 std::string base64Encode(const unsigned char* data, int len) {
     std::string out(4 * ((static_cast<std::size_t>(len) + 2) / 3), '\0');
     int n = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(out.data()), data, len);
@@ -19,7 +17,6 @@ std::string base64Encode(const unsigned char* data, int len) {
     while (!out.empty() && out.back() == '=') out.pop_back();
     return out;
 }
-
 bool base64Decode(std::string b64, std::string& out) {
     for (char& c : b64) { if (c == '-') c = '+'; else if (c == '_') c = '/'; }
     while (b64.size() % 4) b64.push_back('=');
@@ -36,7 +33,6 @@ bool base64Decode(std::string b64, std::string& out) {
     return true;
 }
 }
-
 bool PasswordService::hashPbkdf2(const std::string& password, std::string& outHash) {
     if (password.empty() || password.size() > kMaxPasswordBytes) return false;
     unsigned char salt[kSaltSize]{};
@@ -52,32 +48,26 @@ bool PasswordService::hashPbkdf2(const std::string& password, std::string& outHa
     std::memcpy(payload.data(), salt, sizeof(salt));
     std::memcpy(payload.data() + sizeof(salt), derived, sizeof(derived));
     OPENSSL_cleanse(derived, sizeof(derived));
-
     outHash = "PBKDF2$" + std::to_string(kIterations) + "$" + base64Encode(reinterpret_cast<const unsigned char*>(payload.data()), static_cast<int>(payload.size()));
     OPENSSL_cleanse(payload.data(), payload.size());
     return outHash.size() > 12;
 }
-
 bool PasswordService::verifyPbkdf2(const std::string& password, const std::string& storedHash) {
     if (password.empty() || password.size() > kMaxPasswordBytes) return false;
     if (storedHash.empty() || storedHash.size() > 256) return false;
     int iterations = kIterations;
     std::string b64;
-
     if (storedHash.rfind("PBKDF2$", 0) == 0) {
         std::string rest = storedHash.substr(7);
         auto dollarPos = rest.find('$');
         if (dollarPos != std::string::npos) {
-
             try {
                 iterations = std::stoi(rest.substr(0, dollarPos));
-
                 if (iterations < 10000) iterations = 10000;
                 if (iterations > 2000000) iterations = 2000000;
             } catch (...) { iterations = kIterations; }
             b64 = rest.substr(dollarPos + 1);
         } else {
-
             iterations = 600000;
             b64 = rest;
         }
@@ -99,5 +89,4 @@ bool PasswordService::verifyPbkdf2(const std::string& password, const std::strin
     OPENSSL_cleanse(decoded.data(), decoded.size());
     return ok;
 }
-
 }

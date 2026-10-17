@@ -15,11 +15,8 @@
 #include <thread>
 #include <vector>
 #include <algorithm>
-
 namespace services {
-
 namespace {
-
 const char* channelIdFor(const std::string& type) {
     if (type == "call_incoming") return "calls";
     if (type == "message" || type == "new_message" || type == "chat") return "messages";
@@ -27,7 +24,6 @@ const char* channelIdFor(const std::string& type) {
     if (type == "follow") return "follows";
     return "social";
 }
-
 void flattenExtraData(const std::string& extraJson, Json::Value& data) {
     if (extraJson.empty() || extraJson.size() > 4096) return;
     Json::Value extra;
@@ -50,7 +46,6 @@ void flattenExtraData(const std::string& extraJson, Json::Value& data) {
         data[k] = ::utils::truncateUtf8(s, 256);
     }
 }
-
 Json::Value buildMessage(const std::string& token, const std::string& title,
                          const std::string& body, const std::string& type,
                          const std::string& extraJson) {
@@ -64,25 +59,18 @@ Json::Value buildMessage(const std::string& token, const std::string& title,
     msg["message"]["android"]["notification"]["channel_id"] = channelIdFor(type);
     return msg;
 }
-
-// Data-only message for call_incoming: no "notification" block so that
-// FCM delivers as a high-priority data message that wakes the app even
-// when it is in the killed/background state (required for call ringing).
 Json::Value buildCallDataOnlyMessage(const std::string& token,
                                      const std::string& extraJson) {
     Json::Value msg;
     msg["message"]["token"] = token;
-    // NO notification block — data-only wakes killed app
     msg["message"]["data"]["type"] = "call_incoming";
     flattenExtraData(extraJson, msg["message"]["data"]);
     msg["message"]["android"]["priority"] = "HIGH";
     msg["message"]["android"]["direct_boot_ok"] = true;
-    // iOS: content-available=1 wakes app in background
     msg["message"]["apns"]["headers"]["apns-priority"] = "10";
     msg["message"]["apns"]["payload"]["aps"]["content-available"] = 1;
     return msg;
 }
-
 void pruneStaleToken(const std::string& token) {
     LOG_WARN << "FCM stale token detected, scheduling removal: " << token;
     ::utils::WorkerPools::metricsPool().enqueue([token] {
@@ -94,17 +82,13 @@ void pruneStaleToken(const std::string& token) {
         } catch (...) {}
     });
 }
-
 }
-
 FcmService::FcmService(std::string projectId, std::string serviceAccountJson)
     : projectId_(std::move(projectId)),
       sa_(parseServiceAccountOnce(serviceAccountJson)),
       http_(std::make_unique<::utils::HttpClient>()) {
 }
-
 FcmService::ServiceAccount FcmService::parseServiceAccountOnce(const std::string& rawJsonOrPath) {
-
     ServiceAccount out;
     try {
         Json::CharReaderBuilder rb;
@@ -123,11 +107,9 @@ FcmService::ServiceAccount FcmService::parseServiceAccountOnce(const std::string
     } catch (...) { out.ok = false; }
     return out;
 }
-
 std::string FcmService::getAccessToken() {
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty() && tokenExpiry_ > now + 60) return cachedToken_; }
-
     {
         std::unique_lock<std::mutex> lk(refreshMtx_);
         if (!refreshing_.load(std::memory_order_acquire)) {
@@ -152,17 +134,13 @@ std::string FcmService::getAccessToken() {
     { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty()) return cachedToken_; }
     return "";
 }
-
 std::string FcmService::refreshAccessTokenNow() {
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-
     { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty() && tokenExpiry_ > now + 60) return cachedToken_; }
-
     if (!sa_.ok) return "";
     const std::string& client_email = sa_.clientEmail;
     const std::string& private_key = sa_.privateKey;
     if (client_email.empty() || private_key.empty()) return "";
-
     Json::Value header; header["alg"]="RS256"; header["typ"]="JWT";
     Json::Value payload;
     payload["iss"]=client_email;
@@ -174,7 +152,6 @@ std::string FcmService::refreshAccessTokenNow() {
     std::string encH = ::utils::JwtUtil::base64UrlEncode(Json::writeString(wb, header));
     std::string encP = ::utils::JwtUtil::base64UrlEncode(Json::writeString(wb, payload));
     std::string signing = encH + "." + encP;
-
     std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(private_key.data(), (int)private_key.size()), BIO_free);
     if (!bio) return "";
     EVP_PKEY* rawPkey = PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr);
@@ -191,7 +168,6 @@ std::string FcmService::refreshAccessTokenNow() {
     sig.resize(sigLen);
     std::string encSig = ::utils::JwtUtil::base64UrlEncode(sig);
     std::string jwt = signing + "." + encSig;
-
     std::string body = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=" + jwt;
     std::vector<std::string> hdrs = {"Content-Type: application/x-www-form-urlencoded"};
     auto resp = http_->postJsonWithHeaders("https://oauth2.googleapis.com/token", body, hdrs);
@@ -200,7 +176,6 @@ std::string FcmService::refreshAccessTokenNow() {
     if (!utils::parseFast(resp.body, j)) return "";
     { std::lock_guard<std::mutex> lk(tokenMtx_); cachedToken_ = j.get("access_token","").asString(); tokenExpiry_ = now + j.get("expires_in", 3600).asInt64(); return cachedToken_; }
 }
-
 bool FcmService::sendToToken(const std::string& token, const std::string& title,
                              const std::string& body, const std::string& type,
                              const std::string& extraJson) {
@@ -221,12 +196,10 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
     for (int attempt = 0; attempt < 3; ++attempt) {
         resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
         if (resp.code == 200) return true;
-
         if (resp.code == 404 || resp.code == 410) {
             pruneStaleToken(token);
             return false;
         }
-
         if (resp.code == 401 && !didRefresh) {
             didRefresh = true;
             { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
@@ -235,32 +208,26 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
             hdrs[1] = authHeaderPrefix + access;
             continue;
         }
-
         if (!isRetriable(resp.code)) return false;
         if (attempt == 2) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(200LL * (attempt + 1)));
     }
-
     return false;
 }
-
 bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::string& title,
                            const std::string& body, const std::string& type,
                            const std::string& extraJson) {
     if (tokens.empty() || projectId_.empty()) return false;
     std::string access = getAccessToken();
     if (access.empty()) return false;
-
     const std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
     static constexpr size_t kChunk = 100;
     size_t delivered = 0;
     bool anyOk = false;
-
     std::vector<std::string> hdrs = {"Content-Type: application/json",
                                       "Authorization: Bearer " + access};
     const std::string authPrefix = "Authorization: Bearer ";
     bool didRefresh = false;
-
     for (size_t offset = 0; offset < tokens.size(); offset += kChunk) {
         const size_t end = std::min(offset + kChunk, tokens.size());
         for (size_t i = offset; i < end; ++i) {
@@ -269,7 +236,6 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
             Json::Value msg = buildMessage(t, title, body, type, extraJson);
             Json::StreamWriterBuilder wb; wb["indentation"] = "";
             const std::string bodyStr = Json::writeString(wb, msg);
-
             for (int attempt = 0; attempt < 2; ++attempt) {
                 auto resp = http_->postJsonWithHeaders(url, bodyStr, hdrs, 8L);
                 if (resp.code == 200) { anyOk = true; ++delivered; break; }
@@ -290,11 +256,9 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
             }
         }
     }
-
     if (delivered) LOG_DEBUG << "FCM batch delivered " << delivered << "/" << tokens.size();
     return anyOk;
 }
-
 bool FcmService::sendCallIncoming(const std::string& token, long callId, const std::string& channel,
                                   const std::string& callType, const std::string& peerId,
                                   const std::string& peerName, const std::string& peerAvatar) {
@@ -310,7 +274,6 @@ bool FcmService::sendCallIncoming(const std::string& token, long callId, const s
     extra["actor_avatar"]=peerAvatar;
     Json::StreamWriterBuilder wb; wb["indentation"]="";
     std::string ej = Json::writeString(wb, extra);
-    // Use data-only payload so the app wakes up even when killed
     if (token.empty() || projectId_.empty() || token.size() > 4096) return false;
     std::string access = getAccessToken();
     if (access.empty()) return false;
@@ -337,5 +300,4 @@ bool FcmService::sendCallIncoming(const std::string& token, long callId, const s
     }
     return false;
 }
-
 }

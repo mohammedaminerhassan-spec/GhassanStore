@@ -4,7 +4,6 @@ CREATE TABLE IF NOT EXISTS user_upload_bytes (
     bytes BIGINT NOT NULL DEFAULT 0 CHECK (bytes >= 0),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
 CREATE OR REPLACE FUNCTION reserve_upload_bytes(p_user TEXT, p_bytes BIGINT)
 RETURNS BIGINT AS $$
 DECLARE
@@ -22,7 +21,6 @@ BEGIN
     RETURN v_total;
 END;
 $$ LANGUAGE plpgsql;
-
 CREATE OR REPLACE FUNCTION release_upload_bytes(p_user TEXT, p_bytes BIGINT)
 RETURNS VOID AS $$
 BEGIN

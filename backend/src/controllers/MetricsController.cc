@@ -15,13 +15,9 @@
 #include "../utils/JsonWrite.h"
 #endif
 using namespace drogon;
-
 namespace {
-
 const auto kStartTime = std::chrono::steady_clock::now();
-
 std::atomic<long> g_maxRssKb{-1};
-
 bool metricsPeerAllowed(const std::string& ip) {
     if (ip.empty() || ip.size() > 45) return false;
     if (ip == "::1" || ip == "::ffff:127.0.0.1" || ip.rfind("127.", 0) == 0) return true;
@@ -36,7 +32,6 @@ bool metricsPeerAllowed(const std::string& ip) {
     if (a == 169 && b == 254) return true;
     return false;
 }
-
 bool forwardedAllPrivate(const drogon::HttpRequestPtr& req) {
     const std::string xff = req->getHeader("x-forwarded-for");
     if (xff.empty() || xff.size() > 512) return true;
@@ -55,7 +50,6 @@ bool forwardedAllPrivate(const drogon::HttpRequestPtr& req) {
     }
     return true;
 }
-
 void startRssSampler() {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -75,11 +69,8 @@ void startRssSampler() {
     });
 }
 }
-
 void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
-
     startRssSampler();
-
     const std::string peerIp = req->peerAddr().toIp();
     if (!metricsPeerAllowed(peerIp) || !forwardedAllPrivate(req)) {
         auto r = HttpResponse::newHttpResponse();
@@ -87,7 +78,6 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
         cb(r);
         return;
     }
-
     const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - kStartTime).count();
     std::ostringstream out;

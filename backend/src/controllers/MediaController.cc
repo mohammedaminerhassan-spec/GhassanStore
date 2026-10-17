@@ -20,17 +20,13 @@
 #include "../utils/Cache.h"
 #include "../utils/JsonWrite.h"
 using namespace drogon;
-
 namespace {
-
 struct Bucket {
     long long windowStart = 0;
     int count = 0;
 };
-
 std::mutex g_rlMutex;
 std::unordered_map<std::string, Bucket> g_rlBuckets;
-
 bool allowUploadBurst(const std::string& uid, int maxPerWindow, long long windowSec) {
     const long long now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -47,7 +43,6 @@ bool allowUploadBurst(const std::string& uid, int maxPerWindow, long long window
     ++b.count;
     return true;
 }
-
 bool redisUploadBurst(const std::string& uid, int maxPerWindow, long long windowSec) {
     long long n = 0;
     const std::string key = "rl:upload:" + uid;
@@ -56,10 +51,8 @@ bool redisUploadBurst(const std::string& uid, int maxPerWindow, long long window
     }
     return allowUploadBurst(uid, maxPerWindow, windowSec);
 }
-
 constexpr int kMaxBurst = 30;
 constexpr long long kBurstWindowSec = 60;
-
 long long envQuotaMb() {
     long long quotaMb = 512;
     if (const char* qe = std::getenv("UPLOAD_DAILY_QUOTA_MB")) {
@@ -67,7 +60,6 @@ long long envQuotaMb() {
     }
     return std::clamp(quotaMb, 16LL, 10240LL);
 }
-
 std::string safeExtFrom(const std::string& originalName) {
     std::string ext = ".bin";
     const auto pos = originalName.rfind('.');
@@ -79,9 +71,7 @@ std::string safeExtFrom(const std::string& originalName) {
     for (const char* a : kAllowed) if (ext == a) return ext;
     return "";
 }
-
-} 
-
+}
 void MediaController::periodicCleanup() {
     int retainDays = 7;
     if (const char* e = std::getenv("MEDIA_PURGE_RETAIN_DAYS")) { try { retainDays = std::stoi(e); } catch (...) {} }
@@ -91,18 +81,14 @@ void MediaController::periodicCleanup() {
         ::utils::MediaCleanup::sweepExpired(retainDays, orphanDays, 300);
     } catch (...) {}
 }
-
 void MediaController::upload(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     ::utils::offloadCallback(::utils::WorkerPools::mediaPool(),
         [req](auto&& workerCb) {
             uploadBlocking(req, std::move(workerCb));
         },
         std::move(cb));
 }
-
 void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ",0)==0) {
@@ -140,12 +126,9 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         Json::Value err; err["error"]="no file";
         auto r=::utils::jsonResponse(err); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-
     if (files.size() != 1) { Json::Value e; e["error"]="exactly one file is required"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-
     const size_t MAX_FILE = 16 * 1024 * 1024;
     for (auto &f : files) if (f.fileLength() > MAX_FILE) { Json::Value e; e["error"]="file too large (16M max)"; auto r=::utils::jsonResponse(e); r->setStatusCode(k413RequestEntityTooLarge); cb(r); return; }
-
     for (auto &f : files) {
         auto orig = f.getFileName();
         if (orig.find("..") != std::string::npos || orig.find('/') != std::string::npos || orig.find('\\') != std::string::npos ||
@@ -153,7 +136,6 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             Json::Value e; e["error"]="invalid filename"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
         }
     }
-
     const std::string typeParam = req->getParameter("type");
     if (typeParam != "product" && typeParam != "private") {
         Json::Value e; e["error"]="invalid media type"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -165,14 +147,12 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     try {
         std::filesystem::create_directories(subDir);
     } catch (...) {}
-
     std::string cdnUrl;
     long long byteSize = 0;
     std::string mimeType;
     for (auto &f : files) {
         const std::string ext = safeExtFrom(f.getFileName());
         if (ext.empty()) { Json::Value e; e["error"]="unsupported file type"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-
         try {
             auto sp = std::filesystem::space(subDir);
             if (sp.available < static_cast<std::uintmax_t>(512) * 1024 * 1024) {
@@ -180,7 +160,6 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
                 Json::Value e; e["error"]="storage_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
         } catch (...) {}
-
         const long long fileLen = static_cast<long long>(f.fileLength());
         const long long quotaMb = envQuotaMb();
         auto quotaDb = g_db ? g_db : drogon::app().getDbClient();
@@ -212,7 +191,6 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             releaseQuota();
             Json::Value e; e["error"]="upload failed"; auto r=::utils::jsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
-
         bool sizeOk = false;
         try {
             const auto sz = std::filesystem::file_size(savePath);
@@ -227,7 +205,6 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             std::filesystem::remove(savePath); releaseQuota();
             Json::Value e; e["error"]="invalid file content"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
         }
-
         mimeType = ::utils::MediaCleanup::mimeForExtension(ext);
         cdnUrl = isPrivate ? ::utils::MediaCleanup::privateUrlFor(newName) : ::utils::MediaCleanup::publicUrlFor(newName);
         ::utils::MediaCleanup::registerUpload(quotaDb, ::utils::StorageKind::Local, assetKind, uid, newName, "", byteSize, mimeType);
@@ -242,7 +219,6 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     out["is_private"] = isPrivate;
     cb(::utils::jsonResponse(out));
 }
-
 void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string filename) {
     std::string auth = req->getHeader("Authorization");
     std::string uid;
@@ -270,7 +246,6 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
             Json::Value e; e["error"] = "file_not_found";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); return r;
         }
-
         try {
             auto access = db->execSqlSync(
                 "SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id "

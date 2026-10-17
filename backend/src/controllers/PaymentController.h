@@ -1,6 +1,5 @@
 #pragma once
 #include <drogon/HttpController.h>
-
 class PaymentController : public drogon::HttpController<PaymentController> {
 public:
     METHOD_LIST_BEGIN
@@ -11,7 +10,6 @@ public:
         ADD_METHOD_TO(PaymentController::cancelSubscription, "/api/v1/payments/subscription/cancel", drogon::Post);
         ADD_METHOD_TO(PaymentController::webhook, "/api/v1/payments/webhook", drogon::Post);
     METHOD_LIST_END
-
     void plans(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
     void createOrder(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
     void captureOrder(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);

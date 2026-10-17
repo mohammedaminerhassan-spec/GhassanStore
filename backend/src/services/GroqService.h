@@ -3,14 +3,12 @@
 #include <memory>
 #include "../utils/HttpClient.h"
 namespace services {
-
 struct ModerationResult {
     bool isSafe = false;
     bool providerFailed = false;
     std::string reason;
     std::string generatedDescription;
 };
-
 class GroqService {
 public:
     explicit GroqService(std::string apiKey);
@@ -22,5 +20,4 @@ private:
     std::string apiKey_;
     std::unique_ptr<::utils::HttpClient> http_;
 };
-
 }

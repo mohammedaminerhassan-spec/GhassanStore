@@ -9,17 +9,12 @@
 #include <filesystem>
 #include <fstream>
 #include <vector>
-
 namespace utils {
-
 namespace {
-
 const char* const kProductsPrefix = "/uploads/products/";
 const char* const kPrivatePrefix = "/api/v1/media/private/";
 constexpr int kMaxPurgeAttempts = 5;
-
 struct ExtMime { const char* ext; const char* mime; };
-
 const ExtMime kMimeTable[] = {
     {".jpg", "image/jpeg"}, {".jpeg", "image/jpeg"}, {".png", "image/png"},
     {".webp", "image/webp"}, {".gif", "image/gif"}, {".pdf", "application/pdf"}, {".mp4", "video/mp4"},
@@ -29,22 +24,18 @@ const ExtMime kMimeTable[] = {
     {".wav", "audio/wav"}, {".webm", "video/webm"}, {".mov", "video/quicktime"},
     {".mkv", "video/x-matroska"},
 };
-
 std::string lowerAscii(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
 }
-
 std::string trimSlashRight(std::string s) {
     while (!s.empty() && s.back() == '/') s.pop_back();
     return s;
 }
-
 bool startsWith(const std::string& s, const char* p) {
     const std::size_t n = std::strlen(p);
     return s.size() >= n && s.compare(0, n, p) == 0;
 }
-
 bool isSafeSegment(const std::string& s) {
     if (s.empty() || s.size() > 128) return false;
     if (s == "." || s == "..") return false;
@@ -55,7 +46,6 @@ bool isSafeSegment(const std::string& s) {
     }
     return true;
 }
-
 bool readHeader(const std::string& path, std::vector<unsigned char>& out, std::size_t want) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
@@ -66,7 +56,6 @@ bool readHeader(const std::string& path, std::vector<unsigned char>& out, std::s
     out.resize(static_cast<std::size_t>(got));
     return out.size() >= 4;
 }
-
 bool hasFtyp(const std::vector<unsigned char>& h) {
     if (h.size() >= 8 &&
         h[4] == 'f' && h[5] == 't' && h[6] == 'y' && h[7] == 'p') return true;
@@ -75,7 +64,6 @@ bool hasFtyp(const std::vector<unsigned char>& h) {
     }
     return false;
 }
-
 bool fileSizeOfPath(const std::string& p, long long& out) {
     try {
         std::error_code ec;
@@ -87,9 +75,7 @@ bool fileSizeOfPath(const std::string& p, long long& out) {
         return false;
     }
 }
-
-} 
-
+}
 std::string MediaCleanup::uploadBase() {
     try {
         std::error_code ec;
@@ -97,7 +83,6 @@ std::string MediaCleanup::uploadBase() {
     } catch (...) {}
     return "./uploads";
 }
-
 std::string MediaCleanup::publicBaseUrl() {
     const char* cdn = std::getenv("CDN_BASE_URL");
     if (cdn && *cdn) {
@@ -111,18 +96,15 @@ std::string MediaCleanup::publicBaseUrl() {
     }
     return "";
 }
-
 std::string MediaCleanup::publicUrlFor(const std::string& filename) {
     const std::string local = std::string(kProductsPrefix) + filename;
     const std::string base = publicBaseUrl();
     if (base.empty()) return local;
     return base + local;
 }
-
 std::string MediaCleanup::privateUrlFor(const std::string& filename) {
     return std::string(kPrivatePrefix) + filename;
 }
-
 const char* MediaCleanup::assetKindName(AssetKind k) {
     switch (k) {
         case AssetKind::Product: return "product";
@@ -134,7 +116,6 @@ const char* MediaCleanup::assetKindName(AssetKind k) {
     }
     return "private";
 }
-
 const char* MediaCleanup::storageKindName(StorageKind k) {
     switch (k) {
         case StorageKind::Local: return "local";
@@ -142,13 +123,11 @@ const char* MediaCleanup::storageKindName(StorageKind k) {
     }
     return "local";
 }
-
 std::string MediaCleanup::mimeForExtension(const std::string& ext) {
     const std::string e = lowerAscii(ext);
     for (const auto& row : kMimeTable) if (e == row.ext) return row.mime;
     return "application/octet-stream";
 }
-
 std::string MediaCleanup::extensionOf(const std::string& url) {
     std::string path = url;
     const auto q = path.find_first_of("?#");
@@ -166,7 +145,6 @@ std::string MediaCleanup::extensionOf(const std::string& url) {
     }
     return ext;
 }
-
 std::string MediaCleanup::localRelativePath(const std::string& url) {
     if (url.empty() || url.size() > 2048) return {};
     std::string leaf;
@@ -188,7 +166,6 @@ std::string MediaCleanup::localRelativePath(const std::string& url) {
     if (!isSafeSegment(leaf)) return {};
     return leaf;
 }
-
 long long MediaCleanup::fileSizeOf(const std::string& url) {
     const std::string leaf = localRelativePath(url);
     if (leaf.empty()) return 0;
@@ -198,7 +175,6 @@ long long MediaCleanup::fileSizeOf(const std::string& url) {
     if (fileSizeOfPath(base + "/private/" + leaf, sz)) return sz;
     return 0;
 }
-
 bool MediaCleanup::deleteLocalFile(const std::string& urlOrPath) {
     if (urlOrPath.empty() || urlOrPath.size() > 2048) return false;
     std::string full;
@@ -235,7 +211,6 @@ bool MediaCleanup::deleteLocalFile(const std::string& urlOrPath) {
         return false;
     }
 }
-
 std::string MediaCleanup::cloudinaryPublicId(const std::string& url) {
     const std::string marker = "res.cloudinary.com";
     const auto m = url.find(marker);
@@ -267,7 +242,6 @@ std::string MediaCleanup::cloudinaryPublicId(const std::string& url) {
     }
     return pub;
 }
-
 bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     if (u.empty()) return allowEmpty;
     if (u.size() > 2048) return false;
@@ -328,7 +302,6 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     }
     return false;
 }
-
 bool MediaCleanup::validateFileSignature(const std::string& path, const std::string& ext, long long fileSize) {
     if (fileSize <= 0) return false;
     const std::string e = lowerAscii(ext);
@@ -337,11 +310,9 @@ bool MediaCleanup::validateFileSignature(const std::string& path, const std::str
     const bool isVideo = (e == ".mp4" || e == ".3gp" || e == ".3g2" || e == ".m4v" || e == ".mov");
     if (isAudio && fileSize < 1024) return false;
     if (isVideo && fileSize < 4096) return false;
-
     std::vector<unsigned char> h;
     if (!readHeader(path, h, 128)) return false;
     if (h.size() < 4) return false;
-
     if (e == ".jpg" || e == ".jpeg") {
         if (!(h[0] == 0xFF && h[1] == 0xD8 && h[2] == 0xFF)) return false;
         std::ifstream tail(path, std::ios::binary | std::ios::ate);
@@ -405,7 +376,6 @@ bool MediaCleanup::validateFileSignature(const std::string& path, const std::str
     }
     return false;
 }
-
 void MediaCleanup::registerUpload(const drogon::orm::DbClientPtr& db,
                                   StorageKind storage,
                                   AssetKind kind,
@@ -426,7 +396,6 @@ void MediaCleanup::registerUpload(const drogon::orm::DbClientPtr& db,
             std::string(assetKindName(kind)), std::to_string(byteSize < 0 ? 0 : byteSize), mimeType);
     } catch (...) {}
 }
-
 void MediaCleanup::markDeletedByRef(const drogon::orm::DbClientPtr& db,
                                     const std::string& refTable,
                                     const std::string& refId) {
@@ -439,7 +408,6 @@ void MediaCleanup::markDeletedByRef(const drogon::orm::DbClientPtr& db,
             refTable, refId);
     } catch (...) {}
 }
-
 void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t batch) {
     const drogon::orm::DbClientPtr db = g_db ? g_db : drogon::app().getDbClient();
     if (!db) return;
@@ -449,7 +417,6 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
     if (batch > 5000) batch = 5000;
     const std::string retain = std::to_string(retainDays);
     const std::string grace = std::to_string(orphanGraceDays);
-
     try {
         db->execSqlSync(
             "UPDATE media_assets SET deleted_at = created_at + make_interval(days => $1::int) "
@@ -457,7 +424,6 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
             "AND created_at < NOW() - make_interval(days => $2::int)",
             retain, grace);
     } catch (...) {}
-
     drogon::orm::Result rows{nullptr};
     try {
         rows = db->execSqlSync(
@@ -474,7 +440,6 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
         return;
     }
     if (rows.empty()) return;
-
     int localRemoved = 0, remotePending = 0, failed = 0, abandoned = 0;
     for (const auto& row : rows) {
         const std::string id = row["id"].as<std::string>();
@@ -482,11 +447,7 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
         const std::string localPath = row["local_path"].isNull() ? "" : row["local_path"].as<std::string>();
         const std::string publicId = row["remote_public_id"].isNull() ? "" : row["remote_public_id"].as<std::string>();
         const int attempts = row["purge_attempts"].isNull() ? 0 : row["purge_attempts"].as<int>();
-
         bool done = false;
-        // Abandoned assets stay un-purged on purpose: the remote object still
-        // exists, so writing purged_at would claim a deletion that never
-        // happened and permanently stop tracking it.
         bool abandonedNow = false;
         if (storage == "cloudinary") {
             if (publicId.empty()) {
@@ -534,5 +495,4 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
                  << " failed=" << failed;
     }
 }
-
 }

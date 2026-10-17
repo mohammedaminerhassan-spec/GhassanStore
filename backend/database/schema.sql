@@ -1,6 +1,5 @@
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-
 CREATE TABLE IF NOT EXISTS merchants (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -16,7 +15,6 @@ CREATE TABLE IF NOT EXISTS merchants (
     is_verified BOOLEAN NOT NULL DEFAULT FALSE,
     has_subscription BOOLEAN NOT NULL DEFAULT FALSE,
     is_admin BOOLEAN NOT NULL DEFAULT FALSE,
-
     password_hash TEXT,
     fcm_token TEXT,
     fcm_platform TEXT DEFAULT 'android',
@@ -26,13 +24,11 @@ CREATE TABLE IF NOT EXISTS merchants (
 CREATE INDEX IF NOT EXISTS idx_merchants_email ON merchants(email);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_merchants_email_ci ON merchants (lower(email)) WHERE email IS NOT NULL AND email <> '';
 CREATE INDEX IF NOT EXISTS idx_merchants_phone ON merchants(phone);
-
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='merchants' AND column_name='is_admin') THEN
     ALTER TABLE merchants ADD COLUMN is_admin BOOLEAN NOT NULL DEFAULT FALSE;
   END IF;
 END $$;
-
 CREATE TABLE IF NOT EXISTS products (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -73,14 +69,12 @@ CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
 CREATE INDEX IF NOT EXISTS idx_products_date ON products(date_added DESC);
 CREATE INDEX IF NOT EXISTS idx_products_search ON products USING GIN(search_vector);
 CREATE INDEX IF NOT EXISTS idx_products_location ON products(latitude, longitude) WHERE latitude != 0;
-
 CREATE INDEX IF NOT EXISTS idx_products_merchant_active_date ON products(merchant_id, date_added DESC) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_category_active_date ON products(category, date_added DESC) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_active_cursor ON products(date_added DESC, id DESC) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_created ON products(created_at) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_visible ON products(is_deleted, is_visible, date_added DESC);
 CREATE INDEX IF NOT EXISTS idx_products_moderation_status ON products(moderation_status) WHERE is_deleted=false;
-
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='barcode_value') THEN
     ALTER TABLE products ADD COLUMN barcode_value TEXT NOT NULL DEFAULT '';
@@ -98,7 +92,6 @@ DO $$ BEGIN
     ALTER TABLE products ADD COLUMN merchant_phone TEXT NOT NULL DEFAULT '';
   END IF;
 END $$;
-
 CREATE OR REPLACE FUNCTION products_search_trigger() RETURNS trigger AS $$
 BEGIN
   NEW.search_vector := to_tsvector('simple', COALESCE(NEW.title,'') || ' ' || COALESCE(NEW.description,'') || ' ' || COALESCE(NEW.category,''));
@@ -108,7 +101,6 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_products_search ON products;
 CREATE TRIGGER trg_products_search BEFORE INSERT OR UPDATE ON products
   FOR EACH ROW EXECUTE FUNCTION products_search_trigger();
-
 CREATE OR REPLACE FUNCTION sync_product_merchant_name() RETURNS trigger AS $$
 BEGIN
   IF NEW.name IS DISTINCT FROM OLD.name THEN
@@ -120,7 +112,6 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_sync_product_merchant_name ON merchants;
 CREATE TRIGGER trg_sync_product_merchant_name AFTER UPDATE OF name ON merchants
   FOR EACH ROW EXECUTE FUNCTION sync_product_merchant_name();
-
 CREATE TABLE IF NOT EXISTS reels (
     id TEXT PRIMARY KEY,
     product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
@@ -139,7 +130,6 @@ CREATE TABLE IF NOT EXISTS reels (
     height INTEGER NOT NULL DEFAULT 0,
     views_count INTEGER NOT NULL DEFAULT 0,
     likes_count INTEGER NOT NULL DEFAULT 0,
-
     comments_count INTEGER NOT NULL DEFAULT 0,
     merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
     merchant_name TEXT NOT NULL,
@@ -153,7 +143,6 @@ CREATE INDEX IF NOT EXISTS idx_reels_merchant ON reels(merchant_id);
 CREATE INDEX IF NOT EXISTS idx_reels_product ON reels(product_id);
 CREATE INDEX IF NOT EXISTS idx_reels_visible ON reels(is_deleted, is_visible, date_added DESC);
 CREATE INDEX IF NOT EXISTS idx_reels_active_cursor ON reels(date_added DESC, id DESC) WHERE is_deleted=false AND is_visible=true;
-
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS comments_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT '';
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT '';
@@ -167,7 +156,6 @@ ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS height INTEGER NOT NULL DEF
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
 CREATE INDEX IF NOT EXISTS idx_reels_media_metadata ON reels(media_type, duration_seconds) WHERE is_deleted=false AND is_visible=true;
 CREATE INDEX IF NOT EXISTS idx_reels_moderation_status ON reels(moderation_status) WHERE is_deleted=false;
-
 CREATE TABLE IF NOT EXISTS followers (
     id TEXT PRIMARY KEY,
     follower_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -176,7 +164,6 @@ CREATE TABLE IF NOT EXISTS followers (
     UNIQUE(follower_id, following_id)
 );
 CREATE INDEX IF NOT EXISTS idx_followers_follower ON followers(follower_id);
-
 CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
     user1_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -185,7 +172,6 @@ CREATE TABLE IF NOT EXISTS conversations (
     other_user_avatar TEXT NOT NULL DEFAULT '',
     last_message TEXT NOT NULL DEFAULT '',
     last_message_at BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW()) * 1000,
-
     is_online BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -195,9 +181,7 @@ CREATE TABLE IF NOT EXISTS conversations (
 CREATE INDEX IF NOT EXISTS idx_conversations_user1 ON conversations(user1_id);
 CREATE INDEX IF NOT EXISTS idx_conversations_user2 ON conversations(user2_id);
 CREATE INDEX IF NOT EXISTS idx_conversations_last ON conversations(last_message_at DESC);
-
 CREATE INDEX IF NOT EXISTS idx_conversations_pair ON conversations(user1_id, user2_id);
-
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
     conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -233,7 +217,6 @@ DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='product_json') THEN ALTER TABLE messages ADD COLUMN product_json TEXT NOT NULL DEFAULT ''; END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS idx_messages_media_url ON messages(media_url) WHERE media_url <> '';
-
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='conversations' AND column_name='last_seq') THEN
     ALTER TABLE conversations ADD COLUMN last_seq BIGINT NOT NULL DEFAULT 0;
@@ -248,7 +231,6 @@ DO $$ BEGIN
     ALTER TABLE messages ADD COLUMN conversation_seq BIGINT NOT NULL DEFAULT 0;
   END IF;
 END $$;
-
 CREATE TABLE IF NOT EXISTS comments (
     id TEXT PRIMARY KEY,
     reel_id TEXT NOT NULL REFERENCES reels(id) ON DELETE CASCADE,
@@ -261,7 +243,6 @@ CREATE TABLE IF NOT EXISTS comments (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_comments_reel ON comments(reel_id, timestamp ASC);
-
 CREATE TABLE IF NOT EXISTS reel_likes (
     id TEXT PRIMARY KEY,
     reel_id TEXT NOT NULL REFERENCES reels(id) ON DELETE CASCADE,
@@ -271,7 +252,6 @@ CREATE TABLE IF NOT EXISTS reel_likes (
 );
 CREATE INDEX IF NOT EXISTS idx_reel_likes_reel ON reel_likes(reel_id);
 CREATE INDEX IF NOT EXISTS idx_reel_likes_user ON reel_likes(user_id);
-
 CREATE TABLE IF NOT EXISTS notifications (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -283,7 +263,6 @@ CREATE TABLE IF NOT EXISTS notifications (
     created_at BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW()) * 1000
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS calls (
     id BIGSERIAL PRIMARY KEY,
     channel TEXT NOT NULL UNIQUE,
@@ -302,10 +281,8 @@ CREATE INDEX IF NOT EXISTS idx_calls_callee ON calls(callee_id);
 CREATE INDEX IF NOT EXISTS idx_calls_channel ON calls(channel);
 CREATE INDEX IF NOT EXISTS idx_calls_ring_expires ON calls(ring_expires_at) WHERE status = 'ringing';
 ALTER TABLE IF EXISTS calls ADD COLUMN IF NOT EXISTS ring_expires_at TIMESTAMPTZ;
-
 CREATE INDEX IF NOT EXISTS idx_calls_caller_created ON calls(caller_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_calls_callee_created ON calls(callee_id, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -320,7 +297,6 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 );
 CREATE INDEX IF NOT EXISTS idx_subs_user ON subscriptions(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_one_active_subscription_per_user ON subscriptions(user_id) WHERE status = 'active';
-
 CREATE TABLE IF NOT EXISTS payments (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -336,7 +312,6 @@ CREATE TABLE IF NOT EXISTS payments (
 CREATE INDEX IF NOT EXISTS idx_payments_user_created ON payments(user_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_payments_paypal_event ON payments(paypal_event_id) WHERE paypal_event_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_payments_order ON payments(paypal_order_id) WHERE paypal_order_id IS NOT NULL;
-
 CREATE TABLE IF NOT EXISTS delivery_companies (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -354,7 +329,6 @@ CREATE TABLE IF NOT EXISTS product_deliveries (
     status TEXT NOT NULL DEFAULT 'pending',
     UNIQUE(product_id, company_id)
 );
-
 CREATE TABLE IF NOT EXISTS ai_cache (
     cache_key TEXT PRIMARY KEY,
     cache_type TEXT NOT NULL,
@@ -364,7 +338,6 @@ CREATE TABLE IF NOT EXISTS ai_cache (
     version INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_ai_cache_type ON ai_cache(cache_type, expires_at);
-
 CREATE TABLE IF NOT EXISTS chat_history (
     id SERIAL PRIMARY KEY,
     user_id TEXT REFERENCES merchants(id) ON DELETE CASCADE,
@@ -373,7 +346,6 @@ CREATE TABLE IF NOT EXISTS chat_history (
     timestamp BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW()) * 1000
 );
 CREATE INDEX IF NOT EXISTS idx_chat_history_user ON chat_history(user_id, timestamp ASC);
-
 CREATE TABLE IF NOT EXISTS push_tokens (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -386,7 +358,6 @@ CREATE TABLE IF NOT EXISTS push_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_push_tokens_token ON push_tokens(token);
-
 CREATE TABLE IF NOT EXISTS auth_identities (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -398,7 +369,6 @@ CREATE TABLE IF NOT EXISTS auth_identities (
 );
 CREATE INDEX IF NOT EXISTS idx_auth_identities_user ON auth_identities(user_id);
 CREATE INDEX IF NOT EXISTS idx_auth_identities_provider ON auth_identities(provider, provider_subject);
-
 CREATE TABLE IF NOT EXISTS refresh_tokens (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -409,37 +379,29 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
 CREATE INDEX IF NOT EXISTS idx_refresh_user ON refresh_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_refresh_token_hash ON refresh_tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_refresh_hash_expires ON refresh_tokens(token_hash, expires_at);
-
 CREATE INDEX IF NOT EXISTS idx_merchants_active_created ON merchants(is_banned, created_at DESC) WHERE is_banned=false;
 CREATE INDEX IF NOT EXISTS idx_merchants_created ON merchants(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reels_merchant_visible ON reels(merchant_id, is_deleted, is_visible, date_added DESC);
-
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE INDEX IF NOT EXISTS idx_products_title_trgm ON products USING gin (title gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_products_desc_trgm ON products USING gin (description gin_trgm_ops);
-
 CREATE INDEX IF NOT EXISTS idx_products_title_desc_trgm ON products USING gin (title gin_trgm_ops, description gin_trgm_ops);
-
 INSERT INTO delivery_companies (id, name, name_ar, phone, regions) VALUES
 ('catm', 'CATM', 'كاتم', '212522000000', '["الدار البيضاء","الرباط","مراكش"]'),
 ('amana', 'Amana', 'أمانة', '212522111111', '["فاس","طنجة","أكادير"]')
 ON CONFLICT (id) DO NOTHING;
-
 CREATE OR REPLACE FUNCTION update_updated_at() RETURNS TRIGGER AS $$
 BEGIN NEW.updated_at = NOW(); RETURN NEW; END;
 $$ LANGUAGE plpgsql;
-
 DROP TRIGGER IF EXISTS trg_products_updated ON products;
 CREATE TRIGGER trg_products_updated BEFORE UPDATE ON products FOR EACH ROW EXECUTE FUNCTION update_updated_at();
 DROP TRIGGER IF EXISTS trg_conversations_updated ON conversations;
 CREATE TRIGGER trg_conversations_updated BEFORE UPDATE ON conversations FOR EACH ROW EXECUTE FUNCTION update_updated_at();
-
 DROP VIEW IF EXISTS v_products_full;
 CREATE OR REPLACE VIEW v_products_full AS
 SELECT p.*, m.name AS merchant_verified_name, m.is_verified, m.has_subscription
 FROM products p JOIN merchants m ON m.id = p.merchant_id
 WHERE p.is_deleted = FALSE;
-
 CREATE TABLE IF NOT EXISTS email_verification_tokens (
     id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -452,7 +414,6 @@ CREATE TABLE IF NOT EXISTS email_verification_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_email_verification_lookup ON email_verification_tokens(lower(email), code_hash, expires_at);
 CREATE INDEX IF NOT EXISTS idx_email_verification_user ON email_verification_tokens(user_id, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
     id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -465,7 +426,6 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_password_reset_lookup ON password_reset_tokens(lower(email), code_hash, expires_at);
 CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS conversation_reads (
     conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -474,7 +434,6 @@ CREATE TABLE IF NOT EXISTS conversation_reads (
     PRIMARY KEY (conversation_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_conversation_reads_user ON conversation_reads(user_id, updated_at DESC);
-
 CREATE TABLE IF NOT EXISTS media_assets (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     storage_kind TEXT NOT NULL DEFAULT 'local',
@@ -495,7 +454,6 @@ CREATE INDEX IF NOT EXISTS idx_media_assets_ref ON media_assets(ref_table, ref_i
 CREATE INDEX IF NOT EXISTS idx_media_assets_owner ON media_assets(owner_id) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_media_assets_sweep ON media_assets(deleted_at) WHERE purged_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_media_assets_identity ON media_assets(storage_kind, local_path, remote_public_id, ref_table, ref_id);
-
 CREATE TABLE IF NOT EXISTS analytics_events (
     id TEXT PRIMARY KEY,
     event_type TEXT NOT NULL,
@@ -509,7 +467,6 @@ CREATE TABLE IF NOT EXISTS analytics_events (
 CREATE INDEX IF NOT EXISTS idx_analytics_events_product_time ON analytics_events(product_id,event_at DESC);
 CREATE INDEX IF NOT EXISTS idx_analytics_events_user_time ON analytics_events(user_id,event_at DESC);
 CREATE INDEX IF NOT EXISTS idx_analytics_events_type_time ON analytics_events(event_type,event_at DESC);
-
 CREATE OR REPLACE FUNCTION cascade_media_assets_on_owner_delete() RETURNS trigger AS $$
 BEGIN
     UPDATE media_assets SET deleted_at = NOW(), purged_at = NULL
@@ -517,7 +474,6 @@ BEGIN
     RETURN OLD;
 END;
 $$ LANGUAGE plpgsql;
-
 CREATE OR REPLACE FUNCTION cascade_media_assets_on_ref_delete() RETURNS trigger AS $$
 BEGIN
     UPDATE media_assets SET deleted_at = NOW(), purged_at = NULL
@@ -525,7 +481,6 @@ BEGIN
     RETURN OLD;
 END;
 $$ LANGUAGE plpgsql;
-
 CREATE OR REPLACE FUNCTION cascade_media_assets_on_ref_soft_delete() RETURNS trigger AS $$
 BEGIN
     UPDATE media_assets SET deleted_at = NOW(), purged_at = NULL
@@ -533,31 +488,25 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
-
 DROP TRIGGER IF EXISTS trg_media_assets_merchant_delete ON merchants;
 CREATE TRIGGER trg_media_assets_merchant_delete AFTER DELETE ON merchants
 FOR EACH ROW EXECUTE FUNCTION cascade_media_assets_on_owner_delete();
-
 DROP TRIGGER IF EXISTS trg_media_assets_reel_delete ON reels;
 CREATE TRIGGER trg_media_assets_reel_delete AFTER DELETE ON reels
 FOR EACH ROW EXECUTE FUNCTION cascade_media_assets_on_ref_delete('reels');
-
 DROP TRIGGER IF EXISTS trg_media_assets_product_delete ON products;
 CREATE TRIGGER trg_media_assets_product_delete AFTER DELETE ON products
 FOR EACH ROW EXECUTE FUNCTION cascade_media_assets_on_ref_delete('products');
-
 DROP TRIGGER IF EXISTS trg_media_assets_reel_soft_delete ON reels;
 CREATE TRIGGER trg_media_assets_reel_soft_delete
 AFTER UPDATE OF is_deleted ON reels
 FOR EACH ROW WHEN (NEW.is_deleted = true AND OLD.is_deleted = false)
 EXECUTE FUNCTION cascade_media_assets_on_ref_soft_delete('reels');
-
 DROP TRIGGER IF EXISTS trg_media_assets_product_soft_delete ON products;
 CREATE TRIGGER trg_media_assets_product_soft_delete
 AFTER UPDATE OF is_deleted ON products
 FOR EACH ROW WHEN (NEW.is_deleted = true AND OLD.is_deleted = false)
 EXECUTE FUNCTION cascade_media_assets_on_ref_soft_delete('products');
-
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_media_assets_storage_kind') THEN

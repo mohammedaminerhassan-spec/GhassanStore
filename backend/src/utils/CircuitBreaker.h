@@ -2,15 +2,12 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
-
 namespace utils {
-
 class CircuitBreaker {
 public:
     CircuitBreaker(int failThreshold = 5,
                    std::chrono::seconds openTimeout = std::chrono::seconds(30))
         : threshold_(failThreshold), timeout_(openTimeout) {}
-
     bool allow() {
         if (state_.load(std::memory_order_acquire) == State::Closed) return true;
         std::lock_guard<std::mutex> lk(mtx_);
@@ -30,7 +27,6 @@ public:
         probeStart_ = now;
         return true;
     }
-
     void onSuccess() {
         std::lock_guard<std::mutex> lk(mtx_);
         probeInFlight_ = false;
@@ -47,7 +43,6 @@ public:
             fails_.store(0, std::memory_order_release);
         }
     }
-
     void onFailure() {
         std::lock_guard<std::mutex> lk(mtx_);
         const bool wasProbe = probeInFlight_ && probeGen_ == generation_.load(std::memory_order_acquire);
@@ -62,14 +57,11 @@ public:
         lastFailureAt_ = std::chrono::steady_clock::now();
         if (s == State::Closed && f >= threshold_) openLocked();
     }
-
     void releaseProbe() {
         std::lock_guard<std::mutex> lk(mtx_);
         probeInFlight_ = false;
     }
-
     bool isOpen() const { return state_.load(std::memory_order_acquire) != State::Closed; }
-
     class ProbeGuard {
     public:
         explicit ProbeGuard(CircuitBreaker& cb) : cb_(&cb) {}
@@ -80,7 +72,6 @@ public:
     private:
         CircuitBreaker* cb_;
     };
-
 private:
     void openLocked() {
         lastFailureAt_ = std::chrono::steady_clock::now();
@@ -88,7 +79,6 @@ private:
         openedAt_ = std::chrono::steady_clock::now();
         generation_.fetch_add(1, std::memory_order_acq_rel);
     }
-
     enum class State { Closed, Open, HalfOpen };
     std::atomic<State> state_{State::Closed};
     std::atomic<int> fails_{0};
@@ -102,5 +92,4 @@ private:
     unsigned long long probeGen_ = 0;
     std::chrono::steady_clock::time_point probeStart_{};
 };
-
 }

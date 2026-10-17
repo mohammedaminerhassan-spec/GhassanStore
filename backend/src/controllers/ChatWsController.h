@@ -14,10 +14,8 @@
 #  endif
 #endif
 using namespace drogon;
-
 class ChatWsController : public drogon::WebSocketController<ChatWsController> {
 public:
-
     struct WsCtx {
         std::string userId;
         bool analytics = false;
@@ -29,7 +27,6 @@ public:
     static bool sendToUser(const std::string& userId, const std::string& rawJson);
     static bool sendToUserOnLoop(const std::string& userId, const std::string& rawJson);
     static bool isUserConnected(const std::string& userId);
-
     static void periodicCleanup();
     WS_PATH_LIST_BEGIN
         WS_PATH_ADD("/api/v1/ws/chat");
@@ -38,14 +35,12 @@ public:
         WS_PATH_ADD("/api/v1/ws/analytics");
     WS_PATH_LIST_END
 private:
-
     static constexpr std::size_t kShards = 16;
     struct Shard {
         std::mutex mtx;
         std::unordered_map<std::string, std::unordered_set<WebSocketConnectionPtr>> conns;
         std::unordered_map<std::string, std::chrono::steady_clock::time_point> lastMsgTime;
         std::unordered_map<std::string, int> msgCount;
-
         std::unordered_map<std::string, std::chrono::steady_clock::time_point> lastSeen;
     };
     static std::array<Shard, kShards> shards_;
@@ -57,7 +52,6 @@ private:
 #endif
     }
     static constexpr std::size_t kMaxConnections = 8000;
-
     static constexpr int kPingIntervalSec = 30;
     static constexpr int kIdleTimeoutSec = 300;
     static void startHeartbeatOnce();

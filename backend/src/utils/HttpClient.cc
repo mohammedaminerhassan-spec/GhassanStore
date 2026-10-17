@@ -1,28 +1,20 @@
 #include "HttpClient.h"
 #include <mutex>
-
 namespace utils {
-
 std::once_flag HttpClient::initFlag_;
-
 size_t HttpClient::writeCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
     auto* str = static_cast<std::string*>(userdata);
     size_t chunk = size * nmemb;
     constexpr size_t MAX_BODY = 2*1024*1024;
-
     if (str->size() + chunk > MAX_BODY) return 0;
-
     if (str->empty() && str->capacity() < 4096) str->reserve(4096);
     str->append(ptr, chunk);
     return chunk;
 }
-
 void HttpClient::ensureGlobalInit() {
     std::call_once(initFlag_, []{ curl_global_init(CURL_GLOBAL_DEFAULT); });
 }
-
 HttpClient::HttpClient() { ensureGlobalInit(); }
-
 CURL* HttpClient::getThreadCurl() {
     thread_local CURL* tl = nullptr;
     thread_local struct Cleaner { ~Cleaner(){ if(tl) curl_easy_cleanup(tl); } } cleaner;
@@ -33,7 +25,6 @@ CURL* HttpClient::getThreadCurl() {
     }
     return tl;
 }
-
 void HttpClient::applyCommon(CURL* curl, long timeoutSec) {
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(timeoutSec));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
@@ -48,16 +39,12 @@ void HttpClient::applyCommon(CURL* curl, long timeoutSec) {
     curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
     curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 16384L);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
-// CURLOPT_HTTP_VERSION landed in libcurl 7.49.0 (0x073100). CURLOPT_PIPEWAIT is
-// HTTP/1.1 pipelining only and has no effect once HTTP/2 is negotiated, so it is
-// deliberately not set.
 #if LIBCURL_VERSION_NUM >= 0x073100
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
 #else
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
 #endif
 }
-
 HttpClient::Response HttpClient::perform(CURL* curl, Response&& res) {
     CURLcode code = curl_easy_perform(curl);
     if (code == CURLE_OK) {
@@ -69,20 +56,17 @@ HttpClient::Response HttpClient::perform(CURL* curl, Response&& res) {
     }
     return std::move(res);
 }
-
 HttpClient::Response HttpClient::postJson(const std::string& url, const std::string& jsonBody,
                                            const std::string& bearerOrKey, bool isBearer, long timeoutSec) {
     Response res;
     CURL* curl = getThreadCurl();
     if (!curl) { res.error = "curl init failed"; return res; }
-
     struct curl_slist* headers = nullptr;
     auto hdrGuard = std::unique_ptr<struct curl_slist, decltype(&curl_slist_free_all)>(nullptr, &curl_slist_free_all);
     std::string auth = isBearer ? ("Authorization: Bearer " + bearerOrKey) : ("x-goog-api-key: " + bearerOrKey);
     headers = curl_slist_append(headers, "Content-Type: application/json");
     headers = curl_slist_append(headers, auth.c_str());
     hdrGuard.reset(headers);
-
     res.body.reserve(2048);
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
@@ -92,21 +76,17 @@ HttpClient::Response HttpClient::postJson(const std::string& url, const std::str
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
     applyCommon(curl, timeoutSec);
-
     return perform(curl, std::move(res));
 }
-
 HttpClient::Response HttpClient::postJsonWithHeaders(const std::string& url, const std::string& jsonBody,
                                                      const std::vector<std::string>& headers, long timeoutSec) {
     Response res;
     CURL* curl = getThreadCurl();
     if (!curl) { res.error = "curl init failed"; return res; }
-
     struct curl_slist* hlist = nullptr;
     auto hdrGuard = std::unique_ptr<struct curl_slist, decltype(&curl_slist_free_all)>(nullptr, &curl_slist_free_all);
     for (auto &h : headers) hlist = curl_slist_append(hlist, h.c_str());
     hdrGuard.reset(hlist);
-
     res.body.reserve(2048);
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
@@ -116,27 +96,22 @@ HttpClient::Response HttpClient::postJsonWithHeaders(const std::string& url, con
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
     applyCommon(curl, timeoutSec);
-
     return perform(curl, std::move(res));
 }
-
 HttpClient::Response HttpClient::get(const std::string& url, const std::string& bearer, long timeoutSec) {
     std::vector<std::string> headers;
     if (!bearer.empty()) headers.emplace_back("Authorization: Bearer " + bearer);
     return getWithHeaders(url, headers, timeoutSec);
 }
-
 HttpClient::Response HttpClient::getWithHeaders(const std::string& url, const std::vector<std::string>& headers,
                                                 long timeoutSec) {
     Response res;
     CURL* curl = getThreadCurl();
     if (!curl) { res.error = "curl init failed"; return res; }
-
     struct curl_slist* hlist = nullptr;
     auto hdrGuard = std::unique_ptr<struct curl_slist, decltype(&curl_slist_free_all)>(nullptr, &curl_slist_free_all);
     for (auto &h : headers) hlist = curl_slist_append(hlist, h.c_str());
     if (hlist) hdrGuard.reset(hlist);
-
     res.body.reserve(2048);
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
@@ -144,8 +119,6 @@ HttpClient::Response HttpClient::getWithHeaders(const std::string& url, const st
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
     applyCommon(curl, timeoutSec);
-
     return perform(curl, std::move(res));
 }
-
 }
