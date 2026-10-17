@@ -1,35 +1,26 @@
 @file:Suppress("DEPRECATION")
-
 package com.example.core.security
-
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import javax.inject.Inject
 import javax.inject.Singleton
-
 class SecureStorageUnavailableException(message: String, cause: Throwable? = null) :
     Exception(message, cause)
-
 private const val MAX_INIT_RETRIES = 3
 private const val RETRY_BACKOFF_MS = 250L
-
 @Singleton
 class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.ApplicationContext private val context: Context) {
-
     private val masterKeyAlias = "ghassanstore_master_key"
     private val prefsName = "ghassanstore_secure_prefs"
     private val uiPrefsName = "ghassanstore_ui_prefs"
-
     val uiPrefs: SharedPreferences by lazy {
         context.getSharedPreferences(uiPrefsName, Context.MODE_PRIVATE)
     }
-
     @Volatile private var secureBroken = false
     @Volatile private var secureInitAttempted = false
     private val memFallback = java.util.concurrent.ConcurrentHashMap<String, Any>()
-
     private val encryptedPrefs: SharedPreferences by lazy {
         secureInitAttempted = true
         try {
@@ -55,14 +46,11 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             recovered
         }
     }
-
     fun isSecureAvailable(): Boolean = !secureBroken
-
     private fun createEncryptedPrefs(): SharedPreferences {
         val masterKey = MasterKey.Builder(context, masterKeyAlias)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
-
         return EncryptedSharedPreferences.create(
             context,
             prefsName,
@@ -71,7 +59,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
     }
-
     private fun securePrefsOrThrow(key: String): SharedPreferences {
         if (secureBroken) throw SecureStorageUnavailableException("Secure store disabled; refusing key access")
         return try {
@@ -83,7 +70,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             throw SecureStorageUnavailableException("Secure store init failed", e)
         }
     }
-
     fun putString(key: String, value: String) {
         if (isUiOnlyKey(key)) {
             uiPrefs.edit().putString(key, value).apply()
@@ -103,10 +89,8 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             memFallback[key] = value
         }
     }
-
     fun getString(key: String, defaultValue: String? = null): String? =
         getStringSafe(key, defaultValue)
-
     fun getStringSafe(key: String, defaultValue: String? = null): String? {
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getString(key, defaultValue) } catch (_: Exception) { defaultValue }
@@ -124,7 +108,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             defaultValue
         }
     }
-
     fun putBoolean(key: String, value: Boolean) {
         if (isUiOnlyKey(key)) {
             uiPrefs.edit().putBoolean(key, value).apply()
@@ -143,7 +126,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             memFallback[key] = value
         }
     }
-
     fun getBoolean(key: String, defaultValue: Boolean = false): Boolean {
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getBoolean(key, defaultValue) } catch (_: Exception) { defaultValue }
@@ -158,7 +140,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             (memFallback[key] as? Boolean) ?: try { uiPrefs.getBoolean(key, defaultValue) } catch (_: Exception) { defaultValue }
         }
     }
-
     fun putLong(key: String, value: Long) {
         if (isUiOnlyKey(key)) {
             uiPrefs.edit().putLong(key, value).apply()
@@ -172,7 +153,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             memFallback[key] = value
         }
     }
-
     fun getLong(key: String, defaultValue: Long = 0L): Long {
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getLong(key, defaultValue) } catch (_: Exception) { defaultValue }
@@ -184,7 +164,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             (memFallback[key] as? Long) ?: try { uiPrefs.getLong(key, defaultValue) } catch (_: Exception) { defaultValue }
         }
     }
-
     fun putInt(key: String, value: Int) {
         if (isUiOnlyKey(key)) {
             uiPrefs.edit().putInt(key, value).apply()
@@ -198,7 +177,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             memFallback[key] = value
         }
     }
-
     fun getInt(key: String, defaultValue: Int = 0): Int {
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getInt(key, defaultValue) } catch (_: Exception) { defaultValue }
@@ -210,7 +188,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             (memFallback[key] as? Int) ?: try { uiPrefs.getInt(key, defaultValue) } catch (_: Exception) { defaultValue }
         }
     }
-
     fun putStringSet(key: String, values: Set<String>) {
         if (isUiOnlyKey(key)) {
             uiPrefs.edit().putStringSet(key, values).apply()
@@ -224,7 +201,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             memFallback[key] = values
         }
     }
-
     fun getStringSet(key: String, defaultValue: Set<String> = emptySet()): Set<String> {
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getStringSet(key, defaultValue) ?: defaultValue } catch (_: Exception) { defaultValue }
@@ -236,7 +212,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             (memFallback[key] as? Set<String>) ?: try { uiPrefs.getStringSet(key, defaultValue) ?: defaultValue } catch (_: Exception) { defaultValue }
         }
     }
-
     fun remove(key: String) {
         memFallback.remove(key)
         try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
@@ -244,13 +219,11 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             if (!isUiOnlyKey(key)) securePrefsOrThrow(key).edit().remove(key).apply()
         } catch (_: Exception) {}
     }
-
     fun clear() {
         memFallback.clear()
         try { securePrefsOrThrow("clear").edit().clear().apply() } catch (_: Exception) {}
         try { uiPrefs.edit().clear().apply() } catch (_: Exception) {}
     }
-
     fun clearSession() {
         val keys = listOf(
             KEY_AUTH_TOKEN, KEY_REFRESH_TOKEN, KEY_USER_ID, KEY_USER_EMAIL,
@@ -271,7 +244,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
         } catch (_: Exception) {}
         try { com.example.data.ai.remote.TokenStore.clearToken() } catch (_: Exception) {}
     }
-
     fun contains(key: String): Boolean {
         return try {
             if (isUiOnlyKey(key)) uiPrefs.contains(key)
@@ -280,9 +252,7 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             memFallback.containsKey(key)
         }
     }
-
     private fun isUiOnlyKey(key: String): Boolean = key in UI_ONLY_KEYS
-
     companion object {
         const val KEY_AUTH_TOKEN = StorageKeys.AUTH_TOKEN
         const val KEY_REFRESH_TOKEN = StorageKeys.REFRESH_TOKEN
@@ -291,11 +261,9 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
         const val KEY_BIOMETRIC_ENABLED = StorageKeys.BIOMETRIC_ENABLED
         const val KEY_PIN_HASH = StorageKeys.PIN_HASH
         const val KEY_ENCRYPTION_KEY = StorageKeys.ENCRYPTION_KEY
-
         const val KEY_IS_DARK_THEME = StorageKeys.IS_DARK_THEME
         const val KEY_LANG_CODE = StorageKeys.LANG_CODE
         const val KEY_FAVORITE_PRODUCTS = StorageKeys.FAVORITE_PRODUCTS
-
         private val UI_ONLY_KEYS: Set<String> = setOf(
             StorageKeys.IS_DARK_THEME,
             StorageKeys.LANG_CODE,
@@ -311,7 +279,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             StorageKeys.DRAFT_DESCRIPTION,
             StorageKeys.DRAFT_CATEGORY_INDEX
         )
-
         private val CRITICAL_KEYS: Set<String> = setOf(
             StorageKeys.AUTH_TOKEN,
             StorageKeys.REFRESH_TOKEN,
@@ -320,7 +287,6 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             StorageKeys.PIN_HASH,
             StorageKeys.ENCRYPTION_KEY
         )
-
         private fun isCriticalKey(key: String): Boolean = key in CRITICAL_KEYS
     }
 }

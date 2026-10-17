@@ -1,5 +1,4 @@
 package com.example.core.di
-
 import android.content.Context
 import com.example.data.ai.remote.AiApiService
 import com.example.data.ai.remote.AiContentModerationService
@@ -34,31 +33,24 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import javax.inject.Named
 import javax.inject.Singleton
-
 internal object RefreshFailFast {
     private const val WINDOW_MS = 30_000L
-
     private val state = java.util.concurrent.atomic.AtomicReference<Pair<String, Long>?>(null)
-
     fun isBlocked(candidate: String): Boolean {
         val (tok, at) = state.get() ?: return false
         return candidate == tok && System.currentTimeMillis() - at < WINDOW_MS
     }
-
     fun mark(failed: String) {
         state.set(failed to System.currentTimeMillis())
     }
-
     fun reset() {
         state.set(null)
     }
 }
-
 internal object CertPinning {
     private val configuredPins: List<String> by lazy {
         BuildConfig.CERT_PINS.split(',').map { it.trim() }.filter { it.isNotEmpty() }
     }
-
     fun build(): CertificatePinner? {
         if (configuredPins.isEmpty()) return null
         val host = runCatching { java.net.URI(BuildConfig.BASE_URL).host?.lowercase() }.getOrNull()
@@ -73,24 +65,20 @@ internal object CertPinning {
         }
     }
 }
-
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
-
     @Provides
     @Singleton
     fun provideBaseUrl(): String {
         return BuildConfig.BASE_URL
     }
-
     @Provides
     @Singleton
     fun provideMoshi(): Moshi = Moshi.Builder()
         .add(FlexibleStringAdapter())
         .add(KotlinJsonAdapterFactory())
         .build()
-
     @Provides
     @Singleton
     @Named("refresh_client")
@@ -100,7 +88,6 @@ object NetworkModule {
         .writeTimeout(15, TimeUnit.SECONDS)
         .apply { CertPinning.build()?.let { certificatePinner(it) } }
         .build()
-
     @Provides
     @Singleton
     fun provideAuthenticator(
@@ -109,15 +96,12 @@ object NetworkModule {
     ): Authenticator {
         val refreshLock = ReentrantLock()
         return Authenticator { _: Route?, response: Response ->
-
             if (responseCount(response) >= 2) return@Authenticator null
             val original = response.request
             val path = original.url.encodedPath
             if (isPublicPath(path)) return@Authenticator null
-
             val sentToken = original.header("Authorization")?.removePrefix("Bearer ")?.trim()
             if (sentToken.isNullOrBlank()) return@Authenticator null
-
             return@Authenticator runBlocking {
                 val tokenToUse = refreshLock.withLock {
                     val current = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
@@ -127,10 +111,8 @@ object NetworkModule {
                     val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
                     if (refreshToken.isNullOrBlank()) return@withLock null
                     if (RefreshFailFast.isBlocked(refreshToken)) return@withLock null
-
                     val (newToken, nextRefresh) = performRefresh(refreshClient, refreshToken)
                         ?: return@withLock null
-
                     val latest = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                     if (!latest.isNullOrBlank() && latest != sentToken && latest != newToken) {
                         return@withLock latest
@@ -154,7 +136,6 @@ object NetworkModule {
             }
         }
     }
-
     private fun performRefresh(
         client: OkHttpClient,
         refreshToken: String
@@ -172,7 +153,6 @@ object NetworkModule {
             .header("X-Platform", "android")
             .apply { if (BuildConfig.DEBUG) addHeader("ngrok-skip-browser-warning", "true") }
             .build()
-
         return try {
             client.newCall(request).execute().use { refreshResp ->
                 if (!refreshResp.isSuccessful) {
@@ -199,7 +179,6 @@ object NetworkModule {
             null
         }
     }
-
     private fun responseCount(response: Response): Int {
         var count = 1
         var prior = response.priorResponse
@@ -209,7 +188,6 @@ object NetworkModule {
         }
         return count
     }
-
     private val PUBLIC_PATHS: Set<String> = setOf(
         "/api/v1/auth/login",
         "/api/v1/auth/register",
@@ -226,21 +204,18 @@ object NetworkModule {
         "/api/v1/health/live",
         "/api/v1/health/ready"
     )
-
     private fun isPublicPath(path: String): Boolean {
         val normalized = path.trim().lowercase().trimEnd('/')
         if (normalized in PUBLIC_PATHS) return true
         if (normalized.startsWith("/api/v1/health/")) return true
         return false
     }
-
     @Provides
     @Singleton
     fun provideOkHttpClient(
         secureStorage: SecureStorage,
         authenticator: Authenticator
     ): OkHttpClient {
-
         val loggingInterceptor = HttpLoggingInterceptor().apply {
             level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.HEADERS else HttpLoggingInterceptor.Level.NONE
             redactHeader("Authorization")
@@ -268,7 +243,6 @@ object NetworkModule {
                     .header("X-Platform", "android")
                     .header("Accept", "application/json")
                     .apply { if (BuildConfig.DEBUG) addHeader("ngrok-skip-browser-warning", "true") }
-
                     .header("X-Correlation-ID", java.util.UUID.randomUUID().toString())
                 if (!token.isNullOrBlank()) {
                     builder.header("Authorization", "Bearer $token")
@@ -289,32 +263,23 @@ object NetworkModule {
             .apply { CertPinning.build()?.let { certificatePinner(it) } }
             .build()
     }
-
     private fun isFirstPartyHost(host: String): Boolean {
-        // P2-2.17 FIX: In debug mode the old code returned true for ANY host,
-        // which would attach the auth Bearer token to requests sent to third-party
-        // domains if they happened to share the same OkHttp client. We now restrict
-        // debug to localhost / LAN / ngrok so tokens can't leak to external hosts.
         if (host == "api.ghassanstore.ma" || host.endsWith(".ghassanstore.ma")) return true
         val configured = runCatching { java.net.URI(BuildConfig.BASE_URL).host }.getOrNull()
         if (configured != null && host == configured.lowercase()) return true
         if (BuildConfig.DEBUG) {
-            // Allow loopback and typical LAN ranges for local dev
             if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
             if (host.startsWith("192.168.") || host.startsWith("10.")) return true
-            // Allow ngrok and similar tunnels used during development
             if (host.endsWith(".ngrok.io") || host.endsWith(".ngrok-free.app") ||
                 host.endsWith(".ngrok-free.dev") ||
                 host.endsWith(".loca.lt") || host.endsWith(".serveo.net")) return true
         }
         return false
     }
-
     @Provides
     @Singleton
     @Named("ws_client")
     fun provideWsOkHttpClient(): OkHttpClient {
-
         return OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -324,7 +289,6 @@ object NetworkModule {
             .apply { CertPinning.build()?.let { certificatePinner(it) } }
             .build()
     }
-
     @Provides
     @Singleton
     fun provideRetrofit(
@@ -339,23 +303,18 @@ object NetworkModule {
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
     }
-
     @Provides
     @Singleton
     fun provideAiApiService(retrofit: Retrofit): AiApiService = retrofit.create(AiApiService::class.java)
-
     @Provides
     @Singleton
     fun provideAuthApiService(retrofit: Retrofit): AuthApiService = retrofit.create(AuthApiService::class.java)
-
     @Provides
     @Singleton
     fun provideAiContentModerationService(retrofit: Retrofit): AiContentModerationService = retrofit.create(AiContentModerationService::class.java)
-
     @Provides
     @Singleton
     fun providePayPalApiService(retrofit: Retrofit): PayPalApiService = retrofit.create(PayPalApiService::class.java)
-
     @Provides
     @Singleton
     fun provideOrderApiService(retrofit: Retrofit): com.example.data.ai.remote.OrderApiService =

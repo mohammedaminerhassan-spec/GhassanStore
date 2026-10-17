@@ -1,31 +1,23 @@
 package com.example.domain.model.ai
-
 import com.squareup.moshi.JsonClass
-
 @JsonClass(generateAdapter = true)
 data class ProductAnalysisResult(
     val productId: String,
     val timestamp: Long = System.currentTimeMillis(),
-
     val imageAnalysis: ImageAnalysis,
-
     val titleAnalysis: TextQualityAnalysis,
     val descriptionAnalysis: TextQualityAnalysis,
     val categoryAccuracy: Float,
     val priceRealism: PriceRealism,
-
     val overallScore: Float,
     val confidenceScore: Float,
     val completenessScore: Float,
-
     val suggestions: List<String>,
     val warnings: List<String>,
     val recommendedImprovements: List<Improvement>,
-
     val estimatedRankingBoost: Float,
     val readyToPublish: Boolean
 )
-
 @JsonClass(generateAdapter = true)
 data class ImageAnalysis(
     val score: Float,
@@ -42,7 +34,6 @@ data class ImageAnalysis(
     val isDuplicate: Boolean,
     val issues: List<String>
 )
-
 @JsonClass(generateAdapter = true)
 data class ImageResolution(
     val width: Int,
@@ -50,9 +41,7 @@ data class ImageResolution(
     val megapixels: Float,
     val quality: ResolutionQuality
 )
-
 enum class ResolutionQuality { VERY_LOW, LOW, ACCEPTABLE, GOOD, EXCELLENT }
-
 @JsonClass(generateAdapter = true)
 data class TextQualityAnalysis(
     val score: Float,
@@ -64,7 +53,6 @@ data class TextQualityAnalysis(
     val readabilityScore: Float,
     val issues: List<String>
 )
-
 @JsonClass(generateAdapter = true)
 data class PriceRealism(
     val isRealistic: Boolean,
@@ -73,9 +61,7 @@ data class PriceRealism(
     val currency: String,
     val assessment: PriceAssessment
 )
-
 enum class PriceAssessment { TOO_LOW, FAIR, SLIGHTLY_HIGH, TOO_HIGH, SUSPICIOUS }
-
 @JsonClass(generateAdapter = true)
 data class Improvement(
     val type: ImprovementType,
@@ -83,11 +69,9 @@ data class Improvement(
     val description: String,
     val actionLabel: String
 )
-
 enum class ImprovementType {
     IMAGE_QUALITY, IMAGE_LIGHTING, IMAGE_BACKGROUND, IMAGE_RESOLUTION,
     TITLE_LENGTH, TITLE_KEYWORDS, DESCRIPTION_DETAIL, DESCRIPTION_KEYWORDS,
     CATEGORY_ACCURACY, PRICE_ADJUSTMENT, ADD_MORE_IMAGES, REMOVE_FAKE_IMAGE
 }
-
 enum class ImprovementPriority { CRITICAL, HIGH, MEDIUM, LOW }

@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,31 +62,24 @@ fun ProfileScreen(
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val isPremium by profileViewModel.isPremium.collectAsStateWithLifecycle()
     val subscriptionTier by profileViewModel.subscriptionTier.collectAsStateWithLifecycle()
-
     val profileLoading by profileViewModel.isProfileLoading.collectAsStateWithLifecycle()
     val likedReelIds by reelViewModel.likedReelIds.collectAsStateWithLifecycle()
-
     val allProducts by productViewModel.allProducts.collectAsStateWithLifecycle()
     val allReels by reelViewModel.reels.collectAsStateWithLifecycle()
-
     val activeProducts = remember(allProducts, user) {
         allProducts.filter { it.merchantId == (user?.id ?: "") }
     }
     val activeReels = remember(allReels, user) {
         allReels.filter { it.merchantId == (user?.id ?: "") }
     }
-
     var selectedSubTab by remember { mutableIntStateOf(0) }
     var showEditSheet by remember { mutableStateOf(false) }
-
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("ghassanstore_settings", android.content.Context.MODE_PRIVATE) }
-
     val verifiedMerchantName = user?.name ?: "التاجر المغربي"
     val merchantBadgeText = if (isPremium) {
         if (subscriptionTier.isGold) "✦ بائع ذهبي" else "✓ بائع مميز"
     } else "بائع معتمد"
-
     val storePrefsKey = user?.id ?: ""
     val storeData = remember(storePrefsKey) {
         mutableStateOf(
@@ -101,18 +93,15 @@ fun ProfileScreen(
             )
         )
     }
-
     if (profileLoading) {
         SkeletonProfileScreen()
         return
     }
-
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -122,7 +111,6 @@ fun ProfileScreen(
         ) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-
                     val avatarUrl = user?.avatarUri ?: ""
                     val avatarLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
                         uri?.let { profileViewModel.updateProfile(user?.name ?: "", user?.phone ?: "", it.toString(), user?.coverUri ?: "") }
@@ -164,9 +152,7 @@ fun ProfileScreen(
                             Icon(Icons.Default.CameraAlt, null, tint = Color.White, modifier = Modifier.size(13.dp))
                         }
                     }
-
                     Spacer(Modifier.width(20.dp))
-
                     Row(
                         modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.SpaceEvenly
@@ -176,9 +162,7 @@ fun ProfileScreen(
                         ProfileStatBig("${activeReels.size}", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
                     }
                 }
-
                 Spacer(Modifier.height(14.dp))
-
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         verifiedMerchantName,
@@ -207,9 +191,7 @@ fun ProfileScreen(
                     color = LocalAppColors.current.onSurfaceMuted,
                     modifier = Modifier.padding(top = 4.dp)
                 )
-
                 Spacer(Modifier.height(14.dp))
-
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = { showEditSheet = true },
@@ -243,7 +225,6 @@ fun ProfileScreen(
                 }
             }
         }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -256,7 +237,6 @@ fun ProfileScreen(
             ProfileSegmentTab(icon = Icons.Default.PlayArrow, label = if (lang == AppLanguage.ENGLISH) "Reels" else "الريلز", isSelected = selectedSubTab == 1, modifier = Modifier.weight(1f)) { selectedSubTab = 1 }
             ProfileSegmentTab(icon = Icons.Default.Storefront, label = if (lang == AppLanguage.ENGLISH) "Store" else "المتجر", isSelected = selectedSubTab == 2, modifier = Modifier.weight(1f)) { selectedSubTab = 2 }
         }
-
         Box(modifier = Modifier.weight(1f)) {
             AnimatedContent(
                 targetState = selectedSubTab,
@@ -346,7 +326,6 @@ fun ProfileScreen(
             }
         }
     }
-
     if (showEditSheet) {
         EditProfileSheet(
             currentName = user?.name ?: "",
@@ -375,7 +354,6 @@ fun ProfileScreen(
         )
     }
 }
-
 @Composable
 private fun ProfileStatBig(value: String, label: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -383,7 +361,6 @@ private fun ProfileStatBig(value: String, label: String) {
         Text(label, fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted)
     }
 }
-
 @Composable
 private fun RowScope.ProfileSegmentTab(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -417,7 +394,6 @@ private fun RowScope.ProfileSegmentTab(
         }
     }
 }
-
 @Composable
 private fun EmptyTabPlaceholder(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
     Column(
@@ -436,7 +412,6 @@ private fun EmptyTabPlaceholder(text: String, icon: androidx.compose.ui.graphics
         Text(text, color = LocalAppColors.current.onSurfaceMuted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
-
 @Composable
 private fun StoreInfoCard(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, tint: Color) {
     Row(
@@ -463,7 +438,6 @@ private fun StoreInfoCard(icon: androidx.compose.ui.graphics.vector.ImageVector,
         }
     }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EditProfileSheet(
@@ -480,7 +454,6 @@ private fun EditProfileSheet(
     var bio by remember { mutableStateOf(currentBio) }
     var responseTime by remember { mutableStateOf(currentResponseTime) }
     var paymentMethod by remember { mutableStateOf(currentPaymentMethod) }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = LocalAppColors.current.surface,
@@ -501,10 +474,8 @@ private fun EditProfileSheet(
                 fontWeight = FontWeight.Black,
                 color = LocalAppColors.current.onBackground
             )
-
             GsTextField(value = name, onValueChange = { name = it }, label = "الاسم الكامل / اسم المتجر", modifier = Modifier.fillMaxWidth())
             GsTextField(value = phone, onValueChange = { phone = it }, label = "رقم الهاتف (واتساب)", modifier = Modifier.fillMaxWidth())
-
             OutlinedTextField(
                 value = bio,
                 onValueChange = { bio = it },
@@ -520,7 +491,6 @@ private fun EditProfileSheet(
                     cursorColor = BrandLight
                 )
             )
-
             Text("طريقة الدفع", fontSize = 13.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Medium)
             val paymentOptions = listOf(
                 "الدفع عند الاستلام / تحويل بنكي آمن",
@@ -547,7 +517,6 @@ private fun EditProfileSheet(
                     }
                 }
             }
-
             Text("وقت الاستجابة", fontSize = 13.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Medium)
             val responseOptions = listOf("يرد فوراً 🟢", "يرد خلال ساعات", "يرد خلال يوم", "يرد خلال أيام")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -567,20 +536,16 @@ private fun EditProfileSheet(
                     }
                 }
             }
-
             Spacer(modifier = Modifier.height(4.dp))
-
             PrimaryButton(
                 text = "حفظ التغييرات",
                 onClick = { onSave(name, phone, bio, responseTime, paymentMethod) },
                 modifier = Modifier.fillMaxWidth()
             )
-
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
-
 @Composable
 private fun ProductProfileThumbnail(
     product: com.example.data.database.ProductEntity,
@@ -629,7 +594,6 @@ private fun ProductProfileThumbnail(
         }
     }
 }
-
 @Composable
 private fun ReelProfileThumbnail(
     reel: com.example.data.database.ReelEntity,
@@ -642,7 +606,6 @@ private fun ReelProfileThumbnail(
         val raw = reel.thumbnailUri.takeIf { it.isNotBlank() } ?: reel.videoUri
         if (raw.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(raw)
     }
-
     Box(
         modifier = Modifier
             .aspectRatio(1f)
@@ -661,23 +624,19 @@ private fun ReelProfileThumbnail(
                 Icon(Icons.Default.PlayCircle, contentDescription = null, tint = Color.White.copy(alpha = 0.5f), modifier = Modifier.size(32.dp))
             }
         }
-
         Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)))))
-
         Column(modifier = Modifier.align(Alignment.BottomStart).padding(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Icon(Icons.Default.Visibility, null, tint = Color.White, modifier = Modifier.size(11.dp))
                 Text("${reel.viewsCount}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
         }
-
         IconButton(onClick = { onToggleLike(reel.id) }, modifier = Modifier.align(Alignment.TopEnd).size(32.dp)) {
             Icon(
                 if (isLiked) Icons.Filled.Favorite else Icons.Default.FavoriteBorder,
                 "Like", tint = if (isLiked) Color.Red else Color.White
             )
         }
-
         Box(
             modifier = Modifier.size(32.dp).align(Alignment.Center).background(Color.Black.copy(alpha = 0.4f), CircleShape),
             contentAlignment = Alignment.Center
@@ -686,7 +645,6 @@ private fun ReelProfileThumbnail(
         }
     }
 }
-
 @Composable
 private fun SkeletonProfileScreen() {
     Column(

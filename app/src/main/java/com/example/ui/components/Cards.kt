@@ -1,5 +1,4 @@
 ﻿package com.example.ui.components
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,7 +20,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
-
 @Composable
 fun GradientCard(
     modifier: Modifier = Modifier,
@@ -36,7 +34,6 @@ fun GradientCard(
         content = content
     )
 }
-
 @Composable
 fun StatCard(
     label: String,
@@ -84,7 +81,6 @@ fun StatCard(
         }
     }
 }
-
 @Composable
 fun GsProfileCard(
     name: String,

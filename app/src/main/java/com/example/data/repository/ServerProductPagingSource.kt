@@ -1,19 +1,15 @@
 package com.example.data.repository
-
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ProductEntity
-
 class ServerProductPagingSource(
     private val aiApiService: AiApiService,
     private val query: String = "",
     private val category: String? = null,
     private val merchantId: String? = null
 ) : PagingSource<String, ProductEntity>() {
-
     override fun getRefreshKey(state: PagingState<String, ProductEntity>): String? = null
-
     override suspend fun load(params: LoadParams<String>): LoadResult<String, ProductEntity> {
         return try {
             val cursor = params.key
@@ -29,7 +25,6 @@ class ServerProductPagingSource(
             if (!res.isSuccessful) return LoadResult.Error(Exception("Server ${res.code()}"))
             val dtos = res.body() ?: emptyList()
             val headers = res.headers()
-
             val nextCursor = (headers["X-Next-Cursor"] ?: headers["x-next-cursor"])?.takeIf { it.isNotBlank() }
             val hasMoreHeader = headers["X-Has-More"] ?: headers["x-has-more"]
             val hasMore = when {
@@ -58,7 +53,6 @@ class ServerProductPagingSource(
             LoadResult.Page(
                 data = entities,
                 prevKey = null,
-
                 nextKey = if (hasMore) nextCursor else null
             )
         } catch (e: Exception) {

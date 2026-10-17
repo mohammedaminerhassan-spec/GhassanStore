@@ -1,5 +1,4 @@
 package com.example.ui.components
-
 import androidx.compose.animation.*
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Text
@@ -9,7 +8,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-
 @OptIn(ExperimentalAnimationApi::class)
 @Composable
 fun AnimatedTicker(
@@ -18,13 +16,11 @@ fun AnimatedTicker(
     textStyle: TextStyle = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
 ) {
     val countString = count.toString()
-
     Row(modifier = modifier) {
         countString.forEachIndexed { index, char ->
             AnimatedContent(
                 targetState = char,
                 transitionSpec = {
-
                     if (targetState > initialState) {
                         (slideInVertically { height -> height } + fadeIn()) togetherWith
                                 (slideOutVertically { height -> -height } + fadeOut())

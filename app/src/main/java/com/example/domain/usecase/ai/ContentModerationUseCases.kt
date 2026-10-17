@@ -1,10 +1,8 @@
 package com.example.domain.usecase.ai
-
 import com.example.core.domain.Result
 import com.example.domain.model.ai.ContentModerationResult
 import com.example.domain.repository.ai.IContentModerationRepository
 import javax.inject.Inject
-
 class ModerateContentUseCase @Inject constructor(
     private val repository: IContentModerationRepository
 ) {
@@ -15,7 +13,6 @@ class ModerateContentUseCase @Inject constructor(
         videoUrl: String?
     ): Result<ContentModerationResult> = repository.moderateContent(title, category, description, videoUrl)
 }
-
 class AnalyzeReelVideoUseCase @Inject constructor(
     private val repository: IContentModerationRepository
 ) {
@@ -25,7 +22,6 @@ class AnalyzeReelVideoUseCase @Inject constructor(
         description: String
     ): Result<ContentModerationResult> = repository.analyzeReelVideo(videoUrl, title, description)
 }
-
 class AnalyzeProductImagesUseCase @Inject constructor(
     private val repository: IContentModerationRepository
 ) {

@@ -1,7 +1,5 @@
 package com.example.data.ai.dto
-
 import com.squareup.moshi.JsonClass
-
 @JsonClass(generateAdapter = true)
 data class DashboardOverviewDto(
     val period: String = "week",
@@ -12,7 +10,6 @@ data class DashboardOverviewDto(
     val series: List<DashboardPointDto> = emptyList(),
     val top_products: List<DashboardTopProductDto> = emptyList()
 )
-
 @JsonClass(generateAdapter = true)
 data class DashboardTotalsDto(
     val views: Long = 0L,
@@ -25,13 +22,11 @@ data class DashboardTotalsDto(
     val active_products: Int = 0,
     val new_products: Int = 0
 )
-
 @JsonClass(generateAdapter = true)
 data class DashboardRatesDto(
     val ctr: Double = 0.0,
     val conversion: Double = 0.0
 )
-
 @JsonClass(generateAdapter = true)
 data class DashboardGrowthDto(
     val views: Double = 0.0,
@@ -40,7 +35,6 @@ data class DashboardGrowthDto(
     val orders: Double = 0.0,
     val revenue: Double = 0.0
 )
-
 @JsonClass(generateAdapter = true)
 data class DashboardPointDto(
     val date: String = "",
@@ -50,7 +44,6 @@ data class DashboardPointDto(
     val orders: Long = 0L,
     val revenue: Double = 0.0
 )
-
 @JsonClass(generateAdapter = true)
 data class DashboardTopProductDto(
     val product_id: String = "",

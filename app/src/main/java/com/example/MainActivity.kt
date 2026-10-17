@@ -1,5 +1,4 @@
 package com.example
-
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -30,51 +29,39 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Named
-
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.example.core.common.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
-
     @Inject
     lateinit var secureStorage: SecureStorage
-
     @Inject
     @Named("ws_client")
     lateinit var wsClient: okhttp3.OkHttpClient
-
     @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
-
     private var callIntentState = mutableStateOf<Intent?>(null)
-
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-
         CallSignaling.init(secureStorage, wsClient, appScope)
         MyFirebaseMessagingService.ensureChannels(this)
-
         callIntentState.value = intent
-
         setContent {
             val authViewModel: AuthViewModel = hiltViewModel()
             val shopViewModel: ShopViewModel = hiltViewModel()
             val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
-
             LaunchedEffect(currentUser) {
                 if (currentUser != null) {
                     CallSignaling.start()
@@ -93,7 +80,6 @@ class MainActivity : ComponentActivity() {
                     CallSignaling.stop()
                 }
             }
-
             LaunchedEffect(callIntentState.value) {
                 callIntentState.value?.let { callIntent ->
                     handleOpenCall(callIntent)
@@ -102,10 +88,8 @@ class MainActivity : ComponentActivity() {
                     callIntentState.value = null
                 }
             }
-
             val isDark by authViewModel.isDarkTheme.collectAsStateWithLifecycle()
             val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
-
             MyApplicationTheme(darkTheme = isDark, language = lang) {
                 val layoutDirection = if (lang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
                 CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
@@ -114,23 +98,19 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         callIntentState.value = intent
     }
-
     override fun onStart() {
         super.onStart()
         com.example.data.calls.AppForeground.isForeground = true
     }
-
     override fun onStop() {
         super.onStop()
         com.example.data.calls.AppForeground.isForeground = false
     }
-
     private fun handleOpenCall(intent: Intent) {
         var callId = intent.getLongExtra(MyFirebaseMessagingService.EXTRA_CALL_ID, 0L)
         var channel = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_CHANNEL) ?: ""
@@ -138,7 +118,6 @@ class MainActivity : ComponentActivity() {
         var peerId = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_ID) ?: ""
         var peerName = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_NAME) ?: ""
         var peerAvatar = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_AVATAR) ?: ""
-
         if (callId <= 0 || channel.isBlank()) {
             if (intent.getStringExtra("type") == "call_incoming") {
                 callId = intent.getStringExtra("call_id")?.toLongOrNull() ?: 0L
@@ -150,7 +129,6 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (callId <= 0 || channel.isBlank()) return
-
         CallSessionManager.startIncoming(
             CallSessionManager.Session(
                 callId = callId,
@@ -164,7 +142,6 @@ class MainActivity : ComponentActivity() {
             )
         )
     }
-
     private fun handleNotificationDeepLink(intent: Intent) {
         val action = intent.action ?: ""
         val notifType = intent.getStringExtra("notif_type") ?: ""
@@ -197,20 +174,16 @@ class MainActivity : ComponentActivity() {
             }
         } catch (_: Exception) {}
     }
-
     private fun handlePayPalDeepLink(intent: Intent?, authViewModel: AuthViewModel?, shopViewModel: ShopViewModel?) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
         val host = uri.host ?: return
         val path = uri.path ?: return
-
         val orderId = uri.getQueryParameter("orderId")
             ?: uri.getQueryParameter("order_id")
             ?: uri.getQueryParameter("token") ?: ""
-
         when {
             host == "payment" && path.contains("success") -> {
-
                 if (orderId.isNotBlank()) shopViewModel?.deepLinkCapturePayPal(orderId)
             }
             host == "ghassanstore.ma" && path.contains("payment/success") -> {
@@ -219,7 +192,6 @@ class MainActivity : ComponentActivity() {
             host == "api.ghassanstore.ma" && path.contains("payment/success") -> {
                 if (orderId.isNotBlank()) shopViewModel?.deepLinkCapturePayPal(orderId)
             }
-
             host == "payment" && path.contains("cancel") -> {
                 android.util.Log.i("PayPal", "payment cancelled by user")
             }

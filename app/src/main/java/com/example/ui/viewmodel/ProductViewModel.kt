@@ -1,5 +1,4 @@
 package com.example.ui.viewmodel
-
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -27,7 +26,6 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import kotlinx.coroutines.flow.Flow
 import com.example.data.repository.ServerProductPagingSource
-
 @HiltViewModel
 class ProductViewModel @Inject constructor(
     application: Application,
@@ -36,71 +34,49 @@ class ProductViewModel @Inject constructor(
     private val engagementRepository: EngagementRepository,
     private val aiApiService: com.example.data.ai.remote.AiApiService
 ) : AndroidViewModel(application) {
-
     private val _allProducts = MutableStateFlow<List<ProductEntity>>(emptyList())
     val allProducts: StateFlow<List<ProductEntity>> = _allProducts.asStateFlow()
-
     private val _merchantProducts = MutableStateFlow<List<ProductEntity>>(emptyList())
     val merchantProducts: StateFlow<List<ProductEntity>> = _merchantProducts.asStateFlow()
-
     val favoriteProductIds: StateFlow<Set<String>> = engagementRepository.favoriteProductIds
-
     private val _showOnlyFavorites = MutableStateFlow(false)
     val showOnlyFavorites: StateFlow<Boolean> = _showOnlyFavorites.asStateFlow()
-
     fun setShowOnlyFavorites(show: Boolean) {
         _showOnlyFavorites.value = show
     }
-
     val products: StateFlow<List<ProductEntity>> = _allProducts.asStateFlow()
-
     val filteredProducts: StateFlow<List<ProductEntity>> = combine(allProducts, favoriteProductIds, showOnlyFavorites) { products, favorites, showFav ->
         if (showFav) products.filter { it.id in favorites } else products
     }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000), emptyList())
-
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
-
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
-
     private val _draftTitle = MutableStateFlow("")
     val draftTitle: StateFlow<String> = _draftTitle.asStateFlow()
-
     private val _draftDescription = MutableStateFlow("")
     val draftDescription: StateFlow<String> = _draftDescription.asStateFlow()
-
     private val _draftPrice = MutableStateFlow("")
     val draftPrice: StateFlow<String> = _draftPrice.asStateFlow()
-
     private val _draftQuantity = MutableStateFlow(1)
     val draftQuantity: StateFlow<Int> = _draftQuantity.asStateFlow()
-
     private val _draftCategory = MutableStateFlow("")
     val draftCategory: StateFlow<String> = _draftCategory.asStateFlow()
-
     private val _draftCurrency = MutableStateFlow("MAD")
     val draftCurrency: StateFlow<String> = _draftCurrency.asStateFlow()
-
     private val _draftLogoUri = MutableStateFlow("")
     val draftLogoUri: StateFlow<String> = _draftLogoUri.asStateFlow()
-
     private val _draftImagesUris = MutableStateFlow("")
     val draftImagesUris: StateFlow<String> = _draftImagesUris.asStateFlow()
-
     private val _draftReelsUri = MutableStateFlow("")
     val draftReelsUri: StateFlow<String> = _draftReelsUri.asStateFlow()
-
     private val _draftWhatsAppNumber = MutableStateFlow("")
     val draftWhatsAppNumber: StateFlow<String> = _draftWhatsAppNumber.asStateFlow()
-
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
     fun setSearchQuery(q: String) { _searchQuery.value = q }
-
     @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val pagedProducts: Flow<PagingData<ProductEntity>> = _searchQuery
         .debounce(300)
@@ -111,34 +87,26 @@ class ProductViewModel @Inject constructor(
             }.flow
         }
         .cachedIn(viewModelScope)
-
     val searchHistory: StateFlow<List<String>> = engagementRepository.searchHistory
-
     fun addSearchQuery(query: String) {
         viewModelScope.launch { engagementRepository.addSearchQuery(query) }
         setSearchQuery(query)
     }
-
     fun removeSearchQuery(query: String) {
         viewModelScope.launch { engagementRepository.removeSearchQuery(query) }
     }
-
     fun clearSearchHistory() {
         viewModelScope.launch { engagementRepository.clearSearchHistory() }
     }
-
     private var loadJob: Job? = null
     private var merchantJob: Job? = null
-
     init {
         loadAllProducts()
     }
-
     fun loadAllProducts() {
         loadJob?.cancel()
         _isLoading.value = true
         loadJob = viewModelScope.launch {
-
             repository.getAllProducts()
                 .catch {
                     _isLoading.value = false
@@ -150,11 +118,9 @@ class ProductViewModel @Inject constructor(
                 }
         }
     }
-
     fun loadMerchantProducts(merchantId: String) {
         merchantJob?.cancel()
         merchantJob = viewModelScope.launch {
-
             repository.getProductsByMerchant(merchantId)
                 .catch { _error.value = "تعذر تحميل منتجات التاجر" }
                 .collect { products ->
@@ -162,29 +128,23 @@ class ProductViewModel @Inject constructor(
                 }
         }
     }
-
     override fun onCleared() {
         super.onCleared()
         merchantJob?.cancel()
         loadJob?.cancel()
     }
-
     suspend fun fetchProductById(productId: String): ProductEntity? =
         repository.fetchProductById(productId)
-
     fun refreshProducts() {
         _isRefreshing.value = true
         viewModelScope.launch {
-
             try {
-
                 try { repository.syncProductsFromServer() } catch (_: Exception) { }
                 loadAllProducts()
             } catch (_: Exception) { }
             finally { _isRefreshing.value = false }
         }
     }
-
     fun addProduct(
         title: String,
         description: String,
@@ -225,34 +185,28 @@ class ProductViewModel @Inject constructor(
             }
         }
     }
-
     fun updateProduct(product: ProductEntity) {
         viewModelScope.launch {
             repository.updateProduct(product)
         }
     }
-
     fun deleteProduct(id: String) {
         viewModelScope.launch {
             repository.deleteProduct(id)
         }
     }
-
     fun purchaseProduct(id: String, count: Int, onComplete: (Boolean) -> Unit) {
         viewModelScope.launch {
             val success = repository.purchaseProduct(id, count)
             onComplete(success)
         }
     }
-
     fun toggleFavorite(productId: String) {
         viewModelScope.launch { engagementRepository.toggleFavorite(productId) }
     }
-
     fun toggleShowOnlyFavorites() {
         _showOnlyFavorites.value = !_showOnlyFavorites.value
     }
-
     fun setDraftTitle(value: String) { _draftTitle.value = value }
     fun setDraftDescription(value: String) { _draftDescription.value = value }
     fun setDraftPrice(value: String) { _draftPrice.value = value }
@@ -263,7 +217,6 @@ class ProductViewModel @Inject constructor(
     fun setDraftImagesUris(value: String) { _draftImagesUris.value = value }
     fun setDraftReelsUri(value: String) { _draftReelsUri.value = value }
     fun setDraftWhatsAppNumber(value: String) { _draftWhatsAppNumber.value = value }
-
     fun clearDraft() {
         _draftTitle.value = ""
         _draftDescription.value = ""
@@ -276,9 +229,7 @@ class ProductViewModel @Inject constructor(
         _draftReelsUri.value = ""
         _draftWhatsAppNumber.value = ""
     }
-
     fun clearError() { _error.value = null }
-
     companion object {
         val categories = listOf(
             "إلكترونيات", "ملابس", "سيارات", "عقارات", "منزل وحديقة",

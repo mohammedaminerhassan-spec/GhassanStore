@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -55,7 +54,6 @@ import java.util.*
 import kotlin.math.abs
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.blur
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.request.crossfade
 private val Purple1 = Color(0xFF7C3AED)
@@ -66,14 +64,12 @@ private val Orange1 = Color(0xFFF59E0B)
 private val Red1 = Color(0xFFEF4444)
 private val Cyan1 = Color(0xFF06B6D4)
 private val Pink1 = Color(0xFFEC4899)
-
 enum class TimePeriod(val labelAr: String, val days: Int, val apiPath: String) {
     DAILY("اليوم", 1, "day"),
     WEEKLY("الأسبوع", 7, "week"),
     MONTHLY("الشهر", 30, "month"),
     YEARLY("السنة", 365, "year")
 }
-
 @Composable
 fun DashboardScreen(
     authViewModel: AuthViewModel = hiltViewModel(),
@@ -86,60 +82,47 @@ fun DashboardScreen(
     onNavigateToSubscription: () -> Unit = {}
 ) {
     val scrollState = rememberLazyListState()
-
     val dashboardState by dashboardViewModel.state.collectAsStateWithLifecycle()
     val dashboardOverview = dashboardState.overview
-
     val allProductsState by productViewModel.allProducts.collectAsStateWithLifecycle()
     val allReelsState by reelViewModel.reels.collectAsStateWithLifecycle()
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
-
     val liveViews by liveAnalyticsViewModel.liveViews.collectAsStateWithLifecycle()
     val liveLikes by liveAnalyticsViewModel.liveLikes.collectAsStateWithLifecycle()
     val isConnected by liveAnalyticsViewModel.isConnected.collectAsStateWithLifecycle()
-
     val allProducts = remember(allProductsState, currentUser) {
         allProductsState.filter { it.merchantId == currentUser?.id }
     }
     val allReels = remember(allReelsState, currentUser) {
         allReelsState.filter { it.merchantId == currentUser?.id }
     }
-
     val totalViews = remember(allReels) { allReels.sumOf { it.viewsCount } }
     val totalLikes = remember(allReels) { allReels.sumOf { it.likesCount } }
     val totalProductsLikes = remember(allProducts) { allProducts.sumOf { it.likes } }
     val combinedLikes = totalLikes + totalProductsLikes
-
     var selectedPeriod by remember { mutableStateOf(TimePeriod.WEEKLY) }
-
     val chartData = remember(dashboardOverview) {
         buildChartData(dashboardOverview?.series ?: emptyList())
     }
-
     val donutViews = dashboardOverview?.totals?.views ?: totalViews.toLong()
     val donutLikes = dashboardOverview?.totals?.favorites ?: combinedLikes.toLong()
-
     Column(
         modifier = modifier.fillMaxSize().background(LocalAppColors.current.background)
     ) {
-
         val bannerCtx = androidx.compose.ui.platform.LocalContext.current
         var offlineTick by remember { mutableStateOf(0) }
         val isOfflineNow = remember(offlineTick) {
             !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
         }
         com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { offlineTick++ })
-
         if (dashboardState.isLoading && dashboardOverview == null) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
-
         LazyColumn(
             state = scrollState,
             contentPadding = PaddingValues(bottom = 100.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-
             item {
                 DashboardHeader(
                     overview = dashboardOverview,
@@ -148,15 +131,12 @@ fun DashboardScreen(
                     reelsCount = allReels.size
                 )
             }
-
             item { LiveStatsSection(liveViews, liveLikes, isConnected, currentUser?.followersCount ?: 0, totalViews) }
-
             item {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-
                     TimePeriodSelector(selectedPeriod = selectedPeriod, onPeriodChange = {
                         selectedPeriod = it
                         dashboardViewModel.onPeriodChanged(it.apiPath)
@@ -183,7 +163,6 @@ fun DashboardScreen(
         }
     }
 }
-
 data class DashboardChartData(
     val views: List<Float>,
     val clicks: List<Float>,
@@ -191,7 +170,6 @@ data class DashboardChartData(
     val revenue: List<Float>,
     val labels: List<String>
 )
-
 private fun buildChartData(series: List<DashboardPoint>): DashboardChartData {
     if (series.isEmpty()) {
         return DashboardChartData(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
@@ -212,7 +190,6 @@ private fun buildChartData(series: List<DashboardPoint>): DashboardChartData {
         labels = series.map { it.date }
     )
 }
-
 @Composable
 private fun DashboardHeader(overview: DashboardOverview?, fallbackViews: Int, productsCount: Int, reelsCount: Int) {
     val totals = overview?.totals
@@ -274,7 +251,6 @@ private fun DashboardHeader(overview: DashboardOverview?, fallbackViews: Int, pr
         )
     }
 }
-
 @Composable
 private fun MiniStatCard(
     title: String,
@@ -310,7 +286,6 @@ private fun MiniStatCard(
         }
     }
 }
-
 @Composable
 private fun LiveStatsSection(liveViews: Int, liveLikes: Int, isConnected: Boolean, followersCount: Int, totalViews: Int) {
     val pulseAlpha = remember { Animatable(0.3f) }
@@ -318,7 +293,6 @@ private fun LiveStatsSection(liveViews: Int, liveLikes: Int, isConnected: Boolea
         while (true) { pulseAlpha.animateTo(1f, tween(1000)); pulseAlpha.animateTo(0.3f, tween(1000)) }
     }
     val dotColor = if (isConnected) Green1 else Red1
-
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(modifier = Modifier.size(10.dp).background(dotColor.copy(alpha = pulseAlpha.value), CircleShape))
@@ -331,13 +305,11 @@ private fun LiveStatsSection(liveViews: Int, liveLikes: Int, isConnected: Boolea
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-
             LiveStatCard(title = "المتابعون", value = "$followersCount", icon = Icons.Rounded.Person, color = Purple1, modifier = Modifier.weight(1f))
             LiveStatCard(title = "مجموع المشاهدات", value = "$totalViews", icon = Icons.Rounded.BarChart, color = Orange1, modifier = Modifier.weight(1f))
         }
     }
 }
-
 @Composable
 private fun LiveStatCard(title: String, value: String, icon: ImageVector, color: Color, modifier: Modifier = Modifier) {
     Surface(
@@ -361,7 +333,6 @@ private fun LiveStatCard(title: String, value: String, icon: ImageVector, color:
         }
     }
 }
-
 @Composable
 private fun TimePeriodSelector(selectedPeriod: TimePeriod, onPeriodChange: (TimePeriod) -> Unit) {
     Row(
@@ -391,26 +362,19 @@ private fun TimePeriodSelector(selectedPeriod: TimePeriod, onPeriodChange: (Time
         }
     }
 }
-
 @Composable
 private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, totalViews: Long, totalLikes: Long) {
     val animProgress = remember { Animatable(0f) }
     LaunchedEffect(data) { animProgress.snapTo(0f); animProgress.animateTo(1f, tween(1200)) }
-
     val donutProgress = remember { Animatable(0f) }
     LaunchedEffect(Unit) { donutProgress.snapTo(0f); donutProgress.animateTo(1f, tween(1500, delayMillis = 300)) }
-
     val combinedTotal = totalViews + totalLikes
     val viewsPercent = if (combinedTotal > 0) totalViews.toFloat() / combinedTotal else 0.5f
     val likesPercent = if (combinedTotal > 0) totalLikes.toFloat() / combinedTotal else 0.5f
-
     val centerTextColor = LocalAppColors.current.onSurface.toArgb()
-
     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
         Text("أداء التفاعل", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = LocalAppColors.current.onBackground)
-
         Spacer(Modifier.height(12.dp))
-
         Box(
             modifier = Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(AppRadius.md))
                 .background(LocalAppColors.current.surfaceVariant).padding(start = 8.dp, end = 12.dp, top = 16.dp, bottom = 24.dp)
@@ -418,21 +382,17 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width; val h = size.height
                 val stepX = w / (data.labels.size.coerceAtLeast(2) - 1).toFloat()
-
                 val gridPaint = android.graphics.Paint().apply { color = android.graphics.Color.DKGRAY; strokeWidth = 2f }
                 val textPaint = android.graphics.Paint().apply { color = android.graphics.Color.LTGRAY; textSize = 24f; textAlign = android.graphics.Paint.Align.CENTER }
-
                 for (i in 0..4) {
                     val y = h - (i * (h / 4))
                     drawLine(Color(0xFF38383A), Offset(0f, y), Offset(w, y), strokeWidth = 1f)
                 }
-
                 data.labels.forEachIndexed { i, label ->
                     if (i % (data.labels.size / 4).coerceAtLeast(1) == 0 || i == data.labels.size - 1) {
                         drawContext.canvas.nativeCanvas.drawText(label, i * stepX, h + 40f, textPaint)
                     }
                 }
-
                 fun drawChartLine(lineData: List<Float>, color: Color) {
                     if (lineData.isEmpty()) return
                     val points = lineData.mapIndexed { i, v -> Offset(i * stepX, h - (v.coerceIn(0f, 1f) * h * animProgress.value)) }
@@ -447,25 +407,20 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                     drawPath(linePath, color = color, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
                     points.forEach { p -> drawCircle(color, 2.5.dp.toPx(), p) }
                 }
-
                 drawChartLine(data.views, Blue1)
                 drawChartLine(data.clicks, Purple1)
                 drawChartLine(data.favorites, Red1)
                 drawChartLine(data.revenue, Green1)
             }
         }
-
         Spacer(Modifier.height(8.dp))
-
         Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
             ChartLegendItem("المشاهدات", Blue1)
             ChartLegendItem("النقرات", Purple1)
             ChartLegendItem("الإعجابات", Red1)
             ChartLegendItem("الإيراد", Green1)
         }
-
         Spacer(Modifier.height(24.dp))
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -481,7 +436,6 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                             val radius = minOf(canvasW, canvasH) / 2 * 0.8f
                             val center = Offset(canvasW / 2, canvasH / 2)
                             val strokeWidth = radius * 0.35f
-
                             val viewsSweep = 360f * viewsPercent * donutProgress.value
                             drawArc(
                                 color = Blue1,
@@ -491,7 +445,6 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                                 size = Size(2 * radius - strokeWidth, 2 * radius - strokeWidth),
                                 style = Stroke(strokeWidth, cap = StrokeCap.Butt)
                             )
-
                             val likesSweep = 360f * likesPercent * donutProgress.value
                             drawArc(
                                 color = Red1,
@@ -501,7 +454,6 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                                 size = Size(2 * radius - strokeWidth, 2 * radius - strokeWidth),
                                 style = Stroke(strokeWidth, cap = StrokeCap.Butt)
                             )
-
                             val centerText = "${(viewsPercent * 100).toInt()}%"
                             drawContext.canvas.apply {
                                 val textPaint = android.graphics.Paint().apply {
@@ -514,7 +466,6 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
                             }
                         }
                     }
-
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         ChartLegendItem("مشاهدات ${(viewsPercent * 100).toInt()}%", Blue1)
                         ChartLegendItem("إعجابات ${(likesPercent * 100).toInt()}%", Red1)
@@ -524,7 +475,6 @@ private fun SingleChartWithRatio(data: DashboardChartData, period: TimePeriod, t
         }
     }
 }
-
 @Composable
 private fun ChartLegendItem(title: String, color: Color) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -532,7 +482,6 @@ private fun ChartLegendItem(title: String, color: Color) {
         Text(title, color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     }
 }
-
 @Composable
 private fun OverviewSection(productsCount: Int, reelsCount: Int, totalLikes: Int, totalRevenue: Double, currency: String) {
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -545,7 +494,6 @@ private fun OverviewSection(productsCount: Int, reelsCount: Int, totalLikes: Int
         }
     }
 }
-
 @Composable
 private fun OverviewCard(title: String, value: String, color: Color, modifier: Modifier = Modifier) {
     Box(
@@ -558,7 +506,6 @@ private fun OverviewCard(title: String, value: String, color: Color, modifier: M
         }
     }
 }
-
 @Composable
 private fun PeriodInsightsSection(overview: DashboardOverview) {
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -571,7 +518,6 @@ private fun PeriodInsightsSection(overview: DashboardOverview) {
         }
     }
 }
-
 @Composable
 private fun TopProductsSection(products: List<DashboardTopProduct>) {
     Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -626,13 +572,11 @@ private fun TopProductsSection(products: List<DashboardTopProduct>) {
         }
     }
 }
-
 private fun formatCount(value: Long): String = when {
     value >= 1_000_000 -> String.format("%.1fM", value / 1_000_000.0)
     value >= 10_000 -> String.format("%.1fk", value / 1_000.0)
     else -> value.toString()
 }
-
 @Composable
 private fun TopPerformingReelsSection(reels: List<ReelEntity>) {
     Column(modifier = Modifier.padding(vertical = 12.dp)) {
@@ -642,7 +586,6 @@ private fun TopPerformingReelsSection(reels: List<ReelEntity>) {
             items(reels, key = { it.id }) { reel ->
                 Box(modifier = Modifier.width(130.dp).height(180.dp).shadow(3.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)).background(Color.DarkGray)) {
                     if (reel.thumbnailUri.isNotBlank()) {
-
                         coil3.compose.AsyncImage(
                             model = coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(480, 480).build(),
                             placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
@@ -654,7 +597,6 @@ private fun TopPerformingReelsSection(reels: List<ReelEntity>) {
                         Text(reel.description, color = Color.White, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(4.dp))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-
                             Icon(Icons.Rounded.Visibility, contentDescription = "مشاهدات", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(10.dp))
                             Text("${reel.viewsCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 10.sp)
                             Icon(Icons.Rounded.Favorite, contentDescription = "إعجابات", tint = Red1, modifier = Modifier.size(10.dp))

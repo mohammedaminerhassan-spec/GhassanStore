@@ -1,7 +1,5 @@
 package com.example.domain.model.ai
-
 import com.squareup.moshi.JsonClass
-
 @JsonClass(generateAdapter = true)
 data class SearchResult(
     val query: String,
@@ -16,7 +14,6 @@ data class SearchResult(
     val relatedSearches: List<String>,
     val searchDurationMs: Long
 )
-
 @JsonClass(generateAdapter = true)
 data class ProductSearchHit(
     val productId: String,
@@ -32,7 +29,6 @@ data class ProductSearchHit(
     val highlights: Map<String, String>,
     val rankingScore: Float
 )
-
 @JsonClass(generateAdapter = true)
 data class SearchSuggestion(
     val text: String,
@@ -40,7 +36,6 @@ data class SearchSuggestion(
     val score: Float,
     val productCount: Int?
 )
-
 enum class SuggestionType {
     AUTOCOMPLETE,
     CORRECTION,
@@ -48,9 +43,7 @@ enum class SuggestionType {
     RELATED,
     TRENDING
 }
-
 enum class SearchLanguage { ARABIC, FRENCH, ENGLISH, DARIJA, MIXED, UNKNOWN }
-
 data class SemanticSearchRequest(
     val query: String,
     val page: Int = 0,
@@ -63,11 +56,9 @@ data class SemanticSearchRequest(
     val enableSynonyms: Boolean = true,
     val enableAutocomplete: Boolean = true
 )
-
 enum class SearchSortBy {
     RELEVANCE, PRICE_ASC, PRICE_DESC, NEWEST, HIGHEST_RATED, TRENDING
 }
-
 object SearchSynonymMap {
     val synonyms: Map<String, List<String>> = mapOf(
         "تلفون" to listOf("هاتف", "موبايل", "جوال", "phone", "smartphone"),
@@ -83,7 +74,6 @@ object SearchSynonymMap {
         "car" to listOf("سيارة", "طوموبيل", "voiture"),
         "clothes" to listOf("ملابس", "حوايج", "vêtements"),
     )
-
     fun expand(query: String): List<String> {
         val terms = mutableListOf(query)
         synonyms.forEach { (key, values) ->

@@ -1,14 +1,11 @@
 package com.example.domain.model.ai
-
 import com.squareup.moshi.JsonClass
-
 @JsonClass(generateAdapter = true)
 data class RecommendationFeed(
     val userId: String,
     val generatedAt: Long = System.currentTimeMillis(),
     val sections: List<RecommendationSection>
 )
-
 @JsonClass(generateAdapter = true)
 data class RecommendationSection(
     val type: RecommendationType,
@@ -17,7 +14,6 @@ data class RecommendationSection(
     val items: List<RecommendedProduct>,
     val algorithm: RecommendationAlgorithm
 )
-
 @JsonClass(generateAdapter = true)
 data class RecommendedProduct(
     val productId: String,
@@ -31,7 +27,6 @@ data class RecommendedProduct(
     val reasonCode: ReasonCode,
     val reasonLabel: String
 )
-
 enum class RecommendationType {
     CUSTOMERS_ALSO_VIEWED,
     SIMILAR_PRODUCTS,
@@ -42,7 +37,6 @@ enum class RecommendationType {
     BECAUSE_YOU_SEARCHED,
     CONTINUE_SHOPPING
 }
-
 enum class RecommendationAlgorithm {
     COLLABORATIVE_FILTERING,
     CONTENT_BASED,
@@ -52,13 +46,11 @@ enum class RecommendationAlgorithm {
     TRENDING_DETECTION,
     GEO_PROXIMITY
 }
-
 enum class ReasonCode {
     SAME_CATEGORY, SAME_SELLER, PRICE_RANGE, FREQUENTLY_BOUGHT_TOGETHER,
     USER_VIEWED_SIMILAR, USER_SEARCHED_RELATED, TRENDING_IN_CATEGORY,
     POPULAR_IN_REGION, HIGH_RATED, RECENTLY_ADDED, ON_DISCOUNT
 }
-
 data class UserInterestProfile(
     val userId: String,
     val viewedCategories: Map<String, Int>,
@@ -69,7 +61,6 @@ data class UserInterestProfile(
     val priceRange: ClosedFloatingPointRange<Double>?,
     val preferredCurrencies: List<String>
 )
-
 data class ProductFeatureVector(
     val productId: String,
     val category: String,
@@ -78,7 +69,6 @@ data class ProductFeatureVector(
     val descriptionEmbedding: List<Float>,
     val imageColorHistogram: List<Float>?
 ) {
-
     fun similarityTo(other: ProductFeatureVector): Float {
         val a = titleEmbedding
         val b = other.titleEmbedding

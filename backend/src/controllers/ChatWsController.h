@@ -8,10 +8,10 @@
 #include <array>
 #include <functional>
 #ifdef __has_include
-#  if __has_include(<xxhash.h>)
-#    include <xxhash.h>
-#    define GS_WS_HAVE_XXHASH 1
-#  endif
+# if __has_include(<xxhash.h>)
+# include <xxhash.h>
+# define GS_WS_HAVE_XXHASH 1
+# endif
 #endif
 using namespace drogon;
 class ChatWsController : public drogon::WebSocketController<ChatWsController> {

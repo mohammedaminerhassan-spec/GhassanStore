@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -35,7 +34,6 @@ import com.example.ui.viewmodel.ReelViewModel
 import com.example.ui.viewmodel.ShopViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReelTrackingScreen(
@@ -50,14 +48,12 @@ fun ReelTrackingScreen(
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
     val reels by reelViewModel.reels.collectAsStateWithLifecycle()
     val reel = remember(reels, reelId) { reels.find { it.id == reelId } }
-
 var editTitle by rememberSaveable { mutableStateOf("") }
     var editDesc by rememberSaveable { mutableStateOf("") }
     var editHashtags by rememberSaveable { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
     var savedOnce by rememberSaveable { mutableStateOf(false) }
     var initializedFor by rememberSaveable { mutableStateOf<String?>(null) }
-
     LaunchedEffect(reelId, reel?.id) {
         if (reel == null || initializedFor == reelId) return@LaunchedEffect
         val parts = reel.description.split("\n")
@@ -70,12 +66,6 @@ var editTitle by rememberSaveable { mutableStateOf("") }
         editDesc = editTitle
         initializedFor = reelId
     }
-
-    // `videoUri.isNotBlank()` is NOT a success signal: the local row keeps a local file
-    // path while the upload is still pending or has failed, so deriving from it reported
-    // failures as "uploaded". Success = the tracker says done, or (after process death,
-    // when the tracker is gone) the server accepted it, which leaves either a remote
-    // video URL or a visible row behind.
     val hasRemoteVideo = remember(reel) {
         reel?.videoUri?.startsWith("http://") == true || reel?.videoUri?.startsWith("https://") == true
     }
@@ -90,10 +80,8 @@ var editTitle by rememberSaveable { mutableStateOf("") }
     val progress = if (uploaded) 1f else (reelUploadState?.progress?.coerceIn(0f, 1f) ?: 0f)
     val isDone = uploaded
     val hasFailed = reelUploadState?.hasFailed == true
-
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(80); visible = true }
-
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -172,7 +160,6 @@ var editTitle by rememberSaveable { mutableStateOf("") }
         }
     }
 }
-
 @Composable
 private fun ReelTrackingTopBar(onBack: () -> Unit, isDone: Boolean, hasFailed: Boolean) {
     val pulse by rememberInfiniteTransition(label = "pulse").animateFloat(
@@ -220,7 +207,6 @@ private fun ReelTrackingTopBar(onBack: () -> Unit, isDone: Boolean, hasFailed: B
         }
     }
 }
-
 @Composable
 private fun UploadProgressCard(
     progress: Float,
@@ -290,7 +276,6 @@ private fun UploadProgressCard(
         }
     }
 }
-
 @Composable
 private fun ReelPreviewInfoCard(reel: com.example.data.database.ReelEntity) {
     Row(
@@ -330,7 +315,6 @@ private fun ReelPreviewInfoCard(reel: com.example.data.database.ReelEntity) {
         }
     }
 }
-
 @Composable
 private fun TrackingEditorCard(
     editTitle: String, onTitleChange: (String) -> Unit,
@@ -374,7 +358,6 @@ private fun TrackingEditorCard(
         GsTextField(value = editHashtags, onValueChange = onHashtagsChange, label = "الهاشتاقات", placeholder = "#GhassanStore #المغرب", leadingIcon = Icons.Default.Tag)
     }
 }
-
 @Composable
 private fun ReelTrackingSaveBar(isSaving: Boolean, savedOnce: Boolean, onSave: () -> Unit, onDone: () -> Unit) {
     Surface(color = LocalAppColors.current.background.copy(alpha = 0.97f), tonalElevation = 8.dp, modifier = Modifier.fillMaxWidth()) {

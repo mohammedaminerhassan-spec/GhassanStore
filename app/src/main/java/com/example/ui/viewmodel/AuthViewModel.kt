@@ -1,5 +1,4 @@
 package com.example.ui.viewmodel
-
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
@@ -18,7 +17,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
-
 @HiltViewModel
 class AuthViewModel @Inject constructor(
     application: Application,
@@ -26,28 +24,20 @@ class AuthViewModel @Inject constructor(
     private val shopRepository: ShopRepository,
     private val secureStorage: SecureStorage
 ) : AndroidViewModel(application) {
-
     private val _loginResult = MutableStateFlow<LoginResult?>(null)
     val loginResult: StateFlow<LoginResult?> = _loginResult.asStateFlow()
-
     private val _signupResult = MutableStateFlow<SignupResult?>(null)
     val signupResult: StateFlow<SignupResult?> = _signupResult.asStateFlow()
-
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
-
     private val _otpSent = MutableStateFlow<String?>(null)
     val otpSent: StateFlow<String?> = _otpSent.asStateFlow()
-
     private var _verificationCode = ""
-
     private val _isDarkTheme = MutableStateFlow(
         secureStorage.getBoolean(StorageKeys.IS_DARK_THEME, systemPrefersDark())
     )
-
     private fun systemPrefersDark(): Boolean = try {
         val res = android.content.res.Resources.getSystem()
         val id = res.getIdentifier("config_darkMode", "integer", "android")
@@ -56,19 +46,14 @@ class AuthViewModel @Inject constructor(
         false
     }
     val isDarkTheme: StateFlow<Boolean> = _isDarkTheme.asStateFlow()
-
     private val _appLanguage = MutableStateFlow(
         AppLanguage.entries.find { it.code == secureStorage.getString(StorageKeys.LANG_CODE, null) } ?: AppLanguage.ARABIC
     )
     val appLanguage: StateFlow<AppLanguage> = _appLanguage.asStateFlow()
-
     private val _isPremium = MutableStateFlow(false)
     val isPremium: StateFlow<Boolean> = _isPremium.asStateFlow()
-
     val currentUser = shopRepository.currentUser
-
     init {
-
         viewModelScope.launch {
             val user = shopRepository.currentUser.value
             if (user != null) {
@@ -77,27 +62,22 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-
     fun toggleDarkTheme(isDark: Boolean) {
         _isDarkTheme.value = isDark
         secureStorage.putBoolean(StorageKeys.IS_DARK_THEME, isDark)
     }
-
     fun setLanguage(language: AppLanguage) {
         _appLanguage.value = language
         secureStorage.putString(StorageKeys.LANG_CODE, language.code)
     }
-
     @Deprecated("Premium activation is server-authoritative; use the payment repository and refresh status.")
     fun activatePremium(@Suppress("UNUSED_PARAMETER") planId: String) {
         viewModelScope.launch {
             _isPremium.value = shopRepository.checkPremiumStatus(currentUser.value?.id.orEmpty())
         }
     }
-
     private val _subscriptionPlan = MutableStateFlow(secureStorage.getString(StorageKeys.SUBSCRIPTION_PLAN, "") ?: "")
     val subscriptionPlan: StateFlow<String> = _subscriptionPlan.asStateFlow()
-
     fun refreshPremiumStatus() {
         val userId = currentUser.value?.id ?: return
         viewModelScope.launch {
@@ -106,16 +86,13 @@ class AuthViewModel @Inject constructor(
                 _isPremium.value = active
                 if (!active) _subscriptionPlan.value = ""
             } catch (_: Exception) {
-
             }
         }
     }
-
     fun loginWithEmail(email: String, password: String) {
         _isLoading.value = true
         _error.value = null
         viewModelScope.launch {
-
             try {
                 val result = authRepository.performEmailPasswordLogin(email, password)
                 _loginResult.value = result
@@ -140,7 +117,6 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-
     fun demoLogin() {
         if (!com.example.core.common.DemoConfig.isDemoAllowed()) return
         _isLoading.value = true
@@ -161,7 +137,6 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-
     private fun registerPushTokenForCurrentUser() {
         viewModelScope.launch {
             try {
@@ -178,7 +153,6 @@ class AuthViewModel @Inject constructor(
             } catch (_: Exception) {}
         }
     }
-
     fun googleSignIn(idToken: String, email: String, name: String, avatarUrl: String) {
         _isLoading.value = true
         _error.value = null
@@ -200,7 +174,6 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-
     fun facebookSignIn(firebaseIdToken: String) {
         _isLoading.value = true
         _error.value = null
@@ -222,7 +195,6 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-
     fun signupWithEmail(email: String, name: String, phone: String, password: String) {
         _isLoading.value = true
         _error.value = null
@@ -252,24 +224,18 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-
     fun isValidEmail(email: String): Boolean = authRepository.isValidEmail(email)
-
     fun checkEmailExists(email: String) {
         viewModelScope.launch {
             _otpSent.value = if (authRepository.checkEmailExists(email)) email else null
         }
     }
-
     private val _passwordResetResult = MutableStateFlow<Boolean?>(null)
     val passwordResetResult: StateFlow<Boolean?> = _passwordResetResult.asStateFlow()
-
     private val _passwordResetVerified = MutableStateFlow<Boolean?>(null)
     val passwordResetVerified: StateFlow<Boolean?> = _passwordResetVerified.asStateFlow()
-
     private val _passwordUpdateResult = MutableStateFlow<Boolean?>(null)
     val passwordUpdateResult: StateFlow<Boolean?> = _passwordUpdateResult.asStateFlow()
-
     fun requestPasswordReset(email: String) {
         viewModelScope.launch {
             _isLoading.value = true
@@ -285,7 +251,6 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-
     fun verifyPasswordReset(email: String, code: String) {
         viewModelScope.launch {
             _isLoading.value = true
@@ -301,7 +266,6 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-
     fun updatePassword(email: String, newPassword: String) {
         viewModelScope.launch {
             _isLoading.value = true
@@ -317,9 +281,7 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-
     fun logout() {
-
         _loginResult.value = null
         _signupResult.value = null
         _error.value = null
@@ -331,10 +293,8 @@ class AuthViewModel @Inject constructor(
         com.example.data.calls.CallSignaling.stop()
         authRepository.logout()
     }
-
     private val _accountDeleted = MutableStateFlow<Boolean?>(null)
     val accountDeleted: StateFlow<Boolean?> = _accountDeleted.asStateFlow()
-
     fun deleteAccount() {
         viewModelScope.launch {
             _isLoading.value = true
@@ -355,7 +315,6 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-
     fun clearResults() {
         _loginResult.value = null
         _signupResult.value = null

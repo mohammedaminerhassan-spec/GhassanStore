@@ -1,5 +1,4 @@
 ﻿package com.example.ui.components
-
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -23,7 +22,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
-
 fun Modifier.shimmerEffect(): Modifier = composed {
     val transition = rememberInfiniteTransition(label = "shimmer")
     val translateAnim by transition.animateFloat(
@@ -47,7 +45,6 @@ fun Modifier.shimmerEffect(): Modifier = composed {
         )
     )
 }
-
 @Composable
 fun ShimmerBox(modifier: Modifier = Modifier, cornerRadius: Dp = AppRadius.sm) {
     Box(
@@ -56,7 +53,6 @@ fun ShimmerBox(modifier: Modifier = Modifier, cornerRadius: Dp = AppRadius.sm) {
             .shimmerEffect()
     )
 }
-
 @Composable
 fun LoadingState(
     modifier: Modifier = Modifier,
@@ -80,7 +76,6 @@ fun LoadingState(
         )
     }
 }
-
 @Composable
 fun LoadingOverlay(isVisible: Boolean) {
     if (isVisible) {
@@ -98,7 +93,6 @@ fun LoadingOverlay(isVisible: Boolean) {
         }
     }
 }
-
 @Composable
 fun EmptyState(
     icon: ImageVector,
@@ -146,12 +140,10 @@ fun EmptyState(
         action?.invoke()
     }
 }
-
 @Composable
 fun ShimmerPlaceholder(modifier: Modifier = Modifier, shape: RoundedCornerShape = RoundedCornerShape(AppRadius.sm)) {
     Box(modifier = modifier.clip(shape).shimmerEffect())
 }
-
 @Composable
 fun AnimatedIconContainer(
     icon: ImageVector,
@@ -189,7 +181,6 @@ fun AnimatedIconContainer(
         }
     }
 }
-
 @Composable
 fun PremiumLockedCard(
     title: String,
@@ -229,7 +220,6 @@ fun PremiumLockedCard(
         }
     }
 }
-
 @Composable
 fun ErrorState(
     message: String,

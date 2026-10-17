@@ -1,20 +1,16 @@
 package com.example.data.ai.repository
-
 import com.example.data.ai.local.AiCacheDao
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ProductEntity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-
 class NotificationIntelligenceRepositoryImpl(
     private val cacheDao: AiCacheDao,
     private val productAnalysisRepo: AiProductAnalysisRepositoryImpl,
     private val aiApiService: AiApiService,
     private val localProductsProvider: suspend () -> List<ProductEntity>
 ) : com.example.domain.repository.ai.INotificationIntelligenceRepository {
-
     private val _notifications = MutableStateFlow<List<com.example.domain.model.ai.SmartNotification>>(emptyList())
-
     override suspend fun generateNotifications(merchantId: String): Result<List<com.example.domain.model.ai.SmartNotification>> {
         return try {
             val remote = aiApiService.getNotifications(merchantId)
@@ -40,33 +36,25 @@ class NotificationIntelligenceRepositoryImpl(
             Result.success(generateLocalNotifications(merchantId))
         }
     }
-
     override fun observeNotifications(merchantId: String) = _notifications.asStateFlow()
-
     override suspend fun markAsRead(notificationId: String) {
         _notifications.value = _notifications.value.map { if (it.id == notificationId) it.copy(isRead = true) else it }
         try { aiApiService.markNotificationRead(notificationId) } catch (_: Exception) {}
     }
-
     override suspend fun dismissNotification(notificationId: String) {
         _notifications.value = _notifications.value.map { if (it.id == notificationId) it.copy(isDismissed = true) else it }
         try { aiApiService.deleteNotification(notificationId) } catch (_: Exception) {}
     }
-
     override suspend fun clearAll(merchantId: String) { _notifications.value = emptyList() }
-
     override suspend fun getUnreadCount(merchantId: String): Int =
         _notifications.value.count { !it.isRead && !it.isDismissed }
-
     override suspend fun scheduleWeeklyReport(merchantId: String) {
         persistReportSchedule(merchantId, "weekly")
     }
     override suspend fun scheduleMonthlyReport(merchantId: String) {
         persistReportSchedule(merchantId, "monthly")
     }
-
     private suspend fun persistReportSchedule(merchantId: String, kind: String) {
-
         try {
             val now = System.currentTimeMillis()
             val windowMs = if (kind == "weekly") 7 * 24 * 60 * 60 * 1000L else 30L * 24 * 60 * 60 * 1000
@@ -81,12 +69,10 @@ class NotificationIntelligenceRepositoryImpl(
             cacheDao.pruneExpired()
         } catch (_: Exception) {}
     }
-
     private suspend fun generateLocalNotifications(merchantId: String): List<com.example.domain.model.ai.SmartNotification> {
         val products = localProductsProvider().filter { it.merchantId == merchantId }
         val notifications = mutableListOf<com.example.domain.model.ai.SmartNotification>()
         var id = 1
-
         products.forEach { product ->
             if (product.logoUri.isBlank()) {
                 val (title, msg) = com.example.domain.model.ai.NotificationTemplateBuilder.buildProductNeedsBetterPhotos(product.title)

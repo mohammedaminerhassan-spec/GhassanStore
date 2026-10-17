@@ -1,5 +1,4 @@
 ﻿package com.example.ui.components
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,7 +22,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
-
 @Composable
 fun GsCard(
     modifier: Modifier = Modifier,
@@ -39,7 +37,6 @@ fun GsCard(
         content = content
     )
 }
-
 @Composable
 fun GsButton(
     onClick: () -> Unit,
@@ -66,7 +63,6 @@ fun GsButton(
         }
     }
 }
-
 @Composable
 fun GsOutlinedButton(
     onClick: () -> Unit,
@@ -95,7 +91,6 @@ fun GsOutlinedButton(
         }
     }
 }
-
 @Composable
 fun GsTextField(
     value: String,
@@ -141,7 +136,6 @@ fun GsTextField(
         shape = RoundedCornerShape(AppRadius.md)
     )
 }
-
 @Composable
 fun GsChip(
     text: String,
@@ -161,7 +155,6 @@ fun GsChip(
         shape = RoundedCornerShape(50)
     )
 }
-
 @Composable
 fun GsDivider(
     modifier: Modifier = Modifier,
@@ -174,7 +167,6 @@ fun GsDivider(
         thickness = thickness
     )
 }
-
 @Composable
 fun GsIconButton(
     onClick: () -> Unit,
@@ -212,7 +204,6 @@ fun GsIconButton(
         }
     }
 }
-
 @Composable
 fun GsFab(
     onClick: () -> Unit,
@@ -233,7 +224,6 @@ fun GsFab(
         Icon(imageVector = icon, contentDescription = contentDescription, modifier = Modifier.size(24.dp))
     }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GsBottomSheet(

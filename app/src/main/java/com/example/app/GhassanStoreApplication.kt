@@ -1,5 +1,4 @@
 package com.example.app
-
 import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
@@ -19,28 +18,21 @@ import dagger.hilt.android.HiltAndroidApp
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import javax.inject.Inject
-
 @HiltAndroidApp
 class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Configuration.Provider {
-
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
-
     @Inject
     lateinit var secureStorage: com.example.core.security.SecureStorage
-
     @Inject
     lateinit var callRepository: com.example.data.calls.CallRepository
-
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
             .build()
-
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         val baseUrl = BuildConfig.BASE_URL.trimEnd('/')
         val apiHost = baseUrl.toHttpUrlOrNull()?.host.orEmpty()
-
         val okHttp = OkHttpClient.Builder()
             .apply { CertPinning.build()?.let { certificatePinner(it) } }
             .addInterceptor { chain ->
@@ -54,13 +46,7 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
                 }
                 val targetUrl = resolved.url
                 val reqBuilder = resolved.newBuilder()
-
                 try {
-                    // Only ever attach the bearer token to our own API host.
-                    // Matching on the path alone would hand the token to any
-                    // third-party host whose URL happens to contain
-                    // "/media/private/". Relative URLs were rewritten to
-                    // baseUrl above, so they already satisfy the host check.
                     val isFirstPartyHost = apiHost.isNotEmpty() &&
                         targetUrl.host.equals(apiHost, ignoreCase = true)
                     if (isFirstPartyHost &&
@@ -85,39 +71,29 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { okHttp }))
             }
-
             .memoryCache {
                 MemoryCache.Builder()
                     .maxSizePercent(context, 0.08)
                     .build()
             }
             .diskCache {
-
                 DiskCache.Builder()
                     .maxSizeBytes(80L * 1024 * 1024)
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)
             .memoryCachePolicy(CachePolicy.ENABLED)
-
             .networkCachePolicy(CachePolicy.ENABLED)
             .build()
     }
-
     override fun onCreate() {
         super.onCreate()
         TokenStore.init(this)
-        // Bind the process-wide singletons that used to rely on someone else
-        // having constructed them first. TokenStore accessors are no-ops while
-        // unbound, and CallRepository.instance is null until Hilt builds it —
-        // both of which failed silently (e.g. FCM token never registered when
-        // MyFirebaseMessagingService ran before any ViewModel was created).
         TokenStore.bind(secureStorage)
         CallRepository.bind(callRepository)
         SyncManager(this)
         initCrashReporting()
     }
-
     private fun initCrashReporting() {
         try {
             val enabled = try {
@@ -131,7 +107,6 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
                     .setCustomKey("base_url_host", BuildConfig.BASE_URL)
             }
         } catch (_: Exception) {
-
         }
     }
 }

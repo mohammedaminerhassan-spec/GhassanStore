@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -15,10 +14,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
@@ -51,7 +48,6 @@ import com.example.ui.components.GsDivider
 import androidx.paging.compose.collectAsLazyPagingItems
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,7 +73,6 @@ fun HomeScreen(
     val ordersCount = orders.size
     val serverSearchQuery by productViewModel.searchQuery.collectAsStateWithLifecycle()
     val pagedProducts = productViewModel.pagedProducts.collectAsLazyPagingItems()
-
     val bannerContext = LocalContext.current
     val isOffline by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(bannerContext)) {
         val cm = bannerContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -89,21 +84,18 @@ fun HomeScreen(
         }
         try {
             cm.registerDefaultNetworkCallback(cb)
-        } catch (_: Exception) {  }
+        } catch (_: Exception) { }
         awaitDispose {
             try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
         }
     }
-
     var searchQuery by rememberSaveable { mutableStateOf("") }
-
     LaunchedEffect(searchQuery) {
         delay(300)
         productViewModel.setSearchQuery(searchQuery)
         if (searchQuery.trim().length >= 2) productViewModel.addSearchQuery(searchQuery.trim())
     }
     var activeCategory by rememberSaveable { mutableStateOf("الكل") }
-
     val filteredProducts by remember(products, activeCategory, searchQuery, showOnlyFavorites, favoriteProductIds) {
         derivedStateOf {
             products.filter { product ->
@@ -116,7 +108,6 @@ fun HomeScreen(
             }
         }
     }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -128,7 +119,6 @@ fun HomeScreen(
             ordersCount = ordersCount,
             lang = lang
         )
-
         OfflineBanner(
             isOffline = isOffline,
             onRetry = { productViewModel.refreshProducts() }
@@ -139,7 +129,6 @@ fun HomeScreen(
                 .weight(1f)
                 .padding(bottom = 80.dp)
         ) {
-
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
@@ -165,7 +154,6 @@ fun HomeScreen(
                 )
             )
             if (serverSearchQuery.isNotBlank()) {
-
                 androidx.compose.foundation.lazy.LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -191,13 +179,11 @@ fun HomeScreen(
                 }
             }
             HeroBannerCarousel()
-
             CategoryRow(
                 activeCategory = activeCategory,
                 onCategoryClick = { cat -> activeCategory = if (activeCategory == cat) "الكل" else cat },
                 lang = lang
             )
-
             ProductsSection(
                 products = filteredProducts,
                 isLoading = isLoading,
@@ -215,7 +201,6 @@ fun HomeScreen(
         }
     }
 }
-
 data class BannerData(
     val title: String,
     val subtitle: String,
@@ -223,7 +208,6 @@ data class BannerData(
     val gradient: List<Color>,
     val drawableRes: Int
 )
-
 @Composable
 fun HeroBannerCarousel() {
     val context = LocalContext.current
@@ -259,10 +243,8 @@ fun HeroBannerCarousel() {
             )
         )
     }
-
     val pagerState = rememberPagerState(pageCount = { banners.size })
     val scope = rememberCoroutineScope()
-
     LaunchedEffect(Unit) {
         while (true) {
             delay(4000)
@@ -272,7 +254,6 @@ fun HeroBannerCarousel() {
             }
         }
     }
-
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -289,7 +270,6 @@ fun HeroBannerCarousel() {
             val banner = banners[pageIndex]
             BannerCard(banner = banner, context = context)
         }
-
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -310,7 +290,6 @@ fun HeroBannerCarousel() {
         }
     }
 }
-
 @Composable
 private fun BannerCard(banner: BannerData, context: Context) {
     Box(
@@ -320,14 +299,12 @@ private fun BannerCard(banner: BannerData, context: Context) {
                 Brush.linearGradient(colors = banner.gradient)
             )
     ) {
-
         androidx.compose.foundation.Image(
             painter = androidx.compose.ui.res.painterResource(banner.drawableRes),
             contentDescription = banner.title,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -341,7 +318,6 @@ private fun BannerCard(banner: BannerData, context: Context) {
                     )
                 )
         )
-
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -383,7 +359,6 @@ private fun BannerCard(banner: BannerData, context: Context) {
                 )
             }
         }
-
         Box(
             modifier = Modifier
                 .weight(0.6f)
@@ -408,7 +383,6 @@ private fun BannerCard(banner: BannerData, context: Context) {
         }
     }
 }
-
 @Composable
 fun HomeAppBar(
     onOpenDrawer: () -> Unit,
@@ -416,7 +390,6 @@ fun HomeAppBar(
     ordersCount: Int,
     lang: AppLanguage
 ) {
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -424,7 +397,6 @@ fun HomeAppBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -447,12 +419,10 @@ fun HomeAppBar(
                 )
             }
         }
-
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-
             Box(contentAlignment = Alignment.TopEnd) {
                 IconButton(
                     onClick = onOrdersClick,
@@ -496,7 +466,6 @@ fun HomeAppBar(
         }
     }
 }
-
 @Composable
 fun SearchSuggestionsDropdown(
     filteredSuggestions: List<String>,
@@ -544,7 +513,6 @@ fun SearchSuggestionsDropdown(
                         }
                     }
                 }
-
                 if (searchHistory.isNotEmpty()) {
                     GsDivider(modifier = Modifier.padding(horizontal = AppSpacing.md))
                     Row(
@@ -593,7 +561,6 @@ fun SearchSuggestionsDropdown(
         }
     }
 }
-
 @Composable
 fun CategoryRow(
     activeCategory: String,
@@ -610,7 +577,6 @@ fun CategoryRow(
             CategoryData("المزيد", Icons.Default.GridView, Brand, surfaceVariant)
         )
     }
-
     Column {
         Text(
             text = "الفئات الشهيرة",
@@ -658,14 +624,12 @@ fun CategoryRow(
         }
     }
 }
-
 data class CategoryData(
     val name: String,
     val icon: ImageVector,
     val iconColor: Color,
     val bgColor: Color
 )
-
 @Composable
 fun ProductsSection(
     products: List<ProductEntity>,
@@ -678,14 +642,12 @@ fun ProductsSection(
     lang: AppLanguage
 ) {
     var skeletonTimeout by rememberSaveable { mutableStateOf(false) }
-
     LaunchedEffect(isLoading, products.size) {
         if (isLoading && products.isEmpty()) {
             delay(3000)
             skeletonTimeout = true
         }
     }
-
     Row(
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -705,7 +667,6 @@ fun ProductsSection(
             modifier = Modifier.clickable { onShowAllClick() }
         )
     }
-
     if ((isLoading || products.isEmpty()) && !showOnlyFavorites && !skeletonTimeout) {
         ProductSkeletonList()
     } else if (products.isEmpty() && showOnlyFavorites) {
@@ -731,7 +692,6 @@ fun ProductsSection(
         }
     }
 }
-
 @Composable
 fun ProductSkeletonList() {
     LazyRow(
@@ -746,7 +706,6 @@ fun ProductSkeletonList() {
         }
     }
 }
-
 @Composable
 fun ProductItemSkeleton() {
     GsCard(modifier = Modifier.width(160.dp), containerColor = LocalAppColors.current.surfaceVariant) {
@@ -793,7 +752,6 @@ fun ProductItemSkeleton() {
         }
     }
 }
-
 @Composable
 fun EmptyProductsState(showOnlyFavorites: Boolean) {
     Box(
@@ -841,7 +799,6 @@ fun EmptyProductsState(showOnlyFavorites: Boolean) {
         }
     }
 }
-
 @Composable
 fun ProductItemCard(
     product: ProductEntity,
@@ -849,7 +806,6 @@ fun ProductItemCard(
     onFavoriteToggle: () -> Unit,
     onClick: () -> Unit
 ) {
-
     val rawDisplayImage = when {
         product.logoUri.isNotBlank() && product.logoUri != "placeholder" && product.logoUri != "default_logo" -> product.logoUri
         product.imagesUris.isNotBlank() -> product.imagesUris.split(",").firstOrNull()?.takeIf { it.isNotBlank() } ?: ""
@@ -858,7 +814,6 @@ fun ProductItemCard(
     }
     val displayImage = if (rawDisplayImage.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(rawDisplayImage)
     val isBarcode = rawDisplayImage.isNotBlank() && rawDisplayImage == product.barcodeImageUri && product.logoUri.isBlank()
-
     GsCard(
         modifier = Modifier
             .width(168.dp)
@@ -906,7 +861,6 @@ fun ProductItemCard(
                         }
                     }
                 }
-
                 if (!isBarcode) {
                     Box(
                         modifier = Modifier
@@ -919,7 +873,6 @@ fun ProductItemCard(
                         Text(text = product.category, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-
                 IconButton(
                     onClick = onFavoriteToggle,
                     modifier = Modifier
@@ -941,7 +894,6 @@ fun ProductItemCard(
                     )
                 }
             }
-
             Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                 Text(
                     text = product.title,
@@ -970,7 +922,6 @@ fun ProductItemCard(
                         }
                     }
                 }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -989,7 +940,6 @@ fun ProductItemCard(
                         )
                     }
                 }
-
                 Spacer(modifier = Modifier.height(10.dp))
             }
         }

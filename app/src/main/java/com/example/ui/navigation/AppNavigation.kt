@@ -1,5 +1,4 @@
 package com.example.ui.navigation
-
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -60,7 +59,6 @@ fun AppNavigation() {
     val chatViewModel: ChatViewModel = hiltViewModel()
     val notificationViewModel: NotificationViewModel = hiltViewModel()
     val shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel()
-
     val navController = rememberNavController()
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
@@ -70,11 +68,9 @@ fun AppNavigation() {
     val context = LocalContext.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-
     val unreadNotifCount by remember {
         derivedStateOf { notifications.count { !it.isRead } }
     }
-
     Box(modifier = Modifier.fillMaxSize()) {
         if (showSplash) {
         SplashScreen(
@@ -87,11 +83,9 @@ fun AppNavigation() {
         )
     } else {
         var showAddDialog by rememberSaveable { mutableStateOf(false) }
-
         val drawerBackStackEntry by navController.currentBackStackEntryAsState()
         val drawerRoute = drawerBackStackEntry?.destination?.route
         val drawerEnabled = user != null && drawerRoute == Screen.Home.route
-
         ModalNavigationDrawer(
             drawerState = drawerState,
             gesturesEnabled = drawerEnabled,
@@ -128,7 +122,6 @@ fun AppNavigation() {
                 )
             }
             val showBar = user != null && currentRoute in bottomBarRoutes
-
             Scaffold(
                 containerColor = LocalAppColors.current.background,
                 bottomBar = {
@@ -146,9 +139,7 @@ fun AppNavigation() {
                 if (showAddDialog) {
                     AddProductBottomSheet(navController = navController, onDismiss = { showAddDialog = false })
                 }
-
                 val startDestination = remember(user) { if (user == null) Screen.Login.route else Screen.Home.route }
-
                 fun isPublicRoute(route: String?): Boolean {
                     if (route == null) return true
                     if (route == Screen.Login.route) return true
@@ -157,7 +148,6 @@ fun AppNavigation() {
                     if (route.startsWith("email_verification")) return true
                     return false
                 }
-
 LaunchedEffect(user, currentRoute) {
                         if (user == null) {
                             if (currentRoute != null && !isPublicRoute(currentRoute) && currentRoute != Screen.Login.route) {
@@ -173,11 +163,9 @@ LaunchedEffect(user, currentRoute) {
                             }
                         }
                     }
-
                 LaunchedEffect(user?.id) {
                     if (user == null) authViewModel.clearResults()
                 }
-
                 val deepLink by com.example.data.push.DeepLinkManager.pending.collectAsStateWithLifecycle()
                 LaunchedEffect(deepLink, user?.id) {
                     val target = deepLink ?: return@LaunchedEffect
@@ -208,7 +196,6 @@ LaunchedEffect(user, currentRoute) {
                             top = innerPadding.calculateTopPadding(),
                             bottom = if (showBar) innerPadding.calculateBottomPadding() else 0.dp
                         ),
-
                     enterTransition = {
                         slideInHorizontally(initialOffsetX = { it / 5 }, animationSpec = tween(180)) +
                         fadeIn(animationSpec = tween(150)) +
@@ -312,7 +299,6 @@ LaunchedEffect(user, currentRoute) {
                     composable(Screen.Explore.route) {
                         ExploreScreen(
                             viewModel = shopViewModel,
-
                             lang = lang,
                             onNavigateToProfile = { merchantId ->
                                 if (merchantId == user?.id) {
@@ -521,13 +507,11 @@ LaunchedEffect(user, currentRoute) {
                         val argUserName = try { java.net.URLDecoder.decode(rawName, "UTF-8") } catch (e: Exception) { rawName }
                         val rawAvatar = backStackEntry.arguments?.getString("otherUserAvatar") ?: ""
                         val argUserAvatar = try { java.net.URLDecoder.decode(rawAvatar, "UTF-8") } catch (e: Exception) { rawAvatar }
-
                         val conversationList by chatViewModel.conversations.collectAsStateWithLifecycle()
                         val currentConv = conversationList.firstOrNull { it.id == convId }
                         val resolvedOtherUserId = if (currentConv?.otherUserId?.isNotBlank() == true) currentConv.otherUserId else argUserId
                         val resolvedOtherUserName = if (currentConv?.name?.isNotBlank() == true) currentConv.name else if (argUserName.isNotBlank()) argUserName else "تاجر غسان ستور"
                         val resolvedOtherAvatar = if (currentConv?.otherUserAvatar?.isNotBlank() == true) currentConv.otherUserAvatar else argUserAvatar
-
                         ChatScreen(
                             chatViewModel = chatViewModel,
                             productViewModel = productViewModel,
@@ -554,7 +538,6 @@ LaunchedEffect(user, currentRoute) {
                         )
                     }
                     composable(Screen.VoiceCall.route) { backStackEntry ->
-
                         val callName = try {
                             java.net.URLDecoder.decode(
                                 backStackEntry.arguments?.getString("callerName") ?: "User",
@@ -603,7 +586,6 @@ LaunchedEffect(user, currentRoute) {
                         )
                     }
                     composable(Screen.EmailVerification.route) { backStackEntry ->
-
                         val rawEmail = backStackEntry.arguments?.getString("email") ?: ""
                         val email = try {
                             if (rawEmail.isBlank()) "" else java.net.URLDecoder.decode(rawEmail, "UTF-8")
@@ -639,7 +621,6 @@ LaunchedEffect(user, currentRoute) {
                                 }
                             },
                             onOpenProduct = { scannedId ->
-
                                 navController.navigate(Screen.ProductDetails.createRoute(scannedId)) {
                                     launchSingleTop = true
                                 }
@@ -714,7 +695,6 @@ LaunchedEffect(user, currentRoute) {
                             onBack = { navController.popBackStack() }
                         )
                     }
-
                     composable(Screen.CategoriesBrowser.route) {
                         CategoriesBrowserScreen(
                             onBack = { navController.popBackStack() }
@@ -749,12 +729,10 @@ LaunchedEffect(user, currentRoute) {
             }
         }
         }
-
         CallIncomingOverlay(
             lang = lang,
             navController = navController,
             onOpenCall = { session ->
-
                 navController.navigate(
                     if (session.callType == "video") {
                         Screen.VideoCall.createRoute(session.peerName, session.peerInitial, session.peerId)
@@ -766,7 +744,6 @@ LaunchedEffect(user, currentRoute) {
         )
     }
 }
-
 @Composable
 fun AppBottomNavigation(
     navController: NavHostController,
@@ -777,7 +754,6 @@ fun AppBottomNavigation(
     modifier: Modifier = Modifier
 ) {
     val appContext = LocalContext.current.applicationContext
-
     NavigationBar(
         modifier = modifier.fillMaxWidth(),
         containerColor = LocalAppColors.current.surface,
@@ -884,8 +860,6 @@ fun AppBottomNavigation(
         )
     }
 }
-
-
 fun launchWhatsAppSupport(context: Context) {
     val phone = "212785726415"
     val msg = "مرحباً، أود الاستفسار عن الدعم الفني لتطبيق Ghassanstore."
@@ -897,6 +871,5 @@ fun launchWhatsAppSupport(context: Context) {
         }
         context.startActivity(intent)
     } catch (e: Exception) {
-
     }
 }

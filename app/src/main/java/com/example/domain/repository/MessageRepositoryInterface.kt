@@ -1,9 +1,7 @@
 package com.example.domain.repository
-
 import com.example.core.domain.Result
 import com.example.data.ai.dto.MessageConversationDto
 import kotlinx.coroutines.flow.Flow
-
 data class ProductShare(
     val productId: String,
     val title: String,
@@ -12,7 +10,6 @@ data class ProductShare(
     val imageUri: String,
     val merchantId: String
 )
-
 interface MessageRepositoryInterface {
     suspend fun getConversations(): Result<List<MessageConversationDto>>
     suspend fun sendMessage(conversationId: String, message: String): Result<Unit>

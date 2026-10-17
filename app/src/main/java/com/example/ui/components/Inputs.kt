@@ -1,5 +1,4 @@
 ﻿package com.example.ui.components
-
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,7 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.*
-
 @Composable
 fun GsSearchBar(
     query: String,
@@ -60,7 +58,6 @@ fun GsSearchBar(
         singleLine = true
     )
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun gsTextFieldColors() = OutlinedTextFieldDefaults.colors(

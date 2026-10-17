@@ -1,7 +1,5 @@
 @file:OptIn(androidx.media3.common.util.UnstableApi::class)
-
 package com.example.data.media
-
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
@@ -32,19 +30,14 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.resume
-
 object FFmpegEngine {
     private const val TAG = "FFmpegEngine"
-
     private val encodeSemaphore = kotlinx.coroutines.sync.Semaphore(2)
     private const val MAX_INPUT_BYTES = 256L * 1024L * 1024L
-
     const val REEL_MAX_SHORT_EDGE = 480
     const val REEL_MAX_LONG_EDGE = 854
     const val REEL_MAX_FPS = 30
-
     private const val REEL_UPLOAD_SOFT_CEILING = 6L * 1024L * 1024L
-
     data class ReelPrepareResult(
         val outputUri: Uri,
         val wasReencoded: Boolean,
@@ -59,7 +52,6 @@ object FFmpegEngine {
         val compressionRatio: Float
             get() = if (sizeBefore > 0) (1f - sizeAfter.toFloat() / sizeBefore.toFloat()) * 100f else 0f
     }
-
     data class VideoProbe(
         val width: Int,
         val height: Int,
@@ -67,7 +59,6 @@ object FFmpegEngine {
         val durationMs: Long,
         val sizeBytes: Long
     )
-
     private fun openRetriever(context: Context, uri: Uri): MediaMetadataRetriever? {
         return try {
             MediaMetadataRetriever().apply { setDataSource(context, uri) }
@@ -75,7 +66,6 @@ object FFmpegEngine {
             null
         }
     }
-
     private fun sourceSizeBytes(context: Context, uri: Uri): Long {
         return try {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L
@@ -83,11 +73,9 @@ object FFmpegEngine {
             0L
         }
     }
-
     private fun displaySize(width: Int, height: Int, rotation: Int): Pair<Int, Int> {
         return if (rotation == 90 || rotation == 270) Pair(height, width) else Pair(width, height)
     }
-
     suspend fun probeVideo(context: Context, inputUri: Uri): Result<VideoProbe> = withContext(Dispatchers.IO) {
         var retriever: MediaMetadataRetriever? = null
         try {
@@ -114,7 +102,6 @@ object FFmpegEngine {
             }
         }
     }
-
     suspend fun getVideoFps(context: Context, inputUri: android.net.Uri): Double? = withContext(Dispatchers.IO) {
         var retriever: MediaMetadataRetriever? = null
         try {
@@ -130,7 +117,6 @@ object FFmpegEngine {
             }
         }
     }
-
     private suspend fun runTransformer(
         context: Context,
         inputUri: Uri,
@@ -142,10 +128,6 @@ object FFmpegEngine {
         return try {
             encodeSemaphore.acquire()
             try {
-                // P1-2.2 FIX: Transformer requires all calls (start/getProgress/cancel)
-                // to happen on the same Looper it was built with. We pin everything to
-                // the main Looper via a Handler so IO-dispatcher threads never touch
-                // Transformer methods directly, avoiding IllegalStateException.
                 val mainLooper = Looper.getMainLooper()
                 val mainHandler = Handler(mainLooper)
                 suspendCancellableCoroutine { cont ->
@@ -163,7 +145,6 @@ object FFmpegEngine {
                                 if (cont.isActive) cont.resume(Result.failure(Exception("Transform produced empty output")))
                             }
                         }
-
                         override fun onError(
                             composition: Composition,
                             exportResult: ExportResult,
@@ -176,7 +157,6 @@ object FFmpegEngine {
                             )
                         }
                     }
-                    // Build Transformer on the main Looper — Media3 requires this.
                     val built: Transformer = try {
                         Transformer.Builder(appContext)
                             .setVideoMimeType(MimeTypes.VIDEO_H264)
@@ -205,9 +185,6 @@ object FFmpegEngine {
                         val holder = ProgressHolder()
                         while (isActive) {
                             try {
-                                // P2.4 FIX: Read holder.progress and invoke onProgress INSIDE
-                                // the mainHandler runnable so progress is read after getProgress()
-                                // executes on the Transformer Looper, guaranteeing real-time progress.
                                 mainHandler.post {
                                     try {
                                         val state = built.getProgress(holder)
@@ -222,7 +199,6 @@ object FFmpegEngine {
                             delay(200)
                         }
                     }
-                    // start() must also be called from the main Looper.
                     mainHandler.post {
                         try {
                             built.start(edited, outputFile.absolutePath)
@@ -236,7 +212,6 @@ object FFmpegEngine {
                     cont.invokeOnCancellation {
                         pollScope.cancel()
                         progressJob?.cancel()
-                        // cancel() must be called from the main Looper too.
                         mainHandler.post { runCatching { built.cancel() } }
                         if (outputFile.exists()) outputFile.delete()
                     }
@@ -253,7 +228,6 @@ object FFmpegEngine {
             Result.failure(Exception("Reel preparation failed: ${e.message}"))
         }
     }
-
     suspend fun prepareReelVideo(
         context: Context,
         inputUri: Uri,
@@ -266,7 +240,6 @@ object FFmpegEngine {
             val srcFile = sourceSizeBytes(context, inputUri)
             if (srcFile <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
             if (srcFile > MAX_INPUT_BYTES) return@withContext Result.failure(Exception("Video too large (max 256MB)"))
-
             retriever = openRetriever(context, inputUri)
                 ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
             val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
@@ -280,7 +253,6 @@ object FFmpegEngine {
             }
             retriever = null
             val origFps = getVideoFps(context, inputUri)
-
             if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
             try {
                 val usable = MediaStorage.getExportsDir(context).usableSpace
@@ -288,24 +260,15 @@ object FFmpegEngine {
                     return@withContext Result.failure(Exception("Not enough storage space"))
                 }
             } catch (_: Exception) {}
-
-            // P1-2.3 FIX: Use orientation-agnostic short/long edge comparison.
-            // Previously used origHeight <= SHORT_EDGE && origWidth <= LONG_EDGE
-            // which treated portrait (360x640) as landscape and could trigger
-            // unwanted upscaling (short side 360 -> 480). Now we correctly
-            // compare the shorter dimension against 480 and longer against 854,
-            // regardless of portrait vs landscape orientation.
             val shortEdge = minOf(origWidth, origHeight)
-            val longEdge  = maxOf(origWidth, origHeight)
+            val longEdge = maxOf(origWidth, origHeight)
             val withinSpec =
                 shortEdge <= REEL_MAX_SHORT_EDGE &&
-                    longEdge  <= REEL_MAX_LONG_EDGE &&
+                    longEdge <= REEL_MAX_LONG_EDGE &&
                     (origFps == null || origFps <= REEL_MAX_FPS)
-
             val needsDownscale = !withinSpec
             val needsSizeReduction = withinSpec && srcFile > REEL_UPLOAD_SOFT_CEILING
             val needsCompression = forceNormalize || needsDownscale || needsSizeReduction
-
             if (!needsCompression) {
                 Log.i(TAG, "Reel passthrough (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps — already ≤${REEL_MAX_SHORT_EDGE}p/${REEL_MAX_FPS}fps & ≤${REEL_UPLOAD_SOFT_CEILING / 1024 / 1024}MB): original kept")
                 if (onProgress != null) onProgress(1f)
@@ -323,23 +286,18 @@ object FFmpegEngine {
                     )
                 )
             }
-
             val targetFps = if (origFps != null && origFps > REEL_MAX_FPS) REEL_MAX_FPS else origFps?.toInt()?.coerceAtLeast(1) ?: REEL_MAX_FPS
-
             outputFile = File(
                 MediaStorage.getExportsDir(context),
                 "reel_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
-
             Log.i(TAG, "Reel transcode (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps -> ${REEL_MAX_SHORT_EDGE}p @ ${targetFps}fps, H264/AAC, mode=${if (needsDownscale) "downscale" else "size-only"})")
-
             val transformResult = runTransformer(context, inputUri, outputFile, targetFps, onProgress)
             if (transformResult.isFailure) {
                 outputFile.let { if (it.exists()) it.delete() }
                 return@withContext Result.failure(transformResult.exceptionOrNull() ?: Exception("Transform failed"))
             }
             val sizeAfter = outputFile.length()
-            // P2.5 FIX: Verify transcoded file does not exceed the backend limit (16MB max)
             if (sizeAfter > 16L * 1024 * 1024) {
                 outputFile.let { if (it.exists()) it.delete() }
                 return@withContext Result.failure(Exception("Transcoded video exceeds maximum server limit (16MB max)"))
@@ -370,7 +328,6 @@ object FFmpegEngine {
             }
         }
     }
-
     private fun formatSize(bytes: Long): String {
         if (bytes <= 0) return "0 B"
         val units = arrayOf("B", "KB", "MB", "GB")
@@ -382,7 +339,6 @@ object FFmpegEngine {
         }
         return "%.1f %s".format(v, units[i])
     }
-
     private fun saveFrame(
         context: Context,
         frame: Bitmap,
@@ -431,7 +387,6 @@ object FFmpegEngine {
             return Result.failure(Exception("Thumbnail generation failed: ${e.message}"))
         }
     }
-
     suspend fun generateThumbnail(
         context: Context,
         inputUri: android.net.Uri,
@@ -463,7 +418,6 @@ object FFmpegEngine {
             }
         }
     }
-
     suspend fun generateThumbnailSmall(
         context: Context,
         inputUri: android.net.Uri,
@@ -500,7 +454,6 @@ object FFmpegEngine {
             }
         }
     }
-
     suspend fun prepareReelVideoCompact(
         context: Context,
         inputUri: android.net.Uri,
@@ -511,7 +464,6 @@ object FFmpegEngine {
         try {
             val srcSize = sourceSizeBytes(context, inputUri)
             if (srcSize <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
-
             retriever = openRetriever(context, inputUri)
                 ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
             val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
@@ -526,7 +478,6 @@ object FFmpegEngine {
             retriever = null
             val origFps = getVideoFps(context, inputUri)
             if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
-
             val targetFps = when {
                 origFps == null -> 24
                 origFps > 30 -> 24
@@ -536,7 +487,6 @@ object FFmpegEngine {
                 MediaStorage.getExportsDir(context),
                 "reel480_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
-
             Log.i(TAG, "Reel COMPACT transcode (${origWidth}x$origHeight → 480p/24fps/H264): hardware encode")
             val transformResult = runTransformer(context, inputUri, outputFile, targetFps, onProgress)
             if (transformResult.isFailure) {
@@ -570,5 +520,4 @@ object FFmpegEngine {
             }
         }
     }
-
 }

@@ -1,5 +1,4 @@
 package com.example.ui.viewmodel
-
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.domain.Result
@@ -13,26 +12,19 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import dagger.hilt.android.lifecycle.HiltViewModel
-
 @HiltViewModel
 class NotificationViewModel @Inject constructor(
     private val notificationRepository: NotificationRepositoryInterface
 ) : ViewModel() {
-
     private val _notifications = MutableStateFlow<List<NotificationDto>>(emptyList())
     val notifications: StateFlow<List<NotificationDto>> = _notifications.asStateFlow()
-
     private val _unreadCount = MutableStateFlow(0)
     val unreadCount: StateFlow<Int> = _unreadCount.asStateFlow()
-
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
-
     private val operationMutex = Mutex()
-
     fun fetchNotifications() {
         _isLoading.value = true
         viewModelScope.launch {
@@ -48,7 +40,6 @@ class NotificationViewModel @Inject constructor(
             }
         }
     }
-
     fun markAsRead(notificationId: String) {
         viewModelScope.launch {
             operationMutex.withLock {
@@ -63,7 +54,6 @@ class NotificationViewModel @Inject constructor(
             }
         }
     }
-
     fun markAllAsRead() {
         viewModelScope.launch {
             operationMutex.withLock {
@@ -76,7 +66,6 @@ class NotificationViewModel @Inject constructor(
             }
         }
     }
-
     fun deleteNotification(notificationId: String) {
         viewModelScope.launch {
             val result = notificationRepository.deleteNotification(notificationId)
@@ -86,6 +75,5 @@ class NotificationViewModel @Inject constructor(
             }
         }
     }
-
     fun clearError() { _error.value = null }
 }

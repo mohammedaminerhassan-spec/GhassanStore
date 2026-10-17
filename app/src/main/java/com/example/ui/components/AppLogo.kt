@@ -1,5 +1,4 @@
 package com.example.ui.components
-
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -23,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.theme.BrandLight
 import com.example.ui.theme.GoldLight
-
 private val LogoFrame = Brush.linearGradient(
     colors = listOf(
         Color(0xFFC084FC),
@@ -31,7 +29,6 @@ private val LogoFrame = Brush.linearGradient(
         GoldLight
     )
 )
-
 @Composable
 fun AppLogo(
     modifier: Modifier = Modifier,
@@ -62,7 +59,6 @@ fun AppLogo(
         )
     }
 }
-
 @Composable
 fun AppLogoMini(
     modifier: Modifier = Modifier,

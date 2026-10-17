@@ -1,6 +1,5 @@
 ﻿package com.example.ui.screens
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -37,14 +36,12 @@ import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.core.localization.AppLanguage
 import androidx.hilt.navigation.compose.hiltViewModel
-
 data class CategoryNode(
     val name: String,
     val icon: ImageVector,
     val color: Color,
     val products: List<ProductEntity>
 )
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoriesBrowserScreen(
@@ -56,7 +53,6 @@ fun CategoriesBrowserScreen(
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val products by productViewModel.products.collectAsStateWithLifecycle()
     val context = LocalContext.current
-
     val categories = remember(products) {
         listOf(
             CategoryNode("سيارات", Icons.Default.DirectionsCar, Color(0xFF8B5CF6), products.filter { it.category == "سيارات" }),
@@ -66,9 +62,7 @@ fun CategoriesBrowserScreen(
             CategoryNode("ساعات", Icons.Default.Watch, Color(0xFFEC4899), products.filter { it.category == "ساعات" })
         )
     }
-
     var expandedCategory by remember { mutableStateOf<String?>(null) }
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -132,7 +126,6 @@ fun CategoriesBrowserScreen(
         }
     }
 }
-
 @Composable
 private fun TreeCategoryItem(
     category: CategoryNode,
@@ -148,7 +141,6 @@ private fun TreeCategoryItem(
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
     ) {
         Column {
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -157,14 +149,12 @@ private fun TreeCategoryItem(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-
                 Icon(
                     imageVector = if (isExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
                     contentDescription = null,
                     tint = LocalAppColors.current.onSurfaceMuted,
                     modifier = Modifier.size(18.dp)
                 )
-
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -178,7 +168,6 @@ private fun TreeCategoryItem(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-
                 Text(
                     text = category.name,
                     fontWeight = FontWeight.Bold,
@@ -186,7 +175,6 @@ private fun TreeCategoryItem(
                     color = Color.White,
                     modifier = Modifier.weight(1f)
                 )
-
                 Box(
                     modifier = Modifier
                         .background(category.color.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
@@ -200,7 +188,6 @@ private fun TreeCategoryItem(
                     )
                 }
             }
-
             if (isExpanded && category.products.isNotEmpty()) {
                 HorizontalDivider(color = LocalAppColors.current.border, modifier = Modifier.padding(horizontal = 14.dp))
                 category.products.forEach { product ->
@@ -236,7 +223,6 @@ private fun TreeCategoryItem(
         }
     }
 }
-
 @Composable
 private fun ProductTreeItem(
     product: ProductEntity,
@@ -251,7 +237,6 @@ private fun ProductTreeItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-
         Box(
             modifier = Modifier
                 .size(44.dp)
@@ -283,7 +268,6 @@ private fun ProductTreeItem(
                 }
             }
         }
-
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = product.title,
@@ -300,7 +284,6 @@ private fun ProductTreeItem(
                 color = categoryColor
             )
         }
-
         Icon(
             imageVector = Icons.Default.ChevronRight,
             contentDescription = null,

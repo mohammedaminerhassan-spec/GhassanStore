@@ -1,12 +1,9 @@
 package com.example.domain.model.ai
-
 import com.squareup.moshi.JsonClass
-
 @JsonClass(generateAdapter = true)
 data class RankingScore(
     val productId: String,
     val computedAt: Long = System.currentTimeMillis(),
-
     val imageQualityScore: Float,
     val titleQualityScore: Float,
     val descriptionQualityScore: Float,
@@ -23,16 +20,13 @@ data class RankingScore(
     val spamScore: Float,
     val reportCountPenalty: Float,
     val negativeFeedbackPenalty: Float,
-
     val finalScore: Float,
-
     val isPromoted: Boolean = false,
     val promotionBoost: Float = 0f,
     val isFlagged: Boolean = false,
     val flagReason: String? = null
 ) {
     companion object {
-
         const val W_IMAGE_QUALITY = 0.12f
         const val W_TITLE_QUALITY = 0.08f
         const val W_DESC_QUALITY = 0.05f
@@ -45,7 +39,6 @@ data class RankingScore(
         const val W_FRESHNESS = 0.08f
         const val W_SELLER_REP = 0.07f
         const val W_USER_AFFINITY = 0.07f
-
         fun compute(
             imageQuality: Float,
             titleQuality: Float,
@@ -78,25 +71,20 @@ data class RankingScore(
                     (freshness * W_FRESHNESS) +
                     (sellerRep * W_SELLER_REP) +
                     (userAffinity * W_USER_AFFINITY)
-
             val penalizedScore = rawScore - spamPenalty - reportPenalty - negativePenalty
-
             val boostedScore = if (isPromoted) {
                 penalizedScore + (promotionBoost.coerceIn(0f, 0.2f))
             } else {
                 penalizedScore
             }
-
             return (boostedScore * 100f).coerceIn(0f, 100f)
         }
-
         fun computeFreshness(dateAddedMs: Long, halfLifeDays: Float = 7f): Float {
             val ageMs = System.currentTimeMillis() - dateAddedMs
             val ageDays = ageMs / (1000 * 60 * 60 * 24f)
             val decayConstant = 0.693f / halfLifeDays
             return kotlin.math.exp(-decayConstant * ageDays).coerceIn(0f, 1f)
         }
-
         fun normalizeCount(count: Int, maxExpected: Int = 10_000): Float {
             if (count <= 0) return 0f
             return (kotlin.math.ln(count.toDouble() + 1) /
@@ -104,7 +92,6 @@ data class RankingScore(
         }
     }
 }
-
 @JsonClass(generateAdapter = true)
 data class RankedProduct(
     val productId: String,
@@ -112,7 +99,6 @@ data class RankedProduct(
     val score: RankingScore,
     val feedSection: FeedSection
 )
-
 enum class FeedSection {
     MAIN_FEED, TRENDING, FOR_YOU, NEARBY, NEW_ARRIVALS, PREMIUM
 }

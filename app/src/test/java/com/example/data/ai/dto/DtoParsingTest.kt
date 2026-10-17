@@ -1,27 +1,21 @@
 package com.example.data.ai.dto
-
 import com.example.core.di.FlexibleStringAdapter
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import org.junit.Assert.*
 import org.junit.Test
-
 class DtoParsingTest {
-
     private val moshi: Moshi = Moshi.Builder()
         .add(FlexibleStringAdapter())
         .add(KotlinJsonAdapterFactory())
         .build()
-
     private inline fun <reified T> parse(json: String): T =
         requireNotNull(moshi.adapter(T::class.java).fromJson(json)) { "null body" }
-
     @Test
     fun `follow response boolean ok parses (was Map-String crash)`() {
         val dto = parse<FollowResponseDto>("""{"ok":true}""")
         assertTrue(dto.ok)
     }
-
     @Test
     fun `comment response with numeric timestamp parses`() {
         val dto = parse<ReelCommentResponseDto>(
@@ -30,7 +24,6 @@ class DtoParsingTest {
         assertEquals("c1", dto.id)
         assertEquals("nice", dto.text)
     }
-
     @Test
     fun `analytics report without trend-type-impact parses with defaults (P0 crash)`() {
         val dto = parse<AnalyticsResponseDto>(
@@ -47,7 +40,6 @@ class DtoParsingTest {
         assertEquals("INFO", dto.insights.first().type)
         assertEquals("low", dto.insights.first().impact)
     }
-
     @Test
     fun `reel sync keeps product_id (link used to be lost server-side)`() {
         val dto = parse<ReelSyncDto>(
@@ -55,7 +47,6 @@ class DtoParsingTest {
         )
         assertEquals("p1", dto.productId)
     }
-
     @Test
     fun `server call accepts timestamptz string created_at (was Long crash)`() {
         val dto = parse<ServerCallDto>(
@@ -65,7 +56,6 @@ class DtoParsingTest {
         assertEquals(42L, dto.id)
         assertTrue(dto.createdAt.contains("2026"))
     }
-
     @Test
     fun `notification accepts body-key shape with defaults`() {
         val dto = parse<NotificationResponseDto>(
@@ -74,7 +64,6 @@ class DtoParsingTest {
         assertEquals("hello", dto.displayMessage)
         assertFalse(dto.isRead)
     }
-
     @Test
     fun `ok + health + verify-email envelopes parse`() {
         assertTrue(parse<OkResponseDto>("""{"ok":true}""").ok)

@@ -216,7 +216,7 @@ if(!interests.empty()){
               try { x["date_added"]=Json::Int64(row["date_added"].as<long long>()); } catch (...) { x["date_added"]=Json::Int64(0); }
               collected.append(x);
           }
-      } catch (...) {  }
+      } catch (...) { }
   }
   Json::Value sec(Json::objectValue);sec["type"]="RECOMMENDED_FOR_YOU";sec["title"]="مقترح لك";sec["subtitle"]="حسب اهتماماتك وتفاعلك الأخير";sec["items"]=Json::Value(Json::arrayValue);
   Json::Value items(Json::arrayValue); int added=0;

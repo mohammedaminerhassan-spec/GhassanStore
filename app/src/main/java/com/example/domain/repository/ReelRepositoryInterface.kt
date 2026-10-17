@@ -1,9 +1,7 @@
 package com.example.domain.repository
-
 import com.example.core.domain.Result
 import com.example.data.database.ReelEntity
 import kotlinx.coroutines.flow.Flow
-
 interface ReelRepositoryInterface {
     fun getAllReels(): Flow<List<ReelEntity>>
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>>

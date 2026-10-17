@@ -1,5 +1,4 @@
 package com.example.data.sync
-
 import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
@@ -8,26 +7,18 @@ import com.example.data.repository.ShopRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import timber.log.Timber
-
 @HiltWorker
 class SyncWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
     private val shopRepository: ShopRepository,
     private val authApiService: com.example.data.ai.remote.AuthApiService,
-
     private val aiCacheDao: com.example.data.ai.local.AiCacheDao,
-
     private val secureStorage: com.example.core.security.SecureStorage
 ) : CoroutineWorker(appContext, params) {
-
     override suspend fun doWork(): Result {
         return try {
-
             flushPendingPushToken()
-
-            // The queue result decides the outcome: a failed flush must be retried, not
-            // reported as success, otherwise pending writes stay stuck forever.
             var queueFlushed = true
             try {
                 queueFlushed = shopRepository.flushOfflineQueue()
@@ -38,7 +29,6 @@ class SyncWorker @AssistedInject constructor(
                 queueFlushed = false
             }
             try { aiCacheDao.pruneExpired() } catch (_: Exception) {}
-
             try { com.example.data.media.MediaStorage.trimAgedCache(applicationContext) } catch (_: Exception) {}
             val syncType = inputData.getString("sync_type") ?: "full"
             when (syncType) {
@@ -58,7 +48,6 @@ class SyncWorker @AssistedInject constructor(
             if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
     }
-
     private suspend fun flushPendingPushToken() {
         try {
             val pending = try {
@@ -79,7 +68,6 @@ class SyncWorker @AssistedInject constructor(
             }
         } catch (_: Exception) {}
     }
-
     private fun migrateLegacyFcmToken(): String? {
         return try {
             val prefs = applicationContext.getSharedPreferences("ghassanstore_fcm", Context.MODE_PRIVATE)
@@ -91,9 +79,7 @@ class SyncWorker @AssistedInject constructor(
             legacy?.takeIf { it.isNotBlank() }
         } catch (_: Exception) { null }
     }
-
     private suspend fun syncProducts() {
-
         val ok = try {
             shopRepository.syncProductsFromServer(maxPages = 50)
         } catch (e: Exception) {
@@ -103,7 +89,6 @@ class SyncWorker @AssistedInject constructor(
         if (!ok) throw java.io.IOException("products sync transport failure")
         Timber.i("SyncWorker: products synced via repository")
     }
-
     private suspend fun syncReels() {
         val ok = try {
             shopRepository.syncReelsFromServer(maxPages = 50)

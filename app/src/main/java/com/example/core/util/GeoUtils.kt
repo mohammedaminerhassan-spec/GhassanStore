@@ -1,5 +1,4 @@
 package com.example.core.util
-
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -13,11 +12,8 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
-
 object GeoUtils {
-
     data class CommercialZone(val name: String, val region: String, val lat: Double, val lng: Double)
-
     val commercialZones: List<CommercialZone> = listOf(
         CommercialZone("عين الذئاب", "الدار البيضاء", 33.5904, -7.6183),
         CommercialZone("المعاريف", "الدار البيضاء", 33.5891, -7.6191),
@@ -42,7 +38,6 @@ object GeoUtils {
         CommercialZone("آسفي", "آسفي", 32.2940, -9.2330),
         CommercialZone("العيون", "العيون", 27.1537, -13.2033)
     )
-
     fun findZoneNear(lat: Double, lng: Double): CommercialZone? {
         val maxDistance = 0.30
         return commercialZones
@@ -56,14 +51,12 @@ object GeoUtils {
             .minByOrNull { it.second }
             ?.first
     }
-
     private val httpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .build()
     }
-
     suspend fun reverseGeocode(lat: Double, lng: Double): String? = suspendCancellableCoroutine { cont ->
         try {
             val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lng&accept-language=ar,fr&zoom=18"
@@ -72,7 +65,6 @@ object GeoUtils {
                 override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
                     cont.resume(null)
                 }
-
                 override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                     response.use {
                         if (!response.isSuccessful) {
@@ -106,7 +98,6 @@ object GeoUtils {
             cont.resume(null)
         }
     }
-
     fun hasLocationPermission(context: Context): Boolean {
         val fine = ContextCompat.checkSelfPermission(
             context, Manifest.permission.ACCESS_FINE_LOCATION
@@ -116,7 +107,6 @@ object GeoUtils {
         ) == PackageManager.PERMISSION_GRANTED
         return fine || coarse
     }
-
     suspend fun getCurrentLocation(context: Context): Location? {
         if (!hasLocationPermission(context)) return null
         return suspendCancellableCoroutine { cont ->
@@ -133,7 +123,6 @@ object GeoUtils {
             }
         }
     }
-
     fun formatCoordinates(lat: Double, lng: Double): String =
         String.format("%.5f, %.5f", lat, lng)
 }

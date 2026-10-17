@@ -1,20 +1,16 @@
 package com.example.data.ai.repository
-
 import com.example.data.ai.local.AiCacheDao
 import com.example.data.ai.remote.AiApiService
 import com.example.domain.model.ai.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
-
 class MarketplaceAnalyticsRepositoryImpl @Inject constructor(
     private val cacheDao: AiCacheDao,
     private val aiApiService: AiApiService
 ) : com.example.domain.repository.ai.IMarketplaceAnalyticsRepository {
     private val _report = MutableStateFlow<com.example.domain.model.ai.MarketplaceAnalyticsReport?>(null)
-
     private val sessionId: String = java.util.UUID.randomUUID().toString()
-
     override suspend fun getAnalyticsReport(type: ReportType): Result<com.example.domain.model.ai.MarketplaceAnalyticsReport> {
         return try {
             val response = aiApiService.getAnalyticsReport(type.name)
@@ -30,39 +26,32 @@ class MarketplaceAnalyticsRepositoryImpl @Inject constructor(
             Result.success(generateOfflineReport(type))
         }
     }
-
     override fun observeAnalytics() = _report.asStateFlow()
-
     override suspend fun recordProductView(productId: String, userId: String?) {
         try { aiApiService.trackEvent(com.example.data.ai.dto.TrackEventRequestDto(
             event_type = "view", product_id = productId, user_id = userId,
             query = null, results_count = null, session_id = sessionId
         )) } catch (_: Exception) {}
     }
-
     override suspend fun recordProductClick(productId: String, userId: String?) {
         try { aiApiService.trackEvent(com.example.data.ai.dto.TrackEventRequestDto(
             event_type = "click", product_id = productId, user_id = userId,
             query = null, results_count = null, session_id = sessionId
         )) } catch (_: Exception) {}
     }
-
     override suspend fun recordSearch(query: String, resultsCount: Int) {
         try { aiApiService.trackEvent(com.example.data.ai.dto.TrackEventRequestDto(
             event_type = "search", product_id = null, user_id = null,
             query = query, results_count = resultsCount, session_id = sessionId
         )) } catch (_: Exception) {}
     }
-
     override suspend fun recordFavorite(productId: String, userId: String?) {
         try { aiApiService.trackEvent(com.example.data.ai.dto.TrackEventRequestDto(
             event_type = "favorite", product_id = productId, user_id = userId,
             query = null, results_count = null, session_id = sessionId
         )) } catch (_: Exception) {}
     }
-
     override suspend fun invalidateCache() { cacheDao.deleteByType(com.example.data.ai.local.AiCacheType.ANALYTICS_REPORT) }
-
     private fun mapDto(dto: com.example.data.ai.dto.AnalyticsResponseDto, type: ReportType) =
         com.example.domain.model.ai.MarketplaceAnalyticsReport(
             reportType = type,
@@ -92,7 +81,6 @@ class MarketplaceAnalyticsRepositoryImpl @Inject constructor(
             recommendations = emptyList(),
             healthScore = dto.health_score
         )
-
     private fun generateOfflineReport(type: ReportType) = com.example.domain.model.ai.MarketplaceAnalyticsReport(
         reportType = type, totalProducts = 0, activeProducts = 0, inactiveProducts = 0,
         abandonedProducts = 0, newProductsToday = 0, newProductsThisWeek = 0, newProductsThisMonth = 0,

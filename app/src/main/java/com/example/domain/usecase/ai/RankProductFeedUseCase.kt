@@ -1,5 +1,4 @@
 package com.example.domain.usecase.ai
-
 import com.example.data.database.ProductEntity
 import com.example.domain.model.ai.FeedSection
 import com.example.domain.model.ai.RankedProduct
@@ -9,11 +8,9 @@ import com.example.domain.repository.ai.ISearchRankingRepository
 import com.example.domain.repository.ai.RankingSignalUpdate
 import com.example.domain.repository.ai.SignalType
 import javax.inject.Inject
-
 class RankProductFeedUseCase @Inject constructor(
     private val repository: ISearchRankingRepository
 ) {
-
     suspend operator fun invoke(
         products: List<ProductEntity>,
         userProfile: UserInterestProfile? = null,
@@ -28,14 +25,12 @@ class RankProductFeedUseCase @Inject constructor(
                 .recoverWith { localRankFallback(products, page, pageSize, section) }
         }
     }
-
     suspend fun recordSignal(productId: String, signal: SignalType, userId: String? = null) {
         repository.updateRankingSignal(
             productId,
             RankingSignalUpdate(productId, signal, 1f, userId)
         )
     }
-
     private fun localRankFallback(
         products: List<ProductEntity>,
         page: Int,
@@ -46,7 +41,6 @@ class RankProductFeedUseCase @Inject constructor(
             .sortedByDescending { product ->
                 val freshness = RankingScore.computeFreshness(product.dateAdded)
                 val likesNorm = RankingScore.normalizeCount(product.likes)
-
                 (freshness * 0.6f) + (likesNorm * 0.4f)
             }
             .drop(page * pageSize)
@@ -84,6 +78,5 @@ class RankProductFeedUseCase @Inject constructor(
         return Result.success(ranked)
     }
 }
-
 private fun <T> Result<T>.recoverWith(fallback: () -> Result<T>): Result<T> =
     if (isSuccess) this else fallback()

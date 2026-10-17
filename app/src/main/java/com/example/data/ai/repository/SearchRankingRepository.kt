@@ -1,5 +1,4 @@
 package com.example.data.ai.repository
-
 import android.util.Log
 import com.example.data.ai.dto.RankedFeedRequestDto
 import com.example.data.ai.local.AiCacheDao
@@ -12,17 +11,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
-
 class SearchRankingRepositoryImpl @Inject constructor(
     private val cacheDao: AiCacheDao,
     private val aiApiService: AiApiService
 ) : ISearchRankingRepository {
-
     private val TAG = "SearchRankingRepo"
     private val _feed = MutableStateFlow<List<RankedProduct>>(emptyList())
-
     private val feedsByUser = mutableMapOf<String?, List<RankedProduct>>()
-
     override suspend fun getRankedFeed(
         products: List<ProductEntity>,
         userProfile: UserInterestProfile?,
@@ -44,12 +39,10 @@ class SearchRankingRepositoryImpl @Inject constructor(
             Result.failure(e)
         }
     }
-
     override suspend fun getRankingScore(productId: String): RankingScore? =
         synchronized(feedsByUser) {
             feedsByUser.values.flatten().firstOrNull { it.productId == productId }?.score
         } ?: _feed.value.firstOrNull { it.productId == productId }?.score
-
     override suspend fun updateRankingSignal(productId: String, signal: RankingSignalUpdate) {
         try {
             aiApiService.sendRankingSignal(
@@ -64,24 +57,19 @@ class SearchRankingRepositoryImpl @Inject constructor(
             Log.w(TAG, "Could not send signal: ${e.message}")
         }
     }
-
     override fun observeRankedFeed(userId: String?): Flow<List<RankedProduct>> {
-
         synchronized(feedsByUser) {
             feedsByUser[userId]?.let { cached -> _feed.value = cached }
         }
         return _feed.asStateFlow()
     }
-
     override suspend fun invalidateRankingCache(productId: String) {
         cacheDao.deleteByKey("ranking_$productId")
-
         synchronized(feedsByUser) {
             feedsByUser.forEach { (k, v) -> feedsByUser[k] = v.filterNot { it.productId == productId } }
         }
         _feed.value = _feed.value.filterNot { it.productId == productId }
     }
-
     private suspend fun tryBackendRanking(
         products: List<ProductEntity>,
         userProfile: UserInterestProfile?,

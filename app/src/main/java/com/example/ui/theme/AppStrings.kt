@@ -1,9 +1,7 @@
 package com.example.ui.theme
-
 import androidx.compose.runtime.*
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
-
 data class AppStrings(
     val appName: String,
     val loginTitle: String,
@@ -134,7 +132,6 @@ data class AppStrings(
     val errorLogin: String,
     val errorSignup: String
 )
-
 fun buildAppStrings(lang: AppLanguage): AppStrings {
     fun t(key: String) = Localization.getString(key, lang)
     return AppStrings(
@@ -268,5 +265,4 @@ fun buildAppStrings(lang: AppLanguage): AppStrings {
         errorSignup = t("error_signup")
     )
 }
-
 val LocalAppStrings = staticCompositionLocalOf { buildAppStrings(AppLanguage.ARABIC) }

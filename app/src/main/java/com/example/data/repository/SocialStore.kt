@@ -1,5 +1,4 @@
 package com.example.data.repository
-
 import com.example.core.util.MediaUtils
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ShopDao
@@ -12,7 +11,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-
 class SocialStore(
     private val shopDao: ShopDao,
     private val aiApiService: AiApiService,
@@ -20,13 +18,10 @@ class SocialStore(
     private val session: SessionState,
     private val media: MediaStore
 ) {
-
     private val likeMutex = Mutex()
-
     fun getCommentsForReel(reelId: String): Flow<List<com.example.data.database.CommentEntity>> {
         return shopDao.getCommentsForReel(reelId)
     }
-
     suspend fun syncCommentsFromServer(reelId: String) {
         try {
             val resp = aiApiService.getReelComments(reelId)
@@ -51,7 +46,6 @@ class SocialStore(
             }
         } catch (_: Exception) {}
     }
-
     suspend fun addComment(reelId: String, commentText: String, imageUri: android.net.Uri? = null): com.example.data.database.CommentEntity {
         val user = session.currentUserValue()
         val commentId = java.util.UUID.randomUUID().toString()
@@ -59,7 +53,6 @@ class SocialStore(
         if (imageUri != null) {
             try {
                 val raw = media.uploadToCdn(imageUri.toString())
-
                 uploadedImageUrl = if (raw.startsWith("http://") || raw.startsWith("https://") ||
                     raw.startsWith("/uploads/") || raw.startsWith("/api/v1/media/")) raw else ""
                 if (uploadedImageUrl.isBlank()) {
@@ -80,7 +73,6 @@ class SocialStore(
             imageUrl = uploadedImageUrl
         )
         shopDao.insertComment(comment)
-
         appScope.launch(Dispatchers.IO) {
             try {
                 val resp = aiApiService.addReelComment(
@@ -105,7 +97,6 @@ class SocialStore(
                                 )
                             )
                         } catch (_: Exception) {
-
                             try { shopDao.insertComment(comment) } catch (_: Exception) {}
                         }
                     } else {
@@ -120,25 +111,20 @@ class SocialStore(
         }
         return comment
     }
-
     suspend fun deleteComment(commentId: String) {
-
         val reelId = try { shopDao.getCommentById(commentId)?.reelId.orEmpty() } catch (_: Exception) { "" }
         if (reelId.isNotBlank()) {
             try { aiApiService.deleteReelComment(reelId, commentId) } catch (_: Exception) { }
         }
         shopDao.deleteCommentById(commentId)
     }
-
     suspend fun toggleReelLike(reelId: String, productId: String?, isLikedNow: Boolean? = null) {
         val liked: Boolean = session.applyLikeLocal(reelId, isLikedNow)
-
         val reel = shopDao.getReelById(reelId)
         if (reel != null) {
             val newCount = if (liked) reel.likesCount + 1 else (reel.likesCount - 1).coerceAtLeast(0)
             shopDao.updateReelLikes(reelId, newCount)
         }
-
         appScope.launch(Dispatchers.IO) {
             try {
                 likeMutex.withLock {
@@ -154,19 +140,13 @@ class SocialStore(
             } catch (_: Exception) {}
         }
     }
-
     fun isReelLiked(reelId: String): Boolean = session.isReelLiked(reelId)
-
     fun getLikedReelIds(): Flow<Set<String>> = session.likedReelIds()
-
     fun getReelReactions(): Flow<Map<String, String>> = session.reelReactions()
-
     suspend fun setReelReaction(reelId: String, reaction: String?) {
         session.setReelReaction(reelId, reaction)
     }
-
     fun getReelReaction(reelId: String): String? = session.getReelReaction(reelId)
-
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun getFollowingIds(): kotlinx.coroutines.flow.Flow<Set<String>> {
         return session.currentUser.flatMapLatest { user ->
@@ -174,11 +154,9 @@ class SocialStore(
             else shopDao.getFollowingIds(user.id).map { it.toSet() }
         }
     }
-
     suspend fun persistFollow(targetId: String, follow: Boolean) {
         val myId = session.currentUserValue()?.id ?: return
         if (follow) {
-
             shopDao.insertFollower(
                 com.example.data.database.FollowerEntity(
                     id = "${myId}_${targetId}",
@@ -189,7 +167,6 @@ class SocialStore(
         } else {
             shopDao.removeFollower(myId, targetId)
         }
-
         appScope.launch(Dispatchers.IO) {
             try {
                 if (follow) {

@@ -1,19 +1,14 @@
 package com.example.data.ai.repository
-
 import com.example.data.ai.local.AiCacheDao
 import com.example.data.ai.remote.AiApiService
 import javax.inject.Inject
-
 class VisionAiRepositoryImpl @Inject constructor(
     private val cacheDao: AiCacheDao,
     private val aiApiService: AiApiService,
     @dagger.hilt.android.qualifiers.ApplicationContext private val appContextForVision: android.content.Context? = null
 ) : com.example.domain.repository.ai.IVisionAiRepository {
-
     private var activeProvider = com.example.domain.repository.ai.VisionAiProvider.GEMINI_VISION
-
     override suspend fun analyzeImageFromUri(imageUri: android.net.Uri): Result<com.example.domain.model.ai.ImageAnalysis> {
-
         return try {
             val bytes = appContextForVision?.contentResolver?.openInputStream(imageUri)?.use { ins ->
                 val buf = ByteArray(8 * 1024 * 1024)
@@ -34,7 +29,6 @@ class VisionAiRepositoryImpl @Inject constructor(
             Result.failure(e)
         }
     }
-
     override suspend fun analyzeImageFromBase64(base64Image: String, mimeType: String): Result<com.example.domain.model.ai.ImageAnalysis> {
         return try {
             val response = aiApiService.analyzeImage(
@@ -47,7 +41,6 @@ class VisionAiRepositoryImpl @Inject constructor(
             )
             if (response.isSuccessful) {
                 val dto = response.body() ?: return Result.failure(IllegalStateException("empty_vision_response"))
-
                 if (!dto.authoritative) return Result.success(defaultImageAnalysis())
                 Result.success(com.example.domain.model.ai.ImageAnalysis(
                     score = dto.image_score, isBlurry = dto.is_blurry, blurScore = dto.blur_score,
@@ -65,9 +58,7 @@ class VisionAiRepositoryImpl @Inject constructor(
             Result.failure(e)
         }
     }
-
     override suspend fun detectDuplicateImage(imageUri1: android.net.Uri, imageUri2: android.net.Uri): Result<com.example.domain.repository.ai.DuplicateDetectionResult> {
-
         return try {
             val h1 = averageHash(imageUri1) ?: return Result.failure(IllegalArgumentException("cannot_open_image1"))
             val h2 = averageHash(imageUri2) ?: return Result.failure(IllegalArgumentException("cannot_open_image2"))
@@ -84,7 +75,6 @@ class VisionAiRepositoryImpl @Inject constructor(
             Result.failure(e)
         }
     }
-
     private fun averageHash(uri: android.net.Uri): Long? {
         val resolver = appContextForVision?.contentResolver ?: return null
         return try {
@@ -110,7 +100,6 @@ class VisionAiRepositoryImpl @Inject constructor(
             }
         } catch (_: Exception) { null }
     }
-
     override suspend fun detectFakeImage(imageUri: android.net.Uri): Result<com.example.domain.repository.ai.FakeDetectionResult> {
         return analyzeImageFromUri(imageUri).map { analysis ->
             com.example.domain.repository.ai.FakeDetectionResult(
@@ -122,10 +111,8 @@ class VisionAiRepositoryImpl @Inject constructor(
             )
         }
     }
-
     override fun getActiveProvider() = activeProvider
     override fun setActiveProvider(provider: com.example.domain.repository.ai.VisionAiProvider) { activeProvider = provider }
-
     private fun defaultImageAnalysis() = com.example.domain.model.ai.ImageAnalysis(
         score = 0.5f, isBlurry = false, blurScore = 0f, lightingScore = 0.5f,
         backgroundScore = 0.5f, productVisibilityScore = 0.5f, angleScore = 0.5f,

@@ -54,11 +54,11 @@ void CallController::expireStaleRingingCalls() noexcept {
         for (auto& row : stale) {
             long long callId = 0;
             std::string callerId, calleeId;
-            try { callId  = row["id"].as<long long>(); } catch (...) {}
+            try { callId = row["id"].as<long long>(); } catch (...) {}
             try { callerId = row["caller_id"].as<std::string>(); } catch (...) {}
             try { calleeId = row["callee_id"].as<std::string>(); } catch (...) {}
             Json::Value ws;
-            ws["type"]    = "call_missed";
+            ws["type"] = "call_missed";
             ws["call_id"] = Json::Int64(callId);
             if (!callerId.empty()) ChatWsController::sendToUser(callerId, ws);
             if (!calleeId.empty() && calleeId != callerId)

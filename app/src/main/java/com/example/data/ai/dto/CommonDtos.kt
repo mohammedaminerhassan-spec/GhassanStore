@@ -1,22 +1,18 @@
 package com.example.data.ai.dto
-
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
-
 @JsonClass(generateAdapter = true)
 data class OkResponseDto(
     val ok: Boolean = true,
     val message: String = "",
     val status: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class IdResponseDto(
     val id: String = "",
     val message: String = "",
     val status: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class HealthResponseDto(
     val status: String = "",
@@ -24,21 +20,18 @@ data class HealthResponseDto(
     val redis: Boolean = false,
     val workers: Map<String, Int> = emptyMap()
 )
-
 @JsonClass(generateAdapter = true)
 data class FollowResponseDto(
     val ok: Boolean = false,
     val following: Boolean = true,
     val message: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class CommentListResponseDto(
     val comments: List<ReelCommentResponseDto> = emptyList(),
     val count: Int = 0,
     val hasMore: Boolean = false
 )
-
 @JsonClass(generateAdapter = true)
 data class ReelCommentResponseDto(
     val id: String = "",
@@ -48,17 +41,14 @@ data class ReelCommentResponseDto(
     @Json(name = "merchant_avatar") val merchantAvatar: String = "",
     val text: String = "",
     @Json(name = "image_url") val imageUrl: String = "",
-
     val timestamp: Long = 0L
 )
-
 @JsonClass(generateAdapter = true)
 data class VerifyEmailResponseDto(
     val ok: Boolean = false,
     val message: String = "",
     val verified: Boolean = false
 )
-
 @JsonClass(generateAdapter = true)
 data class CreateReelResponseDto(
     val id: String = "",
@@ -67,20 +57,17 @@ data class CreateReelResponseDto(
     val moderationStatus: String = "",
     val isVisible: Boolean = true
 )
-
 @JsonClass(generateAdapter = true)
 data class CallActionResponseDto(
     val message: String = "",
     val status: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class ProductScoreDto(
     val product_id: String = "",
     val score: Float = 0f,
     @Json(name = "overall_score") val overallScore: Float = 0f
 )
-
 @JsonClass(generateAdapter = true)
 data class ConversationReadDto(
     @Json(name = "unreadCount") val unreadCount: Int = 0,
@@ -88,7 +75,6 @@ data class ConversationReadDto(
 ) {
     val count: Int get() = unreadCount + unreadCountSnake
 }
-
 @JsonClass(generateAdapter = true)
 data class ModerationCheckRequest(
     @Json(name = "title") val title: String = "",
@@ -96,7 +82,6 @@ data class ModerationCheckRequest(
     @Json(name = "description") val description: String = "",
     @Json(name = "language") val language: String = "ar"
 )
-
 @JsonClass(generateAdapter = true)
 data class UpdateProductRequest(
     @Json(name = "title") val title: String? = null,

@@ -1,10 +1,8 @@
 package com.example.ui.viewmodel
-
 import androidx.lifecycle.ViewModel
 import com.example.data.ai.remote.AiApiService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-
 @HiltViewModel
 class EmailVerificationViewModel @Inject constructor(
     private val aiApiService: AiApiService
@@ -15,9 +13,7 @@ class EmailVerificationViewModel @Inject constructor(
             resp.isSuccessful
         } catch (_: Exception) { false }
     }
-
     suspend fun resendCode(email: String): Boolean {
-
         return try {
             val resp = aiApiService.verifyEmail(email, "")
             resp.isSuccessful

@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,7 +45,6 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.ReelViewModel
 import kotlinx.coroutines.launch
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -66,18 +64,15 @@ fun ContentManagementScreen(
     var selectedTab by rememberSaveable { mutableStateOf(0) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var showAddProductSheet by rememberSaveable { mutableStateOf(false) }
-
     val animProgress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         animProgress.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 200f))
     }
-
     LaunchedEffect(initialOpenAddProduct) {
         if (initialOpenAddProduct) {
             onNavigateToAddProduct()
         }
     }
-
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -101,7 +96,6 @@ fun ContentManagementScreen(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
         ) {
             Spacer(Modifier.height(8.dp))
-
             Row(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LocalAppColors.current.surfaceVariant).padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -120,9 +114,7 @@ fun ContentManagementScreen(
                     }
                 }
             }
-
             Spacer(Modifier.height(12.dp))
-
             if (selectedTab == 0) {
                 ProductsList(products = products,
                     onEdit = { editingProduct = it },
@@ -144,7 +136,6 @@ fun ContentManagementScreen(
             }
         }
     }
-
     if (showAddProductSheet) {
         SimpleAddProductSheet(
             productViewModel = productViewModel,
@@ -152,7 +143,6 @@ fun ContentManagementScreen(
             onNavigateToReelEditor = onNavigateToReelEditor
         )
     }
-
     editingProduct?.let { product ->
         EditProductDialog(
             product = product,
@@ -165,7 +155,6 @@ fun ContentManagementScreen(
         )
     }
 }
-
 @Composable
 private fun ProductsList(
     products: List<ProductEntity>,
@@ -193,7 +182,6 @@ private fun ProductsList(
         item { Spacer(Modifier.height(80.dp)) }
     }
 }
-
 @Composable
 private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, onDelete: () -> Unit, animProgress: Float) {
     val displayImage = remember(product.logoUri, product.imagesUris) {
@@ -233,7 +221,6 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
         }
     }
 }
-
 @Composable
 private fun ReelsList(reels: List<ReelEntity>, onDelete: (ReelEntity) -> Unit, animProgress: Float) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -243,7 +230,6 @@ private fun ReelsList(reels: List<ReelEntity>, onDelete: (ReelEntity) -> Unit, a
         item { Spacer(Modifier.height(80.dp)) }
     }
 }
-
 @Composable
 private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgress: Float) {
     Card(
@@ -280,7 +266,6 @@ private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgr
         }
     }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SimpleAddProductSheet(
@@ -302,10 +287,8 @@ private fun SimpleAddProductSheet(
     val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) productImages = productImages + uris.map { it.toString() }
     }
-
     val categories = listOf("إلكترونيات", "سيارات", "ملابس", "منازل", "هواتف", "حواسيب", "ساعات", "عقارات", "أدوات", "صحة وجمال", "رياضة", "كتب", "ألعاب", "خدمات", "أخرى")
     val currencies = listOf("MAD", "USD", "EUR", "GBP", "SAR")
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = LocalAppColors.current.surfaceVariant,
@@ -316,9 +299,7 @@ private fun SimpleAddProductSheet(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
         ) {
             Text("إضافة منتج جديد", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = LocalAppColors.current.onBackground)
-
             GsTextField(value = title, onValueChange = { title = it }, label = "اسم المنتج *", placeholder = "مثال: iPhone 15", leadingIcon = Icons.Default.ShoppingBag, modifier = Modifier.fillMaxWidth())
-
             ExposedDropdownMenuBox(expanded = categoryExpanded, onExpandedChange = { categoryExpanded = it }) {
                 OutlinedTextField(value = category, onValueChange = {}, readOnly = true, label = { Text("الفئة") }, leadingIcon = { Icon(Icons.Default.Category, null, tint = BrandLight) },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) }, modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable), shape = RoundedCornerShape(AppRadius.md), colors = gsTextFieldColors())
@@ -326,7 +307,6 @@ private fun SimpleAddProductSheet(
                     categories.forEach { cat -> DropdownMenuItem(text = { Text(cat, color = LocalAppColors.current.onBackground) }, onClick = { category = cat; categoryExpanded = false }) }
                 }
             }
-
             Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm), modifier = Modifier.fillMaxWidth()) {
                 GsTextField(value = price, onValueChange = { price = it }, label = "السعر *", leadingIcon = Icons.Default.AttachMoney, modifier = Modifier.weight(1f))
                 ExposedDropdownMenuBox(expanded = currencyExpanded, onExpandedChange = { currencyExpanded = it }, modifier = Modifier.width(110.dp)) {
@@ -337,10 +317,8 @@ private fun SimpleAddProductSheet(
                     }
                 }
             }
-
             GsTextField(value = stock, onValueChange = { stock = it }, label = "الكمية المتاحة", leadingIcon = Icons.Default.Inventory, modifier = Modifier.fillMaxWidth())
             GsTextField(value = description, onValueChange = { description = it }, label = "الوصف التسويقي", placeholder = "اكتب وصفاً جذاباً...", modifier = Modifier.fillMaxWidth().height(100.dp), singleLine = false)
-
             Text("صور المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
                 item {
@@ -361,9 +339,7 @@ private fun SimpleAddProductSheet(
                     }
                 }
             }
-
             Spacer(Modifier.height(8.dp))
-
             Button(
                 onClick = {
                     val p = price.toDoubleOrNull()
@@ -386,12 +362,10 @@ private fun SimpleAddProductSheet(
                 colors = ButtonDefaults.buttonColors(containerColor = BrandLight),
                 shape = RoundedCornerShape(AppRadius.sm)
             ) { Text("نشر المنتج في المتجر", color = Color.White, fontWeight = FontWeight.Bold) }
-
             TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("إلغاء", color = LocalAppColors.current.onSurfaceMuted) }
         }
     }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EditProductDialog(
@@ -413,7 +387,6 @@ private fun EditProductDialog(
     val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) productImages = productImages + uris.map { it.toString() }
     }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = LocalAppColors.current.surfaceVariant,
@@ -426,7 +399,6 @@ private fun EditProductDialog(
                     GsTextField(value = stock, onValueChange = { stock = it }, label = "الكمية", modifier = Modifier.weight(1f))
                 }
                 GsTextField(value = description, onValueChange = { description = it }, label = "الوصف", modifier = Modifier.fillMaxWidth().height(80.dp), singleLine = false)
-
                 Text("صور المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
                 androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
                     item {

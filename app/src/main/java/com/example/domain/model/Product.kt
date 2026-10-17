@@ -1,5 +1,4 @@
 package com.example.domain.model
-
 data class Product(
     val id: String,
     val title: String,
@@ -24,7 +23,6 @@ data class Product(
     val facebookLink: String = "",
     val instagramLink: String = "",
     val whatsappNumber: String = "",
-
     val barcodeValue: String = "",
     val barcodeImageUri: String = "",
     val barcodeType: String = ""
@@ -36,7 +34,6 @@ data class Product(
     }.distinct().filter { it.isNotBlank() }
     val effectiveWhatsapp: String get() = whatsappNumber.ifBlank { merchantPhone }
 }
-
 data class Reel(
     val id: String,
     val productId: String,
@@ -53,7 +50,6 @@ data class Reel(
     val isVisible: Boolean = true,
     val dateAdded: Long = System.currentTimeMillis()
 )
-
 data class Merchant(
     val id: String,
     val name: String,
@@ -69,7 +65,6 @@ data class Merchant(
     val isVerified: Boolean = false,
     val hasSubscription: Boolean = false
 )
-
 data class AppConversation(
     val id: String,
     val user1Id: String,
@@ -80,10 +75,8 @@ data class AppConversation(
     val lastMessageAt: Long = System.currentTimeMillis(),
     val unreadCount: Int = 0,
     val isOnline: Boolean = false,
-
     val lastSeq: Long = 0L
 )
-
 data class AppMessage(
     val id: String,
     val conversationId: String,
@@ -93,7 +86,6 @@ data class AppMessage(
     val mediaUrl: String = "",
     val isRead: Boolean = false,
     val timestamp: Long = System.currentTimeMillis(),
-
     val durationSeconds: Int = 0,
     val fileName: String = "",
     val fileSize: Long = 0L,

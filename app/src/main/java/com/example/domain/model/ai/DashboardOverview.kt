@@ -1,5 +1,4 @@
 package com.example.domain.model.ai
-
 data class DashboardOverview(
     val period: String,
     val totals: DashboardTotals,
@@ -8,7 +7,6 @@ data class DashboardOverview(
     val series: List<DashboardPoint>,
     val topProducts: List<DashboardTopProduct>
 )
-
 data class DashboardTotals(
     val views: Long = 0L,
     val clicks: Long = 0L,
@@ -20,12 +18,10 @@ data class DashboardTotals(
     val activeProducts: Int = 0,
     val newProducts: Int = 0
 )
-
 data class DashboardRates(
     val ctr: Double = 0.0,
     val conversion: Double = 0.0
 )
-
 data class DashboardGrowth(
     val views: Double = 0.0,
     val clicks: Double = 0.0,
@@ -33,7 +29,6 @@ data class DashboardGrowth(
     val orders: Double = 0.0,
     val revenue: Double = 0.0
 )
-
 data class DashboardPoint(
     val date: String = "",
     val views: Long = 0L,
@@ -42,7 +37,6 @@ data class DashboardPoint(
     val orders: Long = 0L,
     val revenue: Double = 0.0
 )
-
 data class DashboardTopProduct(
     val productId: String,
     val title: String,

@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -53,7 +52,6 @@ import com.example.data.media.FFmpegEngine
 import com.example.data.media.MediaStorage
 import com.example.core.util.ConnectivityUtil
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReelEditorScreen(
@@ -63,20 +61,15 @@ fun ReelEditorScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-
     val savedVideoUriString by viewModel.draftVideoUri.collectAsStateWithLifecycle()
-
     var selectedVideoUri by remember(savedVideoUriString) {
         mutableStateOf(savedVideoUriString?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
     }
     var videoFileName by rememberSaveable { mutableStateOf("") }
-
     var reelTitle by rememberSaveable { mutableStateOf("") }
     var reelDescription by rememberSaveable { mutableStateOf("") }
     var reelHashtags by rememberSaveable { mutableStateOf("") }
-
     var processingStep by remember { mutableIntStateOf(0) }
-
     var processingMessage by remember { mutableStateOf("") }
     var isPublishing by remember { mutableStateOf(false) }
     var aiRejectionReason by remember { mutableStateOf("") }
@@ -86,10 +79,8 @@ fun ReelEditorScreen(
     var savedPercent by remember { mutableFloatStateOf(0f) }
     var probedInfo by remember { mutableStateOf<FFmpegEngine.VideoProbe?>(null) }
     var isCompressing by remember { mutableStateOf(false) }
-
     var thumbnailUri by remember { mutableStateOf<String?>(null) }
     var selectedThumbnailIndex by remember { mutableIntStateOf(0) }
-
     var customThumbnailUri by remember { mutableStateOf<Uri?>(null) }
     var customAudioUri by remember { mutableStateOf<Uri?>(null) }
     var linkedProductId by rememberSaveable { mutableStateOf("") }
@@ -98,15 +89,12 @@ fun ReelEditorScreen(
     val sellerProducts = remember(allProducts, sessionUser?.id) {
         allProducts.filter { it.merchantId == (sessionUser?.id ?: "") }
     }
-
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? -> uri?.let { customThumbnailUri = it } }
-
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? -> uri?.let { customAudioUri = it } }
-
     var hasMediaPermission by remember {
         mutableStateOf(
             if (Build.VERSION.SDK_INT >= 33) {
@@ -146,17 +134,13 @@ fun ReelEditorScreen(
             onGranted()
         }
     }
-
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
-
     val uploadWorkId by viewModel.uploadWorkId.collectAsStateWithLifecycle()
     val uploadWorkInfo by remember(uploadWorkId) {
         uploadWorkId?.let { androidx.work.WorkManager.getInstance(context).getWorkInfoByIdFlow(it) }
             ?: kotlinx.coroutines.flow.flowOf(null)
     }.collectAsStateWithLifecycle(initialValue = null)
-
     fun launchReelPublish() {
-
         if (reelTitle.isBlank()) {
             Toast.makeText(context, "الرجاء إدخال عنوان للريلز", Toast.LENGTH_SHORT).show()
             return
@@ -177,7 +161,6 @@ fun ReelEditorScreen(
                 val finalDescription = reelDescription.ifBlank { reelTitle }
                 val hashtagsSuffix = reelHashtags
                 viewModel.updateReelUploadProgress(reelId, 0.05f)
-
                 isCompressing = true
                 processingMessage = "جارٍ ضغط الفيديو..."
                 var lastProgressEmit = 0L
@@ -228,7 +211,6 @@ fun ReelEditorScreen(
                 processingMessage = "تم الضغط ✓ — جارٍ الحفظ..."
                 Log.i("ReelEditorScreen", "Publish compress: ${prep.originalWidth}x${prep.originalHeight} → ${if (prep.sizeAfter > 0 && prep.sizeAfter <= 8L * 1024L * 1024L) "480p/720p" else "720p"}, saved ${"%.0f".format(prep.compressionRatio)}%")
                 viewModel.updateReelUploadProgress(reelId, 0.5f)
-
                 val (persistentVideo, persistentThumb, persistentAudio) = withContext(Dispatchers.IO) {
                     val pVideo = MediaStorage.copyUriToPersistent(context, prep.outputUri, "reel_video")
                     val thumbSource = customThumbnailUri
@@ -252,7 +234,6 @@ fun ReelEditorScreen(
                     } else ""
                     Triple(pVideo, pThumb, pAudio)
                 }
-
                 val newReel = ReelEntity(
                     id = reelId,
                     productId = linkedProductId,
@@ -268,12 +249,7 @@ fun ReelEditorScreen(
                     isVisible = false
                 )
                 viewModel.repository.insertReel(newReel)
-                // The outbox worker was just scheduled by insertReel. This screen also
-                // uploads inline for immediate feedback, so the worker must be cancelled
-                // or both run for the same reelId: the loser gets 409 and reports failure
-                // even though the reel is published.
                 viewModel.repository.cancelScheduledReelUpload(reelId)
-
                 var remoteVideoForError = ""
                 if (online) {
                     val serverOk = withContext(Dispatchers.IO) {
@@ -300,8 +276,6 @@ fun ReelEditorScreen(
                             thumbnailUrl = rt.ifBlank { rv },
                             audioUrl = ra
                         )
-                        // 409 = the row already exists (worker or a previous tap got there
-                        // first). The reel is published either way.
                         val ok = code == 409 || (code in 200..299)
                         val serverVisible = body?.isVisible ?: true
                         if (ok) {
@@ -348,7 +322,6 @@ fun ReelEditorScreen(
             }
         }
     }
-
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -357,14 +330,12 @@ fun ReelEditorScreen(
             viewModel.setDraftVideoUri(it.toString())
             videoFileName = it.lastPathSegment ?: "video.mp4"
             thumbnailUri = it.toString()
-
             coroutineScope.launch {
                 processingStep = 1
                 compressProgress = 0f
                 processingMessage = "جارٍ تحليل الفيديو..."
                 probedInfo = null
                 wasReencoded = false
-
                 val probe = FFmpegEngine.probeVideo(context, it)
                 if (probe.isFailure) {
                     processingMessage = "تعذر قراءة الفيديو"
@@ -379,14 +350,12 @@ fun ReelEditorScreen(
                 probedInfo = probe.getOrThrow()
                 selectedVideoUri = it
                 viewModel.setDraftVideoUri(it.toString())
-
                 val thumbResult = FFmpegEngine.generateThumbnail(context, it, 1f)
                 thumbnailUri = if (thumbResult.isSuccess) {
                     Uri.fromFile(thumbResult.getOrThrow()).toString()
                 } else {
                     it.toString()
                 }
-
                 processingStep = 2
                 processingMessage = "جارٍ فحص المحتوى..."
                 viewModel.inspectContentForPublish(
@@ -419,13 +388,10 @@ fun ReelEditorScreen(
             }
         }
     }
-
     val scrollState = rememberScrollState()
-
     val reelFilledSteps = (if (selectedVideoUri != null) 1 else 0) +
         (if (reelTitle.isNotBlank()) 1 else 0) +
         (if (processingStep >= 3) 1 else 0)
-
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -436,7 +402,6 @@ fun ReelEditorScreen(
                 visible = selectedVideoUri != null,
                 isLoading = isPublishing,
                 onPublish = {
-
                     if (processingStep == 4) {
                         Toast.makeText(context, "المحتوى مرفوض — يرجى تعديل العنوان أو الوصف", Toast.LENGTH_SHORT).show()
                         return@ReelPublishBar
@@ -460,7 +425,6 @@ fun ReelEditorScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Spacer(Modifier.height(4.dp))
-
             ReelSectionCard(
                 number = "1",
                 title = "فيديو الريلز",
@@ -473,7 +437,6 @@ fun ReelEditorScreen(
                         onPickVideo = { ensureMediaPermission { videoPickerLauncher.launch("video/*") } }
                     )
                 } else {
-
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -507,20 +470,17 @@ fun ReelEditorScreen(
                     }
                 }
             }
-
             AnimatedVisibility(
                 visible = selectedVideoUri != null && processingStep >= 1,
                 enter = fadeIn() + slideInVertically(initialOffsetY = { it })
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-
                     ReelSectionCard(
                         number = "2",
                         title = "التفاصيل",
                         subtitle = "العنوان والوصف والهاشتاقات",
                         index = 1
                     ) {
-
                     GsTextField(
                         value = reelTitle,
                         onValueChange = { reelTitle = it },
@@ -528,7 +488,6 @@ fun ReelEditorScreen(
                         placeholder = "مثال: أجمل قفطان مغربي لموسم 2026",
                         leadingIcon = Icons.Default.Title
                     )
-
                     Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -588,7 +547,6 @@ fun ReelEditorScreen(
                                 )
                             }
                         }
-
                         OutlinedTextField(
                             value = reelDescription,
                             onValueChange = { reelDescription = it },
@@ -609,7 +567,6 @@ fun ReelEditorScreen(
                             maxLines = 6
                         )
                     }
-
                     GsTextField(
                         value = reelHashtags,
                         onValueChange = { reelHashtags = it },
@@ -618,19 +575,16 @@ fun ReelEditorScreen(
                         leadingIcon = Icons.Default.Tag
                     )
                     }
-
                     ReelSectionCard(
                         number = "3",
                         title = "الغلاف والربط",
                         subtitle = "صورة الغلاف والصوت والمنتج (اختياري)",
                         index = 2
                     ) {
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
                     ) {
-
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -655,7 +609,6 @@ fun ReelEditorScreen(
                                 }
                             }
                         }
-
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -679,7 +632,6 @@ fun ReelEditorScreen(
                             }
                         }
                     }
-
                     var productDropdownExpanded by remember { mutableStateOf(false) }
                     val selectedProduct = sellerProducts.find { it.id == linkedProductId }
                     ExposedDropdownMenuBox(
@@ -739,11 +691,9 @@ fun ReelEditorScreen(
                     }
                 }
             }
-
             Spacer(modifier = Modifier.height(96.dp))
         }
     }
-
     if (showRejectionDialog) {
         AlertDialog(
             onDismissRequest = { showRejectionDialog = false },
@@ -785,7 +735,6 @@ fun ReelEditorScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showRejectionDialog = false
-
                     processingStep = 1
                     processingMessage = ""
                 }) {
@@ -795,7 +744,6 @@ fun ReelEditorScreen(
             dismissButton = {
                 TextButton(onClick = {
                     showRejectionDialog = false
-
                     try {
                         val uri = selectedVideoUri
                         if (uri != null && uri.scheme == "file") {
@@ -817,7 +765,6 @@ fun ReelEditorScreen(
             }
         )
     }
-
     if (isPublishing) {
         Column(
             modifier = Modifier
@@ -841,7 +788,6 @@ fun ReelEditorScreen(
                     color = LocalAppColors.current.onBackground
                 )
             }
-
             val realProgress = reelUploadState?.progress?.coerceIn(0.02f, 1f) ?: 0.05f
             LinearProgressIndicator(
                 progress = { realProgress },
@@ -855,10 +801,8 @@ fun ReelEditorScreen(
         }
     }
 }
-
 @Composable
 private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingStep: Int) {
-
     val steps = filledSteps.coerceIn(0, 3)
     val statusText = when (processingStep) {
         1 -> "الذكاء الاصطناعي يجهز الفيديو..."
@@ -890,7 +834,6 @@ private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingSte
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("استوديو الريلز", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White)
-
                     if (processingStep in 1..2) {
                         val pulse by rememberInfiniteTransition(label = "live").animateFloat(
                             initialValue = 0.35f, targetValue = 1f,
@@ -905,7 +848,6 @@ private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingSte
                 }
                 Text(statusText, fontSize = 12.sp, color = Color(0xFF9CA3AF), maxLines = 1)
             }
-
             Box(
                 modifier = Modifier.size(42.dp)
                     .background(Brush.linearGradient(GradientBrand), CircleShape),
@@ -914,7 +856,6 @@ private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingSte
                 Icon(Icons.Default.MovieCreation, "ستوديو", tint = Color.White, modifier = Modifier.size(22.dp))
             }
         }
-
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             repeat(3) { i ->
                 Box(
@@ -931,10 +872,8 @@ private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingSte
         }
     }
 }
-
 @Composable
 private fun ReelPublishBar(visible: Boolean, isLoading: Boolean, onPublish: () -> Unit) {
-
     val sweep by rememberInfiniteTransition(label = "shine").animateFloat(
         initialValue = -0.5f, targetValue = 1.5f,
         animationSpec = infiniteRepeatable(tween(2300, easing = LinearEasing), RepeatMode.Restart),
@@ -970,7 +909,6 @@ private fun ReelPublishBar(visible: Boolean, isLoading: Boolean, onPublish: () -
                     contentAlignment = Alignment.Center
                 ) {
                     if (!isLoading) {
-
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -997,7 +935,6 @@ private fun ReelPublishBar(visible: Boolean, isLoading: Boolean, onPublish: () -
         }
     }
 }
-
 @Composable
 private fun ReelSectionCard(
     number: String,
@@ -1007,7 +944,6 @@ private fun ReelSectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     var visible by remember { mutableStateOf(false) }
-
     LaunchedEffect(Unit) { delay(index * 130L); visible = true }
     AnimatedVisibility(
         visible = visible,
@@ -1041,7 +977,6 @@ private fun ReelSectionCard(
         }
     }
 }
-
 @Composable
 private fun VideoPickerCard(onPickVideo: () -> Unit) {
     Card(
@@ -1064,14 +999,12 @@ private fun VideoPickerCard(onPickVideo: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-
             Box(contentAlignment = Alignment.Center) {
                 val halo by rememberInfiniteTransition(label = "halo").animateFloat(
                     initialValue = 0.72f, targetValue = 1.28f,
                     animationSpec = infiniteRepeatable(tween(1700, easing = FastOutSlowInEasing), RepeatMode.Restart),
                     label = "halo"
                 )
-
                 Box(
                     modifier = Modifier
                         .size(104.dp * halo)
@@ -1080,7 +1013,6 @@ private fun VideoPickerCard(onPickVideo: () -> Unit) {
                             CircleShape
                         )
                 )
-
             Box(
                 modifier = Modifier
                     .size(100.dp)
@@ -1107,18 +1039,14 @@ private fun VideoPickerCard(onPickVideo: () -> Unit) {
                 }
             }
             }
-
             Spacer(modifier = Modifier.height(AppSpacing.xl))
-
             Text(
                 text = "اختر فيديو من هاتفك",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = LocalAppColors.current.onBackground
             )
-
             Spacer(modifier = Modifier.height(AppSpacing.sm))
-
             Text(
                 text = "صيغ مدعومة: MP4, MOV, AVI\nسيتم ضغط الفيديو تلقائياً",
                 style = MaterialTheme.typography.bodySmall,
@@ -1126,9 +1054,7 @@ private fun VideoPickerCard(onPickVideo: () -> Unit) {
                 textAlign = TextAlign.Center,
                 lineHeight = 18.sp
             )
-
             Spacer(modifier = Modifier.height(AppSpacing.xl))
-
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(AppRadius.lg))
@@ -1145,7 +1071,6 @@ private fun VideoPickerCard(onPickVideo: () -> Unit) {
         }
     }
 }
-
 @Composable
 private fun VideoPreviewCard(
     videoUri: Uri,
@@ -1166,7 +1091,6 @@ private fun VideoPreviewCard(
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
     ) {
         Column {
-
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1180,7 +1104,6 @@ private fun VideoPreviewCard(
                             setOnPreparedListener { mp ->
                                 mp.isLooping = true
                                 mp.setVolume(0f, 0f)
-
                                 val videoRatio = if (mp.videoHeight > 0) mp.videoWidth.toFloat() / mp.videoHeight else 1f
                                 val viewRatio = if (height > 0) width.toFloat() / height else 1f
                                 if (videoRatio > viewRatio) {
@@ -1196,14 +1119,12 @@ private fun VideoPreviewCard(
                     },
                     modifier = Modifier.fillMaxSize(),
                     update = { view ->
-
                         if (view.tag != videoUri) {
                             view.tag = videoUri
                             view.setVideoURI(videoUri)
                             view.start()
                         }
                     },
-
                     onRelease = { view ->
                         try {
                             view.stopPlayback()
@@ -1211,7 +1132,6 @@ private fun VideoPreviewCard(
                         } catch (_: Exception) {}
                     }
                 )
-
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -1226,9 +1146,7 @@ private fun VideoPreviewCard(
                         color = Color.White
                     )
                 }
-
                 if (processingStep in 1..2) {
-
                     Column(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -1270,7 +1188,6 @@ private fun VideoPreviewCard(
                         }
                     }
                 }
-
                 if (processingStep >= 3) {
                     Box(
                         modifier = Modifier
@@ -1298,7 +1215,6 @@ private fun VideoPreviewCard(
                     }
                 }
             }
-
             AnimatedVisibility(visible = processingStep >= 1) {
                 Column(
                     modifier = Modifier

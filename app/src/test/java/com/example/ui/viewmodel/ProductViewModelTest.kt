@@ -1,5 +1,4 @@
 package com.example.ui.viewmodel
-
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.security.SecureStorage
@@ -25,31 +24,23 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ProductViewModelTest {
-
     @get:Rule
     var instantExecutorRule = InstantTaskExecutorRule()
-
     private val dispatcher = UnconfinedTestDispatcher()
-
     private val repository: ShopRepository = mock()
     private val secureStorage: SecureStorage = mock()
     private val engagementRepository: EngagementRepository = mock()
     private val aiApiService: AiApiService = mock()
-
     private val favoriteIds = MutableStateFlow(emptySet<String>())
-
     private lateinit var viewModel: ProductViewModel
-
     @Before
     fun setup() {
         Dispatchers.setMain(dispatcher)
         whenever(repository.getAllProducts()).thenReturn(flowOf(emptyList()))
-
         whenever(engagementRepository.favoriteProductIds).thenReturn(favoriteIds)
         whenever(engagementRepository.searchHistory).thenReturn(MutableStateFlow(emptyList()))
         viewModel = ProductViewModel(
@@ -60,12 +51,10 @@ class ProductViewModelTest {
             aiApiService
         )
     }
-
     @After
     fun tearDown() {
         Dispatchers.resetMain()
     }
-
     @Test
     fun `loadAllProducts - populates products`() {
         val products = listOf(
@@ -86,26 +75,20 @@ class ProductViewModelTest {
             )
         )
         whenever(repository.getAllProducts()).thenReturn(flowOf(products))
-
         viewModel.loadAllProducts()
-
         assert(viewModel.products.value == products)
     }
-
     @Test
     fun `addProduct - delegates to repository with mapped args`() = runTest {
         viewModel.addProduct("title", "desc", "cat", 1, 100.0, "MAD", "logo", "", "", "212600000000")
-
         verify(repository).addProduct(
             "title", "desc", "cat", 1, 100.0, "MAD", "logo", "", "",
             null, 0.0, 0.0, "", "", "", "", "212600000000", "", "", ""
         )
     }
-
     @Test
     fun `toggleFavorite - delegates to engagement repository`() = runTest {
         viewModel.toggleFavorite("product_1")
-
         verify(engagementRepository).toggleFavorite("product_1")
     }
 }

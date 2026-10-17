@@ -1,5 +1,4 @@
 package com.example.ui.viewmodel
-
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -30,7 +29,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
-
 @HiltViewModel
 class AIViewModel @Inject constructor(
     application: Application,
@@ -48,49 +46,34 @@ class AIViewModel @Inject constructor(
     private val aiProductAnalysisRepository: IAiProductAnalysisRepository,
     private val shopRepository: com.example.data.repository.ShopRepository
 ) : AndroidViewModel(application) {
-
     private val _analysisResult = MutableStateFlow<ProductAnalysisResult?>(null)
     val analysisResult: StateFlow<ProductAnalysisResult?> = _analysisResult.asStateFlow()
-
     private val _isAnalyzing = MutableStateFlow(false)
     val isAnalyzing: StateFlow<Boolean> = _isAnalyzing.asStateFlow()
-
     private val _moderationResult = MutableStateFlow<ContentModerationResult?>(null)
     val moderationResult: StateFlow<ContentModerationResult?> = _moderationResult.asStateFlow()
-
     private val _isModerating = MutableStateFlow(false)
     val isModerating: StateFlow<Boolean> = _isModerating.asStateFlow()
-
     private val _recommendations = MutableStateFlow<List<ProductEntity>>(emptyList())
     val recommendations: StateFlow<List<ProductEntity>> = _recommendations.asStateFlow()
-
     private val _searchResults = MutableStateFlow<List<ProductEntity>>(emptyList())
     val searchResults: StateFlow<List<ProductEntity>> = _searchResults.asStateFlow()
-
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
-
     private val _analyticsReport = MutableStateFlow<String?>(null)
     val analyticsReport: StateFlow<String?> = _analyticsReport.asStateFlow()
-
     private val _isLoadingAnalytics = MutableStateFlow(false)
     val isLoadingAnalytics: StateFlow<Boolean> = _isLoadingAnalytics.asStateFlow()
-
     private val _coachMessages = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val coachMessages: StateFlow<List<Pair<String, String>>> = _coachMessages.asStateFlow()
-
     private val _isCoachLoading = MutableStateFlow(false)
     val isCoachLoading: StateFlow<Boolean> = _isCoachLoading.asStateFlow()
-
     private val _priceSuggestion = MutableStateFlow<String?>(null)
     val priceSuggestion: StateFlow<String?> = _priceSuggestion.asStateFlow()
-
     private val _isGettingPrice = MutableStateFlow(false)
     val isGettingPrice: StateFlow<Boolean> = _isGettingPrice.asStateFlow()
-
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
-
     fun analyzeProduct(product: ProductEntity) {
         _isAnalyzing.value = true
         _error.value = null
@@ -101,7 +84,6 @@ class AIViewModel @Inject constructor(
             _isAnalyzing.value = false
         }
     }
-
     fun moderateContent(title: String, category: String, description: String, videoUrl: String?) {
         _isModerating.value = true
         viewModelScope.launch {
@@ -114,7 +96,6 @@ class AIViewModel @Inject constructor(
             }
         }
     }
-
     fun analyzeReelVideo(videoUrl: String, title: String, description: String) {
         _isModerating.value = true
         viewModelScope.launch {
@@ -127,7 +108,6 @@ class AIViewModel @Inject constructor(
             }
         }
     }
-
     fun analyzeProductImages(imageUrls: List<String>, title: String, description: String) {
         _isModerating.value = true
         viewModelScope.launch {
@@ -140,7 +120,6 @@ class AIViewModel @Inject constructor(
             }
         }
     }
-
     fun getRecommendations(userId: String) {
         viewModelScope.launch {
             val result = getRecommendationsUseCase(userId)
@@ -168,7 +147,6 @@ class AIViewModel @Inject constructor(
             }.onFailure { _error.value = it.message }
         }
     }
-
     fun semanticSearch(query: String, category: String? = null) {
         if (query.isBlank()) return
         _isSearching.value = true
@@ -198,7 +176,6 @@ class AIViewModel @Inject constructor(
             }.onFailure { _error.value = it.message }
         }
     }
-
     fun rankFeed() {
         viewModelScope.launch {
             val products = shopRepository.getAllProducts().first()
@@ -206,7 +183,6 @@ class AIViewModel @Inject constructor(
             result.onFailure { _error.value = it.message }
         }
     }
-
     fun getMarketplaceAnalytics(type: String = "WEEKLY") {
         _isLoadingAnalytics.value = true
         viewModelScope.launch {
@@ -222,13 +198,11 @@ class AIViewModel @Inject constructor(
                 .onFailure { _error.value = it.message }
         }
     }
-
     fun generateSmartNotification(userId: String) {
         viewModelScope.launch {
             generateSmartNotificationUseCase(userId)
         }
     }
-
     fun analyzeImage(imageUrl: String) {
         viewModelScope.launch {
             val uri = Uri.parse(imageUrl)
@@ -236,7 +210,6 @@ class AIViewModel @Inject constructor(
             result.onFailure { _error.value = it.message }
         }
     }
-
     fun sendCoachMessage(
         message: String,
         merchantName: String,
@@ -257,7 +230,6 @@ class AIViewModel @Inject constructor(
         val currentHistory = _coachMessages.value.toMutableList()
         currentHistory.add("user" to message)
         _coachMessages.value = currentHistory
-
         viewModelScope.launch {
             val response = getSalesCoachResponseUseCase.getCoachResponse(
                 merchantName = merchantName,
@@ -283,11 +255,9 @@ class AIViewModel @Inject constructor(
             _coachMessages.value = updatedHistory
         }
     }
-
     fun clearCoachChat() {
         _coachMessages.value = emptyList()
     }
-
     fun getPriceSuggestion(title: String, description: String, category: String, language: String) {
         _isGettingPrice.value = true
         viewModelScope.launch {
@@ -305,10 +275,8 @@ class AIViewModel @Inject constructor(
             }
         }
     }
-
     fun clearPriceSuggestion() {
         _priceSuggestion.value = null
     }
-
     fun clearError() { _error.value = null }
 }

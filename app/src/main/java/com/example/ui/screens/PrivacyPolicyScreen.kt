@@ -1,6 +1,5 @@
 package com.example.ui.screens
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 import android.annotation.SuppressLint
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -28,7 +27,6 @@ import com.example.R
 import com.example.core.localization.Localization
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.viewmodel.AuthViewModel
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrivacyPolicyScreen(
@@ -40,11 +38,9 @@ fun PrivacyPolicyScreen(
     val privacyUrl = context.getString(R.string.privacy_policy_url)
     val termsUrl = context.getString(R.string.terms_url)
     val deletionUrl = context.getString(R.string.data_deletion_url)
-
     var currentUrl by remember { mutableStateOf(privacyUrl) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
-
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -60,7 +56,6 @@ fun PrivacyPolicyScreen(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -97,7 +92,6 @@ fun PrivacyPolicyScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 4.dp)
             )
             Box(modifier = Modifier.fillMaxSize().weight(1f)) {
-
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -113,7 +107,6 @@ fun PrivacyPolicyScreen(
                             settings.domStorageEnabled = true
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
                             settings.allowFileAccess = false
-
                             settings.textZoom = 100
                             loadUrl(currentUrl)
                         }
@@ -135,7 +128,6 @@ fun PrivacyPolicyScreen(
         }
     }
 }
-
 @Composable
 private fun LegalTab(
     icon: androidx.compose.ui.graphics.vector.ImageVector,

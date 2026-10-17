@@ -1,5 +1,4 @@
 package com.example.data.repository
-
 import android.content.Context
 import androidx.room.withTransaction
 import com.example.core.security.SecureStorage
@@ -14,7 +13,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
 class ReelStore(
     private val shopDao: ShopDao,
     private val context: Context,
@@ -24,9 +22,7 @@ class ReelStore(
     private val session: SessionState,
     private val media: MediaStore
 ) {
-
     fun getAllReels(): Flow<List<ReelEntity>> = shopDao.getAllReels()
-
     suspend fun insertReel(reel: ReelEntity) {
         val user = session.currentUserValue()
         shopDao.insertReel(reel)
@@ -35,9 +31,6 @@ class ReelStore(
             shopDao.insertMerchant(updatedUser)
             session.setCurrentUser(updatedUser)
         }
-
-        // P1-2.5: If the video URI is local (offline saved), enqueue in durable outbox
-        // so that ReelUploadWorker automatically publishes it when online.
         val isRemote = reel.videoUri.startsWith("http://") || reel.videoUri.startsWith("https://")
         if (!isRemote && reel.videoUri.isNotBlank()) {
             shopDao.insertReelOutbox(
@@ -55,29 +48,22 @@ class ReelStore(
             SyncManager(context).enqueueReelUpload(reel.id)
         }
     }
-
     suspend fun refreshReelRemoteUrls(reelId: String, videoUri: String, thumbnailUri: String, audioUri: String) {
         val existing = try { shopDao.getReelById(reelId) } catch (_: Exception) { null } ?: return
         shopDao.insertReel(existing.copy(videoUri = videoUri, thumbnailUri = thumbnailUri, audioUri = audioUri, isVisible = true))
         try { shopDao.deleteReelOutbox(reelId) } catch (_: Exception) {}
         SyncManager(context).cancelReelUpload(reelId)
     }
-
     suspend fun markReelVisible(reelId: String, visible: Boolean) {
         val existing = try { shopDao.getReelById(reelId) } catch (_: Exception) { null } ?: return
         if (existing.isVisible == visible) return
         shopDao.insertReel(existing.copy(isVisible = visible))
     }
-
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>> =
         shopDao.getReelsByMerchant(merchantId)
-
     suspend fun addReelDirectly(productId: String, videoUri: String, description: String) {
         val user = session.currentUserValue() ?: return
         val reelId = java.util.UUID.randomUUID().toString()
-
-        // P1-2.5 FIX: Insert local ReelEntity immediately so the UI shows the
-        // pending reel, but mark it isVisible=false until the server confirms.
         val reel = ReelEntity(
             id = reelId,
             productId = productId,
@@ -88,11 +74,9 @@ class ReelStore(
             merchantId = user.id,
             merchantName = user.name,
             merchantAvatar = user.avatarUri,
-            isVisible = false  // hidden until server confirms publication
+            isVisible = false
         )
         shopDao.insertReel(reel)
-
-        // Write to durable outbox — survives app kill, process restart, reboot.
         shopDao.insertReelOutbox(
             ReelOutboxEntity(
                 id = reelId,
@@ -105,35 +89,25 @@ class ReelStore(
                 status = "PENDING"
             )
         )
-
-        // Schedule WorkManager upload with network constraint + exponential backoff.
-        // This replaces the old fire-and-forget appScope.launch which was lost on
-        // app kill and had no retry mechanism.
         SyncManager(context).enqueueReelUpload(reelId)
-
         val updatedUser = user.copy(reelsCount = user.reelsCount + 1)
         shopDao.insertMerchant(updatedUser)
         session.setCurrentUser(updatedUser)
     }
-
     suspend fun retryReelUpload(reelId: String) {
         shopDao.resetReelOutboxToPending(reelId)
         SyncManager(context).enqueueReelUpload(reelId, replace = true)
     }
-
     suspend fun softDeleteReel(reelId: String) {
-
         val deletedOnServer = try {
             aiApiService.deleteReelOnServer(reelId).isSuccessful
         } catch (_: Exception) { false }
         if (!deletedOnServer) return
         shopDao.softDeleteReel(reelId)
     }
-
     suspend fun updateReelDescription(reelId: String, newDescription: String) {
         val existing = try { shopDao.getReelById(reelId) } catch (_: Exception) { null } ?: return
         shopDao.insertReel(existing.copy(description = newDescription))
-        // Best-effort server sync
         appScope.launch(Dispatchers.IO) {
             try {
                 aiApiService.updateReelDescription(reelId, mapOf("description" to newDescription))
@@ -142,8 +116,6 @@ class ReelStore(
             } catch (_: Exception) { }
         }
     }
-
-
     suspend fun reportReelView(reelId: String): Boolean = withContext(Dispatchers.IO) {
         if (reelId.isBlank()) return@withContext false
         return@withContext try {
@@ -157,12 +129,9 @@ class ReelStore(
             throw e
         } catch (_: Exception) { false }
     }
-
     suspend fun syncReelsFromServer(maxPages: Int = 20 ): Boolean = withContext(Dispatchers.IO) {
         try {
-
             val localIds = shopDao.getAllReelsSync(limit = 1000).map { it.id }.toSet().toMutableSet()
-
             var cursor: String? = null
             var pageCount = 0
             var hasMore = true
@@ -209,7 +178,6 @@ class ReelStore(
                         }
                     }
                 }
-
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
                 cursor = nextCursor
                 hasMore = more && cursor != null && serverReels.isNotEmpty()

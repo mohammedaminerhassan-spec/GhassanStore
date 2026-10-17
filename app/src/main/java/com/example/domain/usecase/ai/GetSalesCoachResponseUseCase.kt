@@ -1,5 +1,4 @@
 package com.example.domain.usecase.ai
-
 import com.example.core.domain.AppError
 import com.example.core.domain.Result
 import com.example.data.ai.remote.AiApiService
@@ -13,7 +12,6 @@ import com.example.data.ai.dto.PriceRangeRequestDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
-
 class GetSalesCoachResponseUseCase @Inject constructor(
     private val aiApiService: AiApiService
 ) {
@@ -54,7 +52,6 @@ class GetSalesCoachResponseUseCase @Inject constructor(
             Result.Error(AppError.Unknown(e))
         }
     }
-
     suspend fun moderateContent(
         title: String,
         description: String,
@@ -79,7 +76,6 @@ class GetSalesCoachResponseUseCase @Inject constructor(
             Result.Error(AppError.Unknown(e))
         }
     }
-
     suspend fun getPriceSuggestion(
         title: String,
         description: String,

@@ -1,6 +1,5 @@
 ﻿package com.example.ui.screens
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,7 +35,6 @@ import com.example.ui.viewmodel.AuthViewModel
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
 import androidx.hilt.navigation.compose.hiltViewModel
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditProfileScreen(
@@ -46,25 +44,20 @@ fun EditProfileScreen(
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
-
     val user by profileViewModel.currentProfile.collectAsStateWithLifecycle(initialValue = null)
     val context = LocalContext.current
     val scrollState = rememberScrollState()
-
     var name by remember(user?.id) { mutableStateOf(user?.name ?: "") }
     var phone by remember(user?.id) { mutableStateOf(user?.phone ?: "") }
     var location by remember { mutableStateOf("الدار البيضاء، المغرب") }
     var avatarUri by remember(user?.id) { mutableStateOf(user?.avatarUri ?: "") }
     var coverUri by remember(user?.id) { mutableStateOf(user?.coverUri ?: "") }
-
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? -> uri?.let { avatarUri = it.toString() } }
-
     val coverPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? -> uri?.let { coverUri = it.toString() } }
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -119,7 +112,6 @@ fun EditProfileScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(modifier = Modifier.height(16.dp))
-
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -146,7 +138,6 @@ fun EditProfileScreen(
                             )
                     )
                 }
-
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -163,7 +154,6 @@ fun EditProfileScreen(
                     )
                 }
             }
-
             Box(
                 modifier = Modifier
                     .offset(y = (-40).dp)
@@ -204,7 +194,6 @@ fun EditProfileScreen(
                         )
                     }
                 }
-
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -220,7 +209,6 @@ fun EditProfileScreen(
                     )
                 }
             }
-
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -228,25 +216,20 @@ fun EditProfileScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-
                 EditProfileField(
                     label = if (lang == AppLanguage.ENGLISH) "Name" else "الاسم",
                     value = name,
                     onValueChange = { name = it },
                     icon = Icons.Default.Person
                 )
-
                 EditProfileField(
                     label = if (lang == AppLanguage.ENGLISH) "Phone" else "رقم الهاتف",
                     value = phone,
                     onValueChange = { phone = it },
                     icon = Icons.Default.Phone
                 )
-
             }
-
             Spacer(modifier = Modifier.height(24.dp))
-
             PrimaryButton(
                 text = if (lang == AppLanguage.ENGLISH) "Save Changes" else "حفظ التغييرات",
                 onClick = {
@@ -263,12 +246,10 @@ fun EditProfileScreen(
                     .padding(horizontal = 16.dp)
                     .height(50.dp)
             )
-
             Spacer(modifier = Modifier.height(32.dp))
         }
     }
 }
-
 @Composable
 private fun EditProfileField(
     label: String,

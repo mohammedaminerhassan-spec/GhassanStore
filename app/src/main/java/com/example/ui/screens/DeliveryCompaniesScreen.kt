@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -31,7 +30,6 @@ import com.example.ui.components.GsTextField
 import com.example.ui.theme.Brand
 import com.example.ui.theme.GradientBrand
 import com.example.ui.theme.LocalAppColors
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DeliveryCompaniesScreen(
@@ -43,7 +41,6 @@ fun DeliveryCompaniesScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var isSearchFocused by remember { mutableStateOf(false) }
-
     val allCompanies = listOf<String>()
     val filteredSuggestions by remember(searchQuery) {
         derivedStateOf {
@@ -51,13 +48,11 @@ fun DeliveryCompaniesScreen(
             else allCompanies.filter { it.contains(searchQuery, ignoreCase = true) }
         }
     }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -79,16 +74,13 @@ fun DeliveryCompaniesScreen(
                     modifier = Modifier.size(24.dp)
                 )
             }
-
             Text(
                 text = if (lang == AppLanguage.ARABIC) "شركات التوصيل" else "Delivery Companies",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = LocalAppColors.current.onBackground
             )
-
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-
                 Box(
                     modifier = Modifier
                         .size(40.dp)
@@ -107,7 +99,6 @@ fun DeliveryCompaniesScreen(
                         fontSize = 12.sp
                     )
                 }
-
                 Box(
                     modifier = Modifier
                         .size(40.dp)
@@ -125,7 +116,6 @@ fun DeliveryCompaniesScreen(
                 }
             }
         }
-
         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             GsTextField(
                 value = searchQuery,
@@ -138,7 +128,6 @@ fun DeliveryCompaniesScreen(
                 singleLine = true
             )
         }
-
         AnimatedVisibility(
             visible = isSearchFocused || filteredSuggestions.isNotEmpty(),
             enter = fadeIn() + expandVertically(),
@@ -171,9 +160,7 @@ fun DeliveryCompaniesScreen(
                 }
             }
         }
-
         Spacer(modifier = Modifier.height(24.dp))
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -200,14 +187,12 @@ fun DeliveryCompaniesScreen(
                         modifier = Modifier.size(48.dp)
                     )
                 }
-
                 Text(
                     text = if (lang == AppLanguage.ARABIC) "لا توجد شركات توصيل حالياً" else "No delivery companies yet",
                     color = LocalAppColors.current.onBackground,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
-
                 Text(
                     text = if (lang == AppLanguage.ARABIC) "سيتم إضافة شركات التوصيل قريباً، يمكنك البحث عنها لاحقاً." else "Delivery companies will be added soon, you can search for them later.",
                     color = LocalAppColors.current.onSurfaceMuted,

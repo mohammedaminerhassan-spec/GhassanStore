@@ -1,7 +1,5 @@
 package com.example.data.ai.dto
-
 import com.squareup.moshi.JsonClass
-
 @JsonClass(generateAdapter = true)
 data class ProductAnalysisRequestDto(
     val product_id: String,
@@ -13,7 +11,6 @@ data class ProductAnalysisRequestDto(
     val image_uris: List<String>,
     val merchant_id: String
 )
-
 @JsonClass(generateAdapter = true)
 data class ProductAnalysisResponseDto(
     val product_id: String,
@@ -35,7 +32,6 @@ data class ProductAnalysisResponseDto(
     val ready_to_publish: Boolean,
     val timestamp: Long
 )
-
 @JsonClass(generateAdapter = true)
 data class ImprovementDto(
     val type: String,
@@ -43,7 +39,6 @@ data class ImprovementDto(
     val description: String,
     val action_label: String
 )
-
 @JsonClass(generateAdapter = true)
 data class AnalyticsResponseDto(
     val report_type: String = "WEEKLY",
@@ -65,7 +60,6 @@ data class AnalyticsResponseDto(
     val insights: List<MarketInsightDto> = emptyList(),
     val health_score: Float = 0f
 )
-
 @JsonClass(generateAdapter = true)
 data class CategoryInsightDto(
     val name: String = "",
@@ -73,20 +67,16 @@ data class CategoryInsightDto(
     val total_views: Long = 0L,
     val conversion_rate: Float = 0f,
     val avg_product_score: Float = 0f,
-
     val trend: String = "stable"
 )
-
 @JsonClass(generateAdapter = true)
 data class MarketInsightDto(
-
     val type: String = "INFO",
     val title: String = "",
     val description: String = "",
     val impact: String = "low",
     val action_required: Boolean = false
 )
-
 @JsonClass(generateAdapter = true)
 data class TrackEventRequestDto(
     val event_type: String,

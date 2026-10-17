@@ -1,5 +1,4 @@
 package com.example.data.ai.service
-
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -21,7 +20,6 @@ import timber.log.Timber
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
-
 @Singleton
 class SmartNotificationService @Inject constructor(
     @ApplicationContext private val appContext: Context,
@@ -31,11 +29,9 @@ class SmartNotificationService @Inject constructor(
     private val notificationManager = NotificationManagerCompat.from(appContext)
     private val notificationIdCounter = AtomicInteger(1000)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     init {
         createNotificationChannel()
     }
-
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -52,17 +48,14 @@ class SmartNotificationService @Inject constructor(
             manager.createNotificationChannel(channel)
         }
     }
-
     fun showSmartNotification(notification: NotificationDto) {
         showNotification(notification)
     }
-
     fun showNotification(notification: NotificationDto) {
         val intent = Intent(appContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("notification_id", notification.id)
         }
-
         val notificationId = notificationIdCounter.incrementAndGet()
         val pendingIntent = PendingIntent.getActivity(
             appContext,
@@ -70,7 +63,6 @@ class SmartNotificationService @Inject constructor(
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-
         val builder = NotificationCompat.Builder(appContext, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(notification.title)
@@ -83,7 +75,6 @@ class SmartNotificationService @Inject constructor(
                 NotificationCompat.BigTextStyle()
                     .bigText(notification.displayMessage)
             )
-
         if (android.os.Build.VERSION.SDK_INT < 33 ||
             androidx.core.content.ContextCompat.checkSelfPermission(
                 appContext, android.Manifest.permission.POST_NOTIFICATIONS
@@ -94,7 +85,6 @@ class SmartNotificationService @Inject constructor(
             Timber.w("Smart notification suppressed: POST_NOTIFICATIONS not granted")
         }
     }
-
     fun markAsRead(notificationId: String) {
         scope.launch {
             try {
@@ -104,11 +94,9 @@ class SmartNotificationService @Inject constructor(
             }
         }
     }
-
     fun clearAllNotifications() {
         notificationManager.cancelAll()
     }
-
     fun destroy() {
         scope.cancel()
     }

@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -26,9 +25,7 @@ import com.example.ui.theme.*
 import androidx.hilt.navigation.compose.hiltViewModel
 import java.text.SimpleDateFormat
 import java.util.*
-
 import com.example.ui.components.*
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,7 +50,6 @@ fun OrdersScreen(
         }
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-
             val bannerCtx = androidx.compose.ui.platform.LocalContext.current
             var offlineTick by remember { mutableStateOf(0) }
             val isOfflineNow = remember(offlineTick) {
@@ -82,7 +78,6 @@ fun OrdersScreen(
         }
     }
 }
-
 @Composable
 private fun OrderCard(order: com.example.data.repository.Order, onProductClick: (String) -> Unit, onRemove: () -> Unit) {
     val date = remember(order.createdAt) {

@@ -1,36 +1,25 @@
 package com.example.data.media
-
 import android.content.Context
 import android.net.Uri
 import java.io.File
 import java.io.FileOutputStream
-
 object MediaStorage {
-
     fun getDownloadsDir(context: Context): File =
         getOrCreate(File(context.filesDir, "downloads"))
-
     fun getExportsDir(context: Context): File =
         getOrCreate(File(context.filesDir, "exports"))
-
     fun getThumbnailsDir(context: Context): File =
         getOrCreate(File(context.cacheDir, "thumbnails"))
-
     fun getAiDir(context: Context): File =
         getOrCreate(File(context.filesDir, "ai_media"))
-
     fun getTempDir(context: Context): File =
         getOrCreate(File(context.cacheDir, "temp"))
-
     fun getProductMediaDir(context: Context): File =
         getOrCreate(File(context.filesDir, "product_media"))
-
     fun getReelMediaDir(context: Context): File =
         getOrCreate(File(context.filesDir, "reel_media"))
-
     fun copyUriToPersistent(context: Context, sourceUri: Uri, prefix: String = "media"): String {
         val ext = getExtensionFromUri(context, sourceUri)
-
         val fileName = "${prefix}_${System.currentTimeMillis()}_${sourceUri.hashCode()}_${java.util.UUID.randomUUID().toString().take(8)}.$ext"
         val dir = when {
             prefix.startsWith("product") -> getProductMediaDir(context)
@@ -54,7 +43,6 @@ object MediaStorage {
             return sourceUri.toString()
         }
     }
-
     private fun getExtensionFromUri(context: Context, uri: Uri): String {
         try {
             if (uri.scheme == "content") {
@@ -78,12 +66,10 @@ object MediaStorage {
                 }
             }
         } catch (_: Exception) {}
-
         val pathExt = uri.lastPathSegment?.substringAfterLast('.', "")
         if (!pathExt.isNullOrBlank() && pathExt.length in 2..5 && !pathExt.contains("/")) {
             return pathExt.lowercase()
         }
-
         val mimeType = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
         return when {
             mimeType?.startsWith("video/") == true -> {
@@ -117,14 +103,12 @@ object MediaStorage {
             }
         }
     }
-
     fun clearCache(context: Context) {
         deleteRecursive(getTempDir(context))
         deleteRecursive(getThumbnailsDir(context))
         getTempDir(context)
         getThumbnailsDir(context)
     }
-
     fun trimAgedCache(context: Context, maxAgeDays: Int = 3) {
         try {
             val cutoff = System.currentTimeMillis() - maxAgeDays * 24L * 60L * 60L * 1000L
@@ -140,7 +124,6 @@ object MediaStorage {
             }
         } catch (_: Exception) {}
     }
-
     fun totalUsedBytes(context: Context): Long {
         return listOf(
             getDownloadsDir(context),
@@ -152,12 +135,10 @@ object MediaStorage {
             getReelMediaDir(context)
         ).sumOf { it.walkTopDown().filter { f -> f.isFile }.sumOf { f -> f.length() } }
     }
-
     private fun getOrCreate(dir: File): File {
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
-
     private fun deleteRecursive(dir: File) {
         if (dir.isDirectory) {
             dir.listFiles()?.forEach { deleteRecursive(it) }

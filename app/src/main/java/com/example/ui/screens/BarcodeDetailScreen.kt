@@ -1,5 +1,4 @@
 ﻿package com.example.ui.screens
-
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -31,7 +30,6 @@ import com.example.ui.theme.*
 import com.example.ui.components.PrimaryButton
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.ui.viewmodel.ProductViewModel
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,18 +40,15 @@ fun BarcodeDetailScreen(
 ) {
     val products by productViewModel.products.collectAsStateWithLifecycle()
     val product = products.find { it.id == productId }
-
     if (product == null) {
         Box(modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background), contentAlignment = Alignment.Center) {
             Text("المنتج غير موجود", color = LocalAppColors.current.onBackground)
         }
         return
     }
-
     var showInfo by remember { mutableStateOf(false) }
     val barcodeImage = product.barcodeImageUri.ifBlank { product.logoUri }
     val isBarcode = product.barcodeImageUri.isNotBlank()
-
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -77,7 +72,6 @@ fun BarcodeDetailScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -101,14 +95,12 @@ fun BarcodeDetailScreen(
                     Text("لا توجد صورة باركود", color = Color.Gray)
                 }
             }
-
             PrimaryButton(
                 text = if (showInfo) "إخفاء البيانات" else "مسح / عرض بيانات المنتج",
                 icon = Icons.Default.QrCodeScanner,
                 onClick = { showInfo = !showInfo },
                 modifier = Modifier.fillMaxWidth()
             )
-
             AnimatedVisibility(
                 visible = showInfo,
                 enter = fadeIn() + expandVertically()
@@ -148,12 +140,10 @@ fun BarcodeDetailScreen(
                     )
                 }
             }
-
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
-
 @Composable
 private fun InfoRow(label: String, value: String) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

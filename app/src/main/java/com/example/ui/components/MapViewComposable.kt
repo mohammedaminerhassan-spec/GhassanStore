@@ -1,5 +1,4 @@
 package com.example.ui.components
-
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -23,7 +22,6 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
-
 fun buildPinIcon(context: Context): android.graphics.drawable.Drawable {
     val size = context.resources.displayMetrics.density * 42f
     val bitmap = android.graphics.Bitmap.createBitmap(size.toInt(), size.toInt(), android.graphics.Bitmap.Config.ARGB_8888)
@@ -47,7 +45,6 @@ fun buildPinIcon(context: Context): android.graphics.drawable.Drawable {
     canvas.drawCircle(cx, size * 0.32f, size * 0.09f, white)
     return android.graphics.drawable.BitmapDrawable(context.resources, bitmap)
 }
-
 fun buildMyLocationDot(context: Context): android.graphics.drawable.Drawable {
     val size = context.resources.displayMetrics.density * 18f
     val bitmap = android.graphics.Bitmap.createBitmap(size.toInt(), size.toInt(), android.graphics.Bitmap.Config.ARGB_8888)
@@ -71,7 +68,6 @@ fun buildMyLocationDot(context: Context): android.graphics.drawable.Drawable {
     canvas.drawCircle(cx, cx, size * 0.22f, ring)
     return android.graphics.drawable.BitmapDrawable(context.resources, bitmap)
 }
-
 @Composable
 fun OsmMapView(
     center: GeoPoint,
@@ -88,24 +84,19 @@ fun OsmMapView(
     val appContext = remember(context) { context.applicationContext }
     val updatedOnTap by rememberUpdatedState(onTap)
     val updatedOnReady by rememberUpdatedState(onMapReady)
-
     val lifecycleOwner = LocalLifecycleOwner.current
-
     val mapView = remember(appContext) {
-
         Configuration.getInstance().userAgentValue = appContext.packageName
         Configuration.getInstance().load(appContext, appContext.getSharedPreferences("osmdroid", Context.MODE_PRIVATE))
         Configuration.getInstance().osmdroidBasePath = java.io.File(appContext.filesDir, "osmdroid")
         Configuration.getInstance().osmdroidTileCache = java.io.File(appContext.filesDir, "osmdroid/tiles")
         try { Configuration.getInstance().osmdroidBasePath.mkdirs(); Configuration.getInstance().osmdroidTileCache.mkdirs() } catch(_:Exception){}
-
         Configuration.getInstance().tileFileSystemCacheMaxBytes = 64L * 1024 * 1024
         Configuration.getInstance().tileFileSystemCacheTrimBytes = 32L * 1024 * 1024
         Configuration.getInstance().isDebugMapView = false
         MapView(appContext).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             controller.setZoom(15.0)
-
             setMinZoomLevel(3.0)
             setMaxZoomLevel(19.0)
             setTilesScaledToDpi(true)
@@ -115,11 +106,9 @@ fun OsmMapView(
             setUseDataConnection(true)
         }
     }
-
     val pinIcon = remember(appContext) { buildPinIcon(appContext) }
     val myLocationIcon = remember(appContext) { buildMyLocationDot(appContext) }
     var centered by remember(mapView, recenterKey) { mutableStateOf(false) }
-
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -137,13 +126,11 @@ fun OsmMapView(
             mapView.onDetach()
         }
     }
-
     AndroidView(
         factory = { mapView },
         update = { view ->
             val mv = view as? MapView ?: return@AndroidView
             if (mv.overlays.size <= 1) updatedOnReady?.invoke(mv)
-
             mv.setMultiTouchControls(true)
             if (!centered) {
                 mv.controller.setZoom(zoom)
@@ -157,7 +144,6 @@ fun OsmMapView(
                         updatedOnTap?.invoke(p)
                         return true
                     }
-
                     override fun longPressHelper(p: GeoPoint): Boolean = false
                 }))
             }

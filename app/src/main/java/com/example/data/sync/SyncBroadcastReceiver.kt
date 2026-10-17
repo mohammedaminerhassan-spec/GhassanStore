@@ -1,5 +1,4 @@
 package com.example.data.sync
-
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,22 +10,17 @@ import android.util.Log
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkManager
-
 class SyncBroadcastReceiver : BroadcastReceiver() {
-
     private val TAG = "SyncBroadcastReceiver"
-
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED -> {
                 Log.d(TAG, "Boot completed — rescheduling periodic sync")
                 SyncManager(context).schedulePeriodicSync()
-
                 if (isNetworkAvailable(context)) triggerSync(context)
             }
         }
     }
-
     private fun isNetworkAvailable(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val activeNetwork = cm.activeNetwork ?: return false
@@ -34,9 +28,7 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
         return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
-
     private fun triggerSync(context: Context) {
-
         try {
             val workRequest = OneTimeWorkRequest.Builder(SyncWorker::class.java)
                 .setInputData(androidx.work.Data.Builder().putString("sync_type", "full").build())
@@ -52,10 +44,8 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
             Log.e(TAG, "Failed to enqueue sync", e)
         }
     }
-
     companion object {
         private var networkCallback: ConnectivityManager.NetworkCallback? = null
-
         fun registerNetworkCallback(context: Context) {
             if (networkCallback != null) return
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -68,11 +58,9 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
                     Log.d("SyncNetworkCallback", "Network available — triggering sync")
                     triggerSyncStatic(context)
                 }
-
                 override fun onLost(network: Network) {
                     Log.d("SyncNetworkCallback", "Network lost")
                 }
-
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
                         Log.d("SyncNetworkCallback", "Network capabilities changed")
@@ -84,7 +72,6 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
                 Log.e("SyncNetworkCallback", "Failed to register callback", e)
             }
         }
-
         fun unregisterNetworkCallback(context: Context) {
             networkCallback?.let {
                 try {
@@ -94,10 +81,8 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
                 networkCallback = null
             }
         }
-
         private fun triggerSyncStatic(context: Context) {
             try {
-
                 val workRequest = OneTimeWorkRequest.Builder(SyncWorker::class.java)
                     .setInputData(androidx.work.Data.Builder().putString("sync_type", "full").build())
                     .setConstraints(

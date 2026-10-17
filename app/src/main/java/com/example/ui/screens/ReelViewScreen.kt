@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,7 +26,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.ui.viewmodel.ShopViewModel
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 fun ReelViewScreen(
@@ -41,11 +39,9 @@ fun ReelViewScreen(
     val reels by viewModel.sortedReels.collectAsStateWithLifecycle()
     val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
-
     val reel = reels.find { it.id == reelId }
     var showComments by remember { mutableStateOf(false) }
     var isLoadingReel by remember { mutableStateOf(reel == null) }
-
     LaunchedEffect(reelId) {
         if (reel == null) {
             isLoadingReel = true
@@ -58,7 +54,6 @@ fun ReelViewScreen(
             }
         }
     }
-
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         if (reel != null) {
             ReelFullScreenItem(
@@ -93,7 +88,6 @@ fun ReelViewScreen(
                 }
             }
         }
-
         IconButton(
             onClick = onBack,
             modifier = Modifier
@@ -108,7 +102,6 @@ fun ReelViewScreen(
                 tint = Color.White
             )
         }
-
         if (showComments && reel != null) {
             InstagramCommentsSheet(
                 reelId = reel.id,

@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -35,7 +34,6 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.EmailVerificationViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EmailVerificationScreen(
@@ -55,7 +53,6 @@ fun EmailVerificationScreen(
     val backInteractionSource = remember { MutableInteractionSource() }
     val resendInteractionSource = remember { MutableInteractionSource() }
     val backToLoginInteractionSource = remember { MutableInteractionSource() }
-
     LaunchedEffect(resendTimer, canResend) {
         if (!canResend && resendTimer > 0) {
             while (resendTimer > 0) {
@@ -65,14 +62,12 @@ fun EmailVerificationScreen(
             canResend = true
         }
     }
-
     val infiniteTransition = rememberInfiniteTransition(label = "bg")
     val glowOffset by infiniteTransition.animateFloat(
         initialValue = 0f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(6000, easing = LinearEasing), RepeatMode.Reverse),
         label = "glow"
     )
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -82,7 +77,6 @@ fun EmailVerificationScreen(
                 )
             )
     ) {
-
         Box(
             modifier = Modifier
                 .size(360.dp)
@@ -93,7 +87,6 @@ fun EmailVerificationScreen(
                     CircleShape
                 )
         )
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -101,7 +94,6 @@ fun EmailVerificationScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(Modifier.height(48.dp))
-
             Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                 Box(
                     modifier = Modifier
@@ -118,9 +110,7 @@ fun EmailVerificationScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(22.dp))
                 }
             }
-
             Spacer(Modifier.height(24.dp))
-
             Box(
                 modifier = Modifier
                     .size(100.dp)
@@ -138,9 +128,7 @@ fun EmailVerificationScreen(
                     modifier = Modifier.size(48.dp)
                 )
             }
-
             Spacer(Modifier.height(24.dp))
-
             Text(
                 text = Localization.getString("verify_email", lang),
                 fontSize = 24.sp,
@@ -162,9 +150,7 @@ fun EmailVerificationScreen(
                 color = BrandLight,
                 fontWeight = FontWeight.Bold
             )
-
             Spacer(Modifier.height(32.dp))
-
             OtpBoxes(
                 otp = enteredCode,
                 onOtpChange = { digits ->
@@ -176,7 +162,6 @@ fun EmailVerificationScreen(
                 enabled = !verifying,
                 errorTrigger = otpErrorTrigger
             )
-
             LaunchedEffect(enteredCode) {
                 if (enteredCode.length == 6 && !verifying) {
                     verifying = true
@@ -194,9 +179,7 @@ fun EmailVerificationScreen(
                     }
                 }
             }
-
             Spacer(modifier = Modifier.height(8.dp))
-
             AnimatedVisibility(visible = error != null) {
                 Text(
                     text = error ?: "",
@@ -205,9 +188,7 @@ fun EmailVerificationScreen(
                     modifier = Modifier.padding(vertical = 8.dp)
                 )
             }
-
             Spacer(Modifier.height(16.dp))
-
             Row(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -224,11 +205,9 @@ fun EmailVerificationScreen(
                     ) {
                         canResend = false
                         resendTimer = 60
-
                         scope.launch {
                             val ok = viewModel.resendCode(email)
                             error = if (!ok) {
-
                                 Localization.getString("resend_failed", lang)
                                     .takeIf { it != "resend_failed" }
                                     ?: "تعذر إرسال الرمز، حاول مجدداً"
@@ -237,9 +216,7 @@ fun EmailVerificationScreen(
                     } else Modifier
                 )
             }
-
             Spacer(Modifier.height(32.dp))
-
             Text(
                 text = Localization.getString("back_to_login", lang),
                 color = Color(0xFF8E8EA8),

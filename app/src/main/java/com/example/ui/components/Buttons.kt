@@ -1,5 +1,4 @@
 package com.example.ui.components
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,7 +21,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
-
 @Composable
 fun PrimaryButton(
     text: String,
@@ -55,7 +53,6 @@ fun PrimaryButton(
         }
     }
 }
-
 @Composable
 fun GsPrimaryButton(
     text: String,
@@ -67,7 +64,6 @@ fun GsPrimaryButton(
 ) {
     PrimaryButton(text, onClick, modifier, enabled, icon, isLoading)
 }
-
 @Composable
 fun SecondaryButton(
     text: String,
@@ -90,7 +86,6 @@ fun SecondaryButton(
         Text(text = text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
     }
 }
-
 @Composable
 fun SelectableChip(
     text: String,
@@ -129,7 +124,6 @@ fun SelectableChip(
         modifier = modifier
     )
 }
-
 @Composable
 fun GradientActionButton(
     text: String,
@@ -157,7 +151,6 @@ fun GradientActionButton(
         )
     }
 }
-
 @Composable
 fun ProfileActionButton(
     text: String,

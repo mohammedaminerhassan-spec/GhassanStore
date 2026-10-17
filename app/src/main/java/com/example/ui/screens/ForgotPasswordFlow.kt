@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.app.Activity
 import android.widget.Toast
 import androidx.compose.animation.*
@@ -48,12 +47,10 @@ import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
-
 private val FpPurple = Color(0xFF8B5CF6)
 private val FpPurpleDeep = Color(0xFF7C3AED)
 private val FpFieldBg = Color(0x35000000)
 private val FpStroke = Color.White.copy(alpha = 0.28f)
-
 @Composable
 fun ForgotPasswordScreen(
     email: String = "",
@@ -88,7 +85,6 @@ fun ForgotPasswordScreen(
         }
     }
 }
-
 @Composable
 fun ForgotPasswordFlow(
     step: Int,
@@ -97,7 +93,6 @@ fun ForgotPasswordFlow(
     onStepChange: (Int) -> Unit,
     authViewModel: AuthViewModel,
     onBackToLogin: () -> Unit,
-
     onResetComplete: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -110,7 +105,6 @@ fun ForgotPasswordFlow(
     var code by rememberSaveable { mutableStateOf("") }
     var newPassword by rememberSaveable { mutableStateOf("") }
     var confirmPassword by rememberSaveable { mutableStateOf("") }
-
     var verificationId by remember { mutableStateOf<String?>(null) }
     var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
     var firebaseLoading by remember { mutableStateOf(false) }
@@ -118,21 +112,17 @@ fun ForgotPasswordFlow(
     var resendSeconds by remember { mutableIntStateOf(0) }
     var awaitingAutoLogin by remember { mutableStateOf(false) }
     val backButtonInteractionSource = remember { MutableInteractionSource() }
-
     val busy = isLoading || firebaseLoading
     val identifier = email.trim()
-
     fun toast(msg: String, long: Boolean = false) {
         Toast.makeText(context, msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
-
     LaunchedEffect(resendSeconds) {
         if (resendSeconds > 0) {
             delay(1000)
             resendSeconds = (resendSeconds - 1).coerceAtLeast(0)
         }
     }
-
     LaunchedEffect(loginResult) {
         if (awaitingAutoLogin && loginResult == LoginResult.SUCCESS) {
             awaitingAutoLogin = false
@@ -140,7 +130,6 @@ fun ForgotPasswordFlow(
             onResetComplete()
         }
     }
-
     LaunchedEffect(passwordResetResult) {
         if (passwordResetResult == true) {
             toast("تم إرسال رمز الاستعادة إلى بريدك الإلكتروني", true)
@@ -151,7 +140,6 @@ fun ForgotPasswordFlow(
             toast("تعذر إرسال الرمز حالياً. حاول مرة أخرى لاحقاً.", true)
         }
     }
-
     LaunchedEffect(passwordResetVerified) {
         if (passwordResetVerified == true) {
             onStepChange(3)
@@ -160,7 +148,6 @@ fun ForgotPasswordFlow(
             toast("الرمز غير صحيح أو منتهي الصلاحية", true)
         }
     }
-
     LaunchedEffect(passwordUpdateResult) {
         if (passwordUpdateResult == true) {
             toast("تم تغيير كلمة المرور، جاري تسجيل الدخول...", true)
@@ -176,7 +163,6 @@ fun ForgotPasswordFlow(
             toast("تعذر تغيير كلمة المرور", true)
         }
     }
-
     fun requireOnline(): Boolean {
         if (!ConnectivityUtil.isOnline(context)) {
             toast("لا يوجد اتصال بالإنترنت. تحقق من الشبكة وحاول مجدداً.", true)
@@ -184,7 +170,6 @@ fun ForgotPasswordFlow(
         }
         return true
     }
-
     fun sendFirebaseSms(normalizedPhone: String, isResend: Boolean = false) {
         val activity = context as? Activity
         if (activity == null) {
@@ -202,13 +187,11 @@ fun ForgotPasswordFlow(
                         firebaseLoading = false
                         toast("تم ملء الرمز تلقائياً، اضغط تأكيد")
                     } else {
-
                         FirebaseAuth.getInstance().signInWithCredential(credential)
                             .addOnCompleteListener { task ->
                                 firebaseLoading = false
                                 if (task.isSuccessful) {
                                     toast("تم التحقق من رقم الهاتف تلقائياً")
-
                                     scope.launch {
                                         try {
                                             authViewModel.verifyPasswordReset(normalizedPhone, code)
@@ -221,12 +204,10 @@ fun ForgotPasswordFlow(
                             }
                     }
                 }
-
                 override fun onVerificationFailed(e: FirebaseException) {
                     firebaseLoading = false
                     toast("فشل إرسال SMS: ${e.localizedMessage ?: "تحقق من الرقم وحاول مجدداً"}", true)
                 }
-
                 override fun onCodeSent(
                     vid: String,
                     token: PhoneAuthProvider.ForceResendingToken
@@ -253,7 +234,6 @@ fun ForgotPasswordFlow(
             toast("تعذر إرسال SMS حالياً. حاول مرة أخرى.", true)
         }
     }
-
     fun onSendClicked() {
         val target = email.trim()
         if (target.isBlank()) {
@@ -286,7 +266,6 @@ fun ForgotPasswordFlow(
             sendFirebaseSms(normalized, isResend = false)
         }
     }
-
     fun onResendClicked() {
         if (busy || resendSeconds > 0) return
         val target = email.trim()
@@ -316,7 +295,6 @@ fun ForgotPasswordFlow(
             sendFirebaseSms(normalized, isResend = true)
         }
     }
-
     fun onConfirmCodeClicked() {
         if (code.length != 6) {
             otpErrorTrigger++
@@ -344,12 +322,10 @@ fun ForgotPasswordFlow(
                 FirebaseAuth.getInstance().signInWithCredential(credential)
                     .addOnCompleteListener { task ->
                         if (task.isSuccessful) {
-
                             scope.launch {
                                 try {
                                     authViewModel.verifyPasswordReset(normalized, code)
                                 } catch (_: Exception) {
-
                                 } finally {
                                     firebaseLoading = false
                                 }
@@ -368,7 +344,6 @@ fun ForgotPasswordFlow(
             }
         }
     }
-
     fun onRestoreClicked() {
         if (newPassword.length < 8) {
             toast("كلمة المرور يجب أن تحتوي على 8 أحرف على الأقل")
@@ -401,12 +376,10 @@ fun ForgotPasswordFlow(
             }
         }
     }
-
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -460,7 +433,6 @@ fun ForgotPasswordFlow(
         }
     }
 }
-
 @Composable private fun FpStepDots(current: Int) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         (1..3).forEach { s ->
@@ -471,14 +443,12 @@ fun ForgotPasswordFlow(
         }
     }
 }
-
 @Composable private fun FpStepEmailPhone(identifier: String, onIdentifierChange: (String) -> Unit, isLoading: Boolean, onSend: () -> Unit) {
     FpStepShell(Icons.Default.Email, "نسيت كلمة السر؟", "أدخل بريدك الإلكتروني أو رقم هاتفك — سنرسل لك رمزاً مؤقتاً") {
         FpOutlinedField(identifier, onIdentifierChange, "البريد الإلكتروني أو رقم الهاتف", { Icon(Icons.Default.Email, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) })
         Spacer(Modifier.height(6.dp)); PrimaryButton(text = "إرسال", isLoading = isLoading, modifier = Modifier.fillMaxWidth(), onClick = onSend)
     }
 }
-
 @Composable private fun FpStepCodeOtp(
     identifier: String,
     code: String,
@@ -513,7 +483,6 @@ fun ForgotPasswordFlow(
         OtpResendRow(secondsLeft = resendSeconds, isLoading = busy, onResend = onResend)
     }
 }
-
 @Composable private fun FpStepNewPassword(
     password: String,
     onPassword: (String) -> Unit,
@@ -529,7 +498,6 @@ fun ForgotPasswordFlow(
         Spacer(Modifier.height(6.dp)); PrimaryButton(text = if (awaitingAutoLogin) "جاري تسجيل الدخول..." else "استعادة", isLoading = isLoading, modifier = Modifier.fillMaxWidth(), onClick = onSave)
     }
 }
-
 @Composable private fun FpStepShell(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(70.dp).clip(CircleShape).background(Brush.radialGradient(listOf(FpPurpleDeep.copy(.4f), Color(0xFF1A1730)))), contentAlignment = Alignment.Center) {
@@ -540,7 +508,6 @@ fun ForgotPasswordFlow(
         content()
     }
 }
-
 @Composable private fun FpOutlinedField(value: String, onValueChange: (String) -> Unit, placeholder: String, leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null, visualTransformation: VisualTransformation = VisualTransformation.None) {
     OutlinedTextField(value, onValueChange, modifier = Modifier.fillMaxWidth().height(58.dp), placeholder = { Text(placeholder, color = Color.White.copy(.65f), fontSize = 14.sp) }, leadingIcon = leadingIcon, trailingIcon = trailingIcon, visualTransformation = visualTransformation, singleLine = true, shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = FpPurple.copy(.65f), unfocusedBorderColor = FpStroke, focusedContainerColor = FpFieldBg, unfocusedContainerColor = FpFieldBg, focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = FpPurple))
 }

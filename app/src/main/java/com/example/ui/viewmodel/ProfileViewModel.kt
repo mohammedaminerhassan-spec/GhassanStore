@@ -1,5 +1,4 @@
 package com.example.ui.viewmodel
-
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -22,7 +21,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
     application: Application,
@@ -31,41 +29,29 @@ class ProfileViewModel @Inject constructor(
     private val secureStorage: SecureStorage,
     private val aiApiService: com.example.data.ai.remote.AiApiService
 ) : AndroidViewModel(application) {
-
     private val _currentProfile = MutableStateFlow<MerchantEntity?>(null)
     val currentProfile: StateFlow<MerchantEntity?> = _currentProfile.asStateFlow()
-
     private val _visitingProfile = MutableStateFlow<MerchantEntity?>(null)
     val visitingProfile: StateFlow<MerchantEntity?> = _visitingProfile.asStateFlow()
-
     private val _visitorFollowers = MutableStateFlow(0)
     val visitorFollowers: StateFlow<Int> = _visitorFollowers.asStateFlow()
-
     private val _visitingProducts = MutableStateFlow<List<ProductEntity>>(emptyList())
     val visitingProducts: StateFlow<List<ProductEntity>> = _visitingProducts.asStateFlow()
-
     private val _visitingReels = MutableStateFlow<List<ReelEntity>>(emptyList())
     val visitingReels: StateFlow<List<ReelEntity>> = _visitingReels.asStateFlow()
-
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-
     private val _isProfileLoading = MutableStateFlow(false)
     val isProfileLoading: StateFlow<Boolean> = _isProfileLoading.asStateFlow()
-
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
-
     private val _isPremium = MutableStateFlow(secureStorage.getBoolean(StorageKeys.IS_PREMIUM, false))
     val isPremium: StateFlow<Boolean> = _isPremium.asStateFlow()
-
     private val _subscriptionPlan = MutableStateFlow(secureStorage.getString(StorageKeys.SUBSCRIPTION_PLAN, "") ?: "")
     val subscriptionPlan: StateFlow<String> = _subscriptionPlan.asStateFlow()
-
     val subscriptionTier: StateFlow<com.example.domain.model.SubscriptionTier> = combine(_isPremium, _subscriptionPlan) { premium, plan ->
         com.example.domain.model.SubscriptionManager.getTier(premium, plan)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.domain.model.SubscriptionTier.FREE)
-
     fun loadCurrentProfile(userId: String) {
         _isLoading.value = true
         viewModelScope.launch {
@@ -77,29 +63,24 @@ class ProfileViewModel @Inject constructor(
                 else -> {}
             }
         }
-
         viewModelScope.launch {
             try {
                 val active = shopRepository.checkPremiumStatus(userId)
                 _isPremium.value = active
                 try { secureStorage.putBoolean(StorageKeys.IS_PREMIUM, active) } catch (_: Exception) {}
-            } catch (_: Exception) {  }
+            } catch (_: Exception) { }
         }
     }
-
     private var followerJob: Job? = null
     private var productsJob: Job? = null
     private var reelsJob: Job? = null
     private var profileJob: Job? = null
-
     fun visitMerchantProfile(merchantId: String) {
-
         followerJob?.cancel()
         productsJob?.cancel()
         reelsJob?.cancel()
         profileJob?.cancel()
         _isProfileLoading.value = true
-
         _isPremium.value = secureStorage.getBoolean(StorageKeys.IS_PREMIUM, false)
         _subscriptionPlan.value = secureStorage.getString(StorageKeys.SUBSCRIPTION_PLAN, "") ?: ""
         profileJob = viewModelScope.launch {
@@ -118,7 +99,6 @@ class ProfileViewModel @Inject constructor(
                 _visitorFollowers.value = count
             }
         }
-
         productsJob = viewModelScope.launch {
             var serverOk = false
             try {
@@ -169,7 +149,6 @@ class ProfileViewModel @Inject constructor(
             }
         }
     }
-
     fun clearVisitingProfile() {
         followerJob?.cancel()
         productsJob?.cancel()
@@ -180,7 +159,6 @@ class ProfileViewModel @Inject constructor(
         _visitingReels.value = emptyList()
         _visitorFollowers.value = 0
     }
-
     override fun onCleared() {
         super.onCleared()
         followerJob?.cancel()
@@ -188,7 +166,6 @@ class ProfileViewModel @Inject constructor(
         reelsJob?.cancel()
         profileJob?.cancel()
     }
-
     fun updateProfile(name: String, phone: String, avatar: String, cover: String) {
         _isLoading.value = true
         viewModelScope.launch {
@@ -201,7 +178,6 @@ class ProfileViewModel @Inject constructor(
             }
         }
     }
-
     fun createConversation(userId: String, otherUserName: String, otherUserAvatar: String, onComplete: (String?) -> Unit) {
         _isLoading.value = true
         viewModelScope.launch {
@@ -210,6 +186,5 @@ class ProfileViewModel @Inject constructor(
             onComplete(convId)
         }
     }
-
     fun clearError() { _error.value = null }
 }

@@ -1,5 +1,4 @@
 package com.example.data.websocket
-
 import android.util.Log
 import com.example.core.security.SecureStorage
 import kotlinx.coroutines.*
@@ -15,7 +14,6 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
-
 sealed class ChatWsEvent {
     data class NewMessage(val conversationId: String, val message: ChatMessageDto) : ChatWsEvent()
     data class Typing(val conversationId: String, val userId: String, val isTyping: Boolean) : ChatWsEvent()
@@ -36,7 +34,6 @@ sealed class ChatWsEvent {
     data class Error(val message: String) : ChatWsEvent()
     object AuthExpired : ChatWsEvent()
 }
-
 data class ChatMessageDto(
     val id: String = "",
     val senderId: String = "",
@@ -57,20 +54,17 @@ data class ChatMessageDto(
     val product: ProductShareDto? = null,
     val location: LocationShareDto? = null
 )
-
 data class LocationShareDto(
     val lat: Double,
     val lng: Double,
     val address: String,
     val name: String
 )
-
 data class ChatLiveEvent(
     val eventType: String,
     val productId: String,
     val count: Int
 )
-
 data class ProductShareDto(
     val id: String,
     val title: String,
@@ -78,12 +72,10 @@ data class ProductShareDto(
     val currency: String,
     val image: String
 )
-
 @Singleton
 class ChatWebSocketClient @Inject constructor(
     private val secureStorage: SecureStorage,
     @javax.inject.Named("ws_client") private val client: OkHttpClient,
-
     @com.example.core.common.ApplicationScope private val appScope: CoroutineScope
 ) {
     private var webSocket: WebSocket? = null
@@ -94,36 +86,25 @@ class ChatWebSocketClient @Inject constructor(
     @Volatile
     private var hadConnectedBefore = false
     private val maxReconnectDelay = 30_000L
-
     private val generation = java.util.concurrent.atomic.AtomicLong(0)
-
     private val subscribedConversations: MutableSet<String> =
         java.util.Collections.synchronizedSet(java.util.LinkedHashSet())
-
-    // replay stays 0 on purpose: this client is a @Singleton that outlives any
-    // single ViewModel, so a replay cache would hand a fresh subscriber stale
-    // NewMessage/AuthExpired/Error events from a previous session. The caller
-    // compensates with idempotent message dedup plus the onReconnected resync.
     private val _events = MutableSharedFlow<ChatWsEvent>(
         replay = 0,
         extraBufferCapacity = 256,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     val events: SharedFlow<ChatWsEvent> = _events.asSharedFlow()
-
     private val _connectionState = MutableStateFlow(false)
     val connectionState: StateFlow<Boolean> = _connectionState.asStateFlow()
-
     private val _liveEvents = MutableSharedFlow<ChatLiveEvent>(
         replay = 0,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     val liveEvents: SharedFlow<ChatLiveEvent> = _liveEvents.asSharedFlow()
-
     @Volatile
     var onReconnected: (() -> Unit)? = null
-
     fun connect(url: String) {
         if (secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) return
         if (targetUrl == url && webSocket != null && _connectionState.value) return
@@ -133,19 +114,16 @@ class ChatWebSocketClient @Inject constructor(
         generation.incrementAndGet()
         doConnect()
     }
-
     private fun doConnect() {
         webSocket?.close(1000, "Reconnecting")
         webSocket = null
         _connectionState.value = false
         val gen = generation.get()
-
         val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
         val request = Request.Builder()
             .url(targetUrl)
             .apply { if (token != null) addHeader("Authorization", "Bearer $token") }
             .build()
-
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 if (gen != generation.get()) return
@@ -154,7 +132,6 @@ class ChatWebSocketClient @Inject constructor(
                 val wasReconnect = reconnectAttempt > 0 || hadConnectedBefore
                 reconnectAttempt = 0
                 hadConnectedBefore = true
-
                 val snapshot: List<String> = synchronized(subscribedConversations) {
                     subscribedConversations.toList()
                 }
@@ -164,7 +141,6 @@ class ChatWebSocketClient @Inject constructor(
                         put("conversationId", convId)
                     })
                 }
-
                 if (wasReconnect) {
                     scope?.launch(Dispatchers.IO) {
                         runCatching { onReconnected?.invoke() }
@@ -172,7 +148,6 @@ class ChatWebSocketClient @Inject constructor(
                     }
                 }
             }
-
             override fun onMessage(ws: WebSocket, text: String) {
                 try {
                     val json = JSONObject(text)
@@ -215,7 +190,6 @@ class ChatWebSocketClient @Inject constructor(
                         "error" -> {
                             _events.tryEmit(ChatWsEvent.Error(json.optString("error", "Unknown error")))
                         }
-
                         "subscribe_ack", "unsubscribe_ack", "mark_read_ack" -> {
                             if (!json.optBoolean("ok", true)) {
                                 _events.tryEmit(ChatWsEvent.Error(json.optString("error", "forbidden")))
@@ -237,7 +211,6 @@ class ChatWebSocketClient @Inject constructor(
                     Log.e("ChatWS", "Parse error: ${e.message}")
                 }
             }
-
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 if (gen != generation.get()) return
                 webSocket = null
@@ -249,7 +222,6 @@ class ChatWebSocketClient @Inject constructor(
                 _events.tryEmit(ChatWsEvent.Disconnected)
                 scheduleReconnect()
             }
-
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 if (gen != generation.get()) return
                 webSocket = null
@@ -263,7 +235,6 @@ class ChatWebSocketClient @Inject constructor(
             }
         })
     }
-
     fun subscribeToConversation(conversationId: String) {
         synchronized(subscribedConversations) {
             if (subscribedConversations.size > 500) {
@@ -277,7 +248,6 @@ class ChatWebSocketClient @Inject constructor(
             put("conversationId", conversationId)
         })
     }
-
     fun unsubscribeFromConversation(conversationId: String) {
         synchronized(subscribedConversations) {
             subscribedConversations.remove(conversationId)
@@ -287,7 +257,6 @@ class ChatWebSocketClient @Inject constructor(
             put("conversationId", conversationId)
         })
     }
-
     fun sendTyping(conversationId: String, isTyping: Boolean) {
         sendJson(JSONObject().apply {
             put("type", "typing")
@@ -295,14 +264,12 @@ class ChatWebSocketClient @Inject constructor(
             put("isTyping", isTyping)
         })
     }
-
     fun sendMarkRead(conversationId: String) {
         sendJson(JSONObject().apply {
             put("type", "mark_read")
             put("conversationId", conversationId)
         })
     }
-
     fun sendTextMessage(conversationId: String, text: String, idempotencyKey: String): Boolean {
         return sendJson(JSONObject().apply {
             put("type", "new_message")
@@ -312,7 +279,6 @@ class ChatWebSocketClient @Inject constructor(
             put("idempotency_key", idempotencyKey)
         })
     }
-
     fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int, idempotencyKey: String): Boolean {
         return sendJson(JSONObject().apply {
             put("type", "new_message")
@@ -324,7 +290,6 @@ class ChatWebSocketClient @Inject constructor(
             put("idempotency_key", idempotencyKey)
         })
     }
-
     fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String, idempotencyKey: String): Boolean {
         return sendJson(JSONObject().apply {
             put("type", "new_message")
@@ -338,7 +303,6 @@ class ChatWebSocketClient @Inject constructor(
             put("idempotency_key", idempotencyKey)
         })
     }
-
     fun sendProductMessage(conversationId: String, product: ProductShareDto, idempotencyKey: String): Boolean {
         return sendJson(JSONObject().apply {
             put("type", "new_message")
@@ -355,7 +319,6 @@ class ChatWebSocketClient @Inject constructor(
             put("idempotency_key", idempotencyKey)
         })
     }
-
     fun sendLocationMessage(conversationId: String, location: LocationShareDto, idempotencyKey: String): Boolean {
         val label = location.name.ifBlank { location.address }
         return sendJson(JSONObject().apply {
@@ -372,12 +335,10 @@ class ChatWebSocketClient @Inject constructor(
             put("idempotency_key", idempotencyKey)
         })
     }
-
     private fun sendJson(json: JSONObject): Boolean {
         val ws = webSocket ?: return false
         return try { ws.send(json.toString()) } catch (_: Throwable) { false }
     }
-
     private fun scheduleReconnect() {
         reconnectJob?.cancel()
         val delay = calculateBackoff()
@@ -389,16 +350,13 @@ class ChatWebSocketClient @Inject constructor(
             doConnect()
         }
     }
-
     private fun calculateBackoff(): Long {
         val base = 1_000L
         val exponential = base * (1L shl reconnectAttempt.coerceAtMost(5))
-
         return (exponential.coerceAtMost(maxReconnectDelay)
             + kotlin.random.Random.nextLong(0L, 1_000L))
             .coerceAtMost(maxReconnectDelay + 1_000L)
     }
-
     fun disconnect() {
         generation.incrementAndGet()
         reconnectJob?.cancel()
@@ -410,7 +368,6 @@ class ChatWebSocketClient @Inject constructor(
         hadConnectedBefore = false
         _connectionState.value = false
     }
-
     companion object {
         private fun parseMessage(json: JSONObject): ChatMessageDto {
             val productJson = json.optJSONObject("product")

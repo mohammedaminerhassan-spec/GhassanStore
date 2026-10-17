@@ -1,9 +1,7 @@
 package com.example.domain.repository
-
 import com.example.core.domain.Result
 import com.example.data.database.MerchantEntity
 import kotlinx.coroutines.flow.Flow
-
 interface MerchantRepositoryInterface {
     fun getCurrentUser(): Flow<MerchantEntity?>
     suspend fun getMerchantProfile(id: String): Result<MerchantEntity>

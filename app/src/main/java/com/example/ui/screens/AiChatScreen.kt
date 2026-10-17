@@ -1,8 +1,6 @@
 package com.example.ui.screens
-
 import com.example.BuildConfig
 import com.example.core.common.DemoConfig
-
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
@@ -59,7 +57,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import androidx.compose.ui.platform.LocalContext
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,39 +71,32 @@ fun AiChatScreen(
     val isPremium by authViewModel.isPremium.collectAsStateWithLifecycle()
     val messages by aiViewModel.coachMessages.collectAsStateWithLifecycle()
     val isLoading by aiViewModel.isCoachLoading.collectAsStateWithLifecycle()
-
     val allProductsState by productViewModel.allProducts.collectAsStateWithLifecycle()
     val allReelsState by reelViewModel.reels.collectAsStateWithLifecycle()
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
     val appLanguage by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val context = LocalContext.current
-
     val userProducts = remember(allProductsState, currentUser) {
         allProductsState.filter { it.merchantId == currentUser?.id }.map {
             ProductContextDto(it.id, it.title, it.description, it.price, it.currency, it.category, it.logoUri)
         }
     }
-
     val userReels = remember(allReelsState, currentUser) {
         allReelsState.filter { it.merchantId == currentUser?.id }.map {
             ReelContextDto(it.id, it.description, it.viewsCount, it.likesCount, it.thumbnailUri)
         }
     }
-
     val totalViews = remember(userReels) { userReels.sumOf { it.views } }
     val totalLikes = remember(userReels) { userReels.sumOf { it.likes } }
-
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var inputText by remember { mutableStateOf("") }
     val appColors = LocalAppColors.current
-
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             scope.launch { listState.animateScrollToItem(messages.size - 1) }
         }
     }
-
     Scaffold(
         containerColor = appColors.background,
         topBar = {
@@ -122,7 +112,6 @@ fun AiChatScreen(
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         }
                         Column {
-
                             Text("المساعد الذكي", fontWeight = FontWeight.Bold, color = appColors.onBackground, fontSize = 15.sp)
                             Text(
                                 text = if (isPremium) "● نشط — Sales Coach" else "● وضع التجربة — Sales Coach",
@@ -144,7 +133,6 @@ fun AiChatScreen(
                                 val markdown = messages.last().second
                                 val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
                                 val fileName = "Business_Plan_$timestamp.md"
-
                                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                                     val resolver = context.contentResolver
                                     val contentValues = android.content.ContentValues().apply {
@@ -182,22 +170,18 @@ fun AiChatScreen(
             )
         }
     ) { padding ->
-
         val aiTestUnlocked = BuildConfig.DEBUG && DemoConfig.isDemoAllowed()
         if (!isPremium && !aiTestUnlocked) {
-
             LockedAiScreen(
                 modifier = Modifier.padding(padding),
                 onSubscribeClick = onNavigateToSubscription
             )
         } else {
-
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
             ) {
-
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -211,19 +195,15 @@ fun AiChatScreen(
                             WelcomeCard()
                         }
                     }
-
                     itemsIndexed(messages) { index, (role, content) ->
-
                         ChatBubble(role = role, content = content)
                     }
-
                     if (isLoading) {
                         item {
                             TypingIndicator()
                         }
                     }
                 }
-
                 AnimatedVisibility(visible = messages.isEmpty(), enter = fadeIn(), exit = fadeOut()) {
                     QuickSuggestionsRow { suggestion ->
                         aiViewModel.sendCoachMessage(
@@ -240,7 +220,6 @@ fun AiChatScreen(
                         )
                     }
                 }
-
                 ChatInputBar(
                     value = inputText,
                     isLoading = isLoading,
@@ -268,7 +247,6 @@ fun AiChatScreen(
         }
     }
 }
-
 @Composable
 private fun LockedAiScreen(
     modifier: Modifier = Modifier,
@@ -284,7 +262,6 @@ private fun LockedAiScreen(
         ),
         label = "pulse_scale"
     )
-
     val appColorsLocked = LocalAppColors.current
     Column(
         modifier = modifier
@@ -314,18 +291,14 @@ private fun LockedAiScreen(
                 Icon(Icons.Default.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
             }
         }
-
         Spacer(modifier = Modifier.height(24.dp))
-
         Text(
             text = "المساعد الذكي مقفل",
             fontSize = 22.sp,
             fontWeight = FontWeight.ExtraBold,
             color = appColorsLocked.onBackground
         )
-
         Spacer(modifier = Modifier.height(12.dp))
-
         Text(
             text = "فعّل الاشتراك المميز للوصول إلى مساعد AI\nمدعوم بـ Groq — أسرع AI في العالم.",
             fontSize = 14.sp,
@@ -333,9 +306,7 @@ private fun LockedAiScreen(
             textAlign = TextAlign.Center,
             lineHeight = 22.sp
         )
-
         Spacer(modifier = Modifier.height(32.dp))
-
         val features = listOf(
             "تحليل مبيعاتك ومنتجاتك يومياً" to Icons.AutoMirrored.Filled.TrendingUp,
             "نصائح لزيادة انتشار ريلزاتك" to Icons.Default.Videocam,
@@ -354,9 +325,7 @@ private fun LockedAiScreen(
                 Text(label, color = appColorsLocked.onSurface, fontSize = 14.sp)
             }
         }
-
         Spacer(modifier = Modifier.height(32.dp))
-
         Button(
             onClick = onSubscribeClick,
             modifier = Modifier
@@ -371,7 +340,6 @@ private fun LockedAiScreen(
         }
     }
 }
-
 @Composable
 private fun WelcomeCard() {
     val appColors = LocalAppColors.current
@@ -402,7 +370,6 @@ private fun WelcomeCard() {
         }
     }
 }
-
 @Composable
 private fun ChatBubble(role: String, content: String) {
     val appColors = LocalAppColors.current
@@ -423,7 +390,6 @@ private fun ChatBubble(role: String, content: String) {
             }
             Spacer(modifier = Modifier.width(6.dp))
         }
-
         Card(
             modifier = Modifier.widthIn(max = 280.dp),
             shape = RoundedCornerShape(
@@ -456,7 +422,6 @@ private fun ChatBubble(role: String, content: String) {
                 )
             }
         }
-
         if (isUser) {
             Spacer(modifier = Modifier.width(6.dp))
             Box(
@@ -471,7 +436,6 @@ private fun ChatBubble(role: String, content: String) {
         }
     }
 }
-
 @Composable
 private fun TypingIndicator() {
     val infiniteTransition = rememberInfiniteTransition(label = "typing")
@@ -509,7 +473,6 @@ private fun TypingIndicator() {
         }
     }
 }
-
 @Composable
 private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
     val suggestions = listOf(
@@ -529,7 +492,6 @@ private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-
         Text("اسأل عن:", fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.padding(bottom = 6.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -562,7 +524,6 @@ private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
         }
     }
 }
-
 @Composable
 private fun ChatInputBar(
     value: String,
@@ -598,7 +559,6 @@ private fun ChatInputBar(
             ),
             shape = RoundedCornerShape(24.dp)
         )
-
         Box(
             modifier = Modifier
                 .size(48.dp)

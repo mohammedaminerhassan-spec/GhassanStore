@@ -1,5 +1,4 @@
 package com.example.data.ai.repository
-
 import android.util.Log
 import com.example.BuildConfig
 import com.example.data.ai.dto.ProductAnalysisRequestDto
@@ -18,26 +17,21 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
-
 class AiProductAnalysisRepositoryImpl(
     private val cacheDao: AiCacheDao,
     private val aiApiService: AiApiService,
     private val geminiApiKey: String = "",
     private val localProductsProvider: (suspend () -> List<ProductEntity>)? = null
 ) : IAiProductAnalysisRepository {
-
     private val TAG = "AiProductAnalysisRepo"
     private val moshi = Moshi.Builder().add(KotlinJsonAdapterFactory()).build()
-
     override suspend fun analyzeProduct(product: ProductEntity): Result<ProductAnalysisResult> {
         return try {
-
             val backendResult = tryBackendAnalysis(product)
             if (backendResult != null) {
                 cacheResult(product.id, backendResult)
                 return Result.success(backendResult)
             }
-
             val localResult = performLocalAnalysis(product)
             cacheResult(product.id, localResult)
             Result.success(localResult)
@@ -46,7 +40,6 @@ class AiProductAnalysisRepositoryImpl(
             Result.failure(e)
         }
     }
-
     override suspend fun getCachedAnalysis(productId: String): ProductAnalysisResult? {
         val entry = cacheDao.getValidEntry("analysis_$productId") ?: return null
         return try {
@@ -55,7 +48,6 @@ class AiProductAnalysisRepositoryImpl(
             null
         }
     }
-
     override fun analyzeMerchantProducts(merchantId: String): Flow<ProductAnalysisResult> = flow {
         val products = localProductsProvider?.invoke()?.filter { it.merchantId == merchantId } ?: emptyList()
         for (product in products) {
@@ -64,16 +56,13 @@ class AiProductAnalysisRepositoryImpl(
             }
         }
     }
-
     override suspend fun invalidateCache(productId: String) {
         cacheDao.deleteByKey("analysis_$productId")
     }
-
     override suspend fun getProductScore(productId: String): Float? {
         val cached = getCachedAnalysis(productId) ?: return null
         return cached.overallScore
     }
-
     override fun observeAllAnalysisResults(): Flow<List<ProductAnalysisResult>> {
         return cacheDao.observeByType(AiCacheType.PRODUCT_ANALYSIS).map { entries ->
             entries.mapNotNull { entry ->
@@ -81,13 +70,11 @@ class AiProductAnalysisRepositoryImpl(
             }
         }
     }
-
     private suspend fun tryBackendAnalysis(product: ProductEntity): ProductAnalysisResult? {
         return try {
             val imageUris = listOfNotNull(
                 product.logoUri.takeIf { it.isNotBlank() }
             ) + product.imagesUris.split(",").filter { it.isNotBlank() }
-
             val request = ProductAnalysisRequestDto(
                 product_id = product.id,
                 title = product.title,
@@ -109,9 +96,7 @@ class AiProductAnalysisRepositoryImpl(
             null
         }
     }
-
     private fun performLocalAnalysis(product: ProductEntity): ProductAnalysisResult {
-
         val titleLen = product.title.length
         val titleScore = when {
             titleLen < 5 -> 0.1f
@@ -125,7 +110,6 @@ class AiProductAnalysisRepositoryImpl(
             if (titleLen > 100) add("العنوان طويل جداً - اختصره")
             if (!product.title.any { it.isLetter() }) add("العنوان لا يحتوي على نص مقروء")
         }
-
         val descLen = product.description.length
         val descScore = when {
             descLen < 10 -> 0.1f
@@ -138,10 +122,8 @@ class AiProductAnalysisRepositoryImpl(
             if (descLen < 20) add("الوصف قصير جداً - أضف معلومات عن المنتج")
             if (descLen < 100) add("أضف تفاصيل أكثر عن المزايا والخصائص")
         }
-
         val hasImages = product.logoUri.isNotBlank() || product.imagesUris.isNotBlank()
         val imageScore = if (hasImages) 0.6f else 0.0f
-
         val priceRealism = PriceRealism(
             isRealistic = product.price > 0,
             estimatedMarketValue = product.price,
@@ -149,20 +131,17 @@ class AiProductAnalysisRepositoryImpl(
             currency = product.currency,
             assessment = if (product.price <= 0) PriceAssessment.SUSPICIOUS else PriceAssessment.FAIR
         )
-
         val overall = if (hasImages) {
             (imageScore * 0.3f + titleScore * 0.3f + descScore * 0.4f) * 100f
         } else {
             (titleScore * 0.4f + descScore * 0.6f) * 100f * 0.7f
         }
-
         val suggestions = buildList {
             if (!hasImages) add("أضف صوراً للمنتج - المنتجات التي تحتوي على صور تُباع بنسبة 70٪ أكثر")
             if (descLen < 100) add("أكمل وصف المنتج بمزيد من التفاصيل والمزايا")
             if (titleScore < 0.6f) add("حسّن عنوان المنتج ليكون أوضح وأكثر جذباً")
             if (product.category.isBlank()) add("حدد فئة المنتج الصحيحة لزيادة الظهور")
         }
-
         return ProductAnalysisResult(
             productId = product.id,
             imageAnalysis = ImageAnalysis(
@@ -224,7 +203,6 @@ class AiProductAnalysisRepositoryImpl(
             readyToPublish = overall >= 40f && hasImages && product.price > 0
         )
     }
-
     private fun mapDtoToResult(dto: com.example.data.ai.dto.ProductAnalysisResponseDto, product: ProductEntity): ProductAnalysisResult {
         return ProductAnalysisResult(
             productId = dto.product_id,
@@ -268,7 +246,6 @@ class AiProductAnalysisRepositoryImpl(
             priceRealism = PriceRealism(
                 isRealistic = dto.price_is_realistic,
                 estimatedMarketValue = dto.estimated_market_value,
-
                 priceGapPercent = if (dto.estimated_market_value > 0)
                     ((product.price - dto.estimated_market_value) / dto.estimated_market_value * 100).toFloat()
                 else 0f,
@@ -292,7 +269,6 @@ class AiProductAnalysisRepositoryImpl(
             readyToPublish = dto.ready_to_publish
         )
     }
-
     private suspend fun cacheResult(productId: String, result: ProductAnalysisResult) {
         try {
             val json = serializeResult(result)
@@ -308,7 +284,6 @@ class AiProductAnalysisRepositoryImpl(
             Log.w(TAG, "Failed to cache analysis result: ${e.message}")
         }
     }
-
     private fun serializeResult(result: ProductAnalysisResult): String {
         return JSONObject().apply {
             put("productId", result.productId)
@@ -321,11 +296,9 @@ class AiProductAnalysisRepositoryImpl(
             put("readyToPublish", result.readyToPublish)
         }.toString()
     }
-
     private fun deserializeResult(json: String): ProductAnalysisResult? {
         return try {
             val obj = JSONObject(json)
-
             ProductAnalysisResult(
                 productId = obj.getString("productId"),
                 imageAnalysis = ImageAnalysis(

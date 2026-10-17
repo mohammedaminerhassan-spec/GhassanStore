@@ -1,25 +1,20 @@
 package com.example.data.repository
-
 import okhttp3.MediaType
 import okhttp3.RequestBody
 import okio.Buffer
 import okio.BufferedSink
 import okio.ForwardingSink
 import okio.buffer
-
 class CountingRequestBody(
     private val delegate: RequestBody,
     private val onProgress: (Float) -> Unit
 ) : RequestBody() {
-
     override fun contentType(): MediaType? = delegate.contentType()
-
     override fun contentLength(): Long = try {
         delegate.contentLength()
     } catch (_: Exception) {
         -1L
     }
-
     override fun writeTo(sink: BufferedSink) {
         val total = contentLength()
         var bytesWritten = 0L

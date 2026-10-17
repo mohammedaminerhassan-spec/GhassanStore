@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.app.Activity
 import android.widget.Toast
 import androidx.compose.animation.*
@@ -69,13 +68,11 @@ import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 private val PurpleMain = BrandLight
 private val PurpleDeep = Brand
 private val PurpleLight = Color(0xFFC084FC)
 private val GlassBg = Color(0x450D0A20)
 private val FieldContainerBg = Color(0x35000000)
-
 @Composable
 fun LoginScreen(
     authViewModel: AuthViewModel = hiltViewModel(),
@@ -88,7 +85,6 @@ fun LoginScreen(
     val isLoading by authViewModel.isLoading.collectAsStateWithLifecycle()
     val loginResult by authViewModel.loginResult.collectAsStateWithLifecycle()
     val error by authViewModel.error.collectAsStateWithLifecycle()
-
     var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -97,11 +93,8 @@ fun LoginScreen(
     var phone by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var showConfirmPassword by remember { mutableStateOf(false) }
-
     var agreedToPolicy by remember { mutableStateOf(false) }
-
     val context = LocalContext.current
-
     val credentialManager = remember { CredentialManager.create(context) }
     val googleScope = rememberCoroutineScope()
     var googleLoading by remember { mutableStateOf(false) }
@@ -122,7 +115,6 @@ fun LoginScreen(
                 val request = GetCredentialRequest.Builder()
                     .addCredentialOption(googleIdOption)
                     .build()
-
                 val result = credentialManager.getCredential(context, request)
                 val googleCred = GoogleIdTokenCredential.createFrom(result.credential.data)
                 authViewModel.googleSignIn(
@@ -145,9 +137,7 @@ fun LoginScreen(
             }
         }
     }
-
     val signupResult by authViewModel.signupResult.collectAsStateWithLifecycle()
-
     var hasNavigated by remember { mutableStateOf(false) }
     LaunchedEffect(loginResult) {
         if (loginResult == LoginResult.SUCCESS && !hasNavigated) {
@@ -163,11 +153,9 @@ fun LoginScreen(
             onLoginSuccess()
         }
     }
-
     LaunchedEffect(loginResult, signupResult) {
         if (loginResult == null && signupResult == null) hasNavigated = false
     }
-
     val fbScope = rememberCoroutineScope()
     var fbLoading by remember { mutableStateOf(false) }
     fun performFirebaseFacebookLogin() {
@@ -190,7 +178,6 @@ fun LoginScreen(
                 val authResult = FirebaseAuth.getInstance()
                     .startActivityForSignInWithProvider(activity, provider)
                     .await()
-
                 val fbAccessToken = (authResult.credential as? OAuthCredential)?.accessToken.orEmpty()
                 val idToken = if (fbAccessToken.isNotBlank()) {
                     val fbCredential = FacebookAuthProvider.getCredential(fbAccessToken)
@@ -206,7 +193,6 @@ fun LoginScreen(
                 }
             } catch (e: Exception) {
                 android.util.Log.w("FacebookLogin", "Firebase Facebook sign-in failed", e)
-
                 val msg = e.message.orEmpty()
                 if (!msg.contains("cancel", ignoreCase = true) && !msg.contains("clos", ignoreCase = true)) {
                     Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
@@ -216,25 +202,20 @@ fun LoginScreen(
             }
         }
     }
-
     val currentError = error ?: when (loginResult) {
         LoginResult.INVALID_GMAIL -> Localization.getString("error_invalid_email", lang)
         LoginResult.USER_NOT_FOUND -> Localization.getString("error_user_not_found", lang)
         LoginResult.WRONG_PASSWORD -> Localization.getString("error_wrong_password", lang)
         else -> null
     }
-
     val scrollState = rememberScrollState()
-
     Box(modifier = Modifier.fillMaxSize()) {
-
         Image(
             painter = painterResource(id = R.drawable.auth_background),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -248,7 +229,6 @@ fun LoginScreen(
                     )
                 )
         )
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -262,9 +242,7 @@ fun LoginScreen(
                     .padding(horizontal = 20.dp, vertical = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-
                 Spacer(modifier = Modifier.height(48.dp))
-
                 AppLogo(maxWidth = 112.dp, corner = 26.dp)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -281,7 +259,6 @@ fun LoginScreen(
                     fontWeight = FontWeight.Medium
                 )
                 Spacer(modifier = Modifier.height(16.dp))
-
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(AppRadius.xl),
@@ -292,14 +269,12 @@ fun LoginScreen(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-
                         AuthSegmentedTabs(
                             isSignupMode = isSignupMode,
                             lang = lang,
                             onTabSelected = { isSignupMode = it }
                         )
                         Spacer(Modifier.height(18.dp))
-
                         AnimatedContent(
                                 targetState = isSignupMode,
                                 transitionSpec = {
@@ -312,7 +287,6 @@ fun LoginScreen(
                                     verticalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
                                     if (signup) {
-
                                         AuthTextField(
                                             value = name,
                                             onValueChange = { name = it },
@@ -399,7 +373,6 @@ fun LoginScreen(
                                             }
                                         )
                                     } else {
-
                                         AuthTextField(
                                             value = email,
                                             onValueChange = { email = it },
@@ -421,7 +394,6 @@ fun LoginScreen(
                                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
                                         )
                                         LoginErrorText(currentError)
-
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.End
@@ -437,7 +409,6 @@ fun LoginScreen(
                                                 ) { onNavigateToForgotPassword(email) }
                                             )
                                         }
-
                                         PrimaryButton(
                                             text = Localization.getString("login_btn", lang),
                                             isLoading = isLoading,
@@ -480,7 +451,6 @@ fun LoginScreen(
                                     }
                                 }
                             }
-
                             if (com.example.BuildConfig.DEBUG && com.example.core.common.DemoConfig.isDemoAllowed()) {
                                 Spacer(Modifier.height(10.dp))
                                 OutlinedButton(
@@ -493,19 +463,16 @@ fun LoginScreen(
                             Spacer(Modifier.height(14.dp))
                             SocialDivider(lang = lang)
                             Spacer(Modifier.height(14.dp))
-
                             SocialButtonsRow(
                                 onGoogleClick = { performGoogleSignIn() },
                                 onFacebookClick = { performFirebaseFacebookLogin() }
                             )
                             Spacer(Modifier.height(16.dp))
-
                             LanguageSelectorRow(
                                 currentLang = lang,
                                 onSelectLanguage = { authViewModel.setLanguage(it) }
                             )
                             Spacer(Modifier.height(14.dp))
-
                             AgreementRow(
                                 lang = lang,
                                 agreed = agreedToPolicy,
@@ -514,13 +481,11 @@ fun LoginScreen(
                             )
                     }
                 }
-
                 Spacer(modifier = Modifier.height(30.dp))
             }
         }
     }
 }
-
 @Composable
 private fun AuthSegmentedTabs(
     isSignupMode: Boolean,
@@ -542,7 +507,6 @@ private fun AuthSegmentedTabs(
                 animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
                 label = "pill_offset"
             )
-
             Box(
                 modifier = Modifier
                     .offset(x = pillOffset)
@@ -551,9 +515,7 @@ private fun AuthSegmentedTabs(
                     .clip(RoundedCornerShape(AppRadius.md))
                     .background(Brand)
             )
-
             Row(modifier = Modifier.fillMaxWidth().height(46.dp)) {
-
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -572,7 +534,6 @@ private fun AuthSegmentedTabs(
                         fontSize = 14.sp
                     )
                 }
-
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -595,7 +556,6 @@ private fun AuthSegmentedTabs(
         }
     }
 }
-
 @Composable
 private fun SocialDivider(lang: AppLanguage) {
     Row(
@@ -622,7 +582,6 @@ private fun SocialDivider(lang: AppLanguage) {
         )
     }
 }
-
 @Composable
 private fun SocialButtonsRow(
     onGoogleClick: () -> Unit,
@@ -646,7 +605,6 @@ private fun SocialButtonsRow(
         )
     }
 }
-
 @Composable
 private fun SocialCardButton(
     iconRes: Int,
@@ -683,7 +641,6 @@ private fun SocialCardButton(
         }
     }
 }
-
 @Composable
 private fun LanguageSelectorRow(
     currentLang: AppLanguage,
@@ -739,7 +696,6 @@ private fun LanguageSelectorRow(
         }
     }
 }
-
 @Composable
 private fun AgreementRow(
     lang: AppLanguage,
@@ -787,7 +743,6 @@ private fun AgreementRow(
         )
     }
 }
-
 @Composable
 private fun LoginErrorText(currentError: String?) {
     AnimatedVisibility(
@@ -805,12 +760,10 @@ private fun LoginErrorText(currentError: String?) {
         ) {
             Icon(Icons.Default.ErrorOutline, contentDescription = "خطأ", tint = Error, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
-
             Text(text = currentError ?: "", color = LocalAppColors.current.onBackground, fontSize = 12.sp)
         }
     }
 }
-
 @Composable
 private fun AuthTextField(
     value: String,

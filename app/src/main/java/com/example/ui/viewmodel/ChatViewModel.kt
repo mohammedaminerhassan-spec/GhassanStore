@@ -1,5 +1,4 @@
 package com.example.ui.viewmodel
-
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.domain.Result
@@ -20,7 +19,6 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
 import javax.inject.Inject
-
 data class ConversationUiModel(
     val id: String,
     val name: String,
@@ -31,50 +29,36 @@ data class ConversationUiModel(
     val time: String = "",
     val unreadCount: Int = 0
 )
-
 @HiltViewModel
 class ChatViewModel @Inject constructor(
     private val messageRepository: MessageRepositoryInterface,
     private val secureStorage: SecureStorage,
     private val wsClient: ChatWebSocketClient
 ) : ViewModel() {
-
     private val _conversations = MutableStateFlow<List<ConversationUiModel>>(emptyList())
     val conversations: StateFlow<List<ConversationUiModel>> = _conversations.asStateFlow()
-
     private val _messages = MutableStateFlow<List<ChatMessageDto>>(emptyList())
     val messages: StateFlow<List<ChatMessageDto>> = _messages.asStateFlow()
-
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
-
     private val _typingUserId = MutableStateFlow<String?>(null)
     val typingUserId: StateFlow<String?> = _typingUserId.asStateFlow()
-
     private val _connectionState = MutableStateFlow(false)
     val connectionState: StateFlow<Boolean> = _connectionState.asStateFlow()
-
     private val _activeConversationId = MutableStateFlow(secureStorage.getStringSafe("active_conversation_id"))
     val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
     private var messagesJob: Job? = null
     private var typingClearJob: Job? = null
-
     private val myId: String
         get() = try { secureStorage.getStringSafe(SecureStorage.KEY_USER_ID).orEmpty() } catch (_: Exception) { "" }
-
     val currentUserId: String get() = myId
-
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-
     private fun formatTime(millis: Long): String =
         synchronized(timeFmt) { timeFmt.format(millis) }
-
     private fun otherName(senderId: String): String =
         if (senderId == myId) "أنا" else "—"
-
     init {
         wsClient.onReconnected = {
             val active = _activeConversationId.value
@@ -93,9 +77,7 @@ class ChatViewModel @Inject constructor(
             wsClient.events.collect { event ->
                 when (event) {
                     is ChatWsEvent.NewMessage -> {
-
                         messageRepository.saveIncomingMessage(event.conversationId, event.message)
-
                         val nowTime = formatTime(System.currentTimeMillis())
                         val previewText = event.message.text.ifBlank { "📎 مرفق" }
                         val currentActiveId = _activeConversationId.value
@@ -108,7 +90,6 @@ class ChatViewModel @Inject constructor(
                                 )
                             } else conv
                         }
-
                         if (event.conversationId == currentActiveId) {
                             val current = _messages.value.toMutableList()
                             current.removeAll {
@@ -121,7 +102,6 @@ class ChatViewModel @Inject constructor(
                         }
                     }
                     is ChatWsEvent.Typing -> {
-
                         if (event.isTyping) {
                             _typingUserId.value = event.userId
                             typingClearJob?.cancel()
@@ -141,12 +121,12 @@ class ChatViewModel @Inject constructor(
                             }
                         }
                     }
-                    is ChatWsEvent.UserOnline -> {  }
-                    is ChatWsEvent.UserOffline -> {  }
+                    is ChatWsEvent.UserOnline -> { }
+                    is ChatWsEvent.UserOffline -> { }
                     is ChatWsEvent.Connected -> _connectionState.value = true
                     is ChatWsEvent.Disconnected -> _connectionState.value = false
                     is ChatWsEvent.Error -> _error.value = event.message
-                    is ChatWsEvent.Signal -> {  }
+                    is ChatWsEvent.Signal -> { }
                     is ChatWsEvent.AuthExpired -> {
                         _error.value = "Session expired, please login again"
                         _connectionState.value = false
@@ -158,23 +138,18 @@ class ChatViewModel @Inject constructor(
             connectWebSocket()
         }
     }
-
     fun subscribe(conversationId: String) {
         try { wsClient.subscribeToConversation(conversationId) } catch (_: Exception) {}
     }
-
     private fun isRemoteUrl(u: String) =
         u.startsWith("http://") || u.startsWith("https://")
-
     fun ensureConnected() {
         if (_connectionState.value) return
         if (!secureStorage.getStringSafe(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) {
             connectWebSocket()
         }
     }
-
     fun connectWebSocket() {
-
         val base = com.example.BuildConfig.BASE_URL.trimEnd('/')
         val wsBase = when {
             base.startsWith("https://") -> base.replaceFirst("https://", "wss://")
@@ -182,10 +157,8 @@ class ChatViewModel @Inject constructor(
             else -> "wss://api.ghassanstore.ma"
         }
         val wsUrl = "$wsBase/api/v1/ws/chat"
-
         wsClient.connect(wsUrl)
     }
-
     fun fetchConversations() {
         _isLoading.value = true
         viewModelScope.launch {
@@ -211,7 +184,6 @@ class ChatViewModel @Inject constructor(
             _isLoading.value = false
         }
     }
-
     fun fetchMessages(conversationId: String, limit: Int = 50) {
         messagesJob?.cancel()
         val previous = _activeConversationId.value
@@ -223,7 +195,6 @@ class ChatViewModel @Inject constructor(
         secureStorage.putString("active_conversation_id", conversationId)
         messagesJob = viewModelScope.launch {
             try {
-
                 messageRepository.markAsRead(conversationId)
                 _conversations.value = _conversations.value.map {
                     if (it.id == conversationId) it.copy(unreadCount = 0) else it
@@ -235,7 +206,6 @@ class ChatViewModel @Inject constructor(
                         com.example.data.websocket.ChatMessageDto(
                             id = msg.id,
                             senderId = msg.senderId,
-
                             senderName = otherName(msg.senderId),
                             senderAvatar = "",
                             text = msg.messageText,
@@ -285,7 +255,6 @@ class ChatViewModel @Inject constructor(
                             } else null
                     )
                     }
-
                     val pending = _messages.value.filter { tmp ->
                         tmp.id.startsWith("temp_") && fresh.none { f ->
                             f.text == tmp.text && f.senderId == tmp.senderId && f.messageType == tmp.messageType && f.mediaUrl == tmp.mediaUrl
@@ -298,12 +267,10 @@ class ChatViewModel @Inject constructor(
             }
         }
     }
-
     fun sendTextMessage(conversationId: String, text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         val nowTime = formatTime(System.currentTimeMillis())
-
         val tempId = "temp_${System.currentTimeMillis()}_${clean.hashCode()}"
         val optimistic = ChatMessageDto(
             id = tempId,
@@ -328,20 +295,16 @@ class ChatViewModel @Inject constructor(
         _conversations.value = _conversations.value.map { conv ->
             if (conv.id == conversationId) conv.copy(lastMessage = clean, time = nowTime) else conv
         }
-
         viewModelScope.launch {
             val result = messageRepository.sendMessage(conversationId, clean)
             if (result !is Result.Success) {
-
                 _messages.value = _messages.value.filterNot { it.id == tempId }
                 _error.value = "تعذر إرسال الرسالة حالياً"
                 return@launch
             }
-
             try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
     }
-
     fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int) {
         val nowTime = formatTime(System.currentTimeMillis())
         val optimisticMsg = ChatMessageDto(
@@ -364,7 +327,6 @@ class ChatViewModel @Inject constructor(
         )
         _messages.value = listOf(optimisticMsg) + _messages.value
         viewModelScope.launch {
-
             val uploaded = if (isRemoteUrl(mediaUrl)) mediaUrl
                 else (messageRepository.uploadMedia(mediaUrl, "audio/mp4", privateMedia = true) as? Result.Success)?.data
             if (uploaded.isNullOrBlank()) {
@@ -378,11 +340,9 @@ class ChatViewModel @Inject constructor(
                 _error.value = "تعذر إرسال الرسالة حالياً"
                 return@launch
             }
-
             messageRepository.syncMessagesFromServer(conversationId, 50)
         }
     }
-
     fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String) {
         val nowTime = formatTime(System.currentTimeMillis())
         val optimisticMsg = ChatMessageDto(
@@ -391,7 +351,6 @@ class ChatViewModel @Inject constructor(
             isMine = true,
             senderName = "أنا",
             senderAvatar = "",
-
             text = "📎 $fileName",
             messageType = "file",
             mediaUrl = mediaUrl,
@@ -406,7 +365,6 @@ class ChatViewModel @Inject constructor(
         )
         _messages.value = listOf(optimisticMsg) + _messages.value
         viewModelScope.launch {
-
             val uploaded = if (isRemoteUrl(mediaUrl)) mediaUrl
                 else (messageRepository.uploadMedia(mediaUrl, mimeType, privateMedia = true) as? Result.Success)?.data
             if (uploaded.isNullOrBlank()) {
@@ -421,8 +379,7 @@ class ChatViewModel @Inject constructor(
                 return@launch
             }
             messageRepository.syncMessagesFromServer(conversationId, 50)
-        }    }
-
+        } }
     fun uploadMedia(fileUri: String, mimeType: String, privateMedia: Boolean = false, onUploaded: (String?) -> Unit) {
         viewModelScope.launch {
             val result = messageRepository.uploadMedia(fileUri, mimeType, privateMedia = privateMedia)
@@ -433,12 +390,9 @@ class ChatViewModel @Inject constructor(
             }
         }
     }
-
     fun sendProductMessage(conversationId: String, product: ProductShareDto) {
         val nowTime = formatTime(System.currentTimeMillis())
-
         val previewText = "📦 ${product.title}"
-
         val tempId = "temp_${java.util.UUID.randomUUID()}"
         val optimistic = ChatMessageDto(
             id = tempId,
@@ -480,15 +434,12 @@ class ChatViewModel @Inject constructor(
                 _error.value = "تعذر إرسال المنتج حالياً"
                 return@launch
             }
-
             try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
     }
-
     fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String) {
         val nowTime = formatTime(System.currentTimeMillis())
         val previewText = name.ifBlank { address }.ifBlank { "📍" }
-
         val tempId = "temp_${java.util.UUID.randomUUID()}"
         val optimistic = ChatMessageDto(
             id = tempId,
@@ -523,19 +474,14 @@ class ChatViewModel @Inject constructor(
             try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
     }
-
     fun sendTyping(conversationId: String, isTyping: Boolean) {
         wsClient.sendTyping(conversationId, isTyping)
     }
-
     fun markAsRead(conversationId: String) {
         wsClient.sendMarkRead(conversationId)
     }
-
     fun clearError() { _error.value = null }
-
     private var loadingOlder = false
-
     fun loadOlderMessages(conversationId: String) {
         if (loadingOlder) return
         if (_activeConversationId.value != conversationId) return
@@ -555,7 +501,6 @@ class ChatViewModel @Inject constructor(
             }
         }
     }
-
     fun leaveConversation(conversationId: String) {
         if (_activeConversationId.value != conversationId) return
         messagesJob?.cancel()
@@ -564,12 +509,10 @@ class ChatViewModel @Inject constructor(
         _activeConversationId.value = null
         secureStorage.putString("active_conversation_id", "")
     }
-
     override fun onCleared() {
         super.onCleared()
         messagesJob?.cancel()
         wsClient.onReconnected = null
-
         _activeConversationId.value?.let { wsClient.unsubscribeFromConversation(it) }
         _activeConversationId.value = null
         secureStorage.putString("active_conversation_id", "")

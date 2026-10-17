@@ -830,15 +830,15 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
 namespace {
 void deliverRemoteFanout(const std::string& payload) {
     const auto tabSep = payload.find('\t');
-    const auto nlSep  = payload.find('\n');
+    const auto nlSep = payload.find('\n');
     std::string uid, jsonStr;
     if (tabSep != std::string::npos && nlSep != std::string::npos && tabSep < nlSep) {
         const std::string originId = payload.substr(0, tabSep);
         if (originId == processInstanceId()) return;
-        uid     = payload.substr(tabSep + 1, nlSep - (tabSep + 1));
+        uid = payload.substr(tabSep + 1, nlSep - (tabSep + 1));
         jsonStr = payload.substr(nlSep + 1);
     } else if (nlSep != std::string::npos && nlSep > 0 && nlSep + 1 < payload.size()) {
-        uid     = payload.substr(0, nlSep);
+        uid = payload.substr(0, nlSep);
         jsonStr = payload.substr(nlSep + 1);
     } else {
         return;

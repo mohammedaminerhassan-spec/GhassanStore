@@ -1,8 +1,6 @@
 package com.example.ui.theme
-
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
-
 data class AppColors(
     val background: Color,
     val surface: Color,
@@ -19,7 +17,6 @@ data class AppColors(
     val error: Color,
     val isDark: Boolean
 )
-
 val LightAppColors = AppColors(
     background = LightBackground,
     surface = LightSurface,
@@ -36,7 +33,6 @@ val LightAppColors = AppColors(
     error = ErrorDark,
     isDark = false
 )
-
 val DarkAppColors = AppColors(
     background = DarkBackground,
     surface = DarkSurface,
@@ -53,5 +49,4 @@ val DarkAppColors = AppColors(
     error = Error,
     isDark = true
 )
-
 val LocalAppColors = staticCompositionLocalOf { DarkAppColors }

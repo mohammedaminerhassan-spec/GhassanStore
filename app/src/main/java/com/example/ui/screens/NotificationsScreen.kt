@@ -1,6 +1,5 @@
 package com.example.ui.screens
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
@@ -37,27 +36,21 @@ import java.text.SimpleDateFormat
 import java.util.*
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.ui.viewmodel.NotificationIntelligenceViewModel
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationsScreen(
     viewModel: ShopViewModel,
     onBack: () -> Unit
 ) {
-
     val notifications by viewModel.notifications.collectAsStateWithLifecycle(initialValue = emptyList())
     val aiViewModel: NotificationIntelligenceViewModel = hiltViewModel()
     val aiState by aiViewModel.state.collectAsStateWithLifecycle()
-
     val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
-
     var selectedFilter by remember { mutableStateOf("الكل") }
     val filters = listOf("الكل", "متابعات", "إعجابات", "تعليقات", "رسائل", "طلبات")
-
     val filteredNotifications = remember(notifications, selectedFilter) {
         notifications.filter { notif ->
             when (selectedFilter) {
-
                 "متابعات" -> notif.type == "follow"
                 "إعجابات" -> notif.type == "like"
                 "تعليقات" -> notif.type == "comment"
@@ -67,13 +60,11 @@ fun NotificationsScreen(
             }
         }
     }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -84,7 +75,6 @@ fun NotificationsScreen(
                 )
                 .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md)
         ) {
-
             GsIconButton(
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                 onClick = onBack,
@@ -92,7 +82,6 @@ fun NotificationsScreen(
                 tint = LocalAppColors.current.onBackground,
                 modifier = Modifier.align(Alignment.CenterStart)
             )
-
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -111,7 +100,6 @@ fun NotificationsScreen(
                     )
                 }
             }
-
             if (notifications.isNotEmpty()) {
                 Text(
                     text = "تحديد الكل",
@@ -127,9 +115,7 @@ fun NotificationsScreen(
                 )
             }
         }
-
         GsDivider()
-
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -159,9 +145,7 @@ fun NotificationsScreen(
                 }
             }
         }
-
         if (filteredNotifications.isEmpty()) {
-
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -172,7 +156,6 @@ fun NotificationsScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
                 ) {
-
                     val infiniteTransition = rememberInfiniteTransition(label = "bell")
                     val bellRotation by infiniteTransition.animateFloat(
                         initialValue = -8f,
@@ -183,7 +166,6 @@ fun NotificationsScreen(
                         ),
                         label = "bell_rotation"
                     )
-
                     Box(
                         modifier = Modifier
                             .size(120.dp)
@@ -209,14 +191,12 @@ fun NotificationsScreen(
                             )
                         }
                     }
-
                     Text(
                         text = "لا توجد إشعارات بعد",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = LocalAppColors.current.onBackground
                     )
-
                     Text(
                         text = "ستظهر هنا الإشعارات المتعلقة بمنتجاتك وريلزاتك عند التفاعل معها",
                         style = MaterialTheme.typography.bodySmall,
@@ -225,7 +205,6 @@ fun NotificationsScreen(
                         lineHeight = 20.sp,
                         modifier = Modifier.padding(horizontal = AppSpacing.xl)
                     )
-
                     Column(
                         verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
                         modifier = Modifier.fillMaxWidth()
@@ -249,14 +228,12 @@ fun NotificationsScreen(
                 }
             }
         } else {
-
             val today = filteredNotifications.filter {
                 val cal = Calendar.getInstance()
                 val notifCal = Calendar.getInstance().also { c -> c.timeInMillis = it.timestamp }
                 cal.get(Calendar.DAY_OF_YEAR) == notifCal.get(Calendar.DAY_OF_YEAR)
             }
             val older = filteredNotifications.filter { it !in today }
-
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -282,7 +259,6 @@ fun NotificationsScreen(
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = {
                         if (it == SwipeToDismissBoxValue.EndToStart || it == SwipeToDismissBoxValue.StartToEnd) {
-
                             viewModel.deleteNotification(notif.id)
                             true
                         } else false
@@ -296,7 +272,6 @@ fun NotificationsScreen(
                 }
                     }
                 }
-
                 if (older.isNotEmpty()) {
                     item {
                         Text(
@@ -329,17 +304,14 @@ fun NotificationsScreen(
                 }
                     }
                 }
-
                 item { Spacer(modifier = Modifier.height(AppSpacing.xl)) }
             }
         }
     }
 }
-
 @Composable
 private fun NotificationCard(notification: InAppNotification) {
     val isUnread = !notification.isRead
-
     val (icon, iconColor) = remember(notification.type, notification.text) {
         when (notification.type) {
             "like" -> Icons.Default.Favorite to Error
@@ -361,7 +333,6 @@ private fun NotificationCard(notification: InAppNotification) {
             }
         }
     }
-
     AnimatedVisibility(
         visible = true,
         enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 })
@@ -381,7 +352,6 @@ private fun NotificationCard(notification: InAppNotification) {
                 horizontalArrangement = Arrangement.spacedBy(AppSpacing.md),
                 verticalAlignment = Alignment.Top
             ) {
-
                 Box(
                     modifier = Modifier
                         .size(44.dp)
@@ -395,7 +365,6 @@ private fun NotificationCard(notification: InAppNotification) {
                         modifier = Modifier.size(22.dp)
                     )
                 }
-
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -413,7 +382,6 @@ private fun NotificationCard(notification: InAppNotification) {
                         color = LocalAppColors.current.onSurfaceDim
                     )
                 }
-
                 if (isUnread) {
                     Box(
                         modifier = Modifier
@@ -426,7 +394,6 @@ private fun NotificationCard(notification: InAppNotification) {
         }
     }
 }
-
 @Composable
 private fun NotificationTypeHint(
     icon: ImageVector,
@@ -461,7 +428,6 @@ private fun NotificationTypeHint(
         )
     }
 }
-
 private fun formatNotifTime(timestamp: Long): String {
     val now = System.currentTimeMillis()
     val diff = now - timestamp
@@ -472,7 +438,6 @@ private fun formatNotifTime(timestamp: Long): String {
         else -> SimpleDateFormat("dd/MM", Locale.getDefault()).format(Date(timestamp))
     }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwipeBackground(dismissState: SwipeToDismissBoxState) {
@@ -488,7 +453,6 @@ private fun SwipeBackground(dismissState: SwipeToDismissBoxState) {
         else -> Alignment.CenterEnd
     }
     val icon = Icons.Default.Delete
-
     Box(
         Modifier
             .fillMaxSize()

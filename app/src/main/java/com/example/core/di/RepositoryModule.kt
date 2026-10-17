@@ -1,5 +1,4 @@
 package com.example.core.di
-
 import android.content.Context
 import com.example.core.security.SecureStorage
 import com.example.core.security.StorageKeys
@@ -30,24 +29,19 @@ import dagger.hilt.components.SingletonComponent
 import javax.inject.Named
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
-
 @Module
 @InstallIn(SingletonComponent::class)
 object RepositoryModule {
-
     @Provides
     @Singleton
     fun provideShopDatabase(@ApplicationContext context: Context): ShopDatabase =
         ShopDatabase.getDatabase(context)
-
     @Provides
     @Singleton
     fun provideShopDao(database: ShopDatabase): ShopDao = database.shopDao()
-
     @Provides
     @Singleton
     fun provideAiCacheDao(database: ShopDatabase): AiCacheDao = database.aiCacheDao()
-
     @Provides
     @Singleton
     fun provideShopRepository(
@@ -64,7 +58,6 @@ object RepositoryModule {
         engagementRepository: com.example.data.repository.EngagementRepository,
         ordersRepository: com.example.data.repository.OrdersRepository
     ): ShopRepository = ShopRepository(context, shopDao, secureStorage, appScope, aiApiService, authApiService, moderationService, payPalService, chatWsClient, draftRepository, engagementRepository, ordersRepository)
-
     @Provides
     @Singleton
     fun provideAuthRepository(
@@ -72,7 +65,6 @@ object RepositoryModule {
         authApiService: AuthApiService
     ): com.example.domain.repository.AuthRepositoryInterface =
         AuthRepositoryImpl(shopRepository, authApiService)
-
     @Provides
     @Singleton
     fun provideMerchantRepository(
@@ -80,7 +72,6 @@ object RepositoryModule {
         authApiService: AuthApiService
     ): com.example.domain.repository.MerchantRepositoryInterface =
         MerchantRepositoryImpl(shopRepository, authApiService)
-
     @Provides
     @Singleton
     fun provideReelRepository(
@@ -88,14 +79,12 @@ object RepositoryModule {
         engagementRepository: com.example.data.repository.EngagementRepository
     ): com.example.domain.repository.ReelRepositoryInterface =
         ReelRepositoryImpl(shopRepository, engagementRepository)
-
     @Provides
     @Singleton
     fun provideMessageRepository(
         shopRepository: ShopRepository
     ): com.example.domain.repository.MessageRepositoryInterface =
         MessageRepositoryImpl(shopRepository)
-
     @Provides
     @Singleton
     fun provideNotificationRepository(
@@ -103,7 +92,6 @@ object RepositoryModule {
         aiApiService: AiApiService
     ): com.example.domain.repository.NotificationRepositoryInterface =
         NotificationRepositoryImpl(shopRepository, aiApiService)
-
     @Provides
     @Singleton
     fun provideAiProductAnalysisRepositoryImpl(
@@ -111,13 +99,11 @@ object RepositoryModule {
         aiApiService: AiApiService
     ): AiProductAnalysisRepositoryImpl =
         AiProductAnalysisRepositoryImpl(aiCacheDao, aiApiService, "")
-
     @Provides
     @Singleton
     fun provideAiProductAnalysisRepository(
         impl: AiProductAnalysisRepositoryImpl
     ): com.example.domain.repository.ai.IAiProductAnalysisRepository = impl
-
     @Provides
     @Singleton
     fun provideSemanticSearchRepository(
@@ -128,21 +114,18 @@ object RepositoryModule {
         SemanticSearchRepositoryImpl(aiCacheDao, aiApiService) {
             shopDao.getProductsSync(limit = 200, offset = 0)
         }
-
     @Provides
     @Singleton
     fun provideContentModerationRepository(
         apiService: com.example.data.ai.remote.AiContentModerationService
     ): IContentModerationRepository =
         ContentModerationRepositoryImpl(apiService)
-
     @Provides
     @Singleton
     fun providePayPalRepository(
         apiService: com.example.data.ai.remote.PayPalApiService
     ): com.example.domain.repository.PayPalRepository =
         PayPalRepositoryImpl(apiService)
-
     @Provides
     @Singleton
     fun provideSearchRankingRepository(
@@ -150,7 +133,6 @@ object RepositoryModule {
         aiApiService: AiApiService
     ): com.example.domain.repository.ai.ISearchRankingRepository =
         SearchRankingRepositoryImpl(aiCacheDao, aiApiService)
-
     @Provides
     @Singleton
     fun provideMarketplaceAnalyticsRepository(
@@ -158,14 +140,12 @@ object RepositoryModule {
         aiApiService: AiApiService
     ): com.example.domain.repository.ai.IMarketplaceAnalyticsRepository =
         MarketplaceAnalyticsRepositoryImpl(aiCacheDao, aiApiService)
-
     @Provides
     @Singleton
     fun provideDashboardAnalyticsRepository(
         aiApiService: AiApiService
     ): com.example.domain.repository.ai.IDashboardAnalyticsRepository =
         com.example.data.ai.repository.DashboardAnalyticsRepositoryImpl(aiApiService)
-
     @Provides
     @Singleton
     fun provideRecommendationRepository(
@@ -176,7 +156,6 @@ object RepositoryModule {
         RecommendationRepositoryImpl(aiCacheDao, aiApiService) {
             shopDao.getProductsSync(limit = 200, offset = 0)
         }
-
     @Provides
     @Singleton
     fun provideNotificationIntelligenceRepository(
@@ -192,7 +171,6 @@ object RepositoryModule {
         ) {
             shopDao.getProductsSync(limit = 200, offset = 0)
         }
-
     @Provides
     @Singleton
     fun provideVisionAiRepository(

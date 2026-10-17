@@ -1,5 +1,4 @@
 package com.example.ui.viewmodel
-
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -14,30 +13,24 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-
 class ShopPayPalController(
     private val scope: CoroutineScope,
     private val secureStorage: com.example.core.security.SecureStorage,
     private val payPalRepository: PayPalRepository
 ) {
-
     private val _isPremium = MutableStateFlow(false)
     val isPremium: StateFlow<Boolean> = _isPremium.asStateFlow()
-
     private val _subscriptionPlan = MutableStateFlow(
         secureStorage.getString(StorageKeys.SUBSCRIPTION_PLAN, "") ?: ""
     )
     val subscriptionPlan: StateFlow<String> = _subscriptionPlan.asStateFlow()
-
     val subscriptionTier: StateFlow<com.example.domain.model.SubscriptionTier> = combine(_isPremium, _subscriptionPlan) { premium, plan ->
         com.example.domain.model.SubscriptionManager.getTier(premium, plan)
     }.stateIn(scope, SharingStarted.WhileSubscribed(5000), com.example.domain.model.SubscriptionTier.FREE)
-
     private var pendingPayPalOrderId: String =
         secureStorage.getString(StorageKeys.PENDING_PAYPAL_ORDER_ID, "") ?: ""
     private var pendingPlanId: String =
         secureStorage.getString(StorageKeys.PENDING_PAYPAL_PLAN_ID, "") ?: ""
-
     fun initiatePayPalPayment(
         context: Context,
         planId: String,
@@ -63,7 +56,6 @@ class ShopPayPalController(
             }
         }
     }
-
     fun capturePayPalOrder(onSuccess: () -> Unit, onError: (String) -> Unit) {
         val orderId = pendingPayPalOrderId
         if (orderId.isBlank()) { onError("لا يوجد طلب دفع معلق"); return }
@@ -81,7 +73,6 @@ class ShopPayPalController(
             }
         }
     }
-
     fun checkSubscriptionStatus(onSuccess: (() -> Unit)? = null) {
         scope.launch {
             when (val result = payPalRepository.getSubscriptionStatus()) {
@@ -99,19 +90,17 @@ class ShopPayPalController(
             }
         }
     }
-
     fun deepLinkCapturePayPal(orderId: String) {
         if (orderId.isBlank()) return
         pendingPayPalOrderId = orderId
         secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, orderId)
         capturePayPalOrder({}, {})
     }
-
     fun cancelSubscription() {
         scope.launch {
             when (val result = payPalRepository.cancelSubscription()) {
                 is Result.Success -> checkSubscriptionStatus()
-                is Result.Error -> {  }
+                is Result.Error -> { }
                 is Result.Loading -> {}
             }
         }

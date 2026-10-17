@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,7 +22,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-
 @Composable
 fun SplashScreen(
     onVideoEnd: () -> Unit,
@@ -35,7 +33,6 @@ fun SplashScreen(
             .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
-
         var videoViewRef by remember { mutableStateOf<android.widget.VideoView?>(null) }
         androidx.compose.ui.viewinterop.AndroidView(
             factory = { ctx ->
@@ -46,7 +43,6 @@ fun SplashScreen(
                         onVideoEnd()
                     }
                     setOnErrorListener { _, _, _ ->
-
                         onVideoEnd()
                         true
                     }

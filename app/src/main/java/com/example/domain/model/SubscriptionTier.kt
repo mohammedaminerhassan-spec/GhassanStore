@@ -1,5 +1,4 @@
 package com.example.domain.model
-
 enum class SubscriptionTier(
     val displayName: String,
     val displayNameAr: String,
@@ -76,14 +75,11 @@ enum class SubscriptionTier(
         hasPromoDiscounts = true,
         has24x7Support = true
     );
-
     val isPremium get() = this != FREE
     val isGold get() = this == GOLD_YEARLY
     val isUnlimited get() = maxProducts == -1
 }
-
 object SubscriptionManager {
-
     fun fromPlanId(planId: String): SubscriptionTier {
         return when (planId) {
             "premium_monthly" -> SubscriptionTier.PREMIUM_MONTHLY
@@ -91,12 +87,10 @@ object SubscriptionManager {
             else -> SubscriptionTier.FREE
         }
     }
-
     fun getTier(isPremium: Boolean, planId: String): SubscriptionTier {
         if (!isPremium) return SubscriptionTier.FREE
         return fromPlanId(planId)
     }
-
     fun isFeatureUnlocked(tier: SubscriptionTier, feature: SubscriptionFeature): Boolean {
         return when (feature) {
             SubscriptionFeature.NO_ADS -> !tier.hasAds
@@ -115,7 +109,6 @@ object SubscriptionManager {
             SubscriptionFeature.UNLIMITED_REELS -> tier.maxReels == -1
         }
     }
-
     fun getBadgeColor(tier: SubscriptionTier): Long {
         return when (tier) {
             SubscriptionTier.FREE -> 0xFF666666
@@ -123,7 +116,6 @@ object SubscriptionManager {
             SubscriptionTier.GOLD_YEARLY -> 0xFFF59E0B
         }
     }
-
     fun getBadgeIcon(tier: SubscriptionTier): String {
         return when (tier) {
             SubscriptionTier.FREE -> "person"
@@ -132,7 +124,6 @@ object SubscriptionManager {
         }
     }
 }
-
 enum class SubscriptionFeature {
     NO_ADS,
     ADVANCED_ANALYTICS,

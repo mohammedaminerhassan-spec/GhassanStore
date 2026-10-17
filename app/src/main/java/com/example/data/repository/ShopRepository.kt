@@ -1,5 +1,4 @@
 package com.example.data.repository
-
 import android.content.Context
 import com.example.core.common.ApplicationScope
 import com.example.core.security.SecureStorage
@@ -13,28 +12,23 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
-
 enum class LoginResult { SUCCESS, INVALID_GMAIL, USER_NOT_FOUND, WRONG_PASSWORD, GOOGLE_ACCOUNT, NETWORK_ERROR }
 enum class SignupResult { SUCCESS, INVALID_GMAIL, ALREADY_EXISTS, WEAK_PASSWORD, NETWORK_ERROR }
-
 @Singleton
 class ShopRepository @Inject constructor(
     private val context: Context,
     private val shopDao: ShopDao,
     private val secureStorage: SecureStorage,
-
     @ApplicationScope private val appScope: CoroutineScope,
     private val aiApiService: com.example.data.ai.remote.AiApiService,
     private val authApiService: com.example.data.ai.remote.AuthApiService,
     private val moderationService: com.example.data.ai.remote.AiContentModerationService,
     private val payPalService: com.example.data.ai.remote.PayPalApiService,
     private val chatWsClient: com.example.data.websocket.ChatWebSocketClient? = null,
-
     private val draftRepository: DraftRepository,
     private val engagementRepository: EngagementRepository,
     private val ordersRepository: OrdersRepository
 ) {
-
     private val session = SessionState(
         context, shopDao, secureStorage, appScope,
         draftRepository, engagementRepository, ordersRepository, chatWsClient
@@ -47,60 +41,38 @@ class ShopRepository @Inject constructor(
     private val social = SocialStore(shopDao, aiApiService, appScope, session, media)
     private val messaging = MessagingStore(shopDao, aiApiService, session, chatWsClient)
     private val sync = SyncStore(shopDao, context, aiApiService, session, media)
-
     init {
         session.restoreSession()
     }
-
     val currentUser: StateFlow<MerchantEntity?> get() = session.currentUser
-
     fun getStoredCursor(feed: String): String? = session.getStoredCursor(feed)
-
     fun storeCursor(feed: String, cursor: String?) = session.storeCursor(feed, cursor)
-
     fun isValidEmail(email: String): Boolean = auth.isValidEmail(email)
-
     suspend fun checkEmailExists(email: String): Boolean = auth.checkEmailExists(email)
-
     suspend fun performEmailPasswordLogin(login: String, password: String): LoginResult =
         auth.performEmailPasswordLogin(login, password)
-
     suspend fun performEmailPasswordSignup(email: String, name: String, phone: String, password: String): SignupResult =
         auth.performEmailPasswordSignup(email, name, phone, password)
-
     suspend fun performGoogleLogin(idToken: String, email: String, name: String, avatarUrl: String): Boolean =
         auth.performGoogleLogin(idToken, email, name, avatarUrl)
-
     suspend fun performFacebookLogin(firebaseIdToken: String): Boolean =
         auth.performFacebookLogin(firebaseIdToken)
-
     suspend fun demoLogin(): LoginResult = auth.demoLogin()
-
     suspend fun fetchMe(): com.example.data.ai.remote.UserDto? = auth.fetchMe()
-
     suspend fun deleteAccount(): Boolean = auth.deleteAccount()
-
     fun logout() = auth.logout()
-
     suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) =
         auth.updateProfile(name, phone, avatar, cover)
-
     suspend fun updatePremiumStatus(planId: String, active: Boolean) =
         auth.updatePremiumStatus(planId, active)
-
     suspend fun checkPremiumStatus(userId: String): Boolean = auth.checkPremiumStatus(userId)
-
     suspend fun requestPasswordResetByEmail(email: String): Boolean =
         auth.requestPasswordResetByEmail(email)
-
     suspend fun verifyPasswordResetCode(email: String, code: String): Boolean =
         auth.verifyPasswordResetCode(email, code)
-
     fun getAllProducts(): Flow<List<ProductEntity>> = products.getAllProducts()
-
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>> =
         products.getProductsByMerchant(merchantId)
-
     suspend fun addProduct(
         title: String,
         description: String,
@@ -127,102 +99,62 @@ class ShopRepository @Inject constructor(
         reelsUri, merchantPhone, latitude, longitude, address, commercialZone,
         facebookLink, instagramLink, whatsappNumber, barcodeValue, barcodeImageUri, barcodeType
     )
-
     suspend fun updateProduct(product: ProductEntity): Boolean = products.updateProduct(product)
-
     suspend fun purchaseProduct(id: String, count: Int): Boolean = products.purchaseProduct(id, count)
-
     suspend fun fetchProductById(productId: String): com.example.data.database.ProductEntity? =
         products.fetchProductById(productId)
-
     suspend fun deleteProduct(id: String) = products.deleteProduct(id)
-
     suspend fun syncProductsFromServer(maxPages: Int = 20): Boolean =
         products.syncProductsFromServer(maxPages)
-
     fun getAllMerchants(): Flow<List<MerchantEntity>> = merchants.getAllMerchants()
-
     suspend fun getMerchantProfile(id: String): MerchantEntity? = merchants.getMerchantProfile(id)
-
     fun getFollowerCount(userId: String): Flow<Int> = merchants.getFollowerCount(userId)
-
     suspend fun syncMerchantsFromServer(maxPages: Int = 20): Boolean =
         merchants.syncMerchantsFromServer(maxPages)
-
     fun getAllReels(): Flow<List<ReelEntity>> = reels.getAllReels()
-
     suspend fun insertReel(reel: ReelEntity) = reels.insertReel(reel)
-
     suspend fun refreshReelRemoteUrls(reelId: String, videoUri: String, thumbnailUri: String, audioUri: String) = reels.refreshReelRemoteUrls(reelId, videoUri, thumbnailUri, audioUri)
-
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>> =
         reels.getReelsByMerchant(merchantId)
-
     suspend fun addReelDirectly(productId: String, videoUri: String, description: String) =
         reels.addReelDirectly(productId, videoUri, description)
-
     suspend fun softDeleteReel(reelId: String) = reels.softDeleteReel(reelId)
-
     suspend fun updateReelDescription(reelId: String, newDescription: String) = reels.updateReelDescription(reelId, newDescription)
-
     suspend fun retryReelUpload(reelId: String) = reels.retryReelUpload(reelId)
-
     suspend fun reportReelView(reelId: String): Boolean = reels.reportReelView(reelId)
-
     suspend fun syncReelsFromServer(maxPages: Int = 20): Boolean =
         reels.syncReelsFromServer(maxPages)
-
     fun getCommentsForReel(reelId: String): Flow<List<com.example.data.database.CommentEntity>> =
         social.getCommentsForReel(reelId)
-
     suspend fun syncCommentsFromServer(reelId: String) = social.syncCommentsFromServer(reelId)
-
     suspend fun addComment(reelId: String, commentText: String, imageUri: android.net.Uri? = null): com.example.data.database.CommentEntity =
         social.addComment(reelId, commentText, imageUri)
-
     suspend fun deleteComment(commentId: String) = social.deleteComment(commentId)
-
     suspend fun toggleReelLike(reelId: String, productId: String?, isLikedNow: Boolean? = null) =
         social.toggleReelLike(reelId, productId, isLikedNow)
-
     fun isReelLiked(reelId: String): Boolean = social.isReelLiked(reelId)
-
     fun getLikedReelIds(): Flow<Set<String>> = social.getLikedReelIds()
-
     fun getReelReactions(): Flow<Map<String, String>> = social.getReelReactions()
-
     suspend fun setReelReaction(reelId: String, reaction: String?) =
         social.setReelReaction(reelId, reaction)
-
     fun getReelReaction(reelId: String): String? = social.getReelReaction(reelId)
-
     fun getFollowingIds(): kotlinx.coroutines.flow.Flow<Set<String>> = social.getFollowingIds()
-
     suspend fun persistFollow(targetId: String, follow: Boolean) =
         social.persistFollow(targetId, follow)
-
     fun getChatHistory(): Flow<List<ChatHistoryEntity>> = messaging.getChatHistory()
-
     suspend fun sendChatMessage(sender: String, message: String) =
         messaging.sendChatMessage(sender, message)
-
     suspend fun clearChat() = messaging.clearChat()
-
     suspend fun getConversations(): com.example.core.domain.Result<List<com.example.data.ai.dto.MessageConversationDto>> =
         messaging.getConversations()
-
     suspend fun sendMessage(conversationId: String, message: String, idempotencyKey: String? = null): Boolean =
         messaging.sendMessage(conversationId, message, idempotencyKey)
-
     suspend fun sendProductMessage(conversationId: String, product: com.example.domain.repository.ProductShare): Boolean =
         messaging.sendProductMessage(conversationId, product)
-
     suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int): Boolean =
         messaging.sendVoiceMessage(conversationId, mediaUrl, durationSeconds)
-
     suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String): Boolean =
         messaging.sendLocationMessage(conversationId, lat, lng, address, name)
-
     suspend fun sendFileMessage(
         conversationId: String,
         mediaUrl: String,
@@ -230,44 +162,33 @@ class ShopRepository @Inject constructor(
         fileSize: Long,
         mimeType: String
     ): Boolean = messaging.sendFileMessage(conversationId, mediaUrl, fileName, fileSize, mimeType)
-
     suspend fun markConversationAsRead(conversationId: String) =
         messaging.markConversationAsRead(conversationId)
-
     fun getConversation(conversationId: String): kotlinx.coroutines.flow.Flow<com.example.data.ai.dto.MessageConversationDto?> =
         messaging.getConversation(conversationId)
-
     suspend fun getOrCreateConversation(
         userId: String,
         otherUserName: String = "",
         otherUserAvatar: String = ""
     ): String? = messaging.getOrCreateConversation(userId, otherUserName, otherUserAvatar)
-
     suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto) =
         messaging.saveIncomingMessage(conversationId, message)
-
     suspend fun syncMessagesFromServer(conversationId: String, limit: Int = 100) =
         messaging.syncMessagesFromServer(conversationId, limit)
-
     suspend fun loadOlderMessages(conversationId: String, limit: Int = 100): Int =
         messaging.loadOlderMessages(conversationId, limit)
-
     fun widenRecentWindow() {
         messaging.widenRecentWindow()
     }
-
     fun getMessages(conversationId: String) = messaging.getMessages(conversationId)
-
     suspend fun uploadMedia(
         fileUri: String,
         mimeType: String,
         privateMedia: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
     ): String? = media.uploadMedia(fileUri, mimeType, privateMedia, onProgress)
-
     suspend fun uploadToCdn(localUri: String, onProgress: ((Float) -> Unit)? = null): String =
         media.uploadToCdn(localUri, onProgress)
-
     suspend fun createReelOnServer(
         reelId: String,
         productId: String,
@@ -276,9 +197,7 @@ class ShopRepository @Inject constructor(
         thumbnailUrl: String = videoUrl,
         audioUrl: String = ""
     ): Boolean = media.createReelOnServer(reelId, productId, videoUrl, description, thumbnailUrl, audioUrl)
-
     suspend fun markReelVisible(reelId: String, visible: Boolean) = reels.markReelVisible(reelId, visible)
-
     suspend fun createReelOnServerDetailed(
         reelId: String,
         productId: String,
@@ -288,9 +207,7 @@ class ShopRepository @Inject constructor(
         audioUrl: String = ""
     ): Pair<Int, com.example.data.ai.dto.CreateReelResponseDto?> =
         media.createReelOnServerDetailed(reelId, productId, videoUrl, description, thumbnailUrl, audioUrl)
-
     fun cancelScheduledReelUpload(reelId: String) =
         com.example.data.sync.SyncManager(context).cancelReelUpload(reelId)
-
     suspend fun flushOfflineQueue(): Boolean = sync.flushOfflineQueue()
 }

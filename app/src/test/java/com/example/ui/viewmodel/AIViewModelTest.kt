@@ -1,5 +1,4 @@
 package com.example.ui.viewmodel
-
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.database.ProductEntity
@@ -41,17 +40,13 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class AIViewModelTest {
-
     @get:Rule
     var instantExecutorRule = InstantTaskExecutorRule()
-
     private val dispatcher = UnconfinedTestDispatcher()
-
     private val analyzeProductUseCase: AnalyzeProductUseCase = mock()
     private val getRecommendationsUseCase: GetRecommendationsUseCase = mock()
     private val semanticSearchUseCase: SemanticSearchUseCase = mock()
@@ -65,9 +60,7 @@ class AIViewModelTest {
     private val getSalesCoachResponseUseCase: GetSalesCoachResponseUseCase = mock()
     private val aiProductAnalysisRepository: IAiProductAnalysisRepository = mock()
     private val shopRepository: ShopRepository = mock()
-
     private lateinit var viewModel: AIViewModel
-
     @Before
     fun setup() {
         Dispatchers.setMain(dispatcher)
@@ -90,12 +83,10 @@ class AIViewModelTest {
             shopRepository
         )
     }
-
     @After
     fun tearDown() {
         Dispatchers.resetMain()
     }
-
     @Test
     fun `analyzeProduct - success stores analysis result`() = runTest {
         val product = ProductEntity(
@@ -144,14 +135,11 @@ class AIViewModelTest {
             readyToPublish = true
         )
         whenever(analyzeProductUseCase(product)).thenReturn(Result.success(analysis))
-
         viewModel.analyzeProduct(product)
-
         assert(viewModel.analysisResult.value == analysis)
         assert(!viewModel.isAnalyzing.value)
         verify(analyzeProductUseCase).invoke(product)
     }
-
     @Test
     fun `analyzeProduct - failure sets error`() = runTest {
         val product = ProductEntity(
@@ -170,9 +158,7 @@ class AIViewModelTest {
             merchantPhone = "212"
         )
         whenever(analyzeProductUseCase(product)).thenReturn(Result.failure(Exception("boom")))
-
         viewModel.analyzeProduct(product)
-
         assert(viewModel.analysisResult.value == null)
         assert(viewModel.error.value == "boom")
     }

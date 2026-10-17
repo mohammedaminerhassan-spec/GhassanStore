@@ -1,18 +1,14 @@
 package com.example.core.di
-
 import com.squareup.moshi.FromJson
 import com.squareup.moshi.JsonQualifier
 import com.squareup.moshi.JsonReader
 import com.squareup.moshi.ToJson
-
 @Retention(AnnotationRetention.RUNTIME)
 @JsonQualifier
 annotation class FlexibleString
-
 class FlexibleStringAdapter {
     @ToJson
     fun toJson(@FlexibleString value: String): String = value
-
     @FromJson
     @FlexibleString
     fun fromJson(reader: JsonReader): String {

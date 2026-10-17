@@ -1,5 +1,4 @@
 package com.example.ui.navigation.components
-
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
@@ -33,7 +32,6 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ProfileViewModel
 import com.example.ui.viewmodel.ProductViewModel
-
 @Composable
 fun DrawerContent(
     authViewModel: AuthViewModel,
@@ -83,7 +81,6 @@ fun DrawerContent(
                 onCloseDrawer()
             }
         )
-
         DrawerNavItem(
             label = Localization.getString("nav_ai", lang),
             icon = Icons.Default.SmartToy,
@@ -189,7 +186,6 @@ fun DrawerContent(
         Spacer(Modifier.height(8.dp))
     }
 }
-
 @Composable
 private fun DrawerNavItem(
     label: String,
@@ -218,7 +214,6 @@ private fun DrawerNavItem(
         }
     }
 }
-
 fun launchWhatsAppSupport(context: Context) {
     val phone = "212785726415"
     val msg = "مرحباً، أود الاستفسار عن الدعم الفني لتطبيق Ghassanstore."

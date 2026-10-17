@@ -1,5 +1,4 @@
 package com.example.data.ai.repository
-
 import com.example.data.ai.dto.DashboardOverviewDto
 import com.example.data.ai.remote.AiApiService
 import com.example.domain.model.ai.DashboardGrowth
@@ -11,11 +10,9 @@ import com.example.domain.model.ai.DashboardTotals
 import com.example.domain.repository.ai.IDashboardAnalyticsRepository
 import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
-
 class DashboardAnalyticsRepositoryImpl @Inject constructor(
     private val aiApiService: AiApiService
 ) : IDashboardAnalyticsRepository {
-
     override suspend fun getOverview(period: String): Result<DashboardOverview> {
         return try {
             val response = aiApiService.getDashboardOverview(period)
@@ -31,7 +28,6 @@ class DashboardAnalyticsRepositoryImpl @Inject constructor(
             Result.failure(e)
         }
     }
-
     private fun DashboardOverviewDto.toDomain() = DashboardOverview(
         period = period,
         totals = DashboardTotals(

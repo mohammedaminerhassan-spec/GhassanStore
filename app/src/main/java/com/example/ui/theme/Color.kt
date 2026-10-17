@@ -1,37 +1,28 @@
 package com.example.ui.theme
-
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-
 val Brand = Color(0xFF7C3AED)
 val BrandLight = Color(0xFF8B5CF6)
 val BrandDark = Color(0xFF5B21B6)
 val BrandGlow = Color(0xFF7C3AED)
-
 val Accent = Color(0xFF6366F1)
 val AccentLight = Color(0xFF818CF8)
 val AccentDark = Color(0xFF4338CA)
-
 val Success = Color(0xFF10B981)
 val SuccessLight = Color(0xFF34D399)
 val SuccessDark = Color(0xFF059669)
 val SuccessContainer = Color(0xFF064E3B)
-
 val Error = Color(0xFFEF4444)
 val ErrorLight = Color(0xFFFCA5A5)
 val ErrorDark = Color(0xFFDC2626)
 val ErrorContainer = Color(0xFF450A0A)
-
 val Warning = Color(0xFFF59E0B)
 val WarningLight = Color(0xFFFCD34D)
 val WarningContainer = Color(0xFF451A03)
-
 val WhatsApp = Color(0xFF25D366)
-
 val Gold = Color(0xFFD97706)
 val GoldLight = Color(0xFFFBBF24)
 val GoldContainer = Color(0xFF1C1400)
-
 val DarkBackground = Color(0xFF0A0A0F)
 val DarkSurface = Color(0xFF14141C)
 val DarkSurfaceVariant = Color(0xFF1E1E2A)
@@ -42,14 +33,12 @@ val DarkOnBackground = Color(0xFFFFFFFF)
 val DarkOnSurface = Color(0xFFF2F2F7)
 val DarkOnSurfaceMuted = Color(0xFF9A9AAF)
 val DarkOnSurfaceDim = Color(0xFF6A6A7A)
-
 val LightBackground = Color(0xFFF8F8FB)
 val LightSurface = Color(0xFFFFFFFF)
 val LightSurfaceVariant = Color(0xFFF0F0F5)
 val LightOnBackground = Color(0xFF0A0A0F)
 val LightOnSurface = Color(0xFF14141C)
 val LightOnSurfaceMuted = Color(0xFF6A6A7A)
-
 val GradientBrand = listOf(Color(0xFF7C3AED), Color(0xFF6366F1))
 val GradientBrandSoft = listOf(Color(0xFF8B5CF6), Color(0xFF6366F1), Color(0xFF4F46E5))
 @Deprecated("Use GradientBrandSoft", ReplaceWith("GradientBrandSoft"))
@@ -67,6 +56,5 @@ val GradientCool = listOf(Color(0xFF1E3A5F), Color(0xFF0F2A44))
 @Deprecated("Use GradientBrandSoft", ReplaceWith("GradientBrandSoft"))
 val GradientReels = listOf(Color(0xFFF59E0B), Color(0xFFEC4899), Color(0xFF8B5CF6))
 val LightCardBorder = Color(0xFFE4E4EF)
-
 val CallBgDeep = Color(0xFF040412)
 val CallAccentPurple = Color(0xFF1A0050)

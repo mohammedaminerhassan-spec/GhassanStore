@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -49,7 +48,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import org.osmdroid.util.GeoPoint
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.asImageBitmap
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,12 +65,10 @@ fun ProductDetailsScreen(
     val scope = rememberCoroutineScope()
     val products by productViewModel.products.collectAsStateWithLifecycle()
     val orderSnackbar = remember { SnackbarHostState() }
-
     var remoteProduct by remember(productId) { mutableStateOf<com.example.data.database.ProductEntity?>(null) }
     var remoteLoading by remember(productId) { mutableStateOf(false) }
     var remoteAttempted by remember(productId) { mutableStateOf(false) }
     val product = products.find { it.id == productId } ?: remoteProduct
-
     if (product == null && !remoteAttempted) {
         LaunchedEffect(productId) {
             remoteLoading = true
@@ -84,7 +80,6 @@ fun ProductDetailsScreen(
             }
         }
     }
-
     if (product == null) {
         Box(modifier = modifier.fillMaxSize().background(LocalAppColors.current.background), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -99,20 +94,16 @@ fun ProductDetailsScreen(
         }
         return
     }
-
     val images = remember(product) {
         buildList {
             if (product.logoUri.isNotBlank() && product.logoUri != "default_logo") add(product.logoUri)
             if (product.imagesUris.isNotBlank()) addAll(product.imagesUris.split(","))
         }.distinct()
     }
-
     val hasLocation = product.latitude != 0.0 || product.longitude != 0.0
     val whatsappNumber = product.whatsappNumber.ifBlank { product.merchantPhone }
     val hasSocial = whatsappNumber.isNotBlank() || product.facebookLink.isNotBlank() || product.instagramLink.isNotBlank()
-
     var showMapDialog by remember { mutableStateOf(false) }
-
     if (showMapDialog) {
         ProductLocationDialog(
             productTitle = product.title,
@@ -123,7 +114,6 @@ fun ProductDetailsScreen(
             onDismiss = { showMapDialog = false }
         )
     }
-
     Scaffold(
         containerColor = LocalAppColors.current.background,
         snackbarHost = { SnackbarHost(orderSnackbar) },
@@ -139,7 +129,6 @@ fun ProductDetailsScreen(
             )
         },
         bottomBar = {
-
             val ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = hiltViewModel()
             val ordersRepo = ordersViewModel.repository
             val shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel()
@@ -160,7 +149,6 @@ fun ProductDetailsScreen(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-
                 Button(
                     onClick = {
                         if (isOrdering) return@Button
@@ -187,7 +175,6 @@ fun ProductDetailsScreen(
                         Text("طلب +", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     }
                 }
-
                 OutlinedButton(
                     onClick = {
                         if (isChatting) return@OutlinedButton
@@ -234,7 +221,6 @@ fun ProductDetailsScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
         ) {
-
             val pagerState = rememberPagerState(pageCount = { images.size })
             Box(modifier = Modifier.fillMaxWidth().height(300.dp)) {
                 HorizontalPager(
@@ -248,7 +234,6 @@ fun ProductDetailsScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-
                 if (images.size > 1) {
                     IconButton(
                         onClick = {
@@ -265,7 +250,6 @@ fun ProductDetailsScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "السابق", tint = Color.White)
                     }
-
                     IconButton(
                         onClick = {
                             scope.launch {
@@ -283,7 +267,6 @@ fun ProductDetailsScreen(
                     }
                 }
             }
-
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -304,9 +287,7 @@ fun ProductDetailsScreen(
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
-
                 Spacer(modifier = Modifier.height(8.dp))
-
                 Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -331,9 +312,7 @@ fun ProductDetailsScreen(
                         )
                     }
                 }
-
                 Spacer(modifier = Modifier.height(24.dp))
-
                 Text("الوصف", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -342,7 +321,6 @@ fun ProductDetailsScreen(
                     fontSize = 14.sp,
                     lineHeight = 22.sp
                 )
-
                 if (hasLocation) {
                     Spacer(modifier = Modifier.height(24.dp))
                     Text("الموقع الجغرافي ورمز QR", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -351,7 +329,6 @@ fun ProductDetailsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-
                         Box(
                             modifier = Modifier
                                 .weight(1.5f)
@@ -384,7 +361,6 @@ fun ProductDetailsScreen(
                                 }
                             }
                         }
-
                         var showQrSheet by remember { mutableStateOf(false) }
                         val qrValue = "https://ghassanstore.ma/product/${product.id}"
                         var qrThumb by remember(qrValue) { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -418,7 +394,6 @@ fun ProductDetailsScreen(
                                 }
                             }
                         }
-
                         if (showQrSheet) {
                             ModalBottomSheet(
                                 onDismissRequest = { showQrSheet = false },
@@ -461,7 +436,6 @@ fun ProductDetailsScreen(
                                             Icon(Icons.Default.QrCode2, contentDescription = "رمز الاستجابة السريعة", tint = Color.Black, modifier = Modifier.fillMaxSize())
                                         }
                                     }
-
                                     Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LocalAppColors.current.surfaceVariant).padding(14.dp)) {
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -481,7 +455,6 @@ fun ProductDetailsScreen(
                         }
                     }
                 }
-
                 if (product.barcodeImageUri.isNotBlank()) {
                     Spacer(modifier = Modifier.height(24.dp))
                     Text("باركود المنتج الحقيقي", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -515,7 +488,6 @@ fun ProductDetailsScreen(
                         )
                     }
                 }
-
                 if (hasSocial) {
                     Spacer(modifier = Modifier.height(24.dp))
                     Text("تواصل مع البائع", color = LocalAppColors.current.onBackground, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -565,7 +537,6 @@ fun ProductDetailsScreen(
                         }
                     }
                 }
-
                 Spacer(modifier = Modifier.height(24.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -608,13 +579,11 @@ fun ProductDetailsScreen(
                         )
                     }
                 }
-
                 Spacer(modifier = Modifier.height(60.dp))
             }
         }
     }
 }
-
 @Composable
 private fun ContactChip(
     modifier: Modifier,
@@ -647,7 +616,6 @@ private fun ContactChip(
         Text(sub, color = LocalAppColors.current.onSurfaceMuted, fontSize = 9.sp, maxLines = 1)
     }
 }
-
 @Composable
 private fun ProductLocationDialog(
     productTitle: String,
@@ -660,7 +628,6 @@ private fun ProductLocationDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val productPoint = remember(latitude, longitude) { GeoPoint(latitude, longitude) }
-
     var myLocation by remember { mutableStateOf<GeoPoint?>(null) }
     var myLocationAddress by remember { mutableStateOf("") }
     var detailedAddress by remember { mutableStateOf(savedAddress) }
@@ -668,7 +635,6 @@ private fun ProductLocationDialog(
     var hasLocationPermission by remember {
         mutableStateOf(GeoUtils.hasLocationPermission(context))
     }
-
     LaunchedEffect(latitude, longitude) {
         GeoUtils.reverseGeocode(latitude, longitude)?.let { addr ->
             if (detailedAddress.isBlank() || detailedAddress == savedAddress) {
@@ -676,7 +642,6 @@ private fun ProductLocationDialog(
             }
         }
     }
-
     fun locateMe() {
         scope.launch {
             isLocating = true
@@ -689,14 +654,12 @@ private fun ProductLocationDialog(
             }
         }
     }
-
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasLocationPermission = granted
         if (granted) locateMe()
     }
-
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -730,9 +693,7 @@ private fun ProductLocationDialog(
                         Text("إغلاق", color = BrandLight)
                     }
                 }
-
                 Spacer(Modifier.height(12.dp))
-
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -748,7 +709,6 @@ private fun ProductLocationDialog(
                         },
                         enabled = false
                     )
-
                     Column(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -758,7 +718,6 @@ private fun ProductLocationDialog(
                         LegendDot(Color(0xFF7C3AED), "موقع المنتج")
                         if (myLocation != null) LegendDot(Color(0xFF10B981), "موقعك الحالي")
                     }
-
                     FloatingActionButton(
                         onClick = {
                             if (!hasLocationPermission) {
@@ -786,9 +745,7 @@ private fun ProductLocationDialog(
                         }
                     }
                 }
-
                 Spacer(Modifier.height(12.dp))
-
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -834,7 +791,6 @@ private fun ProductLocationDialog(
         }
     }
 }
-
 @Composable
 private fun LegendDot(color: Color, label: String) {
     Row(

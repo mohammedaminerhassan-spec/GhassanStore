@@ -1,5 +1,4 @@
 package com.example.data.repository
-
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ShopDao
 import kotlinx.coroutines.Dispatchers
@@ -9,7 +8,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-
 @OptIn(ExperimentalCoroutinesApi::class)
 class MessagingStore(
     private val shopDao: ShopDao,
@@ -17,17 +15,13 @@ class MessagingStore(
     private val session: SessionState,
     private val chatWsClient: com.example.data.websocket.ChatWebSocketClient?
 ) {
-
     fun getChatHistory(): Flow<List<com.example.data.database.ChatHistoryEntity>> = shopDao.getChatHistory()
-
     suspend fun sendChatMessage(sender: String, message: String) {
         shopDao.insertChatMessage(com.example.data.database.ChatHistoryEntity(sender = sender, message = message))
     }
-
     suspend fun clearChat() {
         shopDao.clearChatHistory()
     }
-
     suspend fun getConversations(): com.example.core.domain.Result<List<com.example.data.ai.dto.MessageConversationDto>> {
         val myId = session.currentUserValue()?.id ?: return com.example.core.domain.Result.Success(emptyList())
         try {
@@ -51,7 +45,6 @@ class MessagingStore(
                     )
                     mapped.add(c.toMessageConversationDto())
                 }
-
                 if (server.isEmpty()) {
                     val cached = shopDao.getConversations(myId).first()
                     if (cached.isNotEmpty()) {
@@ -69,7 +62,6 @@ class MessagingStore(
                 return com.example.core.domain.Result.Success(mapped)
             }
         } catch (_: Exception) {
-
         }
         val convs = shopDao.getConversations(myId).first()
         return com.example.core.domain.Result.Success(convs.map { c ->
@@ -82,7 +74,6 @@ class MessagingStore(
             )
         })
     }
-
     private fun com.example.data.ai.dto.ConversationResponseDto.toMessageConversationDto() =
         com.example.data.ai.dto.MessageConversationDto(
             id = id, name = name.ifBlank { "محادثة" },
@@ -91,7 +82,6 @@ class MessagingStore(
             unreadCount = unreadCount, isOnline = otherUserOnline, otherUserId = otherUserId,
             otherUserAvatar = otherUserAvatar
         )
-
     suspend fun sendMessage(conversationId: String, message: String, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || message.isBlank()) return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
@@ -109,7 +99,6 @@ class MessagingStore(
             false
         }
     }
-
     suspend fun sendProductMessage(conversationId: String, product: com.example.domain.repository.ProductShare): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || product.productId.isBlank()) return false
         val idem = java.util.UUID.randomUUID().toString()
@@ -131,7 +120,6 @@ class MessagingStore(
             false
         }
     }
-
     suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank()) return false
         if (lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) return false
@@ -156,7 +144,6 @@ class MessagingStore(
             false
         }
     }
-
     suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || mediaUrl.isBlank()) return false
         return try {
@@ -176,7 +163,6 @@ class MessagingStore(
             false
         }
     }
-
     suspend fun sendFileMessage(
         conversationId: String,
         mediaUrl: String,
@@ -205,18 +191,14 @@ class MessagingStore(
             false
         }
     }
-
     suspend fun markConversationAsRead(conversationId: String) {
         val myId = session.currentUserValue()?.id ?: return
-
         shopDao.markMessagesAsRead(conversationId, myId)
         shopDao.resetConversationUnread(conversationId)
         try { aiApiService.markConversationRead(conversationId) } catch (_: Exception) {}
         try { chatWsClient?.sendMarkRead(conversationId) } catch (_: Throwable) {}
     }
-
     fun getConversation(conversationId: String): kotlinx.coroutines.flow.Flow<com.example.data.ai.dto.MessageConversationDto?> {
-
         return shopDao.getConversationById(conversationId).map { entity ->
             entity?.let {
                 val otherId = if (it.user1Id == session.currentUserValue()?.id) it.user2Id else it.user1Id
@@ -236,14 +218,12 @@ class MessagingStore(
             }
         }
     }
-
     suspend fun getOrCreateConversation(
         userId: String,
         otherUserName: String = "",
         otherUserAvatar: String = ""
     ): String? = withContext(Dispatchers.IO) {
         val myId = session.currentUserValue()?.id ?: return@withContext null
-
         try {
             val response = aiApiService.getOrCreateConversation(userId)
             if (response.isSuccessful) {
@@ -263,7 +243,6 @@ class MessagingStore(
                 }
             }
         } catch (_: Exception) {}
-
         val existing = shopDao.findConversationBetween(myId, userId)
         if (existing != null) return@withContext existing.id
         val localId = "local_" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 8)
@@ -279,18 +258,10 @@ class MessagingStore(
         )
         localId
     }
-
     suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto) {
         val myId = session.currentUserValue()?.id
         val messageId = message.id.ifBlank { java.util.UUID.randomUUID().toString() }
-
         if (shopDao.findMessageById(messageId) != null) return
-
-        // Do NOT filter by conversationSeq range: messages can arrive out of
-        // order (push before HTTP sync), and dropping seq <= latest would
-        // permanently lose gap-filling messages. The findMessageById check
-        // above is the only dedup needed.
-
         val serverTs = message.createdAt.toLongOrNull()
             ?: message.createdAt.toDoubleOrNull()?.toLong()
             ?: System.currentTimeMillis()
@@ -336,7 +307,6 @@ class MessagingStore(
             shopDao.incrementConversationUnread(conversationId)
         }
     }
-
     suspend fun syncMessagesFromServer(conversationId: String, limit: Int = 100) = withContext(Dispatchers.IO) {
         try {
             val response = aiApiService.getConversationMessages(conversationId, limit = limit.coerceIn(1, 100), offset = 0)
@@ -393,19 +363,15 @@ class MessagingStore(
             throw e
         } catch (_: Exception) { false }
     }
-
     private val recentWindow = kotlinx.coroutines.flow.MutableStateFlow(60)
-
     fun getMessages(conversationId: String): Flow<List<com.example.data.database.MessageEntity>> =
         recentWindow.flatMapLatest { window ->
             shopDao.getRecentMessages(conversationId, window)
         }
-
     fun widenRecentWindow() {
         val next = (recentWindow.value + 100).coerceAtMost(500)
         if (next != recentWindow.value) recentWindow.value = next
     }
-
     suspend fun loadOlderMessages(conversationId: String, limit: Int = 100): Int = withContext(Dispatchers.IO) {
         try {
             val page = limit.coerceIn(1, 100)

@@ -1,5 +1,4 @@
 ﻿package com.example.ui.components
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,7 +17,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.*
-
 @Composable
 fun GradientBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     Box(
@@ -34,7 +32,6 @@ fun GradientBackground(modifier: Modifier = Modifier, content: @Composable BoxSc
         content = content
     )
 }
-
 @Composable
 fun SectionHeader(
     title: String,
@@ -67,7 +64,6 @@ fun SectionHeader(
         }
     }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GsTopBar(
@@ -103,14 +99,12 @@ fun GsTopBar(
         )
     )
 }
-
 @Composable
 fun Modifier.gradientTopBarBackground(): Modifier = this.then(
     Modifier.background(
         Brush.verticalGradient(listOf(LocalAppColors.current.surface, LocalAppColors.current.background))
     )
 )
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GsBottomSheet(
@@ -135,7 +129,6 @@ fun GsBottomSheet(
         )
     }
 }
-
 @Composable
 fun GsBadge(
     text: String,

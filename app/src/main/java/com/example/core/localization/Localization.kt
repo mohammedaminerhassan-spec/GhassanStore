@@ -1,12 +1,10 @@
 package com.example.core.localization
-
 enum class AppLanguage(val code: String, val displayName: String, val isRtl: Boolean) {
     ARABIC("ar", "العربية", true),
     AMAZIGH("am", "ⵜⴰⵎⴰⵣⵉⵖⵜ", false),
     ENGLISH("en", "English", false),
     FRENCH("fr", "Français", false)
 }
-
 object Localization {
     private val translations = mapOf(
         AppLanguage.ARABIC to mapOf(
@@ -217,7 +215,7 @@ object Localization {
             "no_results" to "لا توجد نتائج",
             "no_matching_conversations" to "لم يتم العثور على محادثات مطابقة لبحثك",
             "no_messages_yet" to "لا توجد رسائل بعد",
-            "conversations_appear_here"   to "ستظهر هنا محادثاتك مع المشترين عند بدء التواصل",
+            "conversations_appear_here" to "ستظهر هنا محادثاتك مع المشترين عند بدء التواصل",
             "coming_soon_badge" to "قيد الإنشاء — سيُفعَّل مع الواجهة الخلفية",
             "stores" to "المتاجر",
             "active_now" to "متصل الآن",
@@ -432,9 +430,9 @@ object Localization {
             "store_products" to "Store Products",
             "search_conversations" to "Search conversations...",
             "no_results" to "No results found",
-            "no_matching_conversations"   to "No matching conversations found",
+            "no_matching_conversations" to "No matching conversations found",
             "no_messages_yet" to "No messages yet",
-            "conversations_appear_here"   to "Your conversations with buyers will appear here",
+            "conversations_appear_here" to "Your conversations with buyers will appear here",
             "coming_soon_badge" to "Coming soon — will be activated with backend",
             "stores" to "Stores",
             "active_now" to "Online Now",
@@ -639,23 +637,23 @@ object Localization {
             "code_expired" to "Le code a expiré",
             "resend_code" to "Renvoyer le Code",
             "verification_success" to "Vérification réussie !",
-            "verification_failed"   to "Code de vérification invalide",
+            "verification_failed" to "Code de vérification invalide",
             "back_to_login" to "Retour à la Connexion",
             "chat" to "Discussion",
             "start_chat" to "Commencer la Discussion",
             "send_message_or_product" to "Envoyer un message ou un produit",
             "attach_images" to "Joindre des Images",
             "attach_product" to "Joindre un Produit",
-            "store_products"   to "Produits du Magasin",
+            "store_products" to "Produits du Magasin",
             "search_conversations" to "Rechercher des conversations...",
             "no_results" to "Aucun résultat trouvé",
             "no_matching_conversations" to "Aucune conversation correspondante trouvée",
             "no_messages_yet" to "Pas encore de messages",
             "conversations_appear_here" to "Vos conversations avec les acheteurs apparaîtront ici",
-            "coming_soon_badge"   to "Bientôt disponible — sera activé avec le backend",
+            "coming_soon_badge" to "Bientôt disponible — sera activé avec le backend",
             "stores" to "Magasins",
             "active_now" to "En ligne",
-            "whatsapp_welcome"   to "Bonjour, je voudrais me renseigner sur le support technique de l'application Ghassanstore.",
+            "whatsapp_welcome" to "Bonjour, je voudrais me renseigner sur le support technique de l'application Ghassanstore.",
             "dashboard_label" to "Tableau de bord",
             "notifications_title" to "Notifications",
             "messages_title" to "Messages"
@@ -866,19 +864,18 @@ object Localization {
             "store_products" to "Iktiwanen n useggʷas",
             "search_conversations" to "Rju asqerdec...",
             "no_results" to "Ulac iɣrafa",
-            "no_matching_conversations"   to "Ulac asqerdec iεawan",
+            "no_matching_conversations" to "Ulac asqerdec iεawan",
             "no_messages_yet" to "Ulac izlan tura",
-            "conversations_appear_here"   to "Isqerden-ik deg umsaɣ ad d-bbren da",
+            "conversations_appear_here" to "Isqerden-ik deg umsaɣ ad d-bbren da",
             "coming_soon_badge" to "Sɣur d aγilif — ad ittwasenker s Backend",
             "stores" to "Aseggʷasen",
             "active_now" to "Yessulta tura",
-            "whatsapp_welcome"   to "AnzuL, bɣiγ ad ssuγleγ ɣef tallalt n usnas Ghassanstore.",
+            "whatsapp_welcome" to "AnzuL, bɣiγ ad ssuγleγ ɣef tallalt n usnas Ghassanstore.",
             "dashboard_label" to "Tafukt n umsaɣ",
             "notifications_title" to "Tizemmar",
             "messages_title" to "Izlan"
         )
     )
-
     fun getString(key: String, language: AppLanguage): String {
         return translations[language]?.get(key) ?: translations[AppLanguage.ARABIC]?.get(key) ?: key
     }

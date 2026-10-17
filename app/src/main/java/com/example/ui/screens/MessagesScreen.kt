@@ -1,5 +1,4 @@
 ﻿package com.example.ui.screens
-
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -36,9 +35,7 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.ChatViewModel
 import com.example.ui.viewmodel.ConversationUiModel
 import kotlin.math.abs
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MessagesScreen(
@@ -50,14 +47,11 @@ fun MessagesScreen(
     lang: AppLanguage = AppLanguage.ARABIC
 ) {
     var searchQuery by remember { mutableStateOf("") }
-
     val conversations by chatViewModel.conversations.collectAsStateWithLifecycle()
     val isLoading by chatViewModel.isLoading.collectAsStateWithLifecycle()
-
     LaunchedEffect(Unit) {
         chatViewModel.fetchConversations()
     }
-
     val filteredConversations = remember(conversations, searchQuery) {
         if (searchQuery.isBlank()) conversations
         else conversations.filter {
@@ -65,13 +59,11 @@ fun MessagesScreen(
             it.lastMessage.contains(searchQuery, ignoreCase = true)
         }
     }
-
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-
         val bannerCtx = androidx.compose.ui.platform.LocalContext.current
         val isOfflineNow by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)) {
             val cm = bannerCtx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -92,7 +84,6 @@ fun MessagesScreen(
             isOffline = isOfflineNow,
             onRetry = { chatViewModel.fetchConversations() }
         )
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -107,7 +98,6 @@ fun MessagesScreen(
                 .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md)
                 .statusBarsPadding()
         ) {
-
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -127,7 +117,6 @@ fun MessagesScreen(
                     modifier = Modifier.size(20.dp)
                 )
             }
-
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -148,7 +137,6 @@ fun MessagesScreen(
                     )
                 }
             }
-
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -172,7 +160,6 @@ fun MessagesScreen(
                 )
             }
         }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -227,7 +214,6 @@ fun MessagesScreen(
                 )
             }
         }
-
         if (isLoading) {
             MessagesLoadingState()
         } else {
@@ -259,7 +245,6 @@ fun MessagesScreen(
         }
     }
 }
-
 @Composable
 private fun MessagesLoadingState() {
     Column(
@@ -277,7 +262,6 @@ private fun MessagesLoadingState() {
         }
     }
 }
-
 @Composable
 private fun MessagesEmptyState(hasSearchQuery: Boolean, lang: AppLanguage = AppLanguage.ARABIC) {
     Box(
@@ -336,7 +320,6 @@ private fun MessagesEmptyState(hasSearchQuery: Boolean, lang: AppLanguage = AppL
         }
     }
 }
-
 @Composable
 fun PremiumConversationItem(
     conversation: ConversationUiModel,
@@ -344,7 +327,6 @@ fun PremiumConversationItem(
     onClick: () -> Unit
 ) {
     val avatarInitial = conversation.name.take(1).uppercase()
-
     val avatarGradients = remember(avatarInitial) {
         val palettes = listOf(
             listOf(Color(0xFF7C3AED), Color(0xFF6366F1)),
@@ -356,15 +338,12 @@ fun PremiumConversationItem(
         )
         palettes[Math.floorMod(avatarInitial.hashCode(), palettes.size)]
     }
-
     val hasUnread = conversation.unreadCount > 0
-
     val enterAnim = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(index * 40L)
         enterAnim.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
     }
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -380,7 +359,6 @@ fun PremiumConversationItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)
     ) {
-
         Box {
             Box(
                 modifier = Modifier
@@ -411,7 +389,6 @@ fun PremiumConversationItem(
                     )
                 }
             }
-
             if (conversation.otherUserOnline) {
                 Box(
                     modifier = Modifier
@@ -425,7 +402,6 @@ fun PremiumConversationItem(
                 )
             }
         }
-
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -448,9 +424,7 @@ fun PremiumConversationItem(
                     fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Normal
                 )
             }
-
             Spacer(Modifier.height(3.dp))
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -464,7 +438,6 @@ fun PremiumConversationItem(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-
                 if (hasUnread) {
                     Spacer(Modifier.width(8.dp))
                     Box(
@@ -493,7 +466,6 @@ fun PremiumConversationItem(
             }
         }
     }
-
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -502,7 +474,6 @@ fun PremiumConversationItem(
             .background(LocalAppColors.current.border)
     )
 }
-
 @Composable
 fun ConversationItem(
     conversation: ConversationUiModel,

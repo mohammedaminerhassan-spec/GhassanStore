@@ -1,8 +1,6 @@
 package com.example.data.ai.local
-
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
-
 @Entity(
     tableName = "ai_cache",
     indices = [androidx.room.Index("cacheType"), androidx.room.Index("expiresAt")]
@@ -17,7 +15,6 @@ data class AiCacheEntity(
 ) {
     val isExpired: Boolean get() = System.currentTimeMillis() > expiresAt
 }
-
 enum class AiCacheType {
     PRODUCT_ANALYSIS,
     RANKING_FEED,
@@ -28,7 +25,6 @@ enum class AiCacheType {
     AUTOCOMPLETE_SUGGESTIONS,
     VISION_ANALYSIS
 }
-
 object AiCacheTtl {
     const val PRODUCT_ANALYSIS_MS = 24 * 60 * 60 * 1000L
     const val RANKING_FEED_MS = 5 * 60 * 1000L
@@ -39,34 +35,24 @@ object AiCacheTtl {
     const val AUTOCOMPLETE_MS = 10 * 60 * 1000L
     const val VISION_ANALYSIS_MS = 7 * 24 * 60 * 60 * 1000L
 }
-
 @Dao
 interface AiCacheDao {
-
     @Query("SELECT * FROM ai_cache WHERE cacheKey = :key AND expiresAt > :now LIMIT 1")
     suspend fun getValidEntry(key: String, now: Long = System.currentTimeMillis()): AiCacheEntity?
-
     @Query("SELECT * FROM ai_cache WHERE cacheType = :type AND expiresAt > :now")
     fun observeByType(type: AiCacheType, now: Long = System.currentTimeMillis()): Flow<List<AiCacheEntity>>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrReplace(entry: AiCacheEntity)
-
     @Query("DELETE FROM ai_cache WHERE cacheKey = :key")
     suspend fun deleteByKey(key: String)
-
     @Query("DELETE FROM ai_cache WHERE cacheType = :type")
     suspend fun deleteByType(type: AiCacheType)
-
     @Query("DELETE FROM ai_cache WHERE expiresAt <= :now")
     suspend fun pruneExpired(now: Long = System.currentTimeMillis())
-
     @Query("DELETE FROM ai_cache")
     suspend fun clearAll()
-
     @Query("SELECT COUNT(*) FROM ai_cache WHERE expiresAt > :now")
     suspend fun countValid(now: Long = System.currentTimeMillis()): Int
-
     @Query("SELECT SUM(LENGTH(jsonPayload)) FROM ai_cache")
     suspend fun totalCacheSizeBytes(): Long?
 }

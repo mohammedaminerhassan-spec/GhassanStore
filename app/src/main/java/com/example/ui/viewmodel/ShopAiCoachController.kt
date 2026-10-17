@@ -1,5 +1,4 @@
 package com.example.ui.viewmodel
-
 import com.example.core.domain.AppError
 import com.example.core.domain.Result
 import com.example.core.localization.AppLanguage
@@ -7,13 +6,11 @@ import com.example.domain.usecase.ai.GetSalesCoachResponseUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-
 class ShopAiCoachController(
     private val scope: CoroutineScope,
     private val getSalesCoachResponse: GetSalesCoachResponseUseCase,
     private val appLanguage: StateFlow<AppLanguage>
 ) {
-
     fun inspectAndGenerateAd(
         title: String,
         category: String,
@@ -43,7 +40,6 @@ class ShopAiCoachController(
             }
         }
     }
-
     fun inspectContentForPublish(
         title: String,
         category: String,
@@ -78,7 +74,6 @@ class ShopAiCoachController(
             }
         }
     }
-
     private fun isConnectivityError(error: AppError): Boolean {
         if (error is AppError.Network || error is AppError.NetworkError) return true
         var cause: Throwable? = (error as? AppError.Unknown)?.exception ?: return false

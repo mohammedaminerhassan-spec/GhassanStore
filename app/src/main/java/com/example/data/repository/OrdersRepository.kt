@@ -1,5 +1,4 @@
 package com.example.data.repository
-
 import com.example.core.security.SecureStorage
 import com.example.data.database.ProductEntity
 import kotlinx.coroutines.Dispatchers
@@ -12,7 +11,6 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 import java.util.UUID
-
 data class Order(
     val id: String = UUID.randomUUID().toString(),
     val product: ProductEntity,
@@ -20,23 +18,17 @@ data class Order(
     val status: String = "pending",
     val createdAt: Long = System.currentTimeMillis()
 )
-
 @Singleton
 class OrdersRepository @Inject constructor(
     private val secureStorage: SecureStorage,
-
     private val orderApi: com.example.data.ai.remote.OrderApiService? = null,
-
     @com.example.core.common.ApplicationScope private val appScope: kotlinx.coroutines.CoroutineScope
 ) {
     private val _orders = MutableStateFlow<List<Order>>(emptyList())
     val orders: StateFlow<List<Order>> = _orders.asStateFlow()
-
     private val loaded = java.util.concurrent.atomic.AtomicBoolean(false)
     private val pendingAdds = java.util.concurrent.ConcurrentLinkedQueue<Order>()
-
     private val stateLock = Any()
-
     init {
         appScope.launch(Dispatchers.IO) {
             val persisted = loadOrders()
@@ -50,9 +42,7 @@ class OrdersRepository @Inject constructor(
             persist(merged)
         }
     }
-
     private fun loadOrders(): List<Order> {
-
         return try {
             val json = secureStorage.getString(KEY, null) ?: return emptyList()
             if (json.isBlank()) return emptyList()
@@ -90,7 +80,6 @@ class OrdersRepository @Inject constructor(
             }
         } catch (_: Exception) { emptyList() }
     }
-
     private fun persist(orders: List<Order>) {
         try {
             val arr = org.json.JSONArray()
@@ -118,9 +107,8 @@ class OrdersRepository @Inject constructor(
                 )
             }
             secureStorage.putString(KEY, arr.toString())
-        } catch (_: Exception) {  }
+        } catch (_: Exception) { }
     }
-
     suspend fun placeServerOrder(
         productId: String,
         quantity: Int
@@ -141,7 +129,6 @@ class OrdersRepository @Inject constructor(
             if (!resp.isSuccessful) null else resp.body()?.order?.takeIf { it.id.isNotBlank() }
         } catch (_: Exception) { null }
     }
-
     suspend fun submitOrder(product: ProductEntity, quantity: Int = 1): Result<String> =
         withContext(kotlinx.coroutines.Dispatchers.IO) {
             val qty = quantity.coerceIn(1, 999)
@@ -152,9 +139,7 @@ class OrdersRepository @Inject constructor(
                 next
             }
             persist(updated)
-
             val api = orderApi ?: return@withContext Result.success(order.id)
-
             try {
                 val server = placeServerOrder(product.id, qty)
                 if (server != null) {
@@ -180,7 +165,6 @@ class OrdersRepository @Inject constructor(
                 Result.failure(e)
             }
         }
-
     fun addOrder(product: ProductEntity, quantity: Int = 1) {
         val order = Order(product = product, quantity = quantity.coerceIn(1, 999))
         val updated = synchronized(stateLock) {
@@ -194,9 +178,7 @@ class OrdersRepository @Inject constructor(
             next
         }
         persist(updated)
-
         val api = orderApi ?: return
-
         appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val server = placeServerOrder(product.id, quantity.coerceIn(1, 999))
@@ -210,10 +192,9 @@ class OrdersRepository @Inject constructor(
                 }
                     persist(reconciled)
                 }
-            } catch (_: Exception) {  }
+            } catch (_: Exception) { }
         }
     }
-
     fun removeOrder(orderId: String) {
         val updated = synchronized(stateLock) {
             val next = _orders.value.filter { it.id != orderId }
@@ -222,7 +203,6 @@ class OrdersRepository @Inject constructor(
         }
         persist(updated)
     }
-
     fun updateStatus(orderId: String, status: String) {
         if (status != "pending" && status != "shipped" && status != "delivered") return
         val updated = synchronized(stateLock) {
@@ -232,7 +212,6 @@ class OrdersRepository @Inject constructor(
         }
         persist(updated)
     }
-
     fun clearAll() {
         synchronized(stateLock) {
             pendingAdds.clear()
@@ -241,7 +220,6 @@ class OrdersRepository @Inject constructor(
         }
         persist(emptyList())
     }
-
     suspend fun refreshOrders() {
         val api = orderApi ?: return
         try {
@@ -259,11 +237,9 @@ class OrdersRepository @Inject constructor(
                 next
             }
             persist(merged)
-        } catch (_: Exception) {  }
+        } catch (_: Exception) { }
     }
-
     fun getOrdersCount(): Int = _orders.value.size
-
     companion object {
         private const val KEY = "orders_json"
     }

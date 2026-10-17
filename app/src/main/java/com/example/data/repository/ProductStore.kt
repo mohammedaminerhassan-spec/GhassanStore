@@ -1,5 +1,4 @@
 package com.example.data.repository
-
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
@@ -16,7 +15,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
 class ProductStore(
     private val shopDao: ShopDao,
     private val context: Context,
@@ -27,12 +25,9 @@ class ProductStore(
     private val media: MediaStore,
     private val orders: OrdersRepository
 ) {
-
     fun getAllProducts(): Flow<List<ProductEntity>> = shopDao.getAllProducts()
-
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>> =
         shopDao.getProductsByMerchant(merchantId)
-
     suspend fun addProduct(
         title: String,
         description: String,
@@ -57,11 +52,9 @@ class ProductStore(
     ) = withContext(Dispatchers.IO) {
         val user = session.currentUserValue() ?: return@withContext false
         val productId = java.util.UUID.randomUUID().toString()
-
         val persistentLogoUri = if (logoUri.startsWith("content://")) {
             MediaStorage.copyUriToPersistent(context, Uri.parse(logoUri), "product_logo")
         } else logoUri
-
         val persistentImages = if (imagesUris.isNotBlank()) {
             imagesUris.split(",").filter { it.isNotBlank() }.joinToString(",") { uriStr ->
                 if (uriStr.startsWith("content://")) {
@@ -69,15 +62,12 @@ class ProductStore(
                 } else uriStr
             }
         } else ""
-
         val persistentReelsUri = if (reelsUri.startsWith("content://")) {
             MediaStorage.copyUriToPersistent(context, Uri.parse(reelsUri), "product_reel")
         } else reelsUri
-
         val persistentBarcodeUri = if (barcodeImageUri.startsWith("content://") || barcodeImageUri.startsWith("file://")) {
             MediaStorage.copyUriToPersistent(context, Uri.parse(barcodeImageUri), "product_barcode")
         } else barcodeImageUri
-
         val product = ProductEntity(
             id = productId,
             title = title,
@@ -103,7 +93,6 @@ class ProductStore(
             barcodeImageUri = persistentBarcodeUri,
             barcodeType = barcodeType
         )
-
         var confirmed = false
         var activeProductId = productId
         try {
@@ -116,9 +105,7 @@ class ProductStore(
                         .joinToString(",")
                 } else ""
                 val remoteBarcode = if (persistentBarcodeUri.isNotBlank()) media.uploadToCdn(persistentBarcodeUri) else ""
-
                 fun isServerUrl(u: String): Boolean {
-                    // P1-2.4 FIX: blank URL means upload failed — treat as invalid
                     if (u.isBlank()) return false
                     return u.startsWith("http://") || u.startsWith("https://") ||
                         u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
@@ -126,7 +113,6 @@ class ProductStore(
                 val logoOk = persistentLogoUri.isBlank() || isServerUrl(remoteLogo)
                 val imagesOk = remoteImages.isBlank() || remoteImages.split(",").filter { it.isNotBlank() }.all { isServerUrl(it) }
                 val barcodeOk = persistentBarcodeUri.isBlank() || isServerUrl(remoteBarcode)
-
                 if (logoOk && imagesOk && barcodeOk) {
                     val resp = aiApiService.createProductOnServer(
                         com.example.data.ai.dto.CreateProductRequest(
@@ -167,11 +153,7 @@ class ProductStore(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) { }
-
         if (!confirmed) {
-            // P1-2.4 & P2.3: Save as pending local product using predictable ID
-            // "local_" + productId so SyncStore always retries with the SAME idempotent
-            // serverId, preventing duplicate product creation on network drops.
             val pendingId = "local_" + productId
             try {
                 shopDao.insertProduct(product.copy(id = pendingId))
@@ -179,13 +161,10 @@ class ProductStore(
                 throw e
             } catch (_: Exception) { }
         }
-        // Always link the reel outbox with the canonical productId
         activeProductId = productId
-
         val updatedUser = user.copy(productsCount = user.productsCount + 1)
         shopDao.insertMerchant(updatedUser)
         session.setCurrentUser(updatedUser)
-
         if (persistentReelsUri.isNotEmpty()) {
             val reelId = java.util.UUID.randomUUID().toString()
             val reel = ReelEntity(
@@ -198,11 +177,9 @@ class ProductStore(
                 merchantId = user.id,
                 merchantName = user.name,
                 merchantAvatar = user.avatarUri,
-                isVisible = false // hidden until uploaded & verified
+                isVisible = false
             )
             shopDao.insertReel(reel)
-
-            // P2-2.11: Persist in durable outbox so ReelUploadWorker uploads video to CDN & creates reel on server
             shopDao.insertReelOutbox(
                 ReelOutboxEntity(
                     id = reelId,
@@ -215,18 +192,13 @@ class ProductStore(
                     status = "PENDING"
                 )
             )
-
-            // Schedule WorkManager upload
             SyncManager(context).enqueueReelUpload(reelId)
-
             val finalUser = updatedUser.copy(reelsCount = updatedUser.reelsCount + 1)
             shopDao.insertMerchant(finalUser)
             session.setCurrentUser(finalUser)
         }
-
         confirmed
     }
-
     suspend fun updateProduct(product: ProductEntity): Boolean = withContext(Dispatchers.IO) {
         val serverOk = try {
             val body = com.example.data.ai.dto.UpdateProductRequest(
@@ -244,11 +216,6 @@ class ProductStore(
             throw e
         } catch (_: Exception) { false }
         if (!serverOk) return@withContext false
-
-        // P2-2.10 FIX: write the updated product directly to Room immediately
-        // after the server confirms success. The old code called fetchProductById()
-        // which returns the stale cached copy from Room if it exists, so the UI
-        // kept showing old data until the next background sync.
         try {
             shopDao.insertProduct(product.resolved())
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -256,7 +223,6 @@ class ProductStore(
         } catch (_: Exception) {}
         true
     }
-
     suspend fun purchaseProduct(id: String, count: Int): Boolean {
         if (id.isBlank() || count < 1) return false
         return try {
@@ -307,7 +273,6 @@ class ProductStore(
             throw e
         } catch (_: Exception) { false }
     }
-
     suspend fun fetchProductById(productId: String): com.example.data.database.ProductEntity? {
         if (productId.isBlank()) return null
         shopDao.getProductById(productId)?.let { return it }
@@ -350,15 +315,12 @@ class ProductStore(
             throw e
         } catch (_: Exception) { null }
     }
-
     suspend fun deleteProduct(id: String) {
         val user = session.currentUserValue()
-
         val deletedOnServer = try {
             aiApiService.deleteProductOnServer(id).isSuccessful
         } catch (_: Exception) { false }
         if (!deletedOnServer) {
-
             return
         }
         shopDao.deleteProductById(id)
@@ -368,12 +330,9 @@ class ProductStore(
             session.setCurrentUser(updated)
         }
     }
-
     suspend fun syncProductsFromServer(maxPages: Int = 20 ): Boolean = withContext(Dispatchers.IO) {
         try {
-
             val localIds = shopDao.getProductsSync(limit = 1000, offset = 0).map { it.id }.toSet().toMutableSet()
-
             var cursor: String? = null
             var pageCount = 0
             var hasMore = true
@@ -443,7 +402,6 @@ class ProductStore(
                         }
                     }
                 }
-
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
                 cursor = nextCursor
                 hasMore = more && cursor != null && serverProducts.isNotEmpty()

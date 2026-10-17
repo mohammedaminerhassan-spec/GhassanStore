@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -44,20 +43,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-
 private val OtpPurple = Color(0xFF8B5CF6)
 private val OtpPurpleDeep = Color(0xFF7C3AED)
 private val OtpBoxBg = Color(0x35000000)
-
 fun isEmailIdentifier(input: String): Boolean = com.example.core.util.isEmailIdentifier(input)
-
 fun isPhoneIdentifier(input: String): Boolean = com.example.core.util.isPhoneIdentifier(input)
-
 fun normalizeMoroccanPhone(raw: String): String = com.example.core.util.normalizeMoroccanPhone(raw)
-
 fun isValidNormalizedPhone(normalized: String): Boolean =
     com.example.core.util.isValidNormalizedPhone(normalized)
-
 @Composable
 fun OtpBoxes(
     otp: String,
@@ -72,11 +65,9 @@ fun OtpBoxes(
     }
     val focusRequesters = remember { List(6) { FocusRequester() } }
     val shakeX = remember { Animatable(0f) }
-
     LaunchedEffect(errorTrigger) {
         if (errorTrigger > 0) {
             launch {
-
                 val seq = listOf(-10f, 10f, -6f, 6f, 0f)
                 for (x in seq) {
                     shakeX.animateTo(x, animationSpec = tween(60))
@@ -84,7 +75,6 @@ fun OtpBoxes(
             }
         }
     }
-
     Row(
         modifier = modifier
             .offset { IntOffset(shakeX.value.roundToInt(), 0) }
@@ -101,7 +91,6 @@ fun OtpBoxes(
                     if (!enabled) return@BasicTextField
                     val clean = v.filter(Char::isDigit)
                     if (clean.isEmpty()) {
-
                         if (digit.isEmpty() && index > 0) {
                             focusRequesters[index - 1].requestFocus()
                             if (otp.length == index) {
@@ -121,7 +110,6 @@ fun OtpBoxes(
                         onOtpChange(chars.joinToString("").trim().filter(Char::isDigit).take(6))
                         if (index < 5) focusRequesters[index + 1].requestFocus()
                     } else {
-
                         val pasted = (otp.take(index) + clean).filter(Char::isDigit).take(6)
                         onOtpChange(pasted)
                         val next = (pasted.length).coerceAtMost(5)
@@ -158,7 +146,6 @@ fun OtpBoxes(
                         contentAlignment = Alignment.Center
                     ) {
                         if (digit.isEmpty()) {
-
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
@@ -180,7 +167,6 @@ fun OtpBoxes(
         }
     }
 }
-
 @Composable
 fun OtpResendRow(
     secondsLeft: Int,

@@ -1,5 +1,4 @@
 package com.example.data.repository
-
 import android.content.Context
 import android.net.Uri
 import com.example.core.security.SecureStorage
@@ -19,7 +18,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
 class AuthStore(
     private val context: Context,
     private val shopDao: ShopDao,
@@ -28,12 +26,10 @@ class AuthStore(
     private val authApiService: AuthApiService,
     private val session: SessionState
 ) {
-
     fun isValidEmail(email: String): Boolean {
         val trimmed = email.trim()
         return android.util.Patterns.EMAIL_ADDRESS.matcher(trimmed).matches()
     }
-
     suspend fun checkEmailExists(email: String): Boolean {
         val clean = email.trim().lowercase()
         return try {
@@ -44,11 +40,9 @@ class AuthStore(
             shopDao.getMerchantById(clean) != null
         }
     }
-
     suspend fun performEmailPasswordLogin(login: String, password: String): LoginResult = withContext(Dispatchers.IO) {
         val clean = login.trim().lowercase()
         if (clean.isEmpty() || password.isEmpty()) return@withContext LoginResult.INVALID_GMAIL
-
         try {
             val response = authApiService.login(
                 LoginRequestDto(clean, password)
@@ -73,13 +67,11 @@ class AuthStore(
             return@withContext LoginResult.NETWORK_ERROR
         }
     }
-
     suspend fun performEmailPasswordSignup(email: String, name: String, phone: String, password: String): SignupResult = withContext(Dispatchers.IO) {
         val cleanEmail = email.trim().lowercase()
         if (!isValidEmail(cleanEmail)) {
             return@withContext SignupResult.INVALID_GMAIL
         }
-
         try {
             val response = authApiService.register(
                 RegisterRequestDto(name, cleanEmail, phone.trim(), password)
@@ -94,10 +86,8 @@ class AuthStore(
                 return@withContext SignupResult.NETWORK_ERROR
             } else {
                 val code = response.code()
-
                 val serverCode = if (code == 400) parseErrorCode(response) else ""
                 return@withContext when {
-
                     code == 409 -> SignupResult.ALREADY_EXISTS
                     code == 400 && serverCode == "email_already_exists" -> SignupResult.ALREADY_EXISTS
                     code == 400 && serverCode == "Password too short" -> SignupResult.WEAK_PASSWORD
@@ -110,11 +100,9 @@ class AuthStore(
             return@withContext SignupResult.NETWORK_ERROR
         }
     }
-
     suspend fun performGoogleLogin(idToken: String, email: String, name: String, avatarUrl: String): Boolean {
         if (idToken.isBlank()) return false
         return try {
-
             val response = authApiService.googleLogin(GoogleLoginRequestDto(idToken, email, name, avatarUrl))
             val googleBody = response.body()
             if (response.isSuccessful && googleBody != null && !googleBody.token.isNullOrEmpty()) {
@@ -127,7 +115,6 @@ class AuthStore(
             false
         }
     }
-
     suspend fun performFacebookLogin(firebaseIdToken: String): Boolean {
         if (firebaseIdToken.isBlank()) return false
         return try {
@@ -155,18 +142,14 @@ class AuthStore(
             false
         }
     }
-
     private suspend fun applyBackendSession(response: LoginResponseDto) {
         applySession(response.token, response.refreshToken, response.user)
     }
-
     private suspend fun applySession(token: String, refreshToken: String?, user: UserDto?) {
         val email = user?.email?.trim()?.lowercase() ?: ""
         val phone = user?.phone ?: ""
-
         val canonicalId = user?.id?.takeIf { it.isNotBlank() } ?: email.ifBlank { phone }
         if (canonicalId.isEmpty()) return
-
         try {
             if (token.isNotEmpty()) {
                 secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, token)
@@ -176,7 +159,6 @@ class AuthStore(
                 }
                 secureStorage.putString(SecureStorage.KEY_USER_ID, canonicalId)
             }
-
             secureStorage.putString(StorageKeys.LOGGED_IN_EMAIL, email)
             secureStorage.putString(StorageKeys.LOGGED_IN_NAME, user?.name ?: "")
             secureStorage.putString(StorageKeys.LOGGED_IN_PHONE, phone)
@@ -187,7 +169,6 @@ class AuthStore(
                 com.example.data.ai.remote.TokenStore.setToken(token)
             }
         }
-
         val isGoogle = user?.authProvider == "google" || user?.isGoogleAccount == true
         val existing = shopDao.getMerchantById(canonicalId)
         val merchant = if (existing != null) {
@@ -215,7 +196,6 @@ class AuthStore(
         persistUserSession(merchant)
         session.setCurrentUser(merchant)
     }
-
     suspend fun demoLogin(): LoginResult = withContext(Dispatchers.IO) {
         if (!com.example.core.common.DemoConfig.isDemoAllowed()) return@withContext LoginResult.NETWORK_ERROR
         try {
@@ -247,7 +227,6 @@ class AuthStore(
             LoginResult.NETWORK_ERROR
         }
     }
-
     private suspend fun seedDemoCatalog(owner: MerchantEntity) {
         val mine = listOf(
             DemoProduct("demo-p1", "قفطان مغربي فاخر", "قفطان تقليدي مطرز يدويًا بخيوط ذهبية", "Fashion", 12, 1299.0),
@@ -302,7 +281,6 @@ class AuthStore(
             )
         }
     }
-
     private data class DemoProduct(
         val id: String,
         val title: String,
@@ -313,7 +291,6 @@ class AuthStore(
         val sellerName: String = "متجر تجريبي",
         val sellerPhone: String = "0600000000"
     )
-
     suspend fun fetchMe(): UserDto? {
         return try {
             val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) ?: return null
@@ -323,7 +300,6 @@ class AuthStore(
             null
         }
     }
-
     suspend fun deleteAccount(): Boolean {
         return try {
             val response = authApiService.deleteAccount()
@@ -335,7 +311,6 @@ class AuthStore(
             false
         }
     }
-
     fun logout() {
         val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
         val refresh = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
@@ -351,10 +326,8 @@ class AuthStore(
                 } catch (_: Exception) {}
             }
         }
-
         session.clearSessionLocal()
     }
-
     private fun persistUserSession(merchant: MerchantEntity) {
         try {
             secureStorage.putString(SecureStorage.KEY_USER_ID, merchant.id)
@@ -367,7 +340,6 @@ class AuthStore(
             android.util.Log.e("AuthStore", "session persist failed for ${merchant.id}", e)
         }
     }
-
     suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) {
         val current = session.currentUserValue() ?: return
         val persistentAvatar = if (avatar.startsWith("content://")) {
@@ -386,26 +358,21 @@ class AuthStore(
         persistUserSession(updated)
         session.setCurrentUser(updated)
     }
-
     suspend fun updatePremiumStatus(planId: String, active: Boolean) {
         val user = session.currentUserValue() ?: return
         val updated = user.copy(hasSubscription = active)
         session.setCurrentUser(updated)
         shopDao.updateMerchant(updated)
     }
-
     suspend fun checkPremiumStatus(userId: String): Boolean {
         if (userId.isBlank()) return false
         return try {
             val response = authApiService.getSubscriptionStatus()
-
             response.isSuccessful && response.body()?.active == true
         } catch (_: Exception) {
-
             false
         }
     }
-
     suspend fun requestPasswordResetByEmail(email: String): Boolean {
         return try {
             authApiService
@@ -415,7 +382,6 @@ class AuthStore(
             false
         }
     }
-
     suspend fun verifyPasswordResetCode(email: String, code: String): Boolean {
         return try {
             authApiService

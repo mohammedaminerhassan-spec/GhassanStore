@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -30,7 +29,6 @@ import androidx.compose.ui.window.Dialog
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ShopViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 private val BgPrimary = Color(0xFF0A0E1A)
 private val BgCard = Color(0xFF141A2A)
 private val BgCardElevated = Color(0xFF1A2340)
@@ -43,7 +41,6 @@ private val AccentGold = Color(0xFFC5A059)
 private val AccentGoldDark = Color(0xFF8B7355)
 private val SuccessGreen = Color(0xFF059669)
 private val SuccessBg = Color(0xFF064E3B)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubscriptionScreen(
@@ -62,9 +59,7 @@ fun SubscriptionScreen(
     val paySnackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var confirmCancel by remember { mutableStateOf<String?>(null) }
-
     LaunchedEffect(Unit) { viewModel.checkSubscriptionStatus() }
-
     Scaffold(
         containerColor = BgPrimary,
         snackbarHost = { SnackbarHost(paySnackbar) },
@@ -93,7 +88,6 @@ fun SubscriptionScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-
             Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     modifier = Modifier
@@ -118,17 +112,13 @@ fun SubscriptionScreen(
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
-
             if (isPremium) {
                 ProfessionalActiveBanner(planId = subscriptionPlan) { confirmCancel = subscriptionPlan }
             }
-
             if (!isPremium) {
                 ProfessionalFreeCard()
             }
-
             Text("اختر خطة النمو", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, modifier = Modifier.padding(top = 8.dp))
-
             ProfessionalPlanCard(
                 title = "الاحترافية الشهرية",
                 subtitle = "للتجار النشطين",
@@ -151,7 +141,6 @@ fun SubscriptionScreen(
                     showPaymentDialog = true
                 }
             )
-
             ProfessionalPlanCard(
                 title = "المؤسسة السنوية",
                 subtitle = "للمؤسسات والعلامات الطموحة",
@@ -176,12 +165,9 @@ fun SubscriptionScreen(
                     showPaymentDialog = true
                 }
             )
-
             ProfessionalTrustBar()
-
             Spacer(Modifier.height(16.dp))
         }
-
         if (showPaymentDialog) {
             ProfessionalPaymentDialog(
                 planName = selectedPlanName,
@@ -201,7 +187,6 @@ fun SubscriptionScreen(
                 }
             )
         }
-
         if (confirmCancel != null) {
             AlertDialog(
                 onDismissRequest = { confirmCancel = null },
@@ -221,7 +206,6 @@ fun SubscriptionScreen(
         }
     }
 }
-
 @Composable
 private fun ProfessionalPlanCard(
     title: String, subtitle: String, price: String, period: String, badge: String,
@@ -282,7 +266,6 @@ private fun ProfessionalPlanCard(
         }
     }
 }
-
 @Composable
 private fun ProfessionalActiveBanner(planId: String, onCancel: () -> Unit) {
     val name = when (planId) { "premium_monthly" -> "الاحترافية الشهرية"; "premium_yearly" -> "المؤسسة السنوية"; else -> planId }
@@ -299,7 +282,6 @@ private fun ProfessionalActiveBanner(planId: String, onCancel: () -> Unit) {
         }
     }
 }
-
 @Composable
 private fun ProfessionalFreeCard() {
     Column(
@@ -315,7 +297,6 @@ private fun ProfessionalFreeCard() {
         }
     }
 }
-
 @Composable
 private fun ProfessionalTrustBar() {
     Column(
@@ -335,13 +316,11 @@ private fun ProfessionalTrustBar() {
         }
     }
 }
-
 @Composable private fun TrustBadge(t: String) {
     Box(Modifier.clip(RoundedCornerShape(6.dp)).background(BgCard).border(1.dp, BorderSubtle, RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
         Text(t, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary, letterSpacing = 0.5.sp)
     }
 }
-
 @Composable
 private fun ProfessionalPaymentDialog(planName: String, planPrice: String, planPeriod: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     var agreed by remember { mutableStateOf(false) }
@@ -360,7 +339,6 @@ private fun ProfessionalPaymentDialog(planName: String, planPrice: String, planP
                 }
             }
             HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 16.dp))
-
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(BgPrimary).border(1.dp, BorderSubtle, RoundedCornerShape(10.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("الخطة", color = TextMuted, fontSize = 13.sp); Text(planName, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
@@ -376,7 +354,6 @@ private fun ProfessionalPaymentDialog(planName: String, planPrice: String, planP
                 }
             }
             Spacer(Modifier.height(14.dp))
-
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (agreed) SuccessBg.copy(alpha = 0.5f) else BgPrimary).border(1.dp, if (agreed) SuccessGreen.copy(0.4f) else BorderSubtle, RoundedCornerShape(8.dp)).clickable { agreed = !agreed }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = agreed, onCheckedChange = { agreed = it }, colors = CheckboxDefaults.colors(checkedColor = SuccessGreen))
                 Spacer(Modifier.width(8.dp))

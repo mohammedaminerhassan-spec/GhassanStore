@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -45,7 +44,6 @@ import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.ProductViewModel
 import kotlinx.coroutines.launch
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,7 +55,6 @@ fun AddProductScreen(
     val context = LocalContext.current
     val isLoading by productViewModel.isLoading.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
-
     var title by rememberSaveable { mutableStateOf("") }
     var price by rememberSaveable { mutableStateOf("") }
     var stock by rememberSaveable { mutableStateOf("10") }
@@ -81,11 +78,9 @@ fun AddProductScreen(
     var hasLocationPermission by remember {
         mutableStateOf(com.example.core.util.GeoUtils.hasLocationPermission(context))
     }
-
     val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) productImages = productImages + uris.map { it.toString() }
     }
-
     val addProductMediaPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
@@ -110,7 +105,6 @@ fun AddProductScreen(
         }
         onGranted()
     }
-
     fun locateProduct() {
         coroutineScope.launch {
             isLocating = true
@@ -127,14 +121,12 @@ fun AddProductScreen(
             isLocating = false
         }
     }
-
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasLocationPermission = granted
         if (granted) locateProduct()
     }
-
     val categories = listOf("إلكترونيات", "سيارات", "ملابس", "منازل", "هواتف", "حواسيب", "ساعات", "عقارات", "أدوات", "صحة وجمال", "رياضة", "كتب", "ألعاب", "خدمات", "أخرى")
     val currencies = listOf("MAD", "USD", "EUR", "GBP", "SAR")
     val companies = remember {
@@ -143,10 +135,8 @@ fun AddProductScreen(
             Triple("amana", "أمانة", "212522111111")
         )
     }
-
     val filledSteps = (if (productImages.isNotEmpty()) 1 else 0) +
         (if (title.isNotBlank() && price.toDoubleOrNull()?.let { it > 0 } == true) 1 else 0)
-
     fun tryPublish() {
         val p = price.toDoubleOrNull()
         when {
@@ -175,7 +165,6 @@ fun AddProductScreen(
             }
         }
     }
-
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -195,7 +184,6 @@ fun AddProductScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Spacer(Modifier.height(4.dp))
-
             EditorSectionCard(number = "1", title = "صور المنتج", subtitle = "أول صورة هي الغلاف — حتى 6 صور") {
                 val coverImage = productImages.firstOrNull()
                 if (coverImage == null) {
@@ -306,7 +294,6 @@ fun AddProductScreen(
                     }
                 }
             }
-
             EditorSectionCard(number = "2", title = "معلومات المنتج", subtitle = "الاسم والسعر والفئة") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     GsTextField(
@@ -407,7 +394,6 @@ fun AddProductScreen(
                     )
                 }
             }
-
             EditorSectionCard(number = "3", title = "الموقع (اختياري)", subtitle = "اظهر منتجك على الخريطة") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -507,7 +493,6 @@ fun AddProductScreen(
                     )
                 }
             }
-
             EditorSectionCard(number = "4", title = "التوصيل والتواصل", subtitle = "اختياري — زيد ثقة المشتري") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -587,12 +572,10 @@ fun AddProductScreen(
                     )
                 }
             }
-
             Spacer(Modifier.height(96.dp))
         }
     }
 }
-
 @Composable
 private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
     val isDark = LocalAppColors.current.isDark
@@ -623,7 +606,6 @@ private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
                 Text("منتج جديد", fontWeight = FontWeight.Black, fontSize = 20.sp, color = titleColor)
                 Text("4 خطوات سريعة للنشر", fontSize = 12.sp, color = subtitleColor)
             }
-
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp)) {
                 CircularProgressIndicator(
                     progress = { (filledSteps + 1) / 3f },
@@ -637,7 +619,6 @@ private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
         }
     }
 }
-
 @Composable
 private fun AddProductPublishBar(isLoading: Boolean, onPublish: () -> Unit) {
     Surface(
@@ -676,7 +657,6 @@ private fun AddProductPublishBar(isLoading: Boolean, onPublish: () -> Unit) {
         }
     }
 }
-
 @Composable
 private fun EditorSectionCard(
     number: String,

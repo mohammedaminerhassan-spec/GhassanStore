@@ -1,5 +1,4 @@
 package com.example.data.ai.repository
-
 import android.util.Log
 import com.example.data.ai.dto.SearchRequestDto
 import com.example.data.ai.local.AiCacheDao
@@ -14,30 +13,23 @@ import com.example.domain.repository.ai.ISemanticSearchRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-
 class SemanticSearchRepositoryImpl(
     private val cacheDao: AiCacheDao,
     private val aiApiService: AiApiService,
     private val localProductsProvider: suspend () -> List<ProductEntity>
 ) : ISemanticSearchRepository {
-
     private val TAG = "SemanticSearchRepo"
-
     private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
-
     override suspend fun search(request: SemanticSearchRequest): Result<SearchResult> {
         return try {
-
             val backendResult = tryBackendSearch(request)
             if (backendResult != null) return Result.success(backendResult)
-
             Result.success(localFuzzySearch(request))
         } catch (e: Exception) {
             Log.e(TAG, "Search error", e)
             Result.failure(e)
         }
     }
-
     override suspend fun getAutocompleteSuggestions(query: String, limit: Int): List<SearchSuggestion> {
         return try {
             val response = aiApiService.autocomplete(query, limit)
@@ -55,18 +47,14 @@ class SemanticSearchRepositoryImpl(
             generateLocalSuggestions(query)
         }
     }
-
     override fun observeSearchHistory(): Flow<List<String>> = _searchHistory.asStateFlow()
-
     override suspend fun saveSearchToHistory(query: String) {
         val current = _searchHistory.value.toMutableList()
         current.remove(query)
         current.add(0, query)
         _searchHistory.value = current.take(20)
     }
-
     override suspend fun clearSearchHistory() { _searchHistory.value = emptyList() }
-
     override suspend fun getTrendingSearches(limit: Int): List<String> {
         return try {
             val response = aiApiService.getTrending(limit)
@@ -76,7 +64,6 @@ class SemanticSearchRepositoryImpl(
             defaultTrending()
         }
     }
-
     private suspend fun tryBackendSearch(request: SemanticSearchRequest): SearchResult? {
         return try {
             val dto = SearchRequestDto(
@@ -138,16 +125,13 @@ class SemanticSearchRepositoryImpl(
             null
         }
     }
-
     private suspend fun localFuzzySearch(request: SemanticSearchRequest): SearchResult {
         val startMs = System.currentTimeMillis()
         val query = request.query.lowercase().trim()
         val synonymExpanded = SearchSynonymMap.expand(query)
-
         val products = localProductsProvider()
         val hits = products
             .filter { product ->
-
                 request.categoryFilter == null || product.category == request.categoryFilter
             }
             .filter { product ->
@@ -160,22 +144,18 @@ class SemanticSearchRepositoryImpl(
                 val titleLower = product.title.lowercase()
                 val descLower = product.description.lowercase()
                 val catLower = product.category.lowercase()
-
                 var score = 0f
                 synonymExpanded.forEach { term ->
                     if (titleLower.contains(term)) score += 0.5f
                     if (descLower.contains(term)) score += 0.2f
                     if (catLower.contains(term)) score += 0.3f
                 }
-
                 if (titleLower == query) score += 1.0f
                 if (titleLower.startsWith(query)) score += 0.5f
-
                 Pair(product, score.coerceIn(0f, 1f))
             }
             .filter { (_, score) -> score > 0f }
             .let { scored ->
-
                 when (request.sortBy) {
                     com.example.domain.model.ai.SearchSortBy.PRICE_ASC ->
                         scored.sortedBy { (p, _) -> p.price }
@@ -190,9 +170,7 @@ class SemanticSearchRepositoryImpl(
                     else -> scored.sortedByDescending { (_, s) -> s }
                 }
             }
-
         val paged = hits.drop(request.page * request.pageSize).take(request.pageSize)
-
         return SearchResult(
             query = request.query,
             correctedQuery = null,
@@ -222,14 +200,12 @@ class SemanticSearchRepositoryImpl(
             searchDurationMs = System.currentTimeMillis() - startMs
         )
     }
-
     private fun generateLocalSuggestions(query: String): List<SearchSuggestion> {
         val synonyms = SearchSynonymMap.expand(query)
         return synonyms.drop(1).take(3).map { synonym ->
             SearchSuggestion(text = synonym, type = SuggestionType.SYNONYM, score = 0.7f, productCount = null)
         }
     }
-
     private fun defaultTrending() = listOf(
         "هاتف", "سيارة", "ملابس", "إلكترونيات", "منزل", "laptop", "phone", "vêtements"
     )

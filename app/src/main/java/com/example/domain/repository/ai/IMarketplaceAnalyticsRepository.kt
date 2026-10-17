@@ -1,9 +1,7 @@
 package com.example.domain.repository.ai
-
 import com.example.domain.model.ai.MarketplaceAnalyticsReport
 import com.example.domain.model.ai.ReportType
 import kotlinx.coroutines.flow.Flow
-
 interface IMarketplaceAnalyticsRepository {
     suspend fun getAnalyticsReport(type: ReportType): Result<MarketplaceAnalyticsReport>
     fun observeAnalytics(): Flow<MarketplaceAnalyticsReport?>

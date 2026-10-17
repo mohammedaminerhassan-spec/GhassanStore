@@ -1,5 +1,4 @@
 ﻿package com.example.ui.screens
-
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -47,18 +46,15 @@ import com.example.data.calls.CallSessionManager.Session
 import com.example.ui.navigation.Screen
 import com.example.ui.theme.BrandLight
 import kotlinx.coroutines.launch
-
 fun dismissCallNotification(context: Context, callId: Long?) {
     if (callId != null && callId > 0) {
         try {
-
             NotificationManagerCompat.from(context).cancel(
                 com.example.data.push.MyFirebaseMessagingService.callTag(callId), 0
             )
         } catch (_: Exception) {}
     }
 }
-
 @Composable
 fun CallIncomingOverlay(
     lang: AppLanguage,
@@ -71,12 +67,10 @@ fun CallIncomingOverlay(
     val state by CallSessionManager.state.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-
     val isOnCallScreen = currentRoute == Screen.VoiceCall.route || currentRoute == Screen.VideoCall.route
     val currentSession = session
     val show = currentSession != null && !currentSession.isOutgoing &&
         state == CallSessionManager.State.RINGING && !isOnCallScreen
-
     LaunchedEffect(session) {
         val s = session
         if (s != null && s.autoAccept) {
@@ -85,7 +79,6 @@ fun CallIncomingOverlay(
             onOpenCall(s)
         }
     }
-
     val infiniteTransition = rememberInfiniteTransition(label = "incoming_pulse")
     val pulse by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -105,9 +98,7 @@ fun CallIncomingOverlay(
         animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Restart),
         label = "ring_alpha"
     )
-
     val current = session
-
     AnimatedVisibility(
         visible = show,
         enter = fadeIn() + scaleIn(initialScale = 0.95f),
@@ -130,7 +121,6 @@ fun CallIncomingOverlay(
                         )
                     )
             )
-
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -140,7 +130,6 @@ fun CallIncomingOverlay(
                     .padding(24.dp)
             ) {
                 Spacer(Modifier.weight(1f))
-
                 Box(contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
@@ -176,7 +165,6 @@ fun CallIncomingOverlay(
                         }
                     }
                 }
-
                 Spacer(Modifier.height(26.dp))
                 Text(
                     text = current?.peerName ?: "...",
@@ -191,14 +179,11 @@ fun CallIncomingOverlay(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium
                 )
-
                 Spacer(Modifier.weight(1.2f))
-
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(48.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-
                     IncomingActionButton(
                         icon = Icons.Default.CallEnd,
                         label = "رفض",
@@ -210,7 +195,6 @@ fun CallIncomingOverlay(
                             CallSessionManager.clear()
                         }
                     )
-
                     IncomingActionButton(
                         icon = if (current?.callType == "video") Icons.Default.Videocam else Icons.Default.Call,
                         label = if (current?.callType == "video") "قبول بالفيديو" else "قبول",
@@ -228,7 +212,6 @@ fun CallIncomingOverlay(
         }
     }
 }
-
 @Composable
 private fun IncomingActionButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -262,7 +245,6 @@ private fun IncomingActionButton(
         Text(label, color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
     }
 }
-
 fun hasCallPermissions(context: Context, video: Boolean): Boolean {
     val audio = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     if (!video) return audio

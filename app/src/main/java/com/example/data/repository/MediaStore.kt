@@ -1,5 +1,4 @@
 package com.example.data.repository
-
 import android.content.Context
 import android.net.Uri
 import com.example.data.ai.remote.AiApiService
@@ -8,17 +7,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.asRequestBody
-
 class MediaStore(
     private val context: Context,
     private val aiApiService: AiApiService,
     private val session: SessionState
 ) {
-
     private companion object {
         const val TAG = "MediaStore"
     }
-
     suspend fun uploadMedia(
         fileUri: String,
         mimeType: String,
@@ -37,12 +33,10 @@ class MediaStore(
             }
             val file = java.io.File(localPath)
             if (!file.exists() || !file.isFile) return@withContext null
-
             val baseBody = file.asRequestBody(mimeType.toMediaTypeOrNull())
             val requestFile: okhttp3.RequestBody =
                 if (onProgress != null) CountingRequestBody(baseBody, onProgress) else baseBody
             val body = okhttp3.MultipartBody.Part.createFormData("file", file.name, requestFile)
-
             val response = aiApiService.uploadMedia(if (privateMedia) "private" else "product", body)
             if (response.isSuccessful) response.body()?.cdn_url else null
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -53,7 +47,6 @@ class MediaStore(
             tempPath?.let { runCatching { java.io.File(it).delete() } }
         }
     }
-
     suspend fun uploadToCdn(localUri: String, onProgress: ((Float) -> Unit)? = null): String {
         if (localUri.isBlank()) return ""
         if (isRemoteUri(localUri)) return localUri
@@ -66,7 +59,6 @@ class MediaStore(
             ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("/uploads/") }
             ?: ""
     }
-
     private fun detectMimeType(uri: String): String {
         val lower = uri.lowercase()
         val byExtension = when {
@@ -95,7 +87,6 @@ class MediaStore(
         }.getOrNull().orEmpty()
         return if (resolved.isBlank() || resolved == "application/octet-stream") "" else resolved
     }
-
     suspend fun createReelOnServer(
         reelId: String,
         productId: String,
@@ -104,7 +95,6 @@ class MediaStore(
         thumbnailUrl: String = videoUrl,
         audioUrl: String = ""
     ): Boolean = createReelOnServerDetailed(reelId, productId, videoUrl, description, thumbnailUrl, audioUrl).first in 200..299
-
     suspend fun createReelOnServerDetailed(
         reelId: String,
         productId: String,

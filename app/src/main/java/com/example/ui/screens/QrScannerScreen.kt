@@ -1,5 +1,4 @@
 ﻿package com.example.ui.screens
-
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -61,7 +60,6 @@ import com.google.mlkit.vision.common.InputImage
 import org.osmdroid.util.GeoPoint
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QrScannerScreen(
@@ -77,7 +75,6 @@ fun QrScannerScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-
     var hasCameraPermission by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
@@ -85,19 +82,15 @@ fun QrScannerScreen(
     var detectedRaw by remember { mutableStateOf<String?>(null) }
     var galleryError by remember { mutableStateOf<String?>(null) }
     val scanLock = remember { AtomicBoolean(false) }
-
     val previewView = remember { PreviewView(context) }
     val scannerRef = remember { mutableStateOf<BarcodeScanner?>(null) }
     var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
-
     val analysisExecutorRef = remember { mutableStateOf<java.util.concurrent.ExecutorService?>(null) }
-
     val toneGen = remember { try { android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 80) } catch (_: Exception) { null } }
     DisposableEffect(Unit) { onDispose { try { toneGen?.release() } catch (_: Exception) {} } }
     fun playBip() {
         try {
             toneGen?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 120)
-
             val vibrator = try {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                     val vm = context.getSystemService(android.content.Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
@@ -132,7 +125,6 @@ fun QrScannerScreen(
             }
         }
     }
-
     fun decodeInputImage(input: InputImage) {
         val scanner = scannerRef.value ?: BarcodeScanning.getClient().also { scannerRef.value = it }
         scanner.process(input)
@@ -142,7 +134,6 @@ fun QrScannerScreen(
             }
             .addOnFailureListener { e -> Log.w("QrScanner", "Scan failed: ${e.message}") }
     }
-
     LaunchedEffect(hasCameraPermission) {
         if (!hasCameraPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
@@ -168,13 +159,11 @@ fun QrScannerScreen(
             scannerRef.value = scanner
             val frameCounter = java.util.concurrent.atomic.AtomicInteger(0)
             val executor = Executors.newSingleThreadExecutor()
-
             analysisExecutorRef.value?.let { old ->
                 try { old.shutdownNow() } catch (_: Exception) {}
             }
             analysisExecutorRef.value = executor
             analysis.setAnalyzer(executor) { imageProxy ->
-
                 if (scanLock.get()) {
                     imageProxy.close()
                     return@setAnalyzer
@@ -205,7 +194,6 @@ fun QrScannerScreen(
             }
         }, ContextCompat.getMainExecutor(context))
     }
-
     DisposableEffect(Unit) {
         onDispose {
             scannerRef.value?.close()
@@ -218,14 +206,12 @@ fun QrScannerScreen(
             analysisExecutorRef.value = null
         }
     }
-
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
         if (!granted) scanMessage = "إذن الكاميرا مطلوب لمسح الرموز"
     }
-
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
@@ -239,7 +225,6 @@ fun QrScannerScreen(
             Log.e("QrScanner", "Gallery decode failed: ${e.message}", e)
         }
     }
-
     val parsedProduct = remember(detectedRaw, products) {
         val raw = detectedRaw ?: return@remember null
         val id = parseProductId(raw)
@@ -253,14 +238,12 @@ fun QrScannerScreen(
         val id = parsedUserId ?: return@remember null
         merchants.find { it.id == id }
     }
-
     val userLocation = remember(parsedUserId, products) {
         val id = parsedUserId ?: return@remember GeoPoint(33.5731, -7.5898)
         val located = products.firstOrNull { it.merchantId == id && (it.latitude != 0.0 || it.longitude != 0.0) }
         if (located != null) GeoPoint(located.latitude, located.longitude)
         else GeoPoint(33.5731, -7.5898)
     }
-
     Scaffold(
         containerColor = Color.Black,
         topBar = {
@@ -286,7 +269,6 @@ fun QrScannerScreen(
                 .padding(innerPadding)
                 .background(Color.Black)
         ) {
-
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -328,7 +310,6 @@ fun QrScannerScreen(
                         }
                     }
                 }
-
                 if (hasCameraPermission) {
                     Column(
                         modifier = Modifier.align(Alignment.Center),
@@ -342,7 +323,6 @@ fun QrScannerScreen(
                                 .border(2.dp, BrandLight, RoundedCornerShape(16.dp)),
                             contentAlignment = Alignment.Center
                         ) {
-
                             Box(modifier = Modifier.align(Alignment.TopStart).size(22.dp).border(3.dp, BrandLight, RoundedCornerShape(topStart = 14.dp)))
                             Box(modifier = Modifier.align(Alignment.TopEnd).size(22.dp).border(3.dp, BrandLight, RoundedCornerShape(topEnd = 14.dp)))
                             Box(modifier = Modifier.align(Alignment.BottomStart).size(22.dp).border(3.dp, BrandLight, RoundedCornerShape(bottomStart = 14.dp)))
@@ -357,7 +337,6 @@ fun QrScannerScreen(
                                     .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             )
-
                             val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "scan")
                             val scanY by infiniteTransition.animateFloat(
                                 initialValue = 0f,
@@ -406,7 +385,6 @@ fun QrScannerScreen(
                     )
                 }
             }
-
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -423,7 +401,6 @@ fun QrScannerScreen(
                     icon = Icons.Default.PhotoLibrary
                 )
             }
-
             if (galleryError != null) {
                 Text(
                     text = galleryError ?: "",
@@ -435,7 +412,6 @@ fun QrScannerScreen(
             }
         }
     }
-
     val raw = detectedRaw
     if (raw != null) {
         androidx.compose.ui.window.Dialog(onDismissRequest = {
@@ -452,7 +428,6 @@ fun QrScannerScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (parsedUserId != null && parsedUser == null) {
-
                         Icon(
                             Icons.Default.PersonOff,
                             contentDescription = null,
@@ -485,7 +460,6 @@ fun QrScannerScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else if (parsedUserId != null && parsedUser != null) {
-
                         val target = parsedUser
                         val isFollowed = target.id in followingIds
                         val isSelf = target.id == currentUserId
@@ -568,7 +542,6 @@ fun QrScannerScreen(
                                 )
                             }
                         }
-
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -656,7 +629,6 @@ fun QrScannerScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
-
                         val product = parsedProduct
                         val images = remember(product) {
                             buildList {
@@ -736,7 +708,6 @@ fun QrScannerScreen(
         }
     }
 }
-
 fun parseProductId(raw: String): String? {
     val trimmed = raw.trim()
     val withoutScheme = trimmed
@@ -746,7 +717,6 @@ fun parseProductId(raw: String): String? {
         .replace("https://api.ghassanstore.ma/product/", "")
         .trimEnd('/')
     if (withoutScheme == trimmed && !trimmed.startsWith("ghassanstore://") && !trimmed.contains("ghassanstore.ma")) {
-
         return trimmed.takeIf { it.length in 6..80 && !it.contains(" ") && it.all { c -> c.isLetterOrDigit() || c == '_' || c == '-' } }
     }
     return withoutScheme.takeIf { it.isNotBlank() && it != trimmed }

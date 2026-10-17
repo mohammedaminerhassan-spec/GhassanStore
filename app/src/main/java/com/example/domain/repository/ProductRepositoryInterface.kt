@@ -1,9 +1,7 @@
 package com.example.domain.repository
-
 import com.example.core.domain.Result
 import com.example.data.database.ProductEntity
 import kotlinx.coroutines.flow.Flow
-
 interface ProductRepositoryInterface {
     fun getAllProducts(): Flow<List<ProductEntity>>
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>>

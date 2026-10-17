@@ -11,10 +11,10 @@
 #include <condition_variable>
 #include <functional>
 #ifdef __has_include
-#  if __has_include(<xxhash.h>)
-#    include <xxhash.h>
-#    define GS_HAVE_XXHASH 1
-#  endif
+# if __has_include(<xxhash.h>)
+# include <xxhash.h>
+# define GS_HAVE_XXHASH 1
+# endif
 #endif
 namespace utils {
 class LruCache {

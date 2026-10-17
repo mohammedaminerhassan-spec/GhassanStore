@@ -1,8 +1,6 @@
 package com.example.data.ai.dto
-
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
-
 @JsonClass(generateAdapter = true)
 data class RankingSignalRequestDto(
     @Json(name = "product_id") val productId: String = "",
@@ -10,7 +8,6 @@ data class RankingSignalRequestDto(
     @Json(name = "value") val value: Double = 0.0,
     @Json(name = "user_id") val userId: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class RankedFeedRequestDto(
     val product_ids: List<String>,
@@ -20,7 +17,6 @@ data class RankedFeedRequestDto(
     val page_size: Int,
     val user_interests: List<String>?
 )
-
 @JsonClass(generateAdapter = true)
 data class RankedFeedResponseDto(
     val section: String,
@@ -29,7 +25,6 @@ data class RankedFeedResponseDto(
     val has_next_page: Boolean,
     val items: List<RankedProductDto>
 )
-
 @JsonClass(generateAdapter = true)
 data class RankedProductDto(
     val product_id: String,
@@ -45,7 +40,6 @@ data class RankedProductDto(
     val is_flagged: Boolean,
     val feed_section: String
 )
-
 @JsonClass(generateAdapter = true)
 data class SearchRequestDto(
     val query: String,
@@ -59,7 +53,6 @@ data class SearchRequestDto(
     val synonyms: Boolean,
     val lang: String
 )
-
 @JsonClass(generateAdapter = true)
 data class SearchResponseDto(
     val query: String,
@@ -74,7 +67,6 @@ data class SearchResponseDto(
     val related_searches: List<String>,
     val search_duration_ms: Long
 )
-
 @JsonClass(generateAdapter = true)
 data class SearchHitDto(
     val product_id: String,
@@ -89,7 +81,6 @@ data class SearchHitDto(
     val matched_tokens: List<String>,
     val ranking_score: Float
 )
-
 @JsonClass(generateAdapter = true)
 data class SuggestionDto(
     val text: String,
@@ -97,7 +88,6 @@ data class SuggestionDto(
     val score: Float,
     val product_count: Int?
 )
-
 @JsonClass(generateAdapter = true)
 data class RecommendationRequestDto(
     val user_id: String?,
@@ -107,14 +97,12 @@ data class RecommendationRequestDto(
     val types: List<String>,
     val limit_per_section: Int
 )
-
 @JsonClass(generateAdapter = true)
 data class RecommendationResponseDto(
     val user_id: String?,
     val generated_at: Long,
     val sections: List<RecommendationSectionDto>
 )
-
 @JsonClass(generateAdapter = true)
 data class RecommendationSectionDto(
     val type: String,
@@ -123,7 +111,6 @@ data class RecommendationSectionDto(
     val algorithm: String,
     val items: List<RecommendedProductDto>
 )
-
 @JsonClass(generateAdapter = true)
 data class RecommendedProductDto(
     val product_id: String,
@@ -137,7 +124,6 @@ data class RecommendedProductDto(
     val reason_code: String,
     val reason_label: String
 )
-
 @JsonClass(generateAdapter = true)
 data class VisionAnalysisRequestDto(
     val image_base64: String,
@@ -145,7 +131,6 @@ data class VisionAnalysisRequestDto(
     val product_id: String?,
     val provider: String = "GEMINI_VISION"
 )
-
 @JsonClass(generateAdapter = true)
 data class VisionAnalysisResponseDto(
     val image_score: Float,
@@ -162,11 +147,9 @@ data class VisionAnalysisResponseDto(
     val resolution_height: Int,
     val resolution_quality: String,
     val issues: List<String>,
-
     val authoritative: Boolean = true,
     val availability: String = "enabled"
 )
-
 @JsonClass(generateAdapter = true)
 data class ContentModerationResponseDto(
     val is_safe: Boolean = true,
@@ -175,7 +158,6 @@ data class ContentModerationResponseDto(
     val generated_description: String = "",
     val confidence_score: Float = 0.5f
 )
-
 @JsonClass(generateAdapter = true)
 data class ImageAnalysisResponseDto(
     val is_safe: Boolean = true,
@@ -184,7 +166,6 @@ data class ImageAnalysisResponseDto(
     val generated_description: String = "",
     val confidence_score: Float = 0.5f
 )
-
 @JsonClass(generateAdapter = true)
 data class NotificationResponseDto(
     val id: String = "",
@@ -192,7 +173,6 @@ data class NotificationResponseDto(
     val type: String = "INFO",
     val priority: String = "normal",
     val title: String = "",
-
     @Json(name = "body") val body: String = "",
     val message: String = "",
     val action_label: String? = null,
@@ -204,20 +184,15 @@ data class NotificationResponseDto(
     @Json(name = "is_read") val isRead: Boolean = false,
     val source: String = "server"
 ) {
-
     val displayMessage: String get() = message.ifBlank { body }
-
     val eventAt: Long get() = if (generated_at != 0L) generated_at else createdAt
 }
-
 @JsonClass(generateAdapter = true)
 data class NotificationsListResponseDto(
     val notifications: List<NotificationResponseDto> = emptyList(),
     val count: Int = 0
 )
-
 typealias NotificationDto = NotificationResponseDto
-
 @JsonClass(generateAdapter = true)
 data class MessageConversationDto(
     @Json(name = "id") val id: String = "",
@@ -231,13 +206,11 @@ data class MessageConversationDto(
     @Json(name = "otherUserId") val otherUserId: String = "",
     @Json(name = "otherUserAvatar") val otherUserAvatar: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class ChatMessageDto(
     val sender: String,
     val message: String
 )
-
 @JsonClass(generateAdapter = true)
 data class ProductContextDto(
     val id: String,
@@ -248,7 +221,6 @@ data class ProductContextDto(
     val category: String,
     val image_url: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class ReelContextDto(
     val id: String,
@@ -257,7 +229,6 @@ data class ReelContextDto(
     val likes: Int,
     val thumbnail_url: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class SalesCoachRequestDto(
     val merchant_name: String,
@@ -272,13 +243,11 @@ data class SalesCoachRequestDto(
     val total_views: Int = 0,
     val total_likes: Int = 0
 )
-
 @JsonClass(generateAdapter = true)
 data class SalesCoachResponseDto(
     val reply: String,
     val is_business_plan: Boolean = false
 )
-
 @JsonClass(generateAdapter = true)
 data class PriceRangeRequestDto(
     val title: String,
@@ -286,36 +255,30 @@ data class PriceRangeRequestDto(
     val category: String,
     val language: String = "العربية"
 )
-
 @JsonClass(generateAdapter = true)
 data class PriceRangeResponseDto(
     val price_range: String,
     val advice: String
 )
-
 @JsonClass(generateAdapter = true)
 data class PayPalCreateOrderRequest(
     val plan_id: String
 )
-
 @JsonClass(generateAdapter = true)
 data class PayPalCreateOrderResponse(
     @Json(name = "order_id") val orderId: String,
     @Json(name = "status") val status: String,
     @Json(name = "approval_url") val approvalUrl: String
 )
-
 @JsonClass(generateAdapter = true)
 data class PayPalCaptureRequest(
     val order_id: String
 )
-
 @JsonClass(generateAdapter = true)
 data class PayPalCaptureResponse(
     val success: Boolean,
     val status: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class SubscriptionStatusResponse(
     @Json(name = "active") val active: Boolean,
@@ -323,12 +286,10 @@ data class SubscriptionStatusResponse(
     @Json(name = "status") val status: String = "",
     @Json(name = "current_period_end") val currentPeriodEnd: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class SubscriptionPlansResponse(
     val plans: List<SubscriptionPlan>
 )
-
 @JsonClass(generateAdapter = true)
 data class SubscriptionPlan(
     val id: String,
@@ -338,7 +299,6 @@ data class SubscriptionPlan(
     val interval: String,
     val features: List<String>
 )
-
 @JsonClass(generateAdapter = true)
 data class CreateProductRequest(
     @Json(name = "id") val id: String = "",
@@ -352,7 +312,6 @@ data class CreateProductRequest(
     @Json(name = "images_uris") val imagesUris: String = "",
     @Json(name = "merchant_id") val merchantId: String = "",
     @Json(name = "merchant_name") val merchantName: String = "",
-
     @Json(name = "latitude") val latitude: Double = 0.0,
     @Json(name = "longitude") val longitude: Double = 0.0,
     @Json(name = "address") val address: String = "",
@@ -360,12 +319,10 @@ data class CreateProductRequest(
     @Json(name = "facebook_link") val facebookLink: String = "",
     @Json(name = "instagram_link") val instagramLink: String = "",
     @Json(name = "whatsapp_number") val whatsappNumber: String = "",
-
     @Json(name = "barcode_value") val barcodeValue: String = "",
     @Json(name = "barcode_image_uri") val barcodeImageUri: String = "",
     @Json(name = "barcode_type") val barcodeType: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class ProductSyncDto(
     @Json(name = "id") val id: String = "",
@@ -395,7 +352,6 @@ data class ProductSyncDto(
     @Json(name = "barcode_type") val barcodeType: String = "",
     @Json(name = "created_at") val createdAt: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class ReelSyncDto(
     @Json(name = "id") val id: String = "",
@@ -413,7 +369,6 @@ data class ReelSyncDto(
     @Json(name = "date_added") val dateAdded: Long = 0,
     @Json(name = "created_at") val createdAt: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class CreateReelRequest(
     @Json(name = "id") val id: String = "",
@@ -425,13 +380,11 @@ data class CreateReelRequest(
     @Json(name = "merchant_id") val merchantId: String = "",
     @Json(name = "merchant_name") val merchantName: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class CreateProductResponse(
     @Json(name = "id") val id: String,
     @Json(name = "title") val title: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class MerchantSyncDto(
     @Json(name = "id") val id: String = "",
@@ -446,7 +399,6 @@ data class MerchantSyncDto(
     @Json(name = "is_verified") val isVerified: Boolean = false,
     @Json(name = "has_subscription") val hasSubscription: Boolean = false
 )
-
 @JsonClass(generateAdapter = true)
 data class MerchantsListResponseDto(
     @Json(name = "users") val users: List<MerchantSyncDto> = emptyList(),

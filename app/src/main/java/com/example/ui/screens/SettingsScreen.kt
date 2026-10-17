@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -39,7 +38,6 @@ import com.example.ui.viewmodel.ShopViewModel
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
 import androidx.hilt.navigation.compose.hiltViewModel
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -60,7 +58,6 @@ private val Cyan1 = Color(0xFF06B6D4)
 private val Cyan2 = Color(0xFF0891B2)
 private val Pink1 = Color(0xFFEC4899)
 private val Pink2 = Color(0xFFDB2777)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -80,20 +77,15 @@ fun SettingsScreen(
     val subscriptionTier by viewModel.subscriptionTier.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scrollState = rememberScrollState()
-
     val cacheScope = rememberCoroutineScope()
-
     var showLangDialog by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var showSecurityDialog by remember { mutableStateOf(false) }
-
     var selectedTheme by remember(isDark) {
         mutableStateOf(if (isDark) "dark" else "light")
     }
-
     val merchantName = currentUser?.name ?: "Ghassanstore"
     val merchantEmail = currentUser?.email ?: "merchant@ghassanstore.ma"
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -101,7 +93,6 @@ fun SettingsScreen(
             .verticalScroll(scrollState),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -123,7 +114,6 @@ fun SettingsScreen(
                     modifier = Modifier.padding(top = 2.dp)
                 )
             }
-
             Surface(
                 onClick = { onNavigateToSubscription() },
                 shape = RoundedCornerShape(AppRadius.pill),
@@ -151,7 +141,6 @@ fun SettingsScreen(
                 }
             }
         }
-
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -219,9 +208,7 @@ fun SettingsScreen(
                 )
             }
         }
-
         Spacer(modifier = Modifier.height(24.dp))
-
         SectionHeader(text = Localization.getString("appearance_section", lang))
         Box(
             modifier = Modifier
@@ -266,9 +253,7 @@ fun SettingsScreen(
                 }
             }
         }
-
         Spacer(modifier = Modifier.height(16.dp))
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -299,9 +284,7 @@ fun SettingsScreen(
                 )
             }
         }
-
         Spacer(modifier = Modifier.height(24.dp))
-
         SectionHeader(text = Localization.getString("security_section", lang))
         Box(
             modifier = Modifier
@@ -321,9 +304,7 @@ fun SettingsScreen(
                 )
             }
         }
-
         Spacer(modifier = Modifier.height(24.dp))
-
         if (isPremium) {
             SectionHeader(text = Localization.getString("premium_features", lang))
             Box(
@@ -355,7 +336,6 @@ fun SettingsScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(14.dp))
-
                     val benefits = listOf(
                         Triple(Icons.Default.Block, "بدون إعلانات", subscriptionTier.hasAds.not()),
                         Triple(Icons.Default.Analytics, "إحصائيات متقدمة", subscriptionTier.hasAdvancedAnalytics),
@@ -366,7 +346,6 @@ fun SettingsScreen(
                         Triple(Icons.Default.Cloud, "نسخ احتياطي سحابي", subscriptionTier.hasCloudBackup),
                         Triple(Icons.Default.Support, "دعم على مدار الساعة", subscriptionTier.has24x7Support),
                     )
-
                     benefits.forEach { (icon, label, enabled) ->
                         Row(
                             modifier = Modifier
@@ -419,7 +398,6 @@ fun SettingsScreen(
             }
             Spacer(modifier = Modifier.height(24.dp))
         }
-
         SectionHeader(text = Localization.getString("support_section", lang))
         Box(
             modifier = Modifier
@@ -462,7 +440,6 @@ fun SettingsScreen(
                     color = LocalAppColors.current.border,
                     thickness = 0.5.dp
                 )
-
                 val crashPrefs = remember(context) {
                     context.getSharedPreferences("ghassanstore_ui_prefs", Context.MODE_PRIVATE)
                 }
@@ -484,7 +461,7 @@ fun SettingsScreen(
                         try {
                             com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
                                 .setCrashlyticsCollectionEnabled(crashEnabled)
-                        } catch (_: Exception) {  }
+                        } catch (_: Exception) { }
                         Toast.makeText(
                             context,
                             if (lang == AppLanguage.ARABIC) {
@@ -498,9 +475,7 @@ fun SettingsScreen(
                 )
             }
         }
-
         Spacer(modifier = Modifier.height(24.dp))
-
         SectionHeader(text = Localization.getString("account_section", lang))
         Box(
             modifier = Modifier
@@ -532,9 +507,7 @@ fun SettingsScreen(
                 )
             }
         }
-
         Spacer(modifier = Modifier.height(16.dp))
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -542,7 +515,6 @@ fun SettingsScreen(
                 .shadow(3.dp, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
                 .background(LocalAppColors.current.surface)
-
                 .clickable { authViewModel.logout() }
         ) {
             Row(
@@ -581,7 +553,6 @@ fun SettingsScreen(
                 }
             }
         }
-
         Spacer(modifier = Modifier.height(32.dp))
         Text(
             text = "Ghassanstore v1.0.0 • 2026",
@@ -593,7 +564,6 @@ fun SettingsScreen(
             textAlign = TextAlign.Center
         )
     }
-
     if (showLangDialog) {
         AlertDialog(
             onDismissRequest = { showLangDialog = false },
@@ -651,7 +621,6 @@ fun SettingsScreen(
             confirmButton = {}
         )
     }
-
     if (showClearCacheDialog) {
         AlertDialog(
             onDismissRequest = { showClearCacheDialog = false },
@@ -690,14 +659,13 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         showClearCacheDialog = false
-
                         cacheScope.launch {
                             try {
                                 coil3.SingletonImageLoader.get(context).let { loader ->
                                     loader.diskCache?.clear()
                                     loader.memoryCache?.clear()
                                 }
-                            } catch (_: Exception) {  }
+                            } catch (_: Exception) { }
                             cacheScope.launch(Dispatchers.IO) {
                                 try {
                                     com.example.data.media.ExoPlayerCache.trimShared()
@@ -730,7 +698,6 @@ fun SettingsScreen(
             }
         )
     }
-
     if (showSecurityDialog) {
         AlertDialog(
             onDismissRequest = { showSecurityDialog = false },
@@ -798,7 +765,6 @@ fun SettingsScreen(
         )
     }
 }
-
 @Composable
 private fun SectionHeader(text: String) {
     Text(
@@ -809,7 +775,6 @@ private fun SectionHeader(text: String) {
         modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 10.dp)
     )
 }
-
 @Composable
 private fun ThemeModeCard(
     label: String,
@@ -858,7 +823,6 @@ private fun ThemeModeCard(
         }
     }
 }
-
 @Composable
 private fun SettingsRow(
     title: String,
@@ -914,7 +878,6 @@ private fun SettingsRow(
         )
     }
 }
-
 @Composable
 private fun SecurityCard(
     icon: ImageVector,
@@ -970,7 +933,6 @@ private fun SecurityCard(
         )
     }
 }
-
 fun launchWhatsAppOwner(context: Context) {
     val phone = "+212785726415"
     val msg = "مرحباً، أود الاستفسار عن الدعم الفني لتطبيق Ghassanstore."
@@ -983,7 +945,6 @@ fun launchWhatsAppOwner(context: Context) {
         Toast.makeText(context, "الرجاء تثبيت تطبيق واتساب!", Toast.LENGTH_LONG).show()
     }
 }
-
 fun launchBugReportEmail(context: Context) {
     val emailIntent = Intent(Intent.ACTION_SENDTO).apply {
         data = Uri.parse("mailto:support@ghassanstore.ma")

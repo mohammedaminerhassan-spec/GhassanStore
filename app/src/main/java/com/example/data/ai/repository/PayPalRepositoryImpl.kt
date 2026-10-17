@@ -1,5 +1,4 @@
 package com.example.data.ai.repository
-
 import com.example.core.domain.AppError
 import com.example.core.domain.Result
 import com.example.data.ai.dto.PayPalCaptureResponse
@@ -10,12 +9,10 @@ import com.example.data.ai.remote.PayPalApiService
 import com.example.domain.repository.PayPalRepository
 import javax.inject.Inject
 import javax.inject.Singleton
-
 @Singleton
 class PayPalRepositoryImpl @Inject constructor(
     private val apiService: PayPalApiService
 ) : PayPalRepository {
-
     override suspend fun createOrder(planId: String): Result<PayPalCreateOrderResponse> {
         return try {
             val response = apiService.createOrder(
@@ -30,7 +27,6 @@ class PayPalRepositoryImpl @Inject constructor(
             Result.Error(AppError.NetworkError(e.message ?: "Network error"))
         }
     }
-
     override suspend fun captureOrder(orderId: String): Result<PayPalCaptureResponse> {
         return try {
             val response = apiService.captureOrder(
@@ -45,7 +41,6 @@ class PayPalRepositoryImpl @Inject constructor(
             Result.Error(AppError.NetworkError(e.message ?: "Network error"))
         }
     }
-
     override suspend fun getSubscriptionStatus(): Result<SubscriptionStatusResponse> {
         return try {
             val response = apiService.getSubscriptionStatus()
@@ -58,7 +53,6 @@ class PayPalRepositoryImpl @Inject constructor(
             Result.Error(AppError.NetworkError(e.message ?: "Network error"))
         }
     }
-
     override suspend fun cancelSubscription(): Result<SubscriptionStatusResponse> {
         return try {
             val response = apiService.cancelSubscription()
@@ -71,7 +65,6 @@ class PayPalRepositoryImpl @Inject constructor(
             Result.Error(AppError.NetworkError(e.message ?: "Network error"))
         }
     }
-
     override suspend fun getPlans(): Result<SubscriptionPlansResponse> {
         return try {
             val response = apiService.getPlans()

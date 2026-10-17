@@ -1,5 +1,4 @@
 package com.example.data.push
-
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -30,11 +29,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
-
 class MyFirebaseMessagingService : FirebaseMessagingService() {
-
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     companion object {
         const val CHANNEL_CALLS = "calls"
         const val CHANNEL_FOLLOWS = "follows"
@@ -48,9 +44,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         const val EXTRA_PEER_AVATAR = "peer_avatar"
         const val EXTRA_AUTO_ACCEPT = "auto_accept"
         const val ACTION_DECLINE = "com.example.action.DECLINE_CALL"
-
         fun callTag(callId: Long): String = "call_$callId"
-
         fun ensureChannels(context: Context) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -105,7 +99,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             }
         }
     }
-
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         try {
@@ -115,34 +108,27 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             try { CallRepository.registerPushToken(token) } catch (_: Exception) {}
         }
     }
-
     override fun onDestroy() {
         super.onDestroy()
         serviceScope.cancel()
     }
-
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
-
         val data = message.data
-
         when ((data["type"] ?: "").lowercase()) {
             "call_incoming" -> handleCall(data)
             "follow" -> handleFollow(data)
             "comment", "like" -> handleSocial(data)
             "message", "new_message", "chat" -> handleChatMessage(data)
             "product", "new_product", "reel", "new_reel" -> handleContent(data)
-
             else -> android.util.Log.w("FCM", "Dropped unknown push type=${data["type"]}")
         }
     }
-
     private fun handleFollow(data: Map<String, String>) {
         val actorName = data["actor_name"] ?: data["title"] ?: return
         val actorId = data["actor_id"] ?: ""
         val actorAvatar = data["actor_avatar"] ?: ""
         val isFollowingBack = data["is_following_back"]?.toBooleanStrictOrNull() == true
-
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
@@ -158,7 +144,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                 }
             )
         }
-
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("notif_type", "follow")
@@ -171,13 +156,11 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             this, actorId.hashCode() and 0x7FFFFFFF, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
         val body = if (isFollowingBack) {
             "بدأ بمتابعتك الآن · تابعوه أيضًا / is now following you"
         } else {
             "بدأ بمتابعتك الآن / is now following you"
         }
-
         val builder = NotificationCompat.Builder(this, CHANNEL_FOLLOWS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(actorName)
@@ -189,15 +172,11 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setContentIntent(openPending)
             .setGroup("follows")
             .setGroupSummary(false)
-
         if (actorAvatar.isNotBlank()) {
             builder.setLargeIcon(letterBitmap(actorName.firstOrNull()?.toString()?.uppercase() ?: "?"))
         }
-
         manager.notify(actorId.hashCode() and 0x7FFFFFFF, builder.build())
-
         if (actorAvatar.isNotBlank()) {
-
             serviceScope.launch {
                 val avatar = fetchAvatar(actorAvatar)
                 if (avatar != null) {
@@ -208,7 +187,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             }
         }
     }
-
     private fun handleSocial(data: Map<String, String>) {
         val type = (data["type"] ?: "social").lowercase()
         val title = data["title"] ?: data["actor_name"] ?: "Ghassanstore"
@@ -241,10 +219,8 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setAutoCancel(true)
             .setContentIntent(pending)
             .setGroup("social")
-
         manager.notify((reelId + type).hashCode() and 0x7FFFFFFF, builder.build())
     }
-
     private fun handleChatMessage(data: Map<String, String>) {
         val senderName = data["actor_name"] ?: data["sender_name"] ?: data["title"] ?: "رسالة جديدة"
         val text = data["body"] ?: data["text"] ?: "📎 مرفق"
@@ -276,10 +252,8 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setContentIntent(pending)
             .setGroup("messages")
             .setOnlyAlertOnce(false)
-
         manager.notify((convId.ifBlank { senderId }).hashCode() and 0x7FFFFFFF, builder.build())
     }
-
     private fun handleContent(data: Map<String, String>) {
         val type = (data["type"] ?: "").lowercase()
         val merchantName = data["actor_name"] ?: data["merchant_name"] ?: data["title"] ?: "متجر"
@@ -318,7 +292,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setContentIntent(pending)
         manager.notify((targetId + System.currentTimeMillis()).hashCode() and 0x7FFFFFFF, builder.build())
     }
-
     private fun handleCall(data: Map<String, String>) {
         val callId = data["call_id"]?.toLongOrNull() ?: 0L
         val channel = data["channel"] ?: ""
@@ -327,7 +300,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         val peerId = data["actor_id"] ?: data["peer_id"] ?: ""
         val peerAvatar = data["actor_avatar"] ?: ""
         if (callId <= 0 || channel.isBlank()) return
-
         val session = CallSessionManager.Session(
             callId = callId,
             channel = channel,
@@ -339,13 +311,10 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         )
         CallSessionManager.startIncoming(session)
         showCallNotification(callId, channel, callType, peerId, peerName, peerAvatar)
-
         if (peerAvatar.isNotBlank()) {
-
             serviceScope.launch {
                 val avatar = fetchAvatar(peerAvatar)
                 if (avatar != null) {
-
                     showCallNotification(
                         callId, channel, callType, peerId, peerName, peerAvatar,
                         avatar = avatar, onlyAlertOnce = true
@@ -354,14 +323,12 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             }
         }
     }
-
     private fun showCallNotification(
         callId: Long, channel: String, callType: String,
         peerId: String, peerName: String, peerAvatar: String,
         avatar: Bitmap? = null,
         onlyAlertOnce: Boolean = false
     ) {
-
         val launchFullScreen = !com.example.data.calls.AppForeground.isForeground
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -377,9 +344,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             }
             manager.createNotificationChannel(channelObj)
         }
-
         val callLabel = if (callType == "video") "مكالمة فيديو / Video call" else "مكالمة صوتية / Voice call"
-
         val acceptIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CALL_ID, callId)
@@ -391,14 +356,12 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             putExtra(EXTRA_AUTO_ACCEPT, true)
             action = "OPEN_CALL"
         }
-
         val notifId = (callId and 0x7FFFFFFFL).toInt()
         val notifTag = "call_$callId"
         val acceptPending = PendingIntent.getActivity(
             this, notifId, acceptIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
         val declineIntent = Intent(this, CallActionReceiver::class.java).apply {
             action = ACTION_DECLINE
             putExtra(EXTRA_CALL_ID, callId)
@@ -408,7 +371,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             this, notifId, declineIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
         val builder = NotificationCompat.Builder(this, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(peerName.ifBlank { "Caller" })
@@ -421,22 +383,17 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setFullScreenIntent(acceptPending, launchFullScreen)
             .addAction(NotificationCompat.Action(R.drawable.ic_call_end_white, "رفض / Decline", declinePending))
             .addAction(NotificationCompat.Action(R.drawable.ic_call_white, "رد / Accept", acceptPending))
-
         if (onlyAlertOnce) builder.setOnlyAlertOnce(true)
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             builder.setTimeoutAfter(60_000L)
         }
-
         if (avatar != null) {
             builder.setLargeIcon(avatar)
         } else if (peerAvatar.isBlank()) {
             builder.setLargeIcon(letterBitmap(peerName.firstOrNull()?.toString()?.uppercase() ?: "?"))
         }
-
         manager.notify(notifTag, 0, builder.build())
     }
-
     private suspend fun fetchAvatar(url: String): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank() || url.length > 2048) return@withContext null
         val isHttps = url.startsWith("https://")
@@ -450,11 +407,9 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             conn.readTimeout = 5000
             conn.doInput = true
             conn.instanceFollowRedirects = true
-
             val len = conn.contentLength
             if (len > 1_048_576) return@withContext null
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
-
             val tmp = java.io.File.createTempFile("avatar_", ".img", cacheDir)
             try {
                 var total = 0L
@@ -491,7 +446,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             try { conn?.disconnect() } catch (_: Exception) {}
         }
     }
-
     private fun letterBitmap(letter: String): Bitmap {
         val size = 128
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)

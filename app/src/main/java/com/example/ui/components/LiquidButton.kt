@@ -1,5 +1,4 @@
 package com.example.ui.components
-
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
@@ -27,11 +26,9 @@ import com.example.ui.theme.Gold
 import com.example.ui.theme.GradientBrand
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
 enum class ButtonState {
     IDLE, LOADING, SUCCESS
 }
-
 @OptIn(ExperimentalAnimationApi::class)
 @Composable
 fun LiquidButton(
@@ -42,7 +39,6 @@ fun LiquidButton(
     var state by remember { mutableStateOf(ButtonState.IDLE) }
     val scope = rememberCoroutineScope()
     val view = LocalView.current
-
     Box(
         modifier = modifier
             .height(50.dp)
@@ -53,9 +49,7 @@ fun LiquidButton(
             )
             .clickable(enabled = state == ButtonState.IDLE) {
                 view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-
                 state = ButtonState.LOADING
-
                 scope.launch {
                     try {
                         onClick()
@@ -65,7 +59,6 @@ fun LiquidButton(
                         state = ButtonState.IDLE
                         return@launch
                     }
-
                     delay(1500)
                     state = ButtonState.IDLE
                 }

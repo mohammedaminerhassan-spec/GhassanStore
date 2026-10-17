@@ -1,5 +1,4 @@
 ﻿package com.example.ui.screens
-
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,14 +37,12 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ShopViewModel
 import kotlinx.coroutines.delay
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 private val Purple1 = Color(0xFF7C3AED)
 private val Purple2 = Color(0xFF6366F1)
 private val Green1 = Color(0xFF10B981)
 private val Blue1 = Color(0xFF3B82F6)
 private val Orange1 = Color(0xFFF59E0B)
-
 @Composable
 fun MerchantsScreen(
     viewModel: ShopViewModel,
@@ -59,10 +56,8 @@ fun MerchantsScreen(
     val allReels by viewModel.allReels.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
-
     var searchQuery by remember { mutableStateOf("") }
     var selectedTab by remember { mutableIntStateOf(0) }
-
     val filteredMerchants = remember(allMerchants, searchQuery, selectedTab) {
         val list = allMerchants
             .filter { it.id != currentUser?.id }
@@ -75,13 +70,11 @@ fun MerchantsScreen(
             else -> list
         }
     }
-
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -111,7 +104,6 @@ fun MerchantsScreen(
                 )
             }
         }
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -141,7 +133,6 @@ fun MerchantsScreen(
                 )
             }
         }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -172,9 +163,7 @@ fun MerchantsScreen(
                 }
             }
         }
-
         Spacer(modifier = Modifier.height(8.dp))
-
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -189,7 +178,6 @@ fun MerchantsScreen(
                     onClick = { onMerchantClick(merchant.id) }
                 )
             }
-
             if (filteredMerchants.isEmpty()) {
                 item {
                     Box(
@@ -215,12 +203,10 @@ fun MerchantsScreen(
                     }
                 }
             }
-
             item { Spacer(modifier = Modifier.height(80.dp)) }
         }
     }
 }
-
 @Composable
 private fun MerchantCard(
     merchant: MerchantEntity,
@@ -253,13 +239,11 @@ private fun MerchantCard(
             .clickable { onClick() }
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-
                 Box(
                     modifier = Modifier
                         .size(64.dp)
@@ -287,7 +271,6 @@ private fun MerchantCard(
                         )
                     }
                 }
-
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         merchant.name,
@@ -301,7 +284,6 @@ private fun MerchantCard(
                         color = LocalAppColors.current.onSurfaceMuted
                     )
                 }
-
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(AppRadius.sm))
@@ -320,9 +302,7 @@ private fun MerchantCard(
                     )
                 }
             }
-
             Spacer(modifier = Modifier.height(12.dp))
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
@@ -334,7 +314,6 @@ private fun MerchantCard(
         }
     }
 }
-
 @Composable
 private fun StatItem(label: String, value: String, color: Color) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {

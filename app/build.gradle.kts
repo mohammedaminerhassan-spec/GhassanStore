@@ -2,14 +2,12 @@ import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
 import org.gradle.api.tasks.compile.JavaCompile
 import java.util.Properties
 import java.io.FileInputStream
-
 val localProps = Properties().apply {
     val localPropsFile = rootProject.file("local.properties")
     if (localPropsFile.exists()) {
         FileInputStream(localPropsFile).use { load(it) }
     }
 }
-
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.android)
@@ -21,24 +19,16 @@ plugins {
   alias(libs.plugins.google.services)
   alias(libs.plugins.firebase.crashlytics)
 }
-
 android {
     namespace = "com.example"
     compileSdk = 36
-
     fun isReleaseBuild(): Boolean =
         gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
-
-    // AGP refuses to build an App Bundle while ABI splits are enabled, because a
-    // bundle already does per-device ABI splitting (better than we can do by
-    // hand). So: splits ON for assembleRelease, OFF for bundleRelease.
     fun isBundleBuild(): Boolean =
         gradle.startParameter.taskNames.any {
             it.contains("Bundle", ignoreCase = true) || it.contains("bundle", ignoreCase = true)
         }
-
     val useAbiSplits = !isBundleBuild()
-
     val versionProps = Properties().apply {
         val versionPropsFile = rootProject.file("version.properties")
         if (versionPropsFile.exists()) {
@@ -54,25 +44,15 @@ android {
         ?: project.findProperty("BUILD_NUMBER")?.toString()?.toIntOrNull()
     val computedVersionCode = ciBuildNumber?.let { fileVersionCode + it } ?: fileVersionCode
     val computedVersionName = if (ciBuildNumber != null) "$fileVersionName.$ciBuildNumber" else fileVersionName
-
     defaultConfig {
-
         applicationId = "com.example.ghassanstore"
         minSdk = 24
         targetSdk = 36
         versionCode = computedVersionCode
         versionName = computedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        // ndk.abiFilters must NOT be set: AGP rejects it whenever splits.abi is
-        // configured. The ABI list lives in splits.abi below instead.
-        // Note ML Kit ships a bundled barcode model, so the
-        // "barcode-scanning" (non play-services) variant is required for
-        // offline scanning to work at all.
-
         buildConfigField("String", "CERT_PINS", "\"$certPins\"")
     }
-
     signingConfigs {
         create("release") {
             val customPath = project.findProperty("KEYSTORE_PATH")?.toString()
@@ -99,7 +79,6 @@ android {
                 ?: localProps.getProperty("KEY_PASSWORD", "")
         }
     }
-
     buildTypes {
         release {
             isCrunchPngs = true
@@ -119,74 +98,35 @@ android {
             buildConfigField("String", "BASE_URL", "\"$releaseUrl\"")
         }
         debug {
-
-            // Never bake a live remote tunnel into the build. Debug defaults to
-            // the emulator host loopback so a missing DEBUG_BASE_URL can only
-            // ever reach a local docker-compose stack, never production.
-            // Point it at a device with: -PDEBUG_BASE_URL=http://<lan-ip>:8088/
             val debugUrl = System.getenv("DEBUG_BASE_URL")
                 ?: project.findProperty("DEBUG_BASE_URL")?.toString()
                 ?: "http://10.0.2.2:8088/"
             buildConfigField("String", "BASE_URL", "\"$debugUrl\"")
         }
     }
-
     splits {
         abi {
-            // P3-2.18: Native code (Agora RTC, Media3 Transformer, ML Kit barcode) was ~214 MB of
-            // a universal APK because it is duplicated per ABI. Per-ABI APKs keep
-            // every feature identical while cutting the download to roughly a
-            // third. For Play, prefer the AAB from bundleRelease — Play splits
-            // per device itself.
             isEnable = useAbiSplits
             reset()
-            // x86_64 is emulator-only. Shipping it in release triples the native
-            // payload for zero real devices, so release gets the two ARM ABIs.
             include(*(if (isReleaseBuild()) {
                 arrayOf("arm64-v8a", "armeabi-v7a")
             } else {
                 arrayOf("arm64-v8a", "armeabi-v7a", "x86_64")
             }))
-            // A universal APK is emitted alongside the per-ABI splits so a single
-            // file can be handed to testers with mixed devices. It is roughly the
-            // sum of the per-ABI payloads, which is fine for sideloading; store
-            // distribution should still use the AAB.
             isUniversalApk = true
         }
     }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-
     buildFeatures {
         compose = true
         buildConfig = true
     }
-
-    // Agora's optional extensions are a large slice of the APK and this app
-    // never touches them: there is no ExtensionManager / AgoraExtension usage
-    // anywhere in the source. Agora extensions are strictly opt-in, so the
-    // shared objects for features the app never enables cannot affect calling.
-    //
-    // DELIBERATELY KEPT even though they are large, because removing them
-    // would break real functionality:
-    //   libagora_ai_echo_cancellation*  — AEC is on by default for every call
-    //   libagora_ai_noise_suppression*  — NS is on by default for every call
-    //   libagora_video_decoder/encoder  — software codec fallback on old devices
-    //   libagora_video_av1_*            — AV1 support where hardware lacks it
-    //   libagora-ffmpeg, libagora-fdkaac, libagora-soundtouch — audio codecs
-    //
-    // Removed here (~27 MB per ABI): spatial audio, lip sync, clear vision,
-    // segmentation, audio beautify, content inspect, face capture, face
-    // detection, screen capture, video quality analyzer.
-    // If a feature ever needs one, delete its entry rather than discovering
-    // the failure at runtime.
     packaging {
         jniLibs {
             excludes += setOf(
-                // video/AI effects the app never enables
                 "**/libagora_spatial_audio_extension.so",
                 "**/libagora_lip_sync_extension.so",
                 "**/libagora_clear_vision_extension.so",
@@ -199,11 +139,6 @@ android {
                 "**/libagora_video_quality_analyzer_extension.so"
             )
             if (isReleaseBuild()) {
-                // Release ships the two ARM ABIs only (see splits.abi above).
-                // The splits honour that, but the universal APK takes every ABI
-                // present in the merged native libs, so without this it also
-                // carries the x86/x86_64 emulator payload (~110 MB) that no
-                // tester device can execute.
                 excludes += setOf("**/x86/**", "**/x86_64/**")
             }
         }
@@ -217,43 +152,25 @@ android {
             )
         }
     }
-
     lint {
         abortOnError = true
         warningsAsErrors = false
         disable += "RemoveWorkManagerInitializer"
         disable += "UnsafeOptInUsageError"
         disable += "ObsoleteSdkInt"
-        // local.properties is machine-local and holds only sdk.dir; it must
-        // never be rewritten to escape the drive-letter colon. Gradle and AGP
-        // both parse the unescaped form correctly.
         disable += "PropertyEscape"
         checkReleaseBuilds = true
     }
-
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
         }
     }
 }
-
 secrets {
-  // Reads app/secrets.properties ONLY, and generates a BuildConfig String for
-  // every key in it — so that file must contain nothing but public-by-design
-  // values. Server-side credentials live in backend/.env and are read by the
-  // Drogon backend at runtime.
-  // No defaultPropertiesFileName: there is deliberately no .env file anywhere
-  // in the Android module.
   propertiesFileName = "secrets.properties"
-  // BASE_URL is per-build-type (debug vs release, with a release guard) and is
-  // driven by DEBUG_BASE_URL / RELEASE_BASE_URL or -P flags. Letting a secrets
-  // file inject it silently pins every build to whatever tunnel was last
-  // written there, which is how a dead trycloudflare host ended up baked in.
   ignoreList.add("BASE_URL")
 }
-
-
 tasks.configureEach {
     if (name == "assembleRelease" || name == "bundleRelease") {
         doFirst {
@@ -295,10 +212,6 @@ tasks.configureEach {
             check(!baseUrl.isNullOrBlank()) {
                 "RELEASE_BASE_URL must be set for release builds"
             }
-            // Escape hatch for deliberately testing a signed release build against the
-            // ngrok tunnel while the Cloudflare domain does not exist yet.
-            // Off by default, so an accidental release build can never ship
-            // pointing at a tunnel. Requires BOTH the flag and an explicit URL.
             val allowTunnel = project.findProperty("ALLOW_TUNNEL_RELEASE")?.toString()?.toBoolean() == true ||
                 System.getenv("ALLOW_TUNNEL_RELEASE") == "true"
             val isTunnelUrl = baseUrl.contains("ngrok", ignoreCase = true) ||
@@ -333,7 +246,6 @@ tasks.configureEach {
         }
     }
 }
-
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
   implementation(platform(libs.firebase.bom))
@@ -362,13 +274,10 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.retrofit)
   implementation(libs.firebase.messaging)
-
   implementation(libs.firebase.auth)
-
   implementation(libs.firebase.crashlytics)
   implementation(libs.firebase.crashlytics.ndk)
   implementation(libs.play.services.auth)
-
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services.auth)
   implementation(libs.googleid)
@@ -385,7 +294,6 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.androidx.paging.runtime)
   implementation(libs.androidx.paging.compose)
-
   implementation(libs.media3.exoplayer)
   implementation(libs.media3.cache)
   implementation(libs.media3.database)
@@ -398,7 +306,6 @@ dependencies {
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
-
   testImplementation("androidx.arch.core:core-testing:2.2.0")
   testImplementation(libs.robolectric)
   testImplementation(libs.roborazzi)
@@ -419,18 +326,14 @@ dependencies {
   implementation(libs.androidx.security.crypto)
   implementation(libs.markdown.renderer)
   implementation(libs.markdown.renderer.m3)
-
   debugImplementation(libs.leakcanary)
   implementation(libs.profileinstaller)
-
 }
-
 tasks.withType<JavaCompile>().configureEach {
   if (!name.startsWith("hiltJavaCompile")) {
     options.compilerArgs.add("-proc:none")
   }
 }
-
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
   compilerOptions {
     jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)

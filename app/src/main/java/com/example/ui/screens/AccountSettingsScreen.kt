@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -28,7 +27,6 @@ import com.example.ui.theme.LocalAppColors
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ShopViewModel
 import com.example.core.localization.Localization
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -40,22 +38,18 @@ fun AccountSettingsScreen(
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val isLoading by authViewModel.isLoading.collectAsStateWithLifecycle()
     val context = LocalContext.current
-
     var accountInfo by remember { mutableStateOf<UserDto?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var isDeleting by rememberSaveable { mutableStateOf(false) }
-
     LaunchedEffect(Unit) {
         accountInfo = shopViewModel.fetchCurrentAccount()
     }
-
     val provider = accountInfo?.authProvider ?: "email"
     val providerLabel = when (provider) {
         "google" -> Localization.getString("login_method_google", lang)
         "facebook" -> Localization.getString("login_method_facebook", lang)
         else -> Localization.getString("login_method_email", lang)
     }
-
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -78,7 +72,6 @@ fun AccountSettingsScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -138,9 +131,7 @@ fun AccountSettingsScreen(
                     }
                 }
             }
-
             Spacer(Modifier.height(8.dp))
-
             Text(
                 text = Localization.getString("danger_zone", lang),
                 fontSize = 13.sp,
@@ -148,7 +139,6 @@ fun AccountSettingsScreen(
                 color = Color(0xFFEF4444),
                 modifier = Modifier.padding(start = 4.dp)
             )
-
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -192,7 +182,6 @@ fun AccountSettingsScreen(
             }
         }
     }
-
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { if (!isDeleting) showDeleteDialog = false },
@@ -236,15 +225,12 @@ fun AccountSettingsScreen(
             }
         )
     }
-
     val accountDeleted by authViewModel.accountDeleted.collectAsStateWithLifecycle()
-
     LaunchedEffect(isDeleting) {
         if (isDeleting) {
             authViewModel.deleteAccount()
         }
     }
-
     LaunchedEffect(accountDeleted) {
         if (accountDeleted == true) {
             Toast.makeText(context, Localization.getString("account_deleted", lang), Toast.LENGTH_LONG).show()

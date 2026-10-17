@@ -1,26 +1,22 @@
 package com.example.data.ai.repository
-
 import com.example.data.ai.local.AiCacheDao
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ProductEntity
 import com.example.domain.model.ai.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-
 class RecommendationRepositoryImpl(
     private val cacheDao: AiCacheDao,
     private val aiApiService: AiApiService,
     private val localProductsProvider: suspend () -> List<ProductEntity>
 ) : com.example.domain.repository.ai.IRecommendationRepository {
     private val _feed = MutableStateFlow<com.example.domain.model.ai.RecommendationFeed?>(null)
-
     override suspend fun getRecommendations(
         userId: String?,
         userProfile: UserInterestProfile?,
         types: List<com.example.domain.model.ai.RecommendationType>,
         limitPerSection: Int
     ): Result<com.example.domain.model.ai.RecommendationFeed> {
-
         val effectiveProfile = mergeProfile(userProfile)
         return try {
             val response = aiApiService.getRecommendations(
@@ -45,13 +41,10 @@ class RecommendationRepositoryImpl(
             Result.success(generateLocalRecommendations(effectiveProfile, types, limitPerSection))
         }
     }
-
     override fun observeRecommendations(userId: String?) = _feed.asStateFlow()
-
     private val learnedViews = mutableMapOf<String, Int>()
     private val learnedFavorites = mutableSetOf<String>()
     private val learnedCategories = mutableMapOf<String, Int>()
-
     override suspend fun recordInteraction(productId: String, userId: String?, type: com.example.domain.model.ai.RecommendationType) {
         if (productId.isBlank()) return
         synchronized(learnedViews) {
@@ -68,7 +61,6 @@ class RecommendationRepositoryImpl(
             }
         } catch (_: Exception) {}
     }
-
     override suspend fun updateUserProfile(profile: UserInterestProfile) {
         synchronized(learnedViews) {
             profile.viewedProductIds.forEach { learnedViews[it] = (learnedViews[it] ?: 0) + 1 }
@@ -78,7 +70,6 @@ class RecommendationRepositoryImpl(
             }
         }
     }
-
     private fun mergeProfile(base: UserInterestProfile?): UserInterestProfile? {
         val lv: Map<String, Int> = synchronized(learnedViews) { learnedViews.toMap() }
         val lf: Set<String> = synchronized(learnedFavorites) { learnedFavorites.toSet() }
@@ -105,7 +96,6 @@ class RecommendationRepositoryImpl(
             }
         )
     }
-
     override suspend fun clearUserProfile(userId: String) {
         _feed.value = null
         synchronized(learnedViews) {
@@ -114,7 +104,6 @@ class RecommendationRepositoryImpl(
             learnedCategories.clear()
         }
     }
-
     private fun mapFeed(dto: com.example.data.ai.dto.RecommendationResponseDto) =
         com.example.domain.model.ai.RecommendationFeed(
             userId = dto.user_id ?: "",
@@ -138,7 +127,6 @@ class RecommendationRepositoryImpl(
                 )
             }
         )
-
     private suspend fun generateLocalRecommendations(
         profile: UserInterestProfile?,
         types: List<com.example.domain.model.ai.RecommendationType>,
@@ -146,7 +134,6 @@ class RecommendationRepositoryImpl(
     ): com.example.domain.model.ai.RecommendationFeed {
         val products = localProductsProvider()
         val interests = profile?.viewedCategories.orEmpty()
-
         val sections = types.map { type ->
             val items = when (type) {
                 com.example.domain.model.ai.RecommendationType.TRENDING ->

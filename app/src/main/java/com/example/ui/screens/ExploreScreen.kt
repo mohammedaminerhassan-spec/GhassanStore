@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.core.*
@@ -59,34 +58,27 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.ShopViewModel
 import androidx.compose.ui.graphics.StrokeCap
 import kotlinx.coroutines.launch
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 private fun formatCount(count: Int): String = when {
     count >= 1_000_000 -> String.format("%.1fم", count / 1_000_000.0)
-    count >= 1_000     -> String.format("%.1fك", count / 1_000.0)
-    else               -> count.toString()
+    count >= 1_000 -> String.format("%.1fك", count / 1_000.0)
+    else -> count.toString()
 }
-
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreScreen(
     viewModel: ShopViewModel,
     modifier: Modifier = Modifier,
-
     lang: com.example.core.localization.AppLanguage? = null,
     onNavigateToProfile: ((String) -> Unit)? = null,
     onProductClick: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isOnline = remember { mutableStateOf(com.example.core.util.ConnectivityUtil.isOnline(context)) }
-
     LaunchedEffect(Unit) {
         isOnline.value = com.example.core.util.ConnectivityUtil.isOnline(context)
     }
-
     if (!isOnline.value) {
-
         Box(
             modifier = modifier.fillMaxSize().background(LocalAppColors.current.background),
             contentAlignment = Alignment.Center
@@ -104,7 +96,6 @@ fun ExploreScreen(
         }
         return
     }
-
     val fallbackLang by viewModel.appLanguage.collectAsStateWithLifecycle()
     val effectiveLang = lang ?: fallbackLang
     val reels by viewModel.sortedReels.collectAsStateWithLifecycle()
@@ -112,56 +103,45 @@ fun ExploreScreen(
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
     val reelReactions by viewModel.reelReactions.collectAsStateWithLifecycle()
     val reelsLoading by viewModel.reelsLoading.collectAsStateWithLifecycle()
-
     var showCommentsForReelId by remember { mutableStateOf<String?>(null) }
     var skeletonTimeout by remember { mutableStateOf(false) }
-
     LaunchedEffect(reelsLoading, reels.size) {
         if (reelsLoading && reels.isEmpty()) {
             kotlinx.coroutines.delay(3000)
             skeletonTimeout = true
         }
     }
-
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
-
         when {
             reels.isEmpty() && reelsLoading && !skeletonTimeout -> {
                 ReelSkeletonLoader()
             }
-
             reels.isEmpty() -> {
                 ReelsEmptyState(onRefresh = { viewModel.refreshReels() })
             }
-
             else -> {
-
                 val reelCount = reels.size
                 val pagerState = rememberPagerState(
                     initialPage = 0,
                     pageCount = { reelCount }
                 )
-
                 val activeReelId = remember(reels, pagerState.currentPage) {
                     if (reels.isNotEmpty() && pagerState.currentPage < reels.size) {
                         reels[pagerState.currentPage].id
                     } else ""
                 }
-
                 val activeReelComments by viewModel.getCommentsForReel(activeReelId).collectAsStateWithLifecycle(initialValue = emptyList())
-
                 VerticalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
-                    beyondViewportPageCount = 0,  // P1 FIX: prevent 3 simultaneous video players
+                    beyondViewportPageCount = 0,
                     pageSpacing = 0.dp
                 ) { pageIndex ->
                     val reel = reels[pageIndex]
-
                     key(reel.id) {
                         ReelFullScreenItem(
                             reel = reel,
@@ -180,7 +160,6 @@ fun ExploreScreen(
                 }
             }
         }
-
         if (reels.isNotEmpty() && reelsLoading) {
             LinearProgressIndicator(
                 modifier = Modifier
@@ -207,7 +186,6 @@ fun ExploreScreen(
                 .statusBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
-
             Icon(
                 imageVector = Icons.Default.Search,
                 contentDescription = "بحث",
@@ -216,7 +194,6 @@ fun ExploreScreen(
                     .size(26.dp)
                     .align(Alignment.CenterStart)
             )
-
             Text(
                 text = "ريلز",
                 fontWeight = FontWeight.ExtraBold,
@@ -225,10 +202,8 @@ fun ExploreScreen(
                 modifier = Modifier.align(Alignment.Center)
             )
         }
-
         val uploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
         var showUploadAlert by remember { mutableStateOf(false) }
-
         val currentUpload = uploadState
         if (currentUpload != null) {
             val progress = currentUpload.progress
@@ -244,7 +219,6 @@ fun ExploreScreen(
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
             ) {
-
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier
@@ -255,7 +229,6 @@ fun ExploreScreen(
                     strokeCap = StrokeCap.Round
                 )
             }
-
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -281,7 +254,6 @@ fun ExploreScreen(
                     modifier = Modifier.size(20.dp)
                 )
             }
-
             if (showUploadAlert) {
                 AlertDialog(
                     onDismissRequest = { showUploadAlert = false },
@@ -324,7 +296,6 @@ fun ExploreScreen(
                 )
             }
         }
-
         val commentsReelId = showCommentsForReelId
         if (commentsReelId != null) {
             InstagramCommentsSheet(
@@ -335,7 +306,6 @@ fun ExploreScreen(
         }
     }
 }
-
 @Composable
 private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
     Box(
@@ -349,7 +319,6 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
             verticalArrangement = Arrangement.spacedBy(20.dp),
             modifier = Modifier.padding(40.dp)
         ) {
-
             Box(
                 modifier = Modifier
                     .size(120.dp)
@@ -381,7 +350,6 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
                     )
                 }
             }
-
             Text(
                 text = "لا توجد ريلز حالياً",
                 fontSize = 22.sp,
@@ -409,7 +377,6 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
         }
     }
 }
-
 @Composable
 fun ReelFullScreenItem(
     reel: com.example.data.database.ReelEntity,
@@ -428,7 +395,6 @@ fun ReelFullScreenItem(
     val associatedProduct = remember(reel, allProducts) {
         allProducts.find { it.id == reel.productId }
     }
-
     val rawPhone = associatedProduct?.merchantPhone ?: "212785726415"
     val merchantPhone = remember(rawPhone) {
         rawPhone.replace("\\s|-|\\+".toRegex(), "").let {
@@ -437,31 +403,26 @@ fun ReelFullScreenItem(
             else it
         }
     }
-
     var isLocalPlaying by remember(isActive) { mutableStateOf(isActive) }
     val isPlaying = isActive && isLocalPlaying
     var isMuted by remember { mutableStateOf(false) }
     var videoError by remember { mutableStateOf(false) }
     var budgetRetry by remember { mutableIntStateOf(0) }
     var waitingForBudget by remember { mutableStateOf(false) }
-
     LaunchedEffect(isActive, reel.id) {
         if (!isActive) return@LaunchedEffect
         kotlinx.coroutines.delay(3000)
         if (!isActive) return@LaunchedEffect
         try { viewModel.reportReelViewOncePerDay(reel.id) } catch (_: Exception) {}
     }
-
     var exoPlayer by remember { mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null) }
     var isPrepared by remember { mutableStateOf(false) }
     var currentPosition by remember { mutableFloatStateOf(0f) }
     var duration by remember { mutableFloatStateOf(1f) }
     var videoAspectRatio by remember { mutableFloatStateOf(0f) }
-
     val hasValidVideo = remember(reel.videoUri) {
         reel.videoUri.isNotBlank() && !reel.videoUri.equals("null", ignoreCase = true)
     }
-
     DisposableEffect(reel.videoUri, budgetRetry) {
         var player: androidx.media3.exoplayer.ExoPlayer? = null
         var holdsBudget = false
@@ -521,7 +482,6 @@ fun ReelFullScreenItem(
             if (exoPlayer === player) exoPlayer = null
         }
     }
-
     LaunchedEffect(waitingForBudget, reel.videoUri) {
         if (!waitingForBudget) return@LaunchedEffect
         var tries = 0
@@ -536,8 +496,6 @@ fun ReelFullScreenItem(
         }
         waitingForBudget = false
     }
-
-
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -556,7 +514,6 @@ fun ReelFullScreenItem(
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
-
     LaunchedEffect(isActive) {
         if (!isActive) {
             try {
@@ -567,7 +524,6 @@ fun ReelFullScreenItem(
             try { exoPlayer?.playWhenReady = isLocalPlaying } catch (_: Exception) {}
         }
     }
-
     LaunchedEffect(isPlaying, isPrepared, isMuted) {
         try { exoPlayer?.playWhenReady = isPlaying } catch (_: Exception) {}
         try { exoPlayer?.volume = if (isMuted) 0f else 1f } catch (_: Exception) {}
@@ -581,7 +537,6 @@ fun ReelFullScreenItem(
             }
         }
     }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -591,14 +546,12 @@ fun ReelFullScreenItem(
                 indication = null
             ) { isLocalPlaying = !isLocalPlaying }
     ) {
-
         if (hasValidVideo && !videoError && exoPlayer != null) {
             val player = exoPlayer
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-
                 androidx.compose.ui.viewinterop.AndroidView(
                     factory = { ctx ->
                         androidx.media3.ui.PlayerView(ctx).apply {
@@ -612,9 +565,7 @@ fun ReelFullScreenItem(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-
         } else {
-
             if (waitingForBudget && isActive) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -651,7 +602,6 @@ fun ReelFullScreenItem(
                 )
             }
         }
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -663,7 +613,6 @@ fun ReelFullScreenItem(
                     )
                 )
         )
-
         if (!isPlaying && isActive) {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -684,7 +633,6 @@ fun ReelFullScreenItem(
                 }
             }
         }
-
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -705,7 +653,6 @@ fun ReelFullScreenItem(
                 modifier = Modifier.size(18.dp)
             )
         }
-
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.75f)
@@ -713,7 +660,6 @@ fun ReelFullScreenItem(
                 .padding(start = 16.dp, bottom = 80.dp, end = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -722,7 +668,6 @@ fun ReelFullScreenItem(
                     indication = null
                 ) { onNavigateToProfile?.invoke(reel.merchantId) }
             ) {
-
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(associatedProduct?.logoUri?.takeIf { it.isNotBlank() } ?: "")
@@ -735,11 +680,9 @@ fun ReelFullScreenItem(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-
                         .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape),
                     contentScale = ContentScale.Crop
                 )
-
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
                         text = "@${reel.merchantName.lowercase().replace(" ", "")}",
@@ -750,7 +693,6 @@ fun ReelFullScreenItem(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-
                 val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
                 val isFollowingReel = followingIds.contains(reel.merchantId)
                 Box(
@@ -771,7 +713,6 @@ fun ReelFullScreenItem(
                     )
                 }
             }
-
             val displayText = reel.description.ifBlank { associatedProduct?.title ?: "" }
             if (displayText.isNotBlank() && displayText != associatedProduct?.title) {
                 Text(
@@ -783,7 +724,6 @@ fun ReelFullScreenItem(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-
             if (associatedProduct != null) {
                 Row(
                     modifier = Modifier
@@ -797,7 +737,6 @@ fun ReelFullScreenItem(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {
-
                             onProductClick?.invoke(associatedProduct.id)
                         }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -834,7 +773,6 @@ fun ReelFullScreenItem(
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
-
                     Surface(
                         onClick = { onProductClick?.invoke(associatedProduct.id) },
                         shape = RoundedCornerShape(AppRadius.sm),
@@ -851,7 +789,6 @@ fun ReelFullScreenItem(
                     }
                 }
             }
-
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -870,7 +807,6 @@ fun ReelFullScreenItem(
                 AudioEqualizerSimulator(isPlaying = isPlaying)
             }
         }
-
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -878,7 +814,6 @@ fun ReelFullScreenItem(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-
             val likeScale by animateFloatAsState(
                 targetValue = if (isLiked) 1.25f else 1f,
                 animationSpec = spring(
@@ -895,7 +830,6 @@ fun ReelFullScreenItem(
                 scale = likeScale,
                 testTag = "reel_like_button"
             )
-
             ReelActionButton(
                 icon = Icons.Outlined.ChatBubbleOutline,
                 tint = Color.White,
@@ -903,7 +837,6 @@ fun ReelFullScreenItem(
                 onClick = { onCommentsClick(reel.id) },
                 testTag = "reel_comments_button_${reel.id}"
             )
-
             ReelActionButton(
                 icon = Icons.AutoMirrored.Filled.Reply,
                 tint = Color.White,
@@ -926,9 +859,7 @@ fun ReelFullScreenItem(
                     context.startActivity(Intent.createChooser(shareIntent, "مشاركة الريلز"))
                 }
             )
-
         }
-
         if (isActive) {
             LinearProgressIndicator(
                 progress = { if (isPrepared) currentPosition / duration else 0f },
@@ -943,7 +874,6 @@ fun ReelFullScreenItem(
         }
     }
 }
-
 @Composable
 private fun ReelActionButton(
     icon: ImageVector,
@@ -995,7 +925,6 @@ private fun ReelActionButton(
         }
     }
 }
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun InstagramCommentsSheet(
@@ -1003,7 +932,6 @@ fun InstagramCommentsSheet(
     viewModel: ShopViewModel,
     onDismiss: () -> Unit
 ) {
-
     val comments by viewModel.getCommentsForReel(reelId).collectAsStateWithLifecycle(initialValue = emptyList())
     val sessionUser by viewModel.currentUser.collectAsStateWithLifecycle()
     var commentText by remember { mutableStateOf("") }
@@ -1015,19 +943,15 @@ fun InstagramCommentsSheet(
     val focusManager = LocalFocusManager.current
     val sheetContext = LocalContext.current
     val commentFocusRequester = remember { FocusRequester() }
-
     val commentBringIntoView = remember { BringIntoViewRequester() }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-
     LaunchedEffect(reelId) { viewModel.syncCommentsFromServer(reelId) }
-
     LaunchedEffect(comments.size) {
         if (comments.isNotEmpty()) {
             listState.animateScrollToItem(comments.size - 1)
         }
     }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1048,7 +972,6 @@ fun InstagramCommentsSheet(
                 .fillMaxWidth()
                 .fillMaxHeight()
         ) {
-
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1074,9 +997,7 @@ fun InstagramCommentsSheet(
                         ) { onDismiss() }
                 )
             }
-
             HorizontalDivider(color = Color(0xFF38383A), thickness = 0.5.dp)
-
             if (comments.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -1122,7 +1043,6 @@ fun InstagramCommentsSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top
                         ) {
-
                             AsyncImage(
                                 model = ImageRequest.Builder(LocalContext.current)
                                     .data(comment.merchantAvatar.ifEmpty { "" })
@@ -1137,7 +1057,6 @@ fun InstagramCommentsSheet(
                                     .clip(CircleShape),
                                 contentScale = ContentScale.Crop
                             )
-
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1149,7 +1068,6 @@ fun InstagramCommentsSheet(
                                         fontSize = 13.sp,
                                         color = Color.White
                                     )
-
                                     val isMine = comment.merchantId == sessionUser?.id
                                     if (isMine) {
                                         Icon(
@@ -1214,7 +1132,6 @@ fun InstagramCommentsSheet(
                                     )
                                 }
                             }
-
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1230,15 +1147,12 @@ fun InstagramCommentsSheet(
                     }
                 }
             }
-
             HorizontalDivider(color = Color(0xFF38383A), thickness = 0.5.dp)
-
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .imePadding()
             ) {
-
             if (attachedImageUri != null) {
                 Box(
                     modifier = Modifier
@@ -1272,7 +1186,6 @@ fun InstagramCommentsSheet(
                     }
                 }
             }
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1282,7 +1195,6 @@ fun InstagramCommentsSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(sessionUser?.avatarUri?.takeIf { it.isNotBlank() } ?: "")
@@ -1297,7 +1209,6 @@ fun InstagramCommentsSheet(
                         .clip(CircleShape),
                     contentScale = ContentScale.Crop
                 )
-
                 IconButton(
                     onClick = {
                         launcher.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -1310,7 +1221,6 @@ fun InstagramCommentsSheet(
                         tint = if (attachedImageUri != null) Color(0xFF0A84FF) else Color.White
                     )
                 }
-
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1342,7 +1252,6 @@ fun InstagramCommentsSheet(
                         keyboardActions = KeyboardActions(
                             onSend = {
                                 if (commentText.trim().isNotEmpty()) {
-
                                     val online = com.example.core.util.ConnectivityUtil.requireOnline(sheetContext) { _ ->
                                         android.widget.Toast.makeText(sheetContext, "لا يوجد اتصال", android.widget.Toast.LENGTH_SHORT).show()
                                     }
@@ -1350,7 +1259,6 @@ fun InstagramCommentsSheet(
                                         val text = commentText.trim()
                                         val img = attachedImageUri
                                         focusManager.clearFocus()
-
                                         viewModel.addCommentToReel(reelId, text, img) {
                                             commentText = ""
                                             attachedImageUri = null
@@ -1375,7 +1283,6 @@ fun InstagramCommentsSheet(
                         }
                     )
                 }
-
                 if (commentText.trim().isNotEmpty() || attachedImageUri != null) {
                     Text(
                         text = "نشر",
@@ -1401,12 +1308,10 @@ fun InstagramCommentsSheet(
         }
     }
 }
-
 @Composable
 fun AudioEqualizerSimulator(isPlaying: Boolean) {
     val transition = rememberInfiniteTransition(label = "eq")
     val heights = listOf(0.4f, 0.9f, 0.6f, 0.8f)
-
     Row(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom,
@@ -1435,7 +1340,6 @@ fun AudioEqualizerSimulator(isPlaying: Boolean) {
         }
     }
 }
-
 @Composable
 private fun ReelSkeletonLoader() {
     val shimmerTransition = rememberInfiniteTransition(label = "shimmer")
@@ -1448,13 +1352,11 @@ private fun ReelSkeletonLoader() {
         ),
         label = "shimmer_alpha"
     )
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0F0F13))
     ) {
-
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -1470,7 +1372,6 @@ private fun ReelSkeletonLoader() {
                 )
             }
         }
-
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.7f)

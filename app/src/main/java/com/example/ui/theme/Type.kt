@@ -1,5 +1,4 @@
 package com.example.ui.theme
-
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -7,7 +6,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
-
 val AppFontFamily = FontFamily(
     Font(R.font.cairo, FontWeight.Normal),
     Font(R.font.cairo, FontWeight.Medium),
@@ -16,9 +14,7 @@ val AppFontFamily = FontFamily(
     Font(R.font.cairo, FontWeight.ExtraBold),
     Font(R.font.cairo, FontWeight.Black)
 )
-
 val AppTypography = Typography(
-
     displayLarge = TextStyle(
         fontFamily = AppFontFamily,
         fontWeight = FontWeight.Black,
@@ -40,7 +36,6 @@ val AppTypography = Typography(
         lineHeight = 44.sp,
         letterSpacing = 0.sp
     ),
-
     headlineLarge = TextStyle(
         fontFamily = AppFontFamily,
         fontWeight = FontWeight.ExtraBold,
@@ -62,7 +57,6 @@ val AppTypography = Typography(
         lineHeight = 32.sp,
         letterSpacing = 0.sp
     ),
-
     titleLarge = TextStyle(
         fontFamily = AppFontFamily,
         fontWeight = FontWeight.SemiBold,
@@ -84,7 +78,6 @@ val AppTypography = Typography(
         lineHeight = 20.sp,
         letterSpacing = 0.1.sp
     ),
-
     bodyLarge = TextStyle(
         fontFamily = AppFontFamily,
         fontWeight = FontWeight.Normal,
@@ -106,7 +99,6 @@ val AppTypography = Typography(
         lineHeight = 18.sp,
         letterSpacing = 0.sp
     ),
-
     labelLarge = TextStyle(
         fontFamily = AppFontFamily,
         fontWeight = FontWeight.SemiBold,
@@ -129,5 +121,4 @@ val AppTypography = Typography(
         letterSpacing = 0.3.sp
     )
 )
-
 val Typography = AppTypography

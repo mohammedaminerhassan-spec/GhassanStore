@@ -1,5 +1,4 @@
 package com.example.ui.viewmodel
-
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
@@ -19,10 +18,8 @@ import com.example.domain.repository.PayPalRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-
 @HiltViewModel
 class ShopViewModel @Inject constructor(
     application: Application,
@@ -34,80 +31,57 @@ class ShopViewModel @Inject constructor(
     payPalRepository: PayPalRepository,
     private val aiApiService: AiApiService,
 ) : AndroidViewModel(application) {
-
     private val _appLanguage = MutableStateFlow(AppLanguage.ARABIC)
     val appLanguage: StateFlow<AppLanguage> = _appLanguage.asStateFlow()
-
     private val paypal = ShopPayPalController(viewModelScope, secureStorage, payPalRepository)
     private val aiCoach = ShopAiCoachController(viewModelScope, getSalesCoachResponse, _appLanguage)
     private val uploadTracker = ShopReelUploadTracker(viewModelScope)
-
     val currentUser: StateFlow<MerchantEntity?> = repository.currentUser
-
     suspend fun fetchCurrentAccount(): com.example.data.ai.remote.UserDto? = repository.fetchMe()
-
     val allProducts: StateFlow<List<ProductEntity>> = repository.getAllProducts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val allReels: StateFlow<List<ReelEntity>> = repository.getAllReels()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val allMerchants: StateFlow<List<MerchantEntity>> = repository.getAllMerchants()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val reelUploadState: StateFlow<ReelUploadState?> = uploadTracker.reelUploadState
-
     val draftVideoUri: StateFlow<String?> =
         savedStateHandle.getStateFlow("draft_video_uri", null)
     fun setDraftVideoUri(uriString: String?) {
         savedStateHandle["draft_video_uri"] = uriString
     }
-
     private val _uploadWorkId = MutableStateFlow<java.util.UUID?>(null)
     val uploadWorkId: StateFlow<java.util.UUID?> = _uploadWorkId.asStateFlow()
-
     fun startReelUpload(reelId: String) = uploadTracker.startReelUpload(reelId)
-
     fun updateReelUploadProgress(reelId: String, progress: Float) =
         uploadTracker.updateReelUploadProgress(reelId, progress)
-
     fun finishReelUpload() = uploadTracker.finishReelUpload()
-
     fun failReelUpload() = uploadTracker.failReelUpload()
-
     private val _followingIds = MutableStateFlow<Set<String>>(emptySet())
     val followingIds: StateFlow<Set<String>> = _followingIds.asStateFlow()
-
     fun toggleFollow(targetUserId: String) {
         val current = _followingIds.value.toMutableSet()
         val isFollowing = current.contains(targetUserId)
-
         if (isFollowing) {
             current.remove(targetUserId)
         } else {
             current.add(targetUserId)
         }
         _followingIds.value = current
-
         viewModelScope.launch {
             repository.persistFollow(targetUserId, !isFollowing)
         }
     }
-
     init {
-
         viewModelScope.launch { repository.syncProductsFromServer() }
         viewModelScope.launch { repository.syncReelsFromServer() }
-
         viewModelScope.launch {
             repository.getFollowingIds().collect { ids ->
                 _followingIds.value = ids
             }
         }
     }
-
     private var syncedUserId: String? = null
-
     fun onSessionChanged(userId: String?) {
         val marker = userId?.takeIf { it.isNotBlank() } ?: return
         if (syncedUserId == marker) return
@@ -118,26 +92,18 @@ class ShopViewModel @Inject constructor(
             try { repository.syncReelsFromServer() } catch (_: Exception) { }
         }
     }
-
     fun onSessionEnded() {
         syncedUserId = null
     }
-
     private val _reelsLoading = MutableStateFlow(true)
     val reelsLoading: StateFlow<Boolean> = _reelsLoading.asStateFlow()
-
     private val _notifications = MutableStateFlow<List<InAppNotification>>(emptyList())
     val notifications: StateFlow<List<InAppNotification>> = _notifications.asStateFlow()
-
     val favoriteProductIds: StateFlow<Set<String>> = engagementRepository.favoriteProductIds
-
     val likedReelIds: StateFlow<Set<String>> = engagementRepository.likedReelIds
-
     private val likedCategories: StateFlow<Map<String, Int>> = engagementRepository.likedCategories
     val reelReactions: StateFlow<Map<String, String>> = engagementRepository.reelReactions
-
     private val _reelCategoryMap = MutableStateFlow<Map<String, String>>(emptyMap())
-
     private data class ReelsSortInput(
         val reels: List<ReelEntity>,
         val products: List<ProductEntity>,
@@ -150,12 +116,10 @@ class ShopViewModel @Inject constructor(
         ReelsSortInput(reels, products, likedCats, catMap)
     }.map { input ->
         if (input.reels.isEmpty()) return@map input.reels
-
         val categoryByReel = input.catMap.ifEmpty {
             input.products.associate { p -> p.id to p.category }
         }
         val now = System.currentTimeMillis()
-
         val source = if (input.reels.size > 2000) input.reels.take(2000) else input.reels
         val ranked = source.map { reel ->
             val category = categoryByReel[reel.productId] ?: ""
@@ -173,19 +137,15 @@ class ShopViewModel @Inject constructor(
         top.take(220)
     }.flowOn(kotlinx.coroutines.Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(3000), emptyList())
-
     init {
-
         val langCode = secureStorage.getString(StorageKeys.LANG_CODE, AppLanguage.ARABIC.code)
         val matchedLang = AppLanguage.entries.find { it.code == langCode } ?: AppLanguage.ARABIC
         _appLanguage.value = matchedLang
-
         viewModelScope.launch {
             allProducts.collect { products ->
                 _reelCategoryMap.value = products.associate { p -> p.id to p.category }
             }
         }
-
         viewModelScope.launch {
             try {
                 kotlinx.coroutines.withTimeout(3000) {
@@ -195,7 +155,6 @@ class ShopViewModel @Inject constructor(
             _reelsLoading.value = false
         }
     }
-
     fun refreshReels() {
         _reelsLoading.value = true
         viewModelScope.launch {
@@ -207,45 +166,36 @@ class ShopViewModel @Inject constructor(
             }
         }
     }
-
     val isPremium: StateFlow<Boolean> get() = paypal.isPremium
     val subscriptionPlan: StateFlow<String> get() = paypal.subscriptionPlan
     val subscriptionTier: StateFlow<com.example.domain.model.SubscriptionTier> get() = paypal.subscriptionTier
-
     fun initiatePayPalPayment(
         context: Context,
         planId: String,
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) = paypal.initiatePayPalPayment(context, planId, onSuccess, onError)
-
     fun checkSubscriptionStatus(onSuccess: (() -> Unit)? = null) =
         paypal.checkSubscriptionStatus(onSuccess)
-
     fun deepLinkCapturePayPal(orderId: String) = paypal.deepLinkCapturePayPal(orderId)
-
     fun cancelSubscription() = paypal.cancelSubscription()
-
     fun inspectAndGenerateAd(
         title: String,
         category: String,
         desc: String,
         onEvaluationResult: (Boolean, String, String) -> Unit
     ) = aiCoach.inspectAndGenerateAd(title, category, desc, onEvaluationResult)
-
     sealed interface PublishModerationDecision {
         data class Accepted(val generatedDescription: String) : PublishModerationDecision
         data class Rejected(val reason: String) : PublishModerationDecision
         data object OfflineSkipped : PublishModerationDecision
     }
-
     fun inspectContentForPublish(
         title: String,
         category: String,
         desc: String,
         onDecision: (PublishModerationDecision) -> Unit
     ) = aiCoach.inspectContentForPublish(title, category, desc, onDecision)
-
     fun reportReelViewOncePerDay(reelId: String) {
         if (reelId.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -260,8 +210,7 @@ class ShopViewModel @Inject constructor(
             } catch (_: Exception) {}
         }
     }
-
-    fun fetchReelById(reelId: String) {        viewModelScope.launch {
+    fun fetchReelById(reelId: String) { viewModelScope.launch {
             try {
                 val resp = aiApiService.getReelById(reelId)
                 if (!resp.isSuccessful) return@launch
@@ -281,26 +230,21 @@ class ShopViewModel @Inject constructor(
                         merchantAvatar = dto.merchantAvatar
                     )
                 )
-            } catch (_: Exception) {  }
+            } catch (_: Exception) { }
         }
     }
-
-    fun toggleReelLike(reelId: String, productId: String?) {        viewModelScope.launch {
+    fun toggleReelLike(reelId: String, productId: String?) { viewModelScope.launch {
             val isLikedNow = engagementRepository.toggleLikedReel(reelId)
-
             if (productId != null) {
                 val category = allProducts.value.find { it.id == productId }?.category
                 if (category != null) {
                     engagementRepository.updateLikedCategory(category, if (isLikedNow) 1 else -1)
                 }
             }
-
             repository.toggleReelLike(reelId, productId, isLikedNow)
-
             if (productId != null) {
                 engagementRepository.setFavorite(productId, isLikedNow)
             }
-
             if (isLikedNow) {
                 val matchedReel = allReels.value.find { it.id == reelId }
                 val textMsg = if (matchedReel != null) {
@@ -312,11 +256,9 @@ class ShopViewModel @Inject constructor(
             }
         }
     }
-
     fun toggleFavoriteProduct(productId: String) {
         viewModelScope.launch { engagementRepository.toggleFavorite(productId) }
     }
-
     private fun addNotification(text: String, type: String? = null) {
         val inferred = type ?: when {
             text.contains("إعجاب") || text.contains("أعجب") -> "like"
@@ -333,28 +275,21 @@ class ShopViewModel @Inject constructor(
         )
         _notifications.value = listOf(nextNotif) + _notifications.value
     }
-
     fun deleteNotification(id: String) {
         _notifications.value = _notifications.value.filterNot { it.id == id }
-
     }
-
     fun markAllNotificationsAsRead() {
         val updated = _notifications.value.map { it.copy(isRead = true) }
         _notifications.value = updated
     }
-
     fun getCommentsForReel(reelId: String): Flow<List<CommentEntity>> {
         return repository.getCommentsForReel(reelId)
     }
-
     fun syncCommentsFromServer(reelId: String) {
         viewModelScope.launch { repository.syncCommentsFromServer(reelId) }
     }
-
     fun addCommentToReel(reelId: String, text: String, imageUri: android.net.Uri? = null, onComplete: () -> Unit = {}) {
         if (text.trim().isBlank() && imageUri == null) return
-
         if (!com.example.core.util.ConnectivityUtil.isOnline(getApplication())) {
             android.widget.Toast.makeText(getApplication(), "لا يوجد اتصال — تعذر إرسال التعليق", android.widget.Toast.LENGTH_SHORT).show()
             return
@@ -362,7 +297,6 @@ class ShopViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val newlyCreated = repository.addComment(reelId, text.trim(), imageUri)
-
                 if (imageUri != null && newlyCreated.imageUrl.isBlank()) {
                     android.widget.Toast.makeText(getApplication(), "تم إرسال النص بدون الصورة (تعذر رفعها)", android.widget.Toast.LENGTH_LONG).show()
                 }
@@ -374,14 +308,12 @@ class ShopViewModel @Inject constructor(
             }
         }
     }
-
     fun deleteCommentFromReel(commentId: String) {
         viewModelScope.launch {
             repository.deleteComment(commentId)
         }
     }
 }
-
 data class InAppNotification(
     val id: String,
     val text: String,

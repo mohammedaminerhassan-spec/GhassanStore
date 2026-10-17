@@ -1,5 +1,4 @@
 package com.example.data.database
-
 import androidx.room.*
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -9,7 +8,6 @@ import com.example.data.ai.local.AiCacheDao
 import com.example.data.ai.local.AiCacheEntity
 import com.example.data.ai.local.AiCacheType
 import kotlinx.coroutines.flow.Flow
-
 @Entity(
     tableName = "products",
     indices = [
@@ -43,7 +41,6 @@ data class ProductEntity(
     val facebookLink: String = "",
     val instagramLink: String = "",
     val whatsappNumber: String = "",
-
     val barcodeValue: String = "",
     val barcodeImageUri: String = "",
     val barcodeType: String = ""
@@ -55,7 +52,6 @@ data class ProductEntity(
         barcodeImageUri = MediaUtils.resolveMediaUrl(barcodeImageUri)
     )
 }
-
 @Entity(
     tableName = "reels",
     indices = [Index("merchantId")]
@@ -83,14 +79,6 @@ data class ReelEntity(
         merchantAvatar = MediaUtils.resolveMediaUrl(merchantAvatar)
     )
 }
-
-/**
- * P1-2.5: Durable outbox for Reels pending upload.
- * Rows are inserted synchronously when the user publishes a Reel,
- * then processed by ReelUploadWorker (WorkManager) which retries on
- * failure and only removes the row after the server confirms creation.
- * This makes the "will publish automatically when online" promise real.
- */
 @Entity(
     tableName = "reel_outbox",
     indices = [Index("status"), Index("merchantId")]
@@ -98,19 +86,17 @@ data class ReelEntity(
 data class ReelOutboxEntity(
     @PrimaryKey val id: String,
     val productId: String,
-    val localVideoUri: String,   // file:// or content:// path on device
+    val localVideoUri: String,
     val description: String,
     val merchantId: String,
     val merchantName: String,
     val merchantAvatar: String,
-    /** PENDING | UPLOADING | PUBLISHED | FAILED */
     val status: String = "PENDING",
     val failureReason: String = "",
     val retryCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
-
 @Entity(tableName = "merchants")
 data class MerchantEntity(
     @PrimaryKey val id: String,
@@ -132,14 +118,12 @@ data class MerchantEntity(
         coverUri = MediaUtils.resolveMediaUrl(coverUri)
     )
 }
-
 @Entity(tableName = "local_credentials")
 data class LocalCredentialEntity(
     @PrimaryKey val userId: String,
     val passwordHash: String,
     val updatedAt: Long = System.currentTimeMillis()
 )
-
 @Entity(tableName = "chat_history")
 data class ChatHistoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
@@ -147,7 +131,6 @@ data class ChatHistoryEntity(
     val message: String,
     val timestamp: Long = System.currentTimeMillis()
 )
-
 @Entity(
     tableName = "comments",
     indices = [Index("reelId")]
@@ -162,7 +145,6 @@ data class CommentEntity(
     val imageUrl: String = "",
     val timestamp: Long = System.currentTimeMillis()
 )
-
 @Entity(
     tableName = "messages",
     indices = [Index("conversationId"), Index("idempotencyKey"), Index(value = ["conversationId", "conversationSeq"])]
@@ -186,7 +168,6 @@ data class MessageEntity(
     val thumbnailUrl: String = "",
     val productJson: String = ""
 )
-
 @Entity(
     tableName = "conversations",
     indices = [Index(value = ["user1Id", "user2Id"])]
@@ -203,7 +184,6 @@ data class ConversationEntity(
     val isOnline: Boolean = false,
     val lastSeq: Long = 0L
 )
-
 @Entity(
     tableName = "followers",
     indices = [Index("followerId"), Index("followingId")]
@@ -214,7 +194,6 @@ data class FollowerEntity(
     val followingId: String,
     val createdAt: Long = System.currentTimeMillis()
 )
-
 @Entity(tableName = "local_notifications")
 data class NotificationEntity(
     @PrimaryKey val id: String,
@@ -225,34 +204,24 @@ data class NotificationEntity(
     val metadataJson: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
-
 @Dao
 interface ShopDao {
-
     @Query("DELETE FROM products")
     suspend fun clearProducts()
-
     @Query("DELETE FROM reels")
     suspend fun clearReels()
-
     @Query("DELETE FROM merchants")
     suspend fun clearMerchants()
-
     @Query("DELETE FROM comments")
     suspend fun clearComments()
-
     @Query("DELETE FROM messages")
     suspend fun clearMessages()
-
     @Query("DELETE FROM conversations")
     suspend fun clearConversations()
-
     @Query("DELETE FROM followers")
     suspend fun clearFollowers()
-
     @Query("DELETE FROM local_notifications")
     suspend fun clearNotifications()
-
     @androidx.room.Transaction
     suspend fun clearAllData() {
         clearProducts()
@@ -267,225 +236,151 @@ interface ShopDao {
         clearCredentials()
         clearAiCache()
     }
-
     @Query("DELETE FROM local_credentials")
     suspend fun clearCredentials()
-
     @Query("DELETE FROM ai_cache")
     suspend fun clearAiCache()
-
     @Query("SELECT * FROM products ORDER BY dateAdded DESC")
     fun getAllProducts(): Flow<List<ProductEntity>>
-
     @Query("SELECT * FROM products ORDER BY dateAdded DESC LIMIT :limit OFFSET :offset")
     suspend fun getProductsSync(limit: Int, offset: Int): List<ProductEntity>
-
     @Query("SELECT * FROM products WHERE id = :id")
     suspend fun getProductById(id: String): ProductEntity?
-
     @Query("SELECT * FROM products WHERE id IN (:ids)")
     suspend fun getProductsByIds(ids: List<String>): List<ProductEntity>
-
     @Query("SELECT * FROM products WHERE merchantId = :merchantId ORDER BY dateAdded DESC")
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertProduct(product: ProductEntity)
-
     @Update
     suspend fun updateProduct(product: ProductEntity)
-
     @Delete
     suspend fun deleteProduct(product: ProductEntity)
-
     @Query("DELETE FROM products WHERE id = :id")
     suspend fun deleteProductById(id: String)
-
     @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 ORDER BY dateAdded DESC")
     fun getAllReels(): Flow<List<ReelEntity>>
-
     @Query("SELECT * FROM reels WHERE id = :id")
     suspend fun getReelById(id: String): ReelEntity?
-
     @Query("SELECT * FROM reels WHERE merchantId = :merchantId ORDER BY dateAdded DESC")
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>>
-
     @Query("SELECT * FROM reels ORDER BY dateAdded DESC")
     suspend fun getAllReelsSync(): List<ReelEntity>
-
     @Query("SELECT * FROM reels ORDER BY dateAdded DESC LIMIT :limit")
     suspend fun getAllReelsSync(limit: Int): List<ReelEntity>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReel(reel: ReelEntity)
-
     @Query("UPDATE reels SET likesCount = :likesCount WHERE id = :reelId")
     suspend fun updateReelLikes(reelId: String, likesCount: Int)
-
     @Query("UPDATE reels SET viewsCount = :viewsCount WHERE id = :reelId")
     suspend fun updateReelViews(reelId: String, viewsCount: Int)
-
     @Delete
     suspend fun deleteReel(reel: ReelEntity)
-
     @Query("SELECT * FROM merchants WHERE id = :id")
     suspend fun getMerchantById(id: String): MerchantEntity?
-
     @Query("SELECT * FROM local_credentials WHERE userId = :userId")
     suspend fun getLocalCredential(userId: String): LocalCredentialEntity?
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLocalCredential(credential: LocalCredentialEntity)
-
     @Query("SELECT COUNT(*) FROM merchants")
     suspend fun getMerchantsCount(): Int
-
     @Query("SELECT COUNT(*) FROM products")
     suspend fun getProductsCount(): Int
-
     @Query("SELECT * FROM merchants ORDER BY name ASC")
     fun getAllMerchants(): Flow<List<MerchantEntity>>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMerchant(merchant: MerchantEntity)
-
     @Update
     suspend fun updateMerchant(merchant: MerchantEntity)
-
     @Query("SELECT * FROM chat_history ORDER BY timestamp ASC")
     fun getChatHistory(): Flow<List<ChatHistoryEntity>>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChatMessage(message: ChatHistoryEntity)
-
     @Query("DELETE FROM chat_history")
     suspend fun clearChatHistory()
-
     @Query("SELECT * FROM comments WHERE reelId = :reelId ORDER BY timestamp ASC")
     fun getCommentsForReel(reelId: String): Flow<List<CommentEntity>>
-
     @Query("SELECT * FROM comments WHERE id = :id LIMIT 1")
     suspend fun getCommentById(id: String): CommentEntity?
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertComment(comment: CommentEntity)
-
     @Query("DELETE FROM comments WHERE id = :id")
     suspend fun deleteCommentById(id: String)
-
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY conversationSeq ASC, timestamp ASC")
     fun getMessages(conversationId: String): Flow<List<MessageEntity>>
-
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY conversationSeq DESC, timestamp DESC LIMIT :limit")
     fun getRecentMessages(conversationId: String, limit: Int = 60): Flow<List<MessageEntity>>
-
     @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
     suspend fun findMessageById(id: String): MessageEntity?
-
     @Query("SELECT MAX(conversationSeq) FROM messages WHERE conversationId = :conversationId")
     suspend fun maxConversationSeq(conversationId: String): Long?
-
     @Query("SELECT conversationSeq FROM messages WHERE conversationId = :conversationId AND conversationSeq > 0 ORDER BY conversationSeq DESC LIMIT 1")
     suspend fun latestConversationSeq(conversationId: String): Long?
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: MessageEntity)
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessages(messages: List<MessageEntity>)
-
     @Query("UPDATE messages SET isRead = 1 WHERE conversationId = :conversationId AND senderId != :myId")
     suspend fun markMessagesAsRead(conversationId: String, myId: String)
-
     @Query("SELECT * FROM conversations WHERE user1Id = :userId OR user2Id = :userId ORDER BY lastMessageAt DESC")
     fun getConversations(userId: String): Flow<List<ConversationEntity>>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertConversation(conversation: ConversationEntity)
-
     @Query("UPDATE conversations SET lastMessage = :msg, lastMessageAt = :time WHERE id = :convId")
     suspend fun updateConversationLastMessage(convId: String, msg: String, time: Long)
-
     @Query("UPDATE conversations SET lastMessage = :msg, lastMessageAt = :time WHERE id = :convId AND lastMessageAt <= :time")
     suspend fun updateConversationLastMessageIfNewer(convId: String, msg: String, time: Long)
-
     @Query("SELECT * FROM conversations WHERE (user1Id = :user1 AND user2Id = :user2) OR (user1Id = :user2 AND user2Id = :user1) LIMIT 1")
     suspend fun findConversationBetween(user1: String, user2: String): ConversationEntity?
-
     @Query("SELECT * FROM conversations WHERE id = :id")
     fun getConversationById(id: String): Flow<ConversationEntity?>
-
     @Query("UPDATE conversations SET unreadCount = 0 WHERE id = :convId")
     suspend fun resetConversationUnread(convId: String)
-
     @Query("UPDATE conversations SET unreadCount = unreadCount + 1 WHERE id = :convId")
     suspend fun incrementConversationUnread(convId: String)
-
     @Query("SELECT * FROM followers WHERE followerId = :myId AND followingId = :targetId")
     suspend fun getFollowRelation(myId: String, targetId: String): FollowerEntity?
-
     @Query("SELECT followingId FROM followers WHERE followerId = :myId")
     fun getFollowingIds(myId: String): Flow<List<String>>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFollower(follower: FollowerEntity)
-
     @Query("DELETE FROM followers WHERE followerId = :myId AND followingId = :targetId")
     suspend fun removeFollower(myId: String, targetId: String)
-
     @Query("SELECT COUNT(*) FROM followers WHERE followingId = :userId")
     fun getFollowerCountFlow(userId: String): Flow<Int>
-
     @Query("SELECT * FROM local_notifications ORDER BY createdAt DESC")
     fun getNotifications(): Flow<List<NotificationEntity>>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNotification(notification: NotificationEntity)
-
     @Query("UPDATE local_notifications SET isRead = 1 WHERE id = :id")
     suspend fun markNotificationAsRead(id: String)
-
     @Query("UPDATE local_notifications SET isRead = 1")
     suspend fun markAllNotificationsAsRead()
-
     @Query("DELETE FROM local_notifications WHERE id = :id")
     suspend fun deleteNotification(id: String)
-
     @Query("UPDATE reels SET isDeleted = 1 WHERE id = :reelId")
     suspend fun softDeleteReel(reelId: String)
-
-    // ---- P1-2.5: Reel Outbox DAO ----------------------------------------
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReelOutbox(item: ReelOutboxEntity)
-
     @Query("SELECT * FROM reel_outbox WHERE id = :id")
     suspend fun getReelOutboxById(id: String): ReelOutboxEntity?
-
     @Query("SELECT * FROM reel_outbox WHERE status IN ('PENDING','UPLOADING') ORDER BY createdAt ASC")
     suspend fun getPendingReelOutbox(): List<ReelOutboxEntity>
-
     @Query("UPDATE reel_outbox SET status = :status, updatedAt = :now WHERE id = :id")
     suspend fun updateReelOutboxStatus(id: String, status: String, now: Long = System.currentTimeMillis())
-
     @Query("UPDATE reel_outbox SET status = 'PENDING', failureReason = :reason, retryCount = retryCount + 1, updatedAt = :now WHERE id = :id")
     suspend fun markReelOutboxRetryable(id: String, reason: String, now: Long = System.currentTimeMillis())
-
     @Query("UPDATE reel_outbox SET status = 'FAILED', failureReason = :reason, retryCount = retryCount + 1, updatedAt = :now WHERE id = :id")
     suspend fun markReelOutboxFailed(id: String, reason: String, now: Long = System.currentTimeMillis())
-
     @Query("UPDATE reel_outbox SET status = 'PENDING', failureReason = '', retryCount = 0, updatedAt = :now WHERE id = :id")
     suspend fun resetReelOutboxToPending(id: String, now: Long = System.currentTimeMillis())
-
     @Query("UPDATE reel_outbox SET productId = :newProductId, updatedAt = :now WHERE productId = :oldProductId")
     suspend fun updateReelOutboxProductId(oldProductId: String, newProductId: String, now: Long = System.currentTimeMillis())
-
     @Query("DELETE FROM reel_outbox WHERE id = :id")
     suspend fun deleteReelOutbox(id: String)
-
     @Query("SELECT COUNT(*) FROM reel_outbox WHERE status IN ('PENDING','UPLOADING')")
     fun getPendingReelOutboxCount(): Flow<Int>
 }
-
 @Database(
     entities = [
         ProductEntity::class,
@@ -508,11 +403,9 @@ interface ShopDao {
 abstract class ShopDatabase : RoomDatabase() {
     abstract fun shopDao(): ShopDao
     abstract fun aiCacheDao(): AiCacheDao
-
     companion object {
         @Volatile
         private var INSTANCE: ShopDatabase? = null
-
         fun getDatabase(context: android.content.Context): ShopDatabase {
             return INSTANCE ?: synchronized(this) {
                 val builder = androidx.room.Room.databaseBuilder(
@@ -520,12 +413,9 @@ abstract class ShopDatabase : RoomDatabase() {
                     ShopDatabase::class.java,
                     "ghassanstore_db"
                 )
-
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
-
                 builder.fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4)
-
                 if (BuildConfig.DEBUG) {
                     builder.fallbackToDestructiveMigrationOnDowngrade(true)
                 }
@@ -536,7 +426,6 @@ abstract class ShopDatabase : RoomDatabase() {
         }
     }
 }
-
 val MIGRATION_5_6 = object : Migration(5, 6) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("""
@@ -551,13 +440,10 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
         """.trimIndent())
     }
 }
-
 val MIGRATION_6_7 = object : Migration(6, 7) {
     override fun migrate(db: SupportSQLiteDatabase) {
-
         db.execSQL("ALTER TABLE `reels` ADD COLUMN `isDeleted` INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE `reels` ADD COLUMN `isVisible` INTEGER NOT NULL DEFAULT 1")
-
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS `messages` (
                 `id` TEXT NOT NULL PRIMARY KEY,
@@ -570,7 +456,6 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
                 `timestamp` INTEGER NOT NULL
             )
         """.trimIndent())
-
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS `conversations` (
                 `id` TEXT NOT NULL PRIMARY KEY,
@@ -584,7 +469,6 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
                 `isOnline` INTEGER NOT NULL DEFAULT 0
             )
         """.trimIndent())
-
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS `followers` (
                 `id` TEXT NOT NULL PRIMARY KEY,
@@ -593,7 +477,6 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
                 `createdAt` INTEGER NOT NULL
             )
         """.trimIndent())
-
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS `local_notifications` (
                 `id` TEXT NOT NULL PRIMARY KEY,
@@ -607,10 +490,8 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
         """.trimIndent())
     }
 }
-
 val MIGRATION_7_8 = object : Migration(7, 8) {
     override fun migrate(db: SupportSQLiteDatabase) {
-
         db.execSQL("ALTER TABLE `products` ADD COLUMN `latitude` REAL NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE `products` ADD COLUMN `longitude` REAL NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE `products` ADD COLUMN `address` TEXT NOT NULL DEFAULT ''")
@@ -620,7 +501,6 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
         db.execSQL("ALTER TABLE `products` ADD COLUMN `whatsappNumber` TEXT NOT NULL DEFAULT ''")
     }
 }
-
 val MIGRATION_8_9 = object : Migration(8, 9) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("""
@@ -631,7 +511,6 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
                 PRIMARY KEY(`userId`)
             )
         """.trimIndent())
-
         db.execSQL("""
             CREATE TABLE `merchants_new` (
                 `id` TEXT NOT NULL,
@@ -650,7 +529,6 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
                 PRIMARY KEY(`id`)
             )
         """.trimIndent())
-
         db.execSQL("""
             INSERT INTO `merchants_new` (
                 `id`,`name`,`phone`,`email`,`avatarUri`,`coverUri`,
@@ -662,12 +540,10 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
                    `isBanned`,`isVerified`,`hasSubscription`
             FROM `merchants`
         """.trimIndent())
-
         db.execSQL("DROP TABLE `merchants`")
         db.execSQL("ALTER TABLE `merchants_new` RENAME TO `merchants`")
     }
 }
-
 val MIGRATION_9_10 = object : Migration(9, 10) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `products` ADD COLUMN `barcodeValue` TEXT NOT NULL DEFAULT ''")
@@ -675,7 +551,6 @@ val MIGRATION_9_10 = object : Migration(9, 10) {
         db.execSQL("ALTER TABLE `products` ADD COLUMN `barcodeType` TEXT NOT NULL DEFAULT ''")
     }
 }
-
 val MIGRATION_10_11 = object : Migration(10, 11) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `messages` ADD COLUMN `idempotencyKey` TEXT NOT NULL DEFAULT ''")
@@ -686,7 +561,6 @@ val MIGRATION_10_11 = object : Migration(10, 11) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `idx_messages_conv_seq` ON `messages`(`conversationId`, `conversationSeq` ASC)")
     }
 }
-
 val MIGRATION_11_12 = object : Migration(11, 12) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `messages` ADD COLUMN `durationSeconds` INTEGER NOT NULL DEFAULT 0")
@@ -697,7 +571,6 @@ val MIGRATION_11_12 = object : Migration(11, 12) {
         db.execSQL("ALTER TABLE `messages` ADD COLUMN `productJson` TEXT NOT NULL DEFAULT ''")
     }
 }
-
 val MIGRATION_12_13 = object : Migration(12, 13) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_merchantId` ON `products` (`merchantId`)")
@@ -714,21 +587,17 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_cache_expiresAt` ON `ai_cache` (`expiresAt`)")
     }
 }
-
 val MIGRATION_13_14 = object : Migration(13, 14) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `comments` ADD COLUMN `imageUrl` TEXT NOT NULL DEFAULT ''")
     }
 }
-
 val MIGRATION_14_15 = object : Migration(14, 15) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_dateAdded` ON `products` (`dateAdded`)")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_merchantId_dateAdded` ON `products` (`merchantId`, `dateAdded`)")
     }
 }
-
-/** P1-2.5: Add durable reel outbox table for pending-upload queue. */
 val MIGRATION_15_16 = object : Migration(15, 16) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("""

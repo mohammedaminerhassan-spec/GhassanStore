@@ -1,5 +1,4 @@
 ﻿package com.example.ui.screens
-
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,7 +29,6 @@ import com.example.data.database.ReelEntity
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.core.localization.Localization
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,13 +44,10 @@ fun FavoritesScreen(
     val favoriteProductIds by viewModel.favoriteProductIds.collectAsStateWithLifecycle()
     val allReels by viewModel.allReels.collectAsStateWithLifecycle()
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
-
     val favoriteProducts = allProducts.filter { it.id in favoriteProductIds }
     val savedReels = allReels.filter { it.id in likedReelIds }
-
     var selectedTab by remember { mutableIntStateOf(0) }
     var shimmerDone by remember { mutableStateOf(false) }
-
     LaunchedEffect(favoriteProductIds.size, likedReelIds.size) {
         shimmerDone = false
         kotlinx.coroutines.delay(500)
@@ -62,13 +57,11 @@ fun FavoritesScreen(
         Localization.getString("products", lang),
         Localization.getString("reels", lang)
     )
-
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -96,7 +89,6 @@ fun FavoritesScreen(
                 )
             }
         }
-
         TabRow(
             selectedTabIndex = selectedTab,
             containerColor = LocalAppColors.current.surface,
@@ -117,7 +109,6 @@ fun FavoritesScreen(
                 )
             }
         }
-
         when (selectedTab) {
             0 -> {
                 if (!shimmerDone) {
@@ -169,7 +160,6 @@ fun FavoritesScreen(
         }
     }
 }
-
 @Composable
 private fun FavoriteProductCard(
     product: ProductEntity,
@@ -233,7 +223,6 @@ private fun FavoriteProductCard(
         }
     }
 }
-
 @Composable
 private fun SavedReelCard(
     reel: ReelEntity,
@@ -325,7 +314,6 @@ private fun SavedReelCard(
         }
     }
 }
-
 @Composable
 private fun FavoritesSkeleton() {
     LazyColumn(
@@ -382,7 +370,6 @@ private fun FavoritesSkeleton() {
         }
     }
 }
-
 @Composable
 private fun EmptyFavoritesState(
     icon: androidx.compose.ui.graphics.vector.ImageVector,

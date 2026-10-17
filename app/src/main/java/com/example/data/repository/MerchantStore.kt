@@ -1,5 +1,4 @@
 package com.example.data.repository
-
 import android.content.Context
 import androidx.room.withTransaction
 import com.example.data.ai.remote.AiApiService
@@ -8,21 +7,16 @@ import com.example.data.database.ShopDao
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
-
 class MerchantStore(
     private val shopDao: ShopDao,
     private val context: Context,
     private val aiApiService: AiApiService
 ) {
-
     fun getAllMerchants(): Flow<List<MerchantEntity>> = shopDao.getAllMerchants()
-
     suspend fun getMerchantProfile(id: String): MerchantEntity? {
         return shopDao.getMerchantById(id)
     }
-
     fun getFollowerCount(userId: String): Flow<Int> = shopDao.getFollowerCountFlow(userId)
-
     suspend fun syncMerchantsFromServer(maxPages: Int = 20 ): Boolean = withContext(Dispatchers.IO) {
         try {
             var page = 1

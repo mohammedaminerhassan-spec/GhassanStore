@@ -1,5 +1,4 @@
 package com.example.data.repository
-
 import com.example.core.security.SecureStorage
 import com.example.core.security.StorageKeys
 import com.example.ui.state.DraftState
@@ -10,14 +9,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
-
 @Singleton
 class DraftRepository @Inject constructor(
     private val secureStorage: SecureStorage
 ) {
     private val _draftState = MutableStateFlow(loadDraft())
     val draftState: StateFlow<DraftState> = _draftState.asStateFlow()
-
     private val persistScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
@@ -36,7 +33,6 @@ class DraftRepository @Inject constructor(
             } catch (_: Exception) {}
         }
     }
-
     private fun loadDraft(): DraftState = DraftState(
         title = secureStorage.getString(StorageKeys.DRAFT_TITLE, "") ?: "",
         price = secureStorage.getString(StorageKeys.DRAFT_PRICE, "") ?: "",
@@ -44,32 +40,26 @@ class DraftRepository @Inject constructor(
         description = secureStorage.getString(StorageKeys.DRAFT_DESCRIPTION, "") ?: "",
         categoryIndex = secureStorage.getInt(StorageKeys.DRAFT_CATEGORY_INDEX, 0)
     )
-
     fun updateTitle(value: String) {
         _draftState.update { it.copy(title = value) }
         schedulePersist()
     }
-
     fun updatePrice(value: String) {
         _draftState.update { it.copy(price = value) }
         schedulePersist()
     }
-
     fun updateVideoUrl(value: String) {
         _draftState.update { it.copy(videoUrl = value) }
         schedulePersist()
     }
-
     fun updateDescription(value: String) {
         _draftState.update { it.copy(description = value) }
         schedulePersist()
     }
-
     fun updateCategoryIndex(value: Int) {
         _draftState.update { it.copy(categoryIndex = value) }
         schedulePersist()
     }
-
     fun clear() {
         persistJob?.cancel()
         _draftState.value = DraftState()
@@ -79,9 +69,7 @@ class DraftRepository @Inject constructor(
         secureStorage.remove(StorageKeys.DRAFT_DESCRIPTION)
         secureStorage.remove(StorageKeys.DRAFT_CATEGORY_INDEX)
     }
-
     fun flush() {
-
         persistJob?.cancel()
         val snapshot = _draftState.value
         persistJob = persistScope.launch {

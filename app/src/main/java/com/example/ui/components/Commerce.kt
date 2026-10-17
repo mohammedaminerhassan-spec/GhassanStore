@@ -1,5 +1,4 @@
 package com.example.ui.components
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,8 +27,6 @@ import androidx.compose.ui.unit.sp
 import com.example.ui.theme.AppFontFamily
 import com.example.ui.theme.GoldLight
 import com.example.ui.theme.LocalAppColors
-
-
 @Composable
 fun PriceText(
     price: String,
@@ -60,7 +57,6 @@ fun PriceText(
         }
     }
 }
-
 @Composable
 fun RatingRow(
     rating: Float,
@@ -95,7 +91,6 @@ fun RatingRow(
         }
     }
 }
-
 @Composable
 fun QuantityStepper(
     quantity: Int,
@@ -132,7 +127,6 @@ fun QuantityStepper(
         }
     }
 }
-
 @Composable
 fun DiscountBadge(
     percent: Int,

@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
@@ -48,9 +47,7 @@ import com.example.ui.components.AudioWaveformVisualizer
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 @Composable
 fun VoiceCallScreen(
     callerName: String,
@@ -70,9 +67,7 @@ fun VoiceCallScreen(
     var finished by remember { mutableStateOf(false) }
     var permissionReady by remember { mutableStateOf(false) }
     var agoraManager by remember { mutableStateOf<AgoraCallManager?>(null) }
-
     val session by CallSessionManager.session.collectAsStateWithLifecycle()
-
     fun endCallLocally(notifyBackend: Boolean, showToast: String? = null) {
         if (finished) return
         finished = true
@@ -89,7 +84,6 @@ fun VoiceCallScreen(
         dismissCallNotification(context, callId)
         onEndCall()
     }
-
     fun startJoin() {
         val s = session ?: return
         scope.launch {
@@ -105,16 +99,13 @@ fun VoiceCallScreen(
                     CallSessionManager.markConnected()
                     scope.launch { startCallForegroundService(context) }
                 }
-
                 override fun onRemoteUserJoined(uid: Int) {
                     isCallActive = true
                     CallSessionManager.markConnected()
                 }
-
                 override fun onRemoteUserOffline(uid: Int) {
                     endCallLocally(false, "انتهت المكالمة")
                 }
-
                 override fun onError(code: Int) {
                     endCallLocally(true, "خطأ في المكالمة ($code)")
                 }
@@ -123,7 +114,6 @@ fun VoiceCallScreen(
             manager.join()
         }
     }
-
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -135,7 +125,6 @@ fun VoiceCallScreen(
             endCallLocally(false, "مطلوب إذن الميكروفون لإجراء المكالمة")
         }
     }
-
     fun ensureAudioPermission() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             permissionReady = true
@@ -145,9 +134,7 @@ fun VoiceCallScreen(
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-
     LaunchedEffect(Unit) {
-
         if (userId.isBlank() && CallSessionManager.session.value == null) {
             Toast.makeText(context, "تعذر بدء المكالمة: معرف المستخدم فارغ", Toast.LENGTH_SHORT).show()
             onEndCall()
@@ -155,10 +142,8 @@ fun VoiceCallScreen(
         }
         val existing = CallSessionManager.session.value
         if (existing != null) {
-
             ensureAudioPermission()
         } else {
-
             val call = CallRepository.createCall(userId, "voice")
             if (call == null || call.channel.isBlank()) {
                 Toast.makeText(context, "تعذر بدء المكالمة", Toast.LENGTH_SHORT).show()
@@ -179,7 +164,6 @@ fun VoiceCallScreen(
             ensureAudioPermission()
         }
     }
-
     val latestManager by rememberUpdatedState(agoraManager)
     DisposableEffect(agoraManager) {
         val managerToLeave = agoraManager
@@ -188,11 +172,9 @@ fun VoiceCallScreen(
             if (managerToLeave != null) {
                 try { CallSessionManager.clear() } catch (_: Exception) {}
             }
-
             @Suppress("UNUSED_EXPRESSION") latestManager
         }
     }
-
     LaunchedEffect(Unit) {
         CallSessionManager.events.collect { event ->
             when (event) {
@@ -221,7 +203,6 @@ fun VoiceCallScreen(
             }
         }
     }
-
     LaunchedEffect(session) {
         val s = session
         if (s != null && s.isOutgoing && !isCallActive) {
@@ -231,18 +212,15 @@ fun VoiceCallScreen(
             }
         }
     }
-
     LaunchedEffect(isCallActive) {
         while (isCallActive) {
             delay(1000)
             callDuration++
         }
     }
-
     val minutes = callDuration / 60
     val seconds = callDuration % 60
     val durationText = "%02d:%02d".format(minutes, seconds)
-
     val infiniteTransition = rememberInfiniteTransition(label = "voice_call")
     val pulse by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -277,7 +255,6 @@ fun VoiceCallScreen(
             label = "ripple_alpha_$i"
         )
     }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -297,7 +274,6 @@ fun VoiceCallScreen(
                     )
                 )
         )
-
         Box(
             modifier = Modifier
                 .size(300.dp)
@@ -318,7 +294,6 @@ fun VoiceCallScreen(
                     CircleShape
                 )
         )
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -328,7 +303,6 @@ fun VoiceCallScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(Modifier.height(24.dp))
-
             Row(modifier = Modifier.fillMaxWidth()) {
                 Box(
                     modifier = Modifier
@@ -344,9 +318,7 @@ fun VoiceCallScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
-
             Spacer(Modifier.weight(1f))
-
             Box(contentAlignment = Alignment.Center) {
                 if (isCallActive) {
                     rippleScales.zip(rippleAlphas).forEach { (scale, alpha) ->
@@ -359,7 +331,6 @@ fun VoiceCallScreen(
                         )
                     }
                 }
-
                 Box(
                     modifier = Modifier
                         .scale(if (isCallActive) pulse else 1f)
@@ -376,9 +347,7 @@ fun VoiceCallScreen(
                     )
                 }
             }
-
             Spacer(Modifier.height(28.dp))
-
             Text(
                 text = callerName,
                 color = Color.White,
@@ -386,7 +355,6 @@ fun VoiceCallScreen(
                 fontWeight = FontWeight.Bold
             )
             Spacer(Modifier.height(8.dp))
-
             AnimatedContent(
                 targetState = isCallActive,
                 transitionSpec = { fadeIn(tween(400)) togetherWith fadeOut(tween(400)) },
@@ -399,9 +367,7 @@ fun VoiceCallScreen(
                     fontWeight = FontWeight.Medium
                 )
             }
-
             Spacer(Modifier.height(36.dp))
-
             AudioWaveformVisualizer(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -412,9 +378,7 @@ fun VoiceCallScreen(
                 barWidth = 3.5.dp,
                 barGap = 4.dp
             )
-
             Spacer(Modifier.weight(1f))
-
             Row(
                 horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
                 modifier = Modifier.fillMaxWidth()
@@ -429,16 +393,13 @@ fun VoiceCallScreen(
                         agoraManager?.setMuted(isMuted)
                     }
                 )
-
                 CallControlButton(
                     icon = Icons.Default.Videocam,
                     label = "فيديو",
                     isActive = false,
                     activeColor = BrandLight,
                     onClick = {
-
                         if (onSwitchToVideo != null) onSwitchToVideo() else {
-
                             Toast.makeText(context, "جاري تشغيل الكاميرا...", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -454,9 +415,7 @@ fun VoiceCallScreen(
                     }
                 )
             }
-
             Spacer(Modifier.height(32.dp))
-
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     modifier = Modifier
@@ -483,12 +442,10 @@ fun VoiceCallScreen(
                 Spacer(Modifier.height(8.dp))
                 Text("إنهاء", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
             }
-
             Spacer(Modifier.height(40.dp))
         }
     }
 }
-
 @Composable
 private fun CallControlButton(
     icon: ImageVector,
@@ -497,7 +454,6 @@ private fun CallControlButton(
     activeColor: Color,
     onClick: () -> Unit
 ) {
-
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.clickable(

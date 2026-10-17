@@ -1,5 +1,4 @@
 package com.example.ui.components
-
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,7 +10,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.sin
-
 @Composable
 fun AudioWaveformVisualizer(
     modifier: Modifier = Modifier,
@@ -22,7 +20,6 @@ fun AudioWaveformVisualizer(
     barGap: Dp = 4.dp
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "waveform")
-
     val phase by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = (2 * Math.PI).toFloat(),
@@ -32,27 +29,22 @@ fun AudioWaveformVisualizer(
         ),
         label = "wave_phase"
     )
-
     Canvas(modifier = modifier) {
         val totalBarWidth = barWidth.toPx()
         val totalGap = barGap.toPx()
         val maxHeight = size.height
         val minHeight = maxHeight * 0.1f
-
         val step = totalBarWidth + totalGap
         val startX = (size.width - (barCount * step - totalGap)) / 2
-
         for (i in 0 until barCount) {
             val barHeight = if (isActive) {
                 val angle = phase + (i.toFloat() / barCount) * 2 * Math.PI.toFloat()
                 val normalized = (sin(angle.toDouble()).toFloat() + 1f) / 2f
-
                 val normalized2 = (sin((angle * 2.3).toDouble()).toFloat() + 1f) / 2f
                 minHeight + (maxHeight - minHeight) * ((normalized * 0.6f + normalized2 * 0.4f))
             } else {
                 minHeight
             }
-
             val x = startX + i * step
             val top = (maxHeight - barHeight) / 2
             drawRoundRect(

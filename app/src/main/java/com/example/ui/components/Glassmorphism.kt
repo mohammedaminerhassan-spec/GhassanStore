@@ -1,5 +1,4 @@
 package com.example.ui.components
-
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.Shader
 import android.os.Build
@@ -18,7 +17,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-
 @Composable
 fun GlassmorphismContainer(
     modifier: Modifier = Modifier,
@@ -30,7 +28,6 @@ fun GlassmorphismContainer(
     val density = LocalDensity.current
     val radiusPx = with(density) { blurRadius.toPx() }
     val shape = RoundedCornerShape(cornerRadius)
-
     val bgModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && radiusPx > 0f) {
         Modifier
             .clip(shape)
@@ -41,22 +38,17 @@ fun GlassmorphismContainer(
             }
             .border(0.5.dp, Color.White.copy(alpha = 0.18f), shape)
     } else {
-
         Modifier
             .clip(shape)
             .background(backgroundColor)
             .blur(blurRadius)
             .border(0.5.dp, Color.White.copy(alpha = 0.12f), shape)
     }
-
     Box(modifier = modifier.clip(shape)) {
-
         Box(modifier = Modifier.matchParentSize().then(bgModifier))
-
         Box(modifier = Modifier.matchParentSize()) { content() }
     }
 }
-
 @Composable
 fun FullScreenGlassOverlay(
     modifier: Modifier = Modifier,

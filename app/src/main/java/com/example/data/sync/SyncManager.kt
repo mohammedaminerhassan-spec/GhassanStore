@@ -1,5 +1,4 @@
 package com.example.data.sync
-
 import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -15,17 +14,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
-
 class SyncManager(private val context: Context) {
-
     private val workManager = WorkManager.getInstance(context)
-
     init {
         schedulePeriodicSync()
-
         try { SyncBroadcastReceiver.registerNetworkCallback(context.applicationContext) } catch (_: Exception) {}
     }
-
     fun schedulePeriodicSync() {
         val syncRequest = PeriodicWorkRequest.Builder(SyncWorker::class.java, 15, TimeUnit.MINUTES)
             .setInitialDelay(1, TimeUnit.MINUTES)
@@ -34,23 +28,19 @@ class SyncManager(private val context: Context) {
                     .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
                     .build()
             )
-
             .setBackoffCriteria(
                 androidx.work.BackoffPolicy.EXPONENTIAL,
                 30, TimeUnit.SECONDS
             )
             .addTag("periodic_sync")
             .build()
-
         workManager.enqueueUniquePeriodicWork(
             "periodic_sync",
             ExistingPeriodicWorkPolicy.KEEP,
             syncRequest
         )
     }
-
     fun triggerImmediateSync(syncType: String = "full") {
-
         val syncRequest = androidx.work.OneTimeWorkRequest.Builder(SyncWorker::class.java)
             .setInputData(androidx.work.Data.Builder().putString("sync_type", syncType).build())
             .setConstraints(
@@ -64,19 +54,16 @@ class SyncManager(private val context: Context) {
             )
             .addTag("manual_sync")
             .build()
-
         workManager.enqueueUniqueWork(
             "manual_sync",
             ExistingWorkPolicy.REPLACE,
             syncRequest
         )
     }
-
     fun cancelAllSyncs() {
         workManager.cancelAllWorkByTag("periodic_sync")
         workManager.cancelAllWorkByTag("manual_sync")
     }
-
     fun enqueueReelUpload(reelId: String, replace: Boolean = false) {
         if (reelId.isBlank()) return
         val request = OneTimeWorkRequestBuilder<ReelUploadWorker>()
@@ -89,20 +76,16 @@ class SyncManager(private val context: Context) {
             .setInputData(workDataOf(ReelUploadWorker.KEY_REEL_ID to reelId))
             .addTag(TAG_REEL_UPLOAD)
             .build()
-
         workManager.enqueueUniqueWork(
             "reel_upload_$reelId",
             if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
             request
         )
     }
-
     fun cancelReelUpload(reelId: String) {
         workManager.cancelUniqueWork("reel_upload_$reelId")
     }
-
     fun getWorkStatus() = workManager.getWorkInfosByTagLiveData("periodic_sync")
-
     companion object {
         const val TAG_REEL_UPLOAD = "reel_upload"
     }

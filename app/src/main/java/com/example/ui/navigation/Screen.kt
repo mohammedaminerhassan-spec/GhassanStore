@@ -1,5 +1,4 @@
 package com.example.ui.navigation
-
 sealed class Screen(val route: String) {
     object Splash : Screen("splash")
     object Login : Screen("login")
@@ -56,7 +55,6 @@ sealed class Screen(val route: String) {
         fun createRoute(productId: String) = "barcode_detail/$productId"
     }
     object Orders : Screen("orders")
-
     object CategoriesBrowser : Screen("categories_browser")
     object EditProfile : Screen("edit_profile")
     object ReelTracking : Screen("reel_tracking/{reelId}") {

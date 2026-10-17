@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.Manifest
 import android.content.pm.PackageManager
 import android.view.SurfaceView
@@ -50,9 +49,7 @@ import com.example.data.calls.stopCallForegroundService
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 @Composable
 fun VideoCallScreen(
     callerName: String,
@@ -68,7 +65,7 @@ fun VideoCallScreen(
     var isMuted by remember { mutableStateOf(false) }
     var isCameraOn by remember { mutableStateOf(true) }
     var isSpeakerOn by remember { mutableStateOf(true) }
-    var callDuration by remember { mutableLongStateOf(0L) }  // P2 FIX: Long to avoid overflow on long calls
+    var callDuration by remember { mutableLongStateOf(0L) }
     var isCallConnected by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
     var finished by remember { mutableStateOf(false) }
@@ -76,9 +73,7 @@ fun VideoCallScreen(
     var agoraManager by remember { mutableStateOf<AgoraCallManager?>(null) }
     var remoteUid by remember { mutableStateOf<Int?>(null) }
     var localSurface by remember { mutableStateOf<SurfaceView?>(null) }
-
     val session by CallSessionManager.session.collectAsStateWithLifecycle()
-
     fun endCallLocally(notifyBackend: Boolean, showToast: String? = null) {
         if (finished) return
         finished = true
@@ -95,7 +90,6 @@ fun VideoCallScreen(
         dismissCallNotification(context, callId)
         onEndCall()
     }
-
     fun startJoin() {
         val s = session ?: return
         scope.launch {
@@ -111,18 +105,15 @@ fun VideoCallScreen(
                     CallSessionManager.markConnected()
                     scope.launch { startCallForegroundService(context) }
                 }
-
                 override fun onRemoteUserJoined(uid: Int) {
                     isCallConnected = true
                     CallSessionManager.markConnected()
                     remoteUid = uid
                 }
-
                 override fun onRemoteUserOffline(uid: Int) {
                     if (remoteUid == uid) remoteUid = null
                     endCallLocally(false, "انتهت المكالمة")
                 }
-
                 override fun onError(code: Int) {
                     endCallLocally(true, "خطأ في المكالمة ($code)")
                 }
@@ -131,7 +122,6 @@ fun VideoCallScreen(
             manager.join()
         }
     }
-
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
@@ -144,7 +134,6 @@ fun VideoCallScreen(
             endCallLocally(false, "مطلوب إذن الميكروفون والكاميرا للمكالمة")
         }
     }
-
     fun ensurePermissions() {
         val hasAudio = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val hasCamera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -156,9 +145,7 @@ fun VideoCallScreen(
             permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA))
         }
     }
-
     LaunchedEffect(Unit) {
-
         if (userId.isBlank() && CallSessionManager.session.value == null) {
             Toast.makeText(context, "تعذر بدء المكالمة: معرف المستخدم فارغ", Toast.LENGTH_SHORT).show()
             onEndCall()
@@ -168,7 +155,6 @@ fun VideoCallScreen(
         if (existing != null) {
             ensurePermissions()
         } else {
-
             val call = CallRepository.createCall(userId, "video")
             if (call == null || call.channel.isBlank()) {
                 Toast.makeText(context, "تعذر بدء المكالمة", Toast.LENGTH_SHORT).show()
@@ -189,7 +175,6 @@ fun VideoCallScreen(
             ensurePermissions()
         }
     }
-
     val latestVideoManager by rememberUpdatedState(agoraManager)
     DisposableEffect(agoraManager) {
         val managerToLeave = agoraManager
@@ -201,7 +186,6 @@ fun VideoCallScreen(
             @Suppress("UNUSED_EXPRESSION") latestVideoManager
         }
     }
-
     LaunchedEffect(Unit) {
         CallSessionManager.events.collect { event ->
             when (event) {
@@ -230,7 +214,6 @@ fun VideoCallScreen(
             }
         }
     }
-
     LaunchedEffect(session) {
         val s = session
         if (s != null && s.isOutgoing && !isCallConnected) {
@@ -240,31 +223,26 @@ fun VideoCallScreen(
             }
         }
     }
-
     LaunchedEffect(isCallConnected) {
         while (isCallConnected) {
             delay(1000)
             callDuration++
         }
     }
-
     LaunchedEffect(showControls) {
         if (showControls) {
             delay(4000)
             showControls = false
         }
     }
-
     LaunchedEffect(agoraManager) {
         agoraManager?.let { mgr ->
             localSurface?.let { mgr.setupLocalVideo(it) }
         }
     }
-
     val minutes = callDuration / 60
     val seconds = callDuration % 60
     val durationText = "%02d:%02d".format(minutes, seconds)
-
     val infiniteTransition = rememberInfiniteTransition(label = "connecting_pulse")
     val pulse by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -299,7 +277,6 @@ fun VideoCallScreen(
         animationSpec = infiniteRepeatable(animation = tween(1500, delayMillis = 500), repeatMode = RepeatMode.Restart),
         label = "ripple_alpha2"
     )
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -323,7 +300,6 @@ fun VideoCallScreen(
                     )
                 )
         )
-
         Box(
             modifier = Modifier
                 .size(320.dp)
@@ -346,7 +322,6 @@ fun VideoCallScreen(
                     ), CircleShape
                 )
         )
-
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (isCallConnected && remoteUid != null) {
                 AndroidView(
@@ -362,7 +337,6 @@ fun VideoCallScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (!isCallConnected) {
-
                 Box(contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
@@ -420,7 +394,6 @@ fun VideoCallScreen(
                 }
             }
         }
-
         AnimatedVisibility(
             visible = isCameraOn,
             modifier = Modifier
@@ -470,7 +443,6 @@ fun VideoCallScreen(
                 }
             }
         }
-
         AnimatedVisibility(
             visible = showControls,
             modifier = Modifier.align(Alignment.TopStart),
@@ -528,7 +500,6 @@ fun VideoCallScreen(
                 }
             }
         }
-
         AnimatedVisibility(
             visible = showControls,
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -572,13 +543,10 @@ fun VideoCallScreen(
                             onClick = {
                                 isCameraOn = !isCameraOn
                                 agoraManager?.setCameraEnabled(isCameraOn)
-
                                 if (!isCameraOn && onSwitchToVoice != null) {
-
                                 }
                             }
                         )
-
                         VideoCallControlButton(
                             icon = Icons.Default.Call,
                             label = "صوت فقط",
@@ -601,9 +569,7 @@ fun VideoCallScreen(
                             }
                         )
                     }
-
                     Spacer(Modifier.height(24.dp))
-
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             modifier = Modifier
@@ -640,7 +606,6 @@ fun VideoCallScreen(
         }
     }
 }
-
 @Composable
 private fun VideoCallControlButton(
     icon: ImageVector,
@@ -649,10 +614,8 @@ private fun VideoCallControlButton(
     activeColor: Color,
     onClick: () -> Unit
 ) {
-
     val bgColor = if (isActive) activeColor.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.16f)
     val iconTint = if (isActive) activeColor else Color.White.copy(alpha = 0.92f)
-
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.clickable(

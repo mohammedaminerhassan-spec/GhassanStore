@@ -1,5 +1,4 @@
 package com.example.data.ai.repository
-
 import com.example.core.domain.AppError
 import com.example.core.domain.Result
 import com.example.data.ai.remote.AiContentModerationService
@@ -8,11 +7,9 @@ import com.example.data.ai.remote.ImageAnalysisRequest
 import com.example.domain.model.ai.ContentModerationResult
 import com.example.domain.repository.ai.IContentModerationRepository
 import javax.inject.Inject
-
 class ContentModerationRepositoryImpl @Inject constructor(
     private val apiService: AiContentModerationService
 ) : IContentModerationRepository {
-
     override suspend fun moderateContent(
         title: String,
         category: String,
@@ -26,7 +23,6 @@ class ContentModerationRepositoryImpl @Inject constructor(
             video_url = videoUrl
         )
         val response = apiService.moderateContent(request)
-
         if (response.isSuccessful) {
             response.body()?.let { dto ->
                 Result.Success(ContentModerationResult(
@@ -43,13 +39,11 @@ class ContentModerationRepositoryImpl @Inject constructor(
     } catch (e: Exception) {
         Result.Error(AppError.Unknown(e))
     }
-
     override suspend fun analyzeReelVideo(
         videoUrl: String,
         title: String,
         description: String
     ): Result<ContentModerationResult> = moderateContent(title, "reel", description, videoUrl)
-
     override suspend fun analyzeProductImages(
         imageUrls: List<String>,
         title: String,
@@ -61,7 +55,6 @@ class ContentModerationRepositoryImpl @Inject constructor(
             description = description
         )
         val response = apiService.analyzeProductImages(request)
-
         if (response.isSuccessful) {
             response.body()?.let { dto ->
                 Result.Success(ContentModerationResult(

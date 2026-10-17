@@ -36,7 +36,6 @@ BEGIN
         ) WHERE id = OLD.merchant_id;
         RETURN OLD;
     END IF;
-    -- INSERT, and UPDATE whenever merchant_id or is_deleted changed.
     IF TG_OP = 'UPDATE'
        AND NEW.merchant_id IS NOT DISTINCT FROM OLD.merchant_id
        AND NEW.is_deleted IS NOT DISTINCT FROM OLD.is_deleted THEN
@@ -49,7 +48,6 @@ BEGIN
     IF TG_OP = 'UPDATE' AND OLD.merchant_id IS NOT DISTINCT FROM NEW.merchant_id THEN
         RETURN NEW;
     END IF;
-    -- merchant_id moved: fix the old owner too.
     UPDATE merchants SET products_count = (
         SELECT count(*) FROM products p
          WHERE p.merchant_id = OLD.merchant_id AND p.is_deleted = false

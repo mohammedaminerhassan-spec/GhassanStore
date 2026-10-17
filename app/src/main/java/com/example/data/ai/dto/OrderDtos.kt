@@ -1,8 +1,6 @@
 package com.example.data.ai.dto
-
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
-
 @JsonClass(generateAdapter = true)
 data class CreateOrderRequest(
     @Json(name = "product_id") val productId: String,
@@ -10,7 +8,6 @@ data class CreateOrderRequest(
     @Json(name = "idempotency_key") val idempotencyKey: String = "",
     @Json(name = "id") val id: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class ServerOrderDto(
     @Json(name = "id") val id: String = "",
@@ -25,19 +22,16 @@ data class ServerOrderDto(
     @Json(name = "status") val status: String = "pending",
     @Json(name = "created_at") val createdAt: String = ""
 )
-
 @JsonClass(generateAdapter = true)
 data class CreateOrderResponse(
     @Json(name = "order") val order: ServerOrderDto = ServerOrderDto(),
     @Json(name = "duplicate") val duplicate: Boolean = false
 )
-
 @JsonClass(generateAdapter = true)
 data class OrdersListResponse(
     @Json(name = "orders") val orders: List<ServerOrderDto> = emptyList(),
     @Json(name = "hasMore") val hasMore: Boolean = false
 )
-
 @JsonClass(generateAdapter = true)
 data class UpdateOrderStatusRequest(
     @Json(name = "status") val status: String

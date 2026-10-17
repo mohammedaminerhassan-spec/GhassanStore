@@ -6,25 +6,25 @@ using namespace drogon;
 class SocialController : public drogon::HttpController<SocialController> {
 public:
     METHOD_LIST_BEGIN
-        ADD_METHOD_TO(SocialController::follow,      "/api/v1/users/follow",              Post);
-        ADD_METHOD_TO(SocialController::unfollow,    "/api/v1/users/follow/{id}",         Delete);
-        ADD_METHOD_TO(SocialController::following,   "/api/ai/following",                 Get);
-        ADD_METHOD_TO(SocialController::following,   "/api/v1/users/following",           Get);
-        ADD_METHOD_TO(SocialController::notificationsById, "/api/v1/ai/notifications/{id}",       Get);
-        ADD_METHOD_TO(SocialController::notificationsList, "/api/v1/notifications",               Get);
-        ADD_METHOD_TO(SocialController::markRead,          "/api/ai/notifications/{id}/read",     Post);
-        ADD_METHOD_TO(SocialController::markRead,          "/api/v1/notifications/{id}/read",     Post);
-        ADD_METHOD_TO(SocialController::markAllRead,       "/api/ai/notifications/read-all",      Post);
-        ADD_METHOD_TO(SocialController::markAllRead,       "/api/v1/notifications/read-all",      Post);
-        ADD_METHOD_TO(SocialController::deleteNotification, "/api/v1/notifications/{id}",         Delete);
-        ADD_METHOD_TO(SocialController::listComments,  "/api/ai/reels/{id}/comments",  Get);
-        ADD_METHOD_TO(SocialController::addComment,    "/api/ai/reels/{id}/comments",  Post);
-        ADD_METHOD_TO(SocialController::listComments,  "/api/v1/reels/{id}/comments",  Get);
-        ADD_METHOD_TO(SocialController::addComment,    "/api/v1/reels/{id}/comments",  Post);
+        ADD_METHOD_TO(SocialController::follow, "/api/v1/users/follow", Post);
+        ADD_METHOD_TO(SocialController::unfollow, "/api/v1/users/follow/{id}", Delete);
+        ADD_METHOD_TO(SocialController::following, "/api/ai/following", Get);
+        ADD_METHOD_TO(SocialController::following, "/api/v1/users/following", Get);
+        ADD_METHOD_TO(SocialController::notificationsById, "/api/v1/ai/notifications/{id}", Get);
+        ADD_METHOD_TO(SocialController::notificationsList, "/api/v1/notifications", Get);
+        ADD_METHOD_TO(SocialController::markRead, "/api/ai/notifications/{id}/read", Post);
+        ADD_METHOD_TO(SocialController::markRead, "/api/v1/notifications/{id}/read", Post);
+        ADD_METHOD_TO(SocialController::markAllRead, "/api/ai/notifications/read-all", Post);
+        ADD_METHOD_TO(SocialController::markAllRead, "/api/v1/notifications/read-all", Post);
+        ADD_METHOD_TO(SocialController::deleteNotification, "/api/v1/notifications/{id}", Delete);
+        ADD_METHOD_TO(SocialController::listComments, "/api/ai/reels/{id}/comments", Get);
+        ADD_METHOD_TO(SocialController::addComment, "/api/ai/reels/{id}/comments", Post);
+        ADD_METHOD_TO(SocialController::listComments, "/api/v1/reels/{id}/comments", Get);
+        ADD_METHOD_TO(SocialController::addComment, "/api/v1/reels/{id}/comments", Post);
         ADD_METHOD_TO(SocialController::deleteComment, "/api/v1/reels/{reelId}/comments/{commentId}", Delete);
-        ADD_METHOD_TO(SocialController::likeReel,      "/api/ai/reels/{id}/like",  Post);
-        ADD_METHOD_TO(SocialController::likeReel,      "/api/v1/reels/{id}/like",  Post);
-        ADD_METHOD_TO(SocialController::listMerchants, "/api/v1/users",            Get);
+        ADD_METHOD_TO(SocialController::likeReel, "/api/ai/reels/{id}/like", Post);
+        ADD_METHOD_TO(SocialController::likeReel, "/api/v1/reels/{id}/like", Post);
+        ADD_METHOD_TO(SocialController::listMerchants, "/api/v1/users", Get);
     METHOD_LIST_END
     void follow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void unfollow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);

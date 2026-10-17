@@ -1,13 +1,10 @@
 package com.example.core.util
-
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
-
 object QrCodeUtils {
-
     fun parseUserQrValue(raw: String): String? {
         val trimmed = raw.trim()
         val patterns = listOf(
@@ -24,7 +21,6 @@ object QrCodeUtils {
         }
         return null
     }
-
     fun generateQrBitmap(content: String, size: Int = 512): Bitmap? {
         return try {
             val hints = mapOf(
@@ -45,5 +41,4 @@ object QrCodeUtils {
             null
         }
     }
-
 }

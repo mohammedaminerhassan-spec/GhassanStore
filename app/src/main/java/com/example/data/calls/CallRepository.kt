@@ -1,5 +1,4 @@
 package com.example.data.calls
-
 import com.example.data.ai.remote.AgoraTokenRequestDto
 import com.example.data.ai.remote.AgoraTokenResponseDto
 import com.example.data.ai.remote.AuthApiService
@@ -9,7 +8,6 @@ import com.example.data.ai.remote.CallRespondRequestDto
 import com.example.data.ai.remote.PushRegisterRequestDto
 import javax.inject.Inject
 import javax.inject.Singleton
-
 @Singleton
 class CallRepository @Inject constructor(
     private val authApiService: AuthApiService
@@ -17,13 +15,11 @@ class CallRepository @Inject constructor(
     init {
         bind(this)
     }
-
     suspend fun registerPushToken(fcmToken: String) {
         try {
             authApiService.registerPush(PushRegisterRequestDto(fcmToken, "android"))
         } catch (_: Exception) {}
     }
-
     suspend fun createCall(calleeId: String, callType: String): CallDto? {
         return try {
             val response = authApiService.createCall(CallCreateRequestDto(calleeId, callType))
@@ -32,7 +28,6 @@ class CallRepository @Inject constructor(
             null
         }
     }
-
     suspend fun respond(callId: Long, accept: Boolean): Boolean {
         return try {
             val response = authApiService.respondCall(
@@ -44,13 +39,11 @@ class CallRepository @Inject constructor(
             false
         }
     }
-
     suspend fun endCall(callId: Long) {
         try {
             authApiService.endCall(callId)
         } catch (_: Exception) {}
     }
-
     suspend fun fetchAgoraToken(channel: String): AgoraTokenResponseDto? {
         return try {
             val response = authApiService.agoraToken(AgoraTokenRequestDto(channel, 0))
@@ -59,16 +52,13 @@ class CallRepository @Inject constructor(
             null
         }
     }
-
     companion object {
         @Volatile
         var instance: CallRepository? = null
             private set
-
         fun bind(repo: CallRepository) {
             instance = repo
         }
-
         private fun orWarn(op: String): CallRepository? {
             val repo = instance
             if (repo == null) {
@@ -79,7 +69,6 @@ class CallRepository @Inject constructor(
             }
             return repo
         }
-
         suspend fun registerPushToken(fcmToken: String) = orWarn("registerPushToken")?.registerPushToken(fcmToken)
         suspend fun createCall(calleeId: String, callType: String) = orWarn("createCall")?.createCall(calleeId, callType)
         suspend fun respond(callId: Long, accept: Boolean): Boolean = orWarn("respond")?.respond(callId, accept) ?: false

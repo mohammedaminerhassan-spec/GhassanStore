@@ -33,10 +33,10 @@ struct PeriodCfg {
     const char* span;
 };
 const PeriodCfg& cfgFor(const std::string& p) {
-    static const PeriodCfg dayCfg   {"hour",  "1 hour",   "HH24:MI", "date_trunc('hour', now()) - interval '23 hours'",  "24 hours"};
-    static const PeriodCfg weekCfg  {"day",   "1 day",    "MM-DD",   "date_trunc('day', now()) - interval '6 days'",    "7 days"};
-    static const PeriodCfg monthCfg {"day",   "1 day",    "MM-DD",   "date_trunc('day', now()) - interval '29 days'",   "30 days"};
-    static const PeriodCfg yearCfg  {"month", "1 month",  "YYYY-MM", "date_trunc('month', now()) - interval '11 months'", "12 months"};
+    static const PeriodCfg dayCfg {"hour", "1 hour", "HH24:MI", "date_trunc('hour', now()) - interval '23 hours'", "24 hours"};
+    static const PeriodCfg weekCfg {"day", "1 day", "MM-DD", "date_trunc('day', now()) - interval '6 days'", "7 days"};
+    static const PeriodCfg monthCfg {"day", "1 day", "MM-DD", "date_trunc('day', now()) - interval '29 days'", "30 days"};
+    static const PeriodCfg yearCfg {"month", "1 month", "YYYY-MM", "date_trunc('month', now()) - interval '11 months'", "12 months"};
     if (p == "day") return dayCfg;
     if (p == "month") return monthCfg;
     if (p == "year") return yearCfg;

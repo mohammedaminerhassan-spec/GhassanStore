@@ -65,7 +65,7 @@ static std::string normalizePhoneAuth(const std::string& in) {
     }
     if (d.empty()) return {};
     if (d.rfind("00212", 0) == 0) d = "+212" + d.substr(5);
-    else if (d.rfind("+212", 0) == 0) {  }
+    else if (d.rfind("+212", 0) == 0) { }
     else if (d.rfind("212", 0) == 0 && d.size() > 9) d = "+" + d;
     else if (d.size() == 10 && d[0] == '0') d = "+212" + d.substr(1);
     else if (d.size() == 9 && (d[0] == '6' || d[0] == '7')) d = "+212" + d;

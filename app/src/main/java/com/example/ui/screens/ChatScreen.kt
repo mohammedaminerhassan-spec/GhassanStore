@@ -1,5 +1,4 @@
 package com.example.ui.screens
-
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
@@ -67,7 +66,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 private val WaBgDark = Color(0xFF0B141A)
 private val WaOutgoingDark = Color(0xFF005C4B)
 private val WaIncomingDark = Color(0xFF202C33)
@@ -78,7 +76,6 @@ private val WaBlueTick = Color(0xFF53BDEB)
 private val WaGreyTick = Color(0xFF8696A0)
 private val WaTextPrimary = Color(0xFFE9EDEF)
 private val WaTextSecondary = Color(0xFF8696A0)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -109,7 +106,6 @@ fun ChatScreen(
             chatViewModel.clearError()
         }
     }
-
     var textMessage by rememberSaveable { mutableStateOf("") }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showProductPicker by remember { mutableStateOf(false) }
@@ -124,11 +120,9 @@ fun ChatScreen(
     }
     var isRecording by remember { mutableStateOf(false) }
     var recorderDuration by remember { mutableIntStateOf(0) }
-
     val emptyProductsFlow = remember { MutableStateFlow(emptyList<com.example.data.database.ProductEntity>()) }
     val allProductsState = productViewModel?.allProducts ?: emptyProductsFlow
     val allProducts by allProductsState.collectAsStateWithLifecycle()
-
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             isRecording = true
@@ -148,21 +142,17 @@ fun ChatScreen(
         }
         pendingCameraUri = null
     }
-
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { uploadAndSendFile(conversationId, it, context, chatViewModel) }
     }
-
     val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { uploadAndSendFile(conversationId, it, context, chatViewModel) }
     }
-
     LaunchedEffect(conversationId) {
         chatViewModel.ensureConnected()
         chatViewModel.subscribe(conversationId)
         chatViewModel.fetchMessages(conversationId)
     }
-
     LaunchedEffect(isRecording) {
         if (isRecording) {
             while (isRecording) {
@@ -173,7 +163,6 @@ fun ChatScreen(
             recorderDuration = 0
         }
     }
-
     if (showProductPicker) {
         ModalBottomSheet(
             onDismissRequest = { showProductPicker = false },
@@ -272,7 +261,6 @@ fun ChatScreen(
             }
         }
     }
-
     if (showAttachmentSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAttachmentSheet = false },
@@ -368,7 +356,6 @@ fun ChatScreen(
             }
         }
     }
-
     if (showLocationPicker) {
         LocationPickerSheet(
             onDismiss = { showLocationPicker = false },
@@ -378,7 +365,6 @@ fun ChatScreen(
             }
         )
     }
-
     Scaffold(
         containerColor = WaBgDark,
         snackbarHost = { SnackbarHost(chatSnackbar) },
@@ -479,13 +465,11 @@ fun ChatScreen(
                 isOffline = isChatOffline,
                 onRetry = { chatViewModel.fetchMessages(conversationId) }
             )
-
             LaunchedEffect(messages.firstOrNull()?.id) {
                 if (messages.isNotEmpty()) {
                     try { scrollState.animateScrollToItem(0) } catch (_: Exception) {}
                 }
             }
-
             if (messages.isEmpty() && !isLoading) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(
@@ -551,7 +535,6 @@ fun ChatScreen(
                     }
                 }
             }
-
             Surface(
                 modifier = Modifier.fillMaxWidth().imePadding(),
                 color = Color.Transparent
@@ -630,7 +613,6 @@ fun ChatScreen(
                             ) {
                                 Icon(Icons.Default.AttachFile, contentDescription = "إرفاق", tint = WaTextSecondary, modifier = Modifier.size(22.dp))
                             }
-
                             OutlinedTextField(
                                 value = textMessage,
                                 onValueChange = {
@@ -657,7 +639,6 @@ fun ChatScreen(
                                     }
                                 })
                             )
-
                             IconButton(
                                 onClick = {
                                     try {
@@ -674,9 +655,7 @@ fun ChatScreen(
                                 Icon(Icons.Default.CameraAlt, contentDescription = "الكاميرا", tint = WaTextSecondary, modifier = Modifier.size(22.dp))
                             }
                         }
-
                         Spacer(modifier = Modifier.width(6.dp))
-
                         val hasText = textMessage.isNotBlank()
                         Box(
                             modifier = Modifier
@@ -716,7 +695,6 @@ fun ChatScreen(
         }
     }
 }
-
 @Composable
 private fun WhatsAppMessageBubble(
     message: ChatMessageDto,
@@ -728,7 +706,6 @@ private fun WhatsAppMessageBubble(
     val bubbleColor = if (isMine) WaOutgoingDark else WaIncomingDark
     val shape = if (isMine) RoundedCornerShape(14.dp, 4.dp, 14.dp, 14.dp)
     else RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp)
-
     Box(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = if (isMine) Alignment.CenterEnd else Alignment.CenterStart
@@ -743,7 +720,6 @@ private fun WhatsAppMessageBubble(
         }
     }
 }
-
 @Composable
 private fun WaTextBubble(
     msg: ChatMessageDto,
@@ -789,7 +765,6 @@ private fun WaTextBubble(
         }
     }
 }
-
 @Composable
 private fun WaProductBubble(
     msg: ChatMessageDto,
@@ -867,7 +842,6 @@ private fun WaProductBubble(
         }
     }
 }
-
 @Composable
 private fun WaVoiceBubble(
     msg: ChatMessageDto,
@@ -879,9 +853,7 @@ private fun WaVoiceBubble(
     var isPlaying by remember(msg.id) { mutableStateOf(false) }
     var progress by remember(msg.id) { mutableFloatStateOf(0f) }
     var playError by remember(msg.id) { mutableStateOf(false) }
-
     val player = remember(msg.id) { android.media.MediaPlayer() }
-
     DisposableEffect(msg.id) {
         val onActiveChanged: (String?) -> Unit = { activeId ->
             if (activeId != msg.id && isPlaying) {
@@ -897,7 +869,6 @@ private fun WaVoiceBubble(
             WaVoiceManager.stopIfActive(msg.id)
         }
     }
-
     LaunchedEffect(isPlaying) {
         if (!isPlaying) {
             runCatching { if (player.isPlaying) player.pause() }
@@ -959,7 +930,6 @@ private fun WaVoiceBubble(
             progress = 0f
         }
     }
-
     Box(
         modifier = Modifier
             .widthIn(min = 180.dp, max = 260.dp)
@@ -1028,7 +998,6 @@ private fun WaVoiceBubble(
         }
     }
 }
-
 @Composable
 private fun WaFileBubble(
     msg: ChatMessageDto,
@@ -1043,9 +1012,7 @@ private fun WaFileBubble(
             msg.fileName.lowercase().endsWith(".jpeg") ||
             msg.mediaUrl.contains(".jpg") ||
             msg.mediaUrl.contains(".png")
-
     var showFull by remember { mutableStateOf(false) }
-
     if (isImage && msg.mediaUrl.isNotBlank()) {
         Box(
             modifier = Modifier
@@ -1161,7 +1128,6 @@ private fun WaFileBubble(
         }
     }
 }
-
 @Composable
 private fun WaAttachmentItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1186,15 +1152,12 @@ private fun WaAttachmentItem(
         Text(label, fontSize = 12.sp, color = WaTextPrimary, fontWeight = FontWeight.Medium)
     }
 }
-
 private object WaVoiceManager {
     @Volatile
     private var currentId: String? = null
     @Volatile
     private var activePlayer: android.media.MediaPlayer? = null
-
     private val listeners = java.util.concurrent.CopyOnWriteArraySet<(String?) -> Unit>()
-
     fun claim(id: String, player: android.media.MediaPlayer) {
         if (currentId != null && currentId != id) {
             runCatching { if (activePlayer?.isPlaying == true) activePlayer?.pause() }
@@ -1203,7 +1166,6 @@ private object WaVoiceManager {
         activePlayer = player
         listeners.forEach { runCatching { it(currentId) } }
     }
-
     fun stopIfActive(id: String) {
         if (currentId == id) {
             runCatching { if (activePlayer?.isPlaying == true) activePlayer?.pause() }
@@ -1212,19 +1174,15 @@ private object WaVoiceManager {
             listeners.forEach { runCatching { it(null) } }
         }
     }
-
     fun current(): String? = currentId
-
     fun observe(onChange: (String?) -> Unit) {
         listeners.add(onChange)
         onChange(currentId)
     }
-
     fun unobserve(onChange: (String?) -> Unit) {
         listeners.remove(onChange)
     }
 }
-
 private fun formatFileSize(bytes: Long): String {
     return when {
         bytes < 1024 -> "$bytes B"
@@ -1232,7 +1190,6 @@ private fun formatFileSize(bytes: Long): String {
         else -> "${"%.1f".format(bytes.toDouble() / (1024 * 1024))} MB"
     }
 }
-
 private fun resolveChatFileName(context: android.content.Context, uri: Uri): String {
     try {
         if (uri.scheme == "content") {
@@ -1251,7 +1208,6 @@ private fun resolveChatFileName(context: android.content.Context, uri: Uri): Str
     if (seg.isNotBlank() && !seg.startsWith("image:") && !seg.startsWith("video:") && !seg.startsWith("audio:")) return seg.take(255)
     return "file_${System.currentTimeMillis()}"
 }
-
 private fun uploadAndSendFile(conversationId: String, uri: Uri, context: android.content.Context, chatViewModel: ChatViewModel) {
     val fileName = resolveChatFileName(context, uri)
     val mimeType = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
@@ -1267,7 +1223,6 @@ private fun uploadAndSendFile(conversationId: String, uri: Uri, context: android
         chatViewModel.sendFileMessage(conversationId, cdnUrl, fileName, size.coerceIn(0L, 16L * 1024L * 1024L), mimeType.take(128))
     }
 }
-
 private fun uploadVoice(file: File, conversationId: String, duration: Int, context: android.content.Context, chatViewModel: ChatViewModel) {
     val uri = try {
         androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
@@ -1295,7 +1250,6 @@ private fun LocationPickerSheet(
     var resolving by remember { mutableStateOf(false) }
     var permissionDenied by remember { mutableStateOf(false) }
     var locateTick by remember { mutableIntStateOf(0) }
-
     @SuppressLint("MissingPermission")
     suspend fun locateOnce(): android.location.Location? {
         if (!GeoUtils.hasLocationPermission(context)) return null
@@ -1313,11 +1267,9 @@ private fun LocationPickerSheet(
             }
         } catch (_: Exception) { null }
     }
-
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { locateTick++ }
-
     LaunchedEffect(locateTick) {
         locating = true
         if (!GeoUtils.hasLocationPermission(context)) {
@@ -1340,7 +1292,6 @@ private fun LocationPickerSheet(
         if (loc != null) picked = org.osmdroid.util.GeoPoint(loc.latitude, loc.longitude)
         locating = false
     }
-
     val viewCenter = picked ?: org.osmdroid.util.GeoPoint(33.5731, -7.5898)
     LaunchedEffect(picked?.latitude, picked?.longitude) {
         val t = picked
@@ -1350,7 +1301,6 @@ private fun LocationPickerSheet(
             resolving = false
         }
     }
-
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -1454,7 +1404,6 @@ private fun LocationPickerSheet(
         }
     }
 }
-
 @Composable
 private fun WaLocationBubble(
     msg: ChatMessageDto,

@@ -1,12 +1,9 @@
 package com.example.core.util
-
 fun isEmailIdentifier(input: String): Boolean = input.trim().contains('@')
-
 fun isPhoneIdentifier(input: String): Boolean {
     val t = input.trim()
     return t.isNotEmpty() && !t.contains('@')
 }
-
 fun normalizeMoroccanPhone(raw: String): String {
     var p = raw.trim().replace(Regex("[\\s\\-()]+"), "")
     if (p.isEmpty()) return p
@@ -21,7 +18,6 @@ fun normalizeMoroccanPhone(raw: String): String {
     }
     return p
 }
-
 fun isValidNormalizedPhone(normalized: String): Boolean {
     if (!normalized.startsWith("+212")) return false
     val rest = normalized.removePrefix("+212")
