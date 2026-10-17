@@ -72,7 +72,8 @@ std::string safeExtFrom(const std::string& originalName) {
     const auto pos = originalName.rfind('.');
     if (pos != std::string::npos) ext = originalName.substr(pos);
     for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    static const char* kAllowed[] = {".jpg", ".jpeg", ".png", ".webp", ".mp4", ".mp3", ".aac",
+    static const char* kAllowed[] = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".m4v", ".mov",
+                                     ".webm", ".mkv", ".mp3", ".aac",
                                      ".m4a", ".ogg", ".oga", ".opus", ".3gp", ".3g2", ".wav", ".pdf"};
     for (const char* a : kAllowed) if (ext == a) return ext;
     return "";

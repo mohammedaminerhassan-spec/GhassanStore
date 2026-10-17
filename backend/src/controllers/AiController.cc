@@ -126,7 +126,6 @@ void AiController::productAnalyze(const HttpRequestPtr& req, std::function<void(
             if(desc.size()<80) out["suggestions"].append("أضف وصفاً أكثر تفصيلاً");
             if(!hasImages) out["suggestions"].append("أضف صورة واضحة للمنتج");
             if(price<=0) out["warnings"].append("السعر غير صالح");
-            Json::Value imp; imp["type"]="description"; imp["priority"]="HIGH"; imp["description"]="أكمل البيانات لتحسين ظهور المنتج في نتائج البحث";
             out["ready_to_publish"]=(titleScore>=0.3f && descScore>=0.3f && hasImages && price>0); out["timestamp"]=Json::Int64(nowMs());
             out["model"]="heuristic-v1"; out["authoritative"]=false; out["availability"]="heuristic";
             done(HttpResponse::newHttpJsonResponse(out));
@@ -281,6 +280,11 @@ if(!aiQuotaAllow(uid,kTrackDailyCap,cb)) return;
         std::string evt = e.get("event_type","").asString();
         std::string pid = e.get("product_id","").asString();
         if (evt.empty() || evt.size() > 64) return HttpResponse::newHttpJsonResponse(Json::Value(Json::objectValue));
+
+        if (!pid.empty()) {
+            auto owns = db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", pid, uid);
+            if (owns.empty()) return HttpResponse::newHttpJsonResponse(Json::Value(Json::objectValue));
+        }
 
         db->execSqlSync("INSERT INTO analytics_events(id,event_type,product_id,user_id,query,results_count,session_id,event_at) VALUES($1,lower($2),NULLIF($3,''),$4,$5,$6,$7,NOW())",drogon::utils::getUuid(),evt,pid,uid,e.get("query","").asString(),e.get("results_count",0).asInt(),e.get("session_id","").asString());
         return HttpResponse::newHttpJsonResponse(Json::Value(Json::objectValue));

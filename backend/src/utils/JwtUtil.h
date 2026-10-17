@@ -5,6 +5,7 @@
 #include <mutex>
 #include <list>
 #include <array>
+#include <unordered_map>
 
 namespace utils {
 

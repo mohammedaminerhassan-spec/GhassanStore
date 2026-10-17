@@ -55,7 +55,7 @@ class ProductStore(
         barcodeImageUri: String = "",
         barcodeType: String = ""
     ) = withContext(Dispatchers.IO) {
-        val user = session.currentUserValue() ?: return@withContext
+        val user = session.currentUserValue() ?: return@withContext false
         val productId = java.util.UUID.randomUUID().toString()
 
         val persistentLogoUri = if (logoUri.startsWith("content://")) {
@@ -367,40 +367,6 @@ class ProductStore(
             shopDao.insertMerchant(updated)
             session.setCurrentUser(updated)
         }
-    }
-
-    fun productPagingSource(query: String): androidx.paging.PagingSource<Int, com.example.data.database.ProductEntity> {
-        val q = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return shopDao.pagingSearch(q)
-    }
-
-    suspend fun upsertNetworkProducts(dtos: List<com.example.data.ai.dto.ProductSyncDto>) = withContext(Dispatchers.IO) {
-        if (dtos.isEmpty()) return@withContext
-        try {
-            val db = com.example.data.database.ShopDatabase.getDatabase(context)
-            db.withTransaction {
-                for (dto in dtos) {
-                    if (dto.id.isBlank()) continue
-                    shopDao.insertProduct(
-                        com.example.data.database.ProductEntity(
-                            id = dto.id, title = dto.title, description = dto.description,
-                            price = dto.price, currency = dto.currency, category = dto.category,
-                            quantity = dto.quantity, logoUri = dto.logoUri, imagesUris = dto.imagesUris,
-                            reelsUri = "", merchantId = dto.merchantId, merchantName = dto.merchantName,
-                            merchantPhone = dto.merchantPhone, likes = dto.likes, rating = dto.rating,
-                            dateAdded = if (dto.dateAdded != 0L) dto.dateAdded else System.currentTimeMillis(),
-                            latitude = dto.latitude, longitude = dto.longitude, address = dto.address,
-                            commercialZone = dto.commercialZone, facebookLink = dto.facebookLink,
-                            instagramLink = dto.instagramLink, whatsappNumber = dto.whatsappNumber,
-                            barcodeValue = dto.barcodeValue, barcodeImageUri = dto.barcodeImageUri,
-                            barcodeType = dto.barcodeType
-                        ).resolved()
-                    )
-                }
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {  }
     }
 
     suspend fun syncProductsFromServer(maxPages: Int = 20 ): Boolean = withContext(Dispatchers.IO) {

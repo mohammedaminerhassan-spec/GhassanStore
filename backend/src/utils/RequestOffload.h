@@ -106,8 +106,15 @@ inline void offloadCallback(Worker& worker,
         };
         try {
             op(safeCb);
+        } catch (const Json::LogicError& e) {
+            LOG_WARN << "offload invalid payload: " << e.what();
+            once->send(responseCb, makeError("invalid_payload", drogon::k400BadRequest));
+        } catch (const std::exception& e) {
+            LOG_ERROR << "offload task failed: " << e.what();
+            once->send(responseCb, makeError("internal_error", drogon::k500InternalServerError));
         } catch (...) {
-            safeCb(makeError("internal_error", drogon::k500InternalServerError));
+            LOG_ERROR << "offload task failed: unknown exception";
+            once->send(responseCb, makeError("internal_error", drogon::k500InternalServerError));
         }
     });
 

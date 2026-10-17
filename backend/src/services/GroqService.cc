@@ -28,7 +28,7 @@ std::string sanitizeUntrusted(const std::string& s, size_t cap) {
 
 const char* kUnavailable = "تعذر الاتصال بالمساعد الذكي الآن. حاول لاحقاً.";
 
-std::string providerErrorBody(const HttpClient::Response& resp) {
+std::string providerErrorBody(const utils::HttpClient::Response& resp) {
     Json::Value errj;
     std::string out;
     if (utils::parseFast(resp.body, errj) && errj.isObject()) {

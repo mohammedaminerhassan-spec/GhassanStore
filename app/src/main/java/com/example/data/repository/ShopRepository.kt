@@ -137,12 +137,6 @@ class ShopRepository @Inject constructor(
 
     suspend fun deleteProduct(id: String) = products.deleteProduct(id)
 
-    fun productPagingSource(query: String): androidx.paging.PagingSource<Int, com.example.data.database.ProductEntity> =
-        products.productPagingSource(query)
-
-    suspend fun upsertNetworkProducts(dtos: List<com.example.data.ai.dto.ProductSyncDto>) =
-        products.upsertNetworkProducts(dtos)
-
     suspend fun syncProductsFromServer(maxPages: Int = 20): Boolean =
         products.syncProductsFromServer(maxPages)
 
@@ -254,6 +248,13 @@ class ShopRepository @Inject constructor(
 
     suspend fun syncMessagesFromServer(conversationId: String, limit: Int = 100) =
         messaging.syncMessagesFromServer(conversationId, limit)
+
+    suspend fun loadOlderMessages(conversationId: String, limit: Int = 100): Int =
+        messaging.loadOlderMessages(conversationId, limit)
+
+    fun widenRecentWindow() {
+        messaging.widenRecentWindow()
+    }
 
     fun getMessages(conversationId: String) = messaging.getMessages(conversationId)
 

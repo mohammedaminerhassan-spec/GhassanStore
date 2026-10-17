@@ -5,6 +5,7 @@
 #include "../utils/Cache.h"
 #include "../utils/TextUtil.h"
 #include "../services/FcmService.h"
+#include "../services/GroqService.h"
 #include <json/json.h>
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
@@ -616,6 +617,20 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) return;
 
+                if (g_groq && !text.empty()) {
+                    try {
+                        services::ModerationResult mod = g_groq->moderate("رسالة", "", text, "ar");
+                        if (!mod.providerFailed && !mod.isSafe) {
+                            Json::Value err;
+                            err["type"] = "error";
+                            err["code"] = "CONTENT_POLICY_VIOLATION";
+                            err["reason"] = mod.reason.empty() ? "message violated community safety guidelines" : mod.reason;
+                            ChatWsController::sendToUser(senderId, err);
+                            return;
+                        }
+                    } catch (...) {}
+                }
+
                 auto trx = db->newTransaction();
                 if (!trx) return;
                 try { trx->execSqlSync("SET LOCAL statement_timeout='8s'"); } catch (...) {}
@@ -704,7 +719,20 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 return;
             }
 
-            auto deliverFn = [result, convId, senderId, text, mediaUrl, mType, idempotencyKey, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson, locationJson]() {
+            std::string senderName = senderId;
+            std::string senderAvatar;
+            try {
+                auto db = g_db ? g_db : drogon::app().getDbClient();
+                if (db) {
+                    auto sres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", senderId);
+                    if (!sres.empty()) {
+                        senderName = sres[0]["name"].as<std::string>();
+                        senderAvatar = sres[0]["avatar_uri"].as<std::string>();
+                    }
+                }
+            } catch (...) {}
+
+            auto deliverFn = [result, convId, senderId, senderName, senderAvatar, text, mediaUrl, mType, idempotencyKey, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson, locationJson]() {
                 if (!result.ok) return;
 
                 Json::Value ack;
@@ -723,6 +751,10 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 out["message"]["id"] = result.serverId;
                 out["message"]["sender_id"] = senderId;
                 out["message"]["senderId"] = senderId;
+                out["message"]["sender_name"] = senderName;
+                out["message"]["senderName"] = senderName;
+                out["message"]["sender_avatar"] = senderAvatar;
+                out["message"]["senderAvatar"] = senderAvatar;
                 out["message"]["text"] = text;
                 out["message"]["message_type"] = mType;
                 out["message"]["messageType"] = mType;
@@ -882,10 +914,10 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
     // the local instance ID to avoid double-delivery here.
     if (!userId.empty() && !rawJson.empty() && rawJson.size() <= 128u * 1024u) {
         try {
-            // P1.2 FIX: Use single shared process-level instance id so origin
-            // matches local process correctly and skips duplicate local delivery.
             const std::string payload = processInstanceId() + "\t" + userId + "\n" + rawJson;
-            ::utils::RedisCache::instance().publish("ws_fanout", payload);
+            ::utils::WorkerPools::chatPool().enqueue([payload]() {
+                try { ::utils::RedisCache::instance().publish("ws_fanout", payload); } catch (...) {}
+            });
         } catch (...) {}
     }
     return queued;

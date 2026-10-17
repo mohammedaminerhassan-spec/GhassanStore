@@ -14,6 +14,7 @@
 #include <vector>
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
+#include "../services/GroqService.h"
 using namespace drogon;
 
 std::string SocialController::extractUserId(const HttpRequestPtr& req) {
@@ -447,6 +448,10 @@ void SocialController::listComments(const HttpRequestPtr& req, std::function<voi
 
 void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
 
+    if (reelId.empty() || reelId.size() > 128) {
+        Json::Value e; e["error"] = "invalid_id";
+        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
     int limit = 200, offset = 0;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
@@ -524,6 +529,17 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     if (!socialActionAllowed(me, "comment", 10, 60)) {
         Json::Value e; e["error"]="rate_limited";
         auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+    }
+    // Moderation: reject unsafe comment text
+    if (g_groq && !text.empty()) {
+        try {
+            services::ModerationResult mod = g_groq->moderate("تعليق", "", text, "ar");
+            if (!mod.providerFailed && !mod.isSafe) {
+                Json::Value e; e["error"]="content_policy_violation";
+                e["reason"] = mod.reason.empty() ? "comment violated community safety guidelines" : mod.reason;
+                auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k422UnprocessableEntity); cb(r); return;
+            }
+        } catch (...) {}
     }
     try {
         auto db = resolveDb();

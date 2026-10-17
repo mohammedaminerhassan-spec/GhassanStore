@@ -77,8 +77,17 @@ class ChatViewModel @Inject constructor(
 
     init {
         wsClient.onReconnected = {
-            val active = _activeConversationId.value ?: return@onReconnected
-            runCatching { messageRepository.syncMessagesFromServer(active, 50) }
+            val active = _activeConversationId.value
+            if (active != null) {
+                viewModelScope.launch {
+                    try {
+                        messageRepository.syncMessagesFromServer(active, 50)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             wsClient.events.collect { event ->
@@ -128,7 +137,7 @@ class ChatViewModel @Inject constructor(
                     is ChatWsEvent.ReadReceipt -> {
                         if (event.conversationId == _activeConversationId.value) {
                             _messages.value = _messages.value.map { msg ->
-                                if (msg.senderId == event.userId) msg.copy(isRead = true) else msg
+                                if (msg.senderId == myId) msg.copy(isRead = true) else msg
                             }
                         }
                     }

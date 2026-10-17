@@ -120,6 +120,13 @@ class MessageRepositoryImpl(
     override suspend fun syncMessagesFromServer(conversationId: String, limit: Int): Boolean =
         shopRepository.syncMessagesFromServer(conversationId, limit)
 
+    override suspend fun loadOlderMessages(conversationId: String, limit: Int): Int =
+        shopRepository.loadOlderMessages(conversationId, limit)
+
+    override fun widenRecentWindow() {
+        shopRepository.widenRecentWindow()
+    }
+
     override suspend fun uploadMedia(fileUri: String, mimeType: String, privateMedia: Boolean): Result<String?> {
         return try {
             val url = shopRepository.uploadMedia(fileUri, mimeType, privateMedia)

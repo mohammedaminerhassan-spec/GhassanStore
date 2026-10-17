@@ -6,6 +6,7 @@
 #include "../utils/WorkerPools.h"
 #include "../utils/RequestOffload.h"
 #include "../utils/Cache.h"
+#include "../utils/ClientIp.h"
 #include "../services/AgoraService.h"
 #include "../services/EmailService.h"
 #include "../services/PasswordService.h"
@@ -82,39 +83,7 @@ private:
 } authLimiter("rl:auth", 20, 300), identifierLimiter("rl:ident", 10, 300);
 
 std::string clientIp(const HttpRequestPtr& req) {
-
-    const std::string peerIp = req->peerAddr().toIp();
-    auto isPrivate172 = [&]() {
-        if (peerIp.rfind("172.", 0) != 0) return false;
-        auto dot = peerIp.find('.', 4);
-        if (dot == std::string::npos || dot == 4 || dot > 7) return false;
-        int oct = 0;
-        for (size_t i = 4; i < dot; ++i) {
-            char c = peerIp[i];
-            if (c < '0' || c > '9') return false;
-            oct = oct * 10 + (c - '0');
-        }
-        return oct >= 16 && oct <= 31;
-    };
-    const bool trustedProxy = peerIp == "127.0.0.1" || peerIp == "::1" || peerIp == "::ffff:127.0.0.1" ||
-        peerIp.rfind("10.", 0) == 0 || peerIp.rfind("192.168.", 0) == 0 || isPrivate172() ||
-        peerIp.rfind("fd", 0) == 0 || peerIp.rfind("fe80:", 0) == 0;
-    if (!trustedProxy) return peerIp;
-
-    const std::string real = req->getHeader("X-Real-IP");
-    if (!real.empty()) return real;
-    const std::string fwd = req->getHeader("X-Forwarded-For");
-    if (!fwd.empty()) {
-
-        auto trim = [](std::string s) {
-            const auto a = s.find_first_not_of(" \t");
-            const auto b = s.find_last_not_of(" \t");
-            return (a == std::string::npos) ? std::string{} : s.substr(a, b - a + 1);
-        };
-        const auto comma = fwd.rfind(',');
-        return trim(comma == std::string::npos ? fwd : fwd.substr(comma + 1));
-    }
-    return req->peerAddr().toIp();
+    return ::utils::clientAddress(req);
 }
 
 std::string requestIp(const HttpRequestPtr& req) {
@@ -211,7 +180,7 @@ std::string randomSixDigitCode() {
 std::string codeHash(const std::string& code) {
 
     if (!g_jwt) return {};
-    const std::string raw = g_jwt->hmacSha256(g_jwt->getSecret(), code);
+    const std::string raw = g_jwt->hmacSha256(g_jwt->getSecret() + "|email-verify", code);
     static const char* hexd = "0123456789abcdef";
     std::string out; out.reserve(raw.size() * 2);
     for (unsigned char c : raw) { out.push_back(hexd[c >> 4]); out.push_back(hexd[c & 15]); }
@@ -416,13 +385,15 @@ void AuthController::logout(const HttpRequestPtr& req, std::function<void(const 
 
 void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     auto json = req->getJsonObject();
+    const std::string ip = requestIp(req);
 
     std::string refresh;
     if (json) {
         if ((*json).isMember("refresh_token") && (*json)["refresh_token"].isString()) refresh = (*json)["refresh_token"].asString();
         else if ((*json).isMember("refreshToken") && (*json)["refreshToken"].isString()) refresh = (*json)["refreshToken"].asString();
     }
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [refresh]() {
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [ip, refresh]() {
+        if (rateLimitedIp(ip)) return tooManyRequests();
         auto res = g_authService->refreshAccessRotating(refresh);
         Json::Value out;
         if (res.ok && !res.accessToken.empty()) {
@@ -629,10 +600,6 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
 
 void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    if (rateLimitedIp(ip)) {
-        Json::Value out; out["error"] = "too_many_attempts";
-        auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k429TooManyRequests); cb(r); return;
-    }
     auto json = req->getJsonObject();
 
     const std::string rawIdent = extractIdentifier(json ? json.get() : nullptr, req);
@@ -685,16 +652,16 @@ void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::functi
 
 void AuthController::verifyResetCode(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    if (rateLimitedIp(ip)) { Json::Value e; e["error"]="too_many_attempts"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return; }
     auto json=req->getJsonObject();
     const std::string rawIdent = extractIdentifier(json ? json.get() : nullptr, req);
     std::string code=json ? (*json).get("code","").asString() : req->getParameter("code");
-    if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) { Json::Value e; e["error"]="too_many_attempts"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return; }
     if (rawIdent.empty() || rawIdent.size() > 320 || code.size()!=6) { Json::Value e; e["error"]="invalid_code"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     const bool wantEmail = isEmailIdent(rawIdent);
     const std::string normEmail = wantEmail ? normalizeEmail(rawIdent) : std::string{};
     const std::string normPhone = wantEmail ? std::string{} : normalizePhone(rawIdent);
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [rawIdent, normEmail, normPhone, wantEmail, code]() {
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [ip, rawIdent, normEmail, normPhone, wantEmail, code]() {
+        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) return tooManyRequests();
         Json::Value out; auto db=g_db ? g_db : drogon::app().getDbClient();
         if (!db || !g_jwt) { out["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
         try {
@@ -742,10 +709,8 @@ void AuthController::verifyResetCode(const HttpRequestPtr& req, std::function<vo
 
 void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    if (rateLimitedIp(ip)) { Json::Value e; e["error"]="too_many_attempts"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return; }
     auto json=req->getJsonObject();
     const std::string rawIdent = extractIdentifier(json ? json.get() : nullptr, req);
-    if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) { Json::Value e; e["error"]="too_many_attempts"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return; }
     const std::string code=json ? (*json).get("code","").asString() : req->getParameter("code");
     std::string newPassword;
     if (json) {
@@ -757,7 +722,9 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
     const bool wantEmail = isEmailIdent(rawIdent);
     const std::string normEmail = wantEmail ? normalizeEmail(rawIdent) : std::string{};
     const std::string normPhone = wantEmail ? std::string{} : normalizePhone(rawIdent);
-    ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [rawIdent, normEmail, normPhone, wantEmail, code, newPassword = std::move(newPassword)]() mutable {
+    ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [ip, rawIdent, normEmail, normPhone, wantEmail, code, newPassword = std::move(newPassword)]() mutable {
+        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) return tooManyRequests();
         Json::Value out;
 
         auto db=g_db ? g_db : drogon::app().getDbClient();
@@ -861,10 +828,6 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
 
 void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    if (rateLimitedIp(ip)) {
-        Json::Value out; out["error"] = "too_many_attempts";
-        auto r = HttpResponse::newHttpJsonResponse(out); r->setStatusCode(k429TooManyRequests); cb(r); return;
-    }
     std::string auth = req->getHeader("Authorization");
     std::string uidStr;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uidStr = g_jwt->verifyAccessToken(auth.substr(7));
@@ -882,11 +845,6 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
     if (channel.empty()) channel = req->getParameter("channelName");
     if (channel.empty() || channel.size() > 64) { Json::Value e; e["error"]="invalid_channel"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
 
-    long long agoraHits = 0;
-    if (::utils::RedisCache::instance().incrWithTtl("agora:tok:" + uidStr, 60, agoraHits) && agoraHits > 10) {
-        Json::Value e; e["error"]="too_many_agora_tokens";
-        auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
-    }
     unsigned char uidBytes[4] = {0, 0, 0, 0};
     if (RAND_bytes(uidBytes, sizeof(uidBytes)) != 1) {
         Json::Value e; e["error"]="agora_token_unavailable";
@@ -896,7 +854,13 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
                    (static_cast<uint32_t>(uidBytes[2]) << 8) | static_cast<uint32_t>(uidBytes[3]);
     int uid = static_cast<int>((raw % 2000000000u) + 1u);
 
-    ::utils::offloadResponse(::utils::WorkerPools::callPool(), [uidStr, channel, uid]() {
+    ::utils::offloadResponse(::utils::WorkerPools::callPool(), [ip, uidStr, channel, uid]() {
+        if (rateLimitedIp(ip)) return tooManyRequests();
+        long long agoraHits = 0;
+        if (::utils::RedisCache::instance().incrWithTtl("agora:tok:" + uidStr, 60, agoraHits) && agoraHits > 10) {
+            Json::Value e; e["error"]="too_many_agora_tokens";
+            auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k429TooManyRequests); return r;
+        }
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
             if (!db || !g_agora) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); return r; }

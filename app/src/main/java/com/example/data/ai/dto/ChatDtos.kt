@@ -1,6 +1,5 @@
 package com.example.data.ai.dto
 
-import com.example.core.di.FlexibleLong
 import com.example.core.di.FlexibleString
 import com.example.data.websocket.ChatMessageDto
 import com.example.data.websocket.LocationShareDto
@@ -182,12 +181,6 @@ data class ServerCallDto(
     @Json(name = "callee_id") val calleeId: String = "",
 
     @FlexibleString @Json(name = "created_at") val createdAt: String = ""
-)
-
-@JsonClass(generateAdapter = true)
-data class CallsHistoryEnvelopeDto(
-    val calls: List<ServerCallDto> = emptyList(),
-    val count: Int = 0
 )
 
 @JsonClass(generateAdapter = true)

@@ -22,7 +22,7 @@ struct ExtMime { const char* ext; const char* mime; };
 
 const ExtMime kMimeTable[] = {
     {".jpg", "image/jpeg"}, {".jpeg", "image/jpeg"}, {".png", "image/png"},
-    {".webp", "image/webp"}, {".pdf", "application/pdf"}, {".mp4", "video/mp4"},
+    {".webp", "image/webp"}, {".gif", "image/gif"}, {".pdf", "application/pdf"}, {".mp4", "video/mp4"},
     {".m4v", "video/mp4"}, {".3gp", "video/3gpp"}, {".3g2", "video/3g2"},
     {".mp3", "audio/mpeg"}, {".aac", "audio/aac"}, {".m4a", "audio/mp4"},
     {".ogg", "audio/ogg"}, {".oga", "audio/ogg"}, {".opus", "audio/opus"},
@@ -334,7 +334,7 @@ bool MediaCleanup::validateFileSignature(const std::string& path, const std::str
     const std::string e = lowerAscii(ext);
     const bool isAudio = (e == ".mp3" || e == ".aac" || e == ".m4a" || e == ".ogg" ||
                           e == ".oga" || e == ".opus" || e == ".wav");
-    const bool isVideo = (e == ".mp4" || e == ".3gp" || e == ".3g2");
+    const bool isVideo = (e == ".mp4" || e == ".3gp" || e == ".3g2" || e == ".m4v" || e == ".mov");
     if (isAudio && fileSize < 1024) return false;
     if (isVideo && fileSize < 4096) return false;
 
@@ -358,7 +358,7 @@ bool MediaCleanup::validateFileSignature(const std::string& path, const std::str
         static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
         if (h.size() < 8) return false;
         for (int i = 0; i < 8; ++i) if (h[i] != sig[i]) return false;
-        return h.size() >= 12 && h[8] == 'I' && h[9] == 'H' && h[10] == 'D' && h[11] == 'R';
+        return h.size() >= 16 && h[12] == 'I' && h[13] == 'H' && h[14] == 'D' && h[15] == 'R';
     }
     if (e == ".webp") {
         return h.size() >= 12 && h[0] == 'R' && h[1] == 'I' && h[2] == 'F' && h[3] == 'F' &&
@@ -381,6 +381,14 @@ bool MediaCleanup::validateFileSignature(const std::string& path, const std::str
         return content.find("%%EOF") != std::string::npos;
     }
     if (isVideo) return hasFtyp(h);
+    if (e == ".webm" || e == ".mkv") {
+        if (fileSize < 1024) return false;
+        return h.size() >= 4 && h[0] == 0x1A && h[1] == 0x45 && h[2] == 0xDF && h[3] == 0xA3;
+    }
+    if (e == ".gif") {
+        return h.size() >= 6 && h[0] == 'G' && h[1] == 'I' && h[2] == 'F' && h[3] == '8' &&
+               (h[4] == '7' || h[4] == '9') && h[5] == 'a';
+    }
     if (e == ".mp3") {
         const bool id3 = (h[0] == 'I' && h[1] == 'D' && h[2] == '3');
         const bool sync = (h[0] == 0xFF && (h[1] & 0xE0) == 0xE0);

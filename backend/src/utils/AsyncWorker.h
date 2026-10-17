@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -21,7 +22,7 @@ public:
 
     std::size_t queueSize() const;
     std::size_t capacity() const;
-    bool running() const { return running_.load(std::memory_order_acquire); }
+    bool running() const { return state_ && state_->running.load(std::memory_order_acquire); }
 
     AsyncWorker() = default;
     ~AsyncWorker() { stop(); }
@@ -32,13 +33,16 @@ private:
 
     bool pushLocked(std::function<void()> task);
 
-    std::vector<std::thread> workers_;
-    std::queue<std::function<void()>> q_;
-    mutable std::mutex mtx_;
-    std::condition_variable cv_;
-    std::atomic<bool> running_{false};
-    std::atomic<std::size_t> active_{0};
+    struct State {
+        std::mutex mtx;
+        std::condition_variable cv;
+        std::queue<std::function<void()>> q;
+        std::atomic<bool> running{false};
+        std::atomic<std::size_t> active{0};
+    };
 
+    std::shared_ptr<State> state_;
+    std::vector<std::thread> workers_;
     std::atomic<std::size_t> capacity_{2048};
 };
 

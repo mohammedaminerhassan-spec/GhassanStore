@@ -373,31 +373,6 @@ class ChatWebSocketClient @Inject constructor(
         })
     }
 
-    fun sendSignal(
-        targetUserId: String,
-        signalType: String,
-        payload: JSONObject,
-        callType: String = "",
-        roomName: String = "",
-        callId: Long = 0L
-    ): Boolean {
-
-        if (targetUserId.isBlank() || callId <= 0L) return false
-        return sendJson(JSONObject().apply {
-            put("type", "signal")
-            put("targetUserId", targetUserId)
-            put("signalType", signalType)
-            put("callType", callType)
-            put("roomName", roomName)
-            put("callId", callId)
-            put("payload", payload)
-        })
-    }
-
-    fun sendPong() {
-        sendJson(JSONObject().apply { put("type", "pong") })
-    }
-
     private fun sendJson(json: JSONObject): Boolean {
         val ws = webSocket ?: return false
         return try { ws.send(json.toString()) } catch (_: Throwable) { false }

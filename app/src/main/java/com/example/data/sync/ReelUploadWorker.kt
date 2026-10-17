@@ -8,6 +8,7 @@ import androidx.work.WorkerParameters
 import com.example.core.security.SecureStorage
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ShopDao
+import com.example.data.media.FFmpegEngine
 import com.example.data.repository.MediaStore
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -36,6 +37,8 @@ class ReelUploadWorker @AssistedInject constructor(
     private val shopRepository: com.example.data.repository.ShopRepository,
     private val secureStorage: SecureStorage
 ) : CoroutineWorker(appContext, params) {
+
+    private val workerContext: Context = appContext
 
     companion object {
         const val KEY_REEL_ID = "reel_id"
@@ -99,7 +102,7 @@ class ReelUploadWorker @AssistedInject constructor(
         runCatching {
             setForeground(
                 androidx.work.ForegroundInfo(
-                    androidx.work.ForegroundInfo.DEFAULT_NOTIFICATION_ID + reelId.hashCode().and(0x0FFF),
+                    (reelId.hashCode() and 0xFFFF) + 1,
                     androidx.core.app.NotificationCompat.Builder(applicationContext, CHANNEL_ID)
                         .setContentTitle("جارٍ رفع الريل")
                         .setSmallIcon(android.R.drawable.stat_sys_upload)
@@ -117,7 +120,7 @@ class ReelUploadWorker @AssistedInject constructor(
             if (token.isNullOrEmpty()) {
                 Log.w(TAG, "No auth token — will retry later")
                 shopDao.markReelOutboxRetryable(reelId, "missing_auth_token")
-                return@try Result.retry()
+                return Result.retry()
             }
 
             // Step 1: Upload video to CDN
@@ -133,13 +136,26 @@ class ReelUploadWorker @AssistedInject constructor(
                 }
             }
 
+            // Step 1b: Generate + upload a real thumbnail (never the video URL itself)
+            var remoteThumbnail = ""
+            try {
+                val thumbUri = android.net.Uri.parse(outbox.localVideoUri)
+                val thumbResult = FFmpegEngine.generateThumbnail(workerContext, thumbUri, 1f)
+                if (thumbResult.isSuccess) {
+                    remoteThumbnail = shopRepository.uploadToCdn(thumbResult.getOrThrow().absolutePath)
+                    if (remoteThumbnail.isBlank()) remoteThumbnail = ""
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Thumbnail gen/upload failed for reel=$reelId: ${e.message}")
+            }
+
             // Step 2: Create reel on backend
             val resp = aiApiService.createReelOnServer(
                 com.example.data.ai.dto.CreateReelRequest(
                     id = reelId,
                     productId = outbox.productId,
                     videoUri = remoteVideo,
-                    thumbnailUri = remoteVideo,
+                    thumbnailUri = remoteThumbnail,
                     description = outbox.description,
                     merchantId = outbox.merchantId,
                     merchantName = outbox.merchantName
@@ -156,7 +172,7 @@ class ReelUploadWorker @AssistedInject constructor(
                     shopDao.insertReel(
                         local.copy(
                             videoUri = remoteVideo,
-                            thumbnailUri = remoteVideo,
+                            thumbnailUri = remoteThumbnail,
                             isVisible = serverVisible
                         ).resolved()
                     )
@@ -172,7 +188,7 @@ class ReelUploadWorker @AssistedInject constructor(
                     code == 409 -> {
                         shopDao.getReelById(reelId)?.let { local ->
                             shopDao.insertReel(
-                                local.copy(videoUri = remoteVideo, thumbnailUri = remoteVideo).resolved()
+                                local.copy(videoUri = remoteVideo, thumbnailUri = remoteThumbnail).resolved()
                             )
                         }
                         shopDao.deleteReelOutbox(reelId)

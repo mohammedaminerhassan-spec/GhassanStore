@@ -11,7 +11,6 @@
 #include <openssl/pem.h>
 #include <chrono>
 #include <fstream>
-#include <sstream>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -77,7 +76,7 @@ Json::Value buildCallDataOnlyMessage(const std::string& token,
     msg["message"]["data"]["type"] = "call_incoming";
     flattenExtraData(extraJson, msg["message"]["data"]);
     msg["message"]["android"]["priority"] = "HIGH";
-    msg["message"]["android"]["direct_boot_ok"] = "true";
+    msg["message"]["android"]["direct_boot_ok"] = true;
     // iOS: content-available=1 wakes app in background
     msg["message"]["apns"]["headers"]["apns-priority"] = "10";
     msg["message"]["apns"]["payload"]["aps"]["content-available"] = 1;
@@ -111,7 +110,6 @@ FcmService::ServiceAccount FcmService::parseServiceAccountOnce(const std::string
         Json::CharReaderBuilder rb;
         Json::Value sa;
         std::string errs;
-        std::istringstream iss(rawJsonOrPath);
         if (!utils::parseFast(rawJsonOrPath, sa)) {
             std::ifstream f(rawJsonOrPath);
             if (f) {
@@ -199,8 +197,6 @@ std::string FcmService::refreshAccessTokenNow() {
     auto resp = http_->postJsonWithHeaders("https://oauth2.googleapis.com/token", body, hdrs);
     if (resp.code != 200) return "";
     Json::Value j;
-    std::string errs;
-    std::istringstream iss2(resp.body);
     if (!utils::parseFast(resp.body, j)) return "";
     { std::lock_guard<std::mutex> lk(tokenMtx_); cachedToken_ = j.get("access_token","").asString(); tokenExpiry_ = now + j.get("expires_in", 3600).asInt64(); return cachedToken_; }
 }

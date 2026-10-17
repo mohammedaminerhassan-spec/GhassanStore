@@ -18,6 +18,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.runBlocking
 import kotlin.concurrent.withLock
 import okhttp3.Authenticator
+import okhttp3.CertificatePinner
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
@@ -53,6 +54,26 @@ internal object RefreshFailFast {
     }
 }
 
+internal object CertPinning {
+    private val configuredPins: List<String> by lazy {
+        BuildConfig.CERT_PINS.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    fun build(): CertificatePinner? {
+        if (configuredPins.isEmpty()) return null
+        val host = runCatching { java.net.URI(BuildConfig.BASE_URL).host?.lowercase() }.getOrNull()
+        if (host.isNullOrBlank()) return null
+        return try {
+            CertificatePinner.Builder().apply {
+                configuredPins.forEach { add(host, it) }
+            }.build()
+        } catch (e: Exception) {
+            android.util.Log.e("CertPinning", "invalid CERT_PINS configuration, pinning disabled", e)
+            null
+        }
+    }
+}
+
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
@@ -67,7 +88,6 @@ object NetworkModule {
     @Singleton
     fun provideMoshi(): Moshi = Moshi.Builder()
         .add(FlexibleStringAdapter())
-        .add(FlexibleLongAdapter())
         .add(KotlinJsonAdapterFactory())
         .build()
 
@@ -78,6 +98,7 @@ object NetworkModule {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .apply { CertPinning.build()?.let { certificatePinner(it) } }
         .build()
 
     @Provides
@@ -265,6 +286,7 @@ object NetworkModule {
                 activeChain.proceed(builder.build())
             }
             .authenticator(authenticator)
+            .apply { CertPinning.build()?.let { certificatePinner(it) } }
             .build()
     }
 
@@ -282,6 +304,7 @@ object NetworkModule {
             if (host.startsWith("192.168.") || host.startsWith("10.")) return true
             // Allow ngrok and similar tunnels used during development
             if (host.endsWith(".ngrok.io") || host.endsWith(".ngrok-free.app") ||
+                host.endsWith(".ngrok-free.dev") ||
                 host.endsWith(".loca.lt") || host.endsWith(".serveo.net")) return true
         }
         return false
@@ -298,6 +321,7 @@ object NetworkModule {
             .writeTimeout(15, TimeUnit.SECONDS)
             .pingInterval(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+            .apply { CertPinning.build()?.let { certificatePinner(it) } }
             .build()
     }
 

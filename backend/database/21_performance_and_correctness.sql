@@ -81,8 +81,21 @@ BEGIN
     END IF;
 END $$;
 
-ALTER TABLE notifications ALTER COLUMN metadata_json TYPE jsonb
-    USING NULLIF(metadata_json, '')::jsonb;
+DO $$
+DECLARE
+    current_type TEXT;
+BEGIN
+    SELECT data_type INTO current_type
+    FROM information_schema.columns
+    WHERE table_name = 'notifications' AND column_name = 'metadata_json';
+
+    IF current_type IS DISTINCT FROM 'jsonb' THEN
+        ALTER TABLE notifications ALTER COLUMN metadata_json DROP DEFAULT;
+        ALTER TABLE notifications ALTER COLUMN metadata_json TYPE jsonb
+            USING COALESCE(NULLIF(metadata_json, ''), '{}')::jsonb;
+        ALTER TABLE notifications ALTER COLUMN metadata_json SET DEFAULT '{}'::jsonb;
+    END IF;
+END $$;
 
 -- jsonb_ops (not jsonb_path_ops) because the lookup is a containment test
 -- (@> jsonb_build_object(...)), which jsonb_path_ops cannot serve.

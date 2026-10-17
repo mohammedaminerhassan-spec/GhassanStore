@@ -55,12 +55,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import com.example.core.localization.AppLanguage
 import com.example.core.util.GeoUtils
+import com.example.ui.theme.LocalAppColors
 import com.example.ui.components.OsmMapView
 import com.example.data.media.VoiceRecorder
 import com.example.data.websocket.ChatMessageDto
 import com.example.data.websocket.ProductShareDto
 import com.example.ui.viewmodel.ChatViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
@@ -523,12 +525,13 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     reverseLayout = true
                 ) {
+                    items(messages, key = { it.id }) { msg ->
+                        WhatsAppMessageBubble(msg, otherUserId, chatViewModel.currentUserId, onProductClick)
+                    }
                     item(key = "__history_loader__") {
-                        val oldestVisible = remember(messages) {
-                            messages.getOrNull(messages.lastIndex - scrollState.firstVisibleItemIndex)
-                        }
-                        val reachedTop = scrollState.firstVisibleItemIndex <= 2
-                        if (reachedTop && oldestVisible != null) {
+                        val lastIdx = scrollState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                        val reachedTop = messages.isNotEmpty() && lastIdx != null && lastIdx >= messages.size - 1
+                        if (reachedTop) {
                             LaunchedEffect(messages.size) {
                                 chatViewModel.loadOlderMessages(conversationId)
                             }
@@ -545,9 +548,6 @@ fun ChatScreen(
                         } else {
                             androidx.compose.foundation.layout.Spacer(Modifier.height(1.dp))
                         }
-                    }
-                    items(messages, key = { it.id }) { msg ->
-                        WhatsAppMessageBubble(msg, otherUserId, chatViewModel.currentUserId, onProductClick)
                     }
                 }
             }
@@ -945,7 +945,7 @@ private fun WaVoiceBubble(
             isPlaying = false
             return@LaunchedEffect
         }
-        while (kotlinx.coroutines.isActive && isPlaying) {
+        while (isActive && isPlaying) {
             val playing = runCatching { player.isPlaying }.getOrDefault(false)
             if (!playing) break
             val d = runCatching { player.duration }.getOrDefault(0).coerceAtLeast(1)
@@ -1480,7 +1480,7 @@ private fun WaLocationBubble(
                     .fillMaxWidth()
                     .height(150.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(WaBubbleIncoming)
+                    .background(WaIncomingDark)
                     .clickable { openFull = true },
                 contentAlignment = Alignment.Center
             ) {

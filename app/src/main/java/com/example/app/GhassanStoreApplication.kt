@@ -11,6 +11,7 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import com.example.BuildConfig
+import com.example.core.di.CertPinning
 import com.example.data.ai.remote.TokenStore
 import com.example.data.calls.CallRepository
 import com.example.data.sync.SyncManager
@@ -41,6 +42,7 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
         val apiHost = baseUrl.toHttpUrlOrNull()?.host.orEmpty()
 
         val okHttp = OkHttpClient.Builder()
+            .apply { CertPinning.build()?.let { certificatePinner(it) } }
             .addInterceptor { chain ->
                 val original = chain.request()
                 val url = original.url.toString()

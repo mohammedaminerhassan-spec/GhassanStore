@@ -58,6 +58,7 @@ class SessionState(
                 val existing = shopDao.getMerchantById(canonicalId)
                 if (existing != null) _currentUser.value = existing
             }
+            try { com.example.data.sync.SyncBroadcastReceiver.registerNetworkCallback(context.applicationContext) } catch (_: Exception) {}
         } else {
             _currentUser.value = null
 
@@ -170,6 +171,7 @@ class SessionState(
         com.example.core.di.RefreshFailFast.reset()
         com.example.data.ai.remote.TokenStore.clearToken()
         com.example.data.calls.CallSignaling.stop()
+        try { com.example.data.sync.SyncBroadcastReceiver.unregisterNetworkCallback(context) } catch (_: Exception) {}
 
         try { chatWsClient?.disconnect() } catch (_: Exception) {}
 

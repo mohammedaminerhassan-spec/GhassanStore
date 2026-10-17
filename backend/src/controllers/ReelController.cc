@@ -25,6 +25,7 @@ const char* const kReelSelect =
     "COALESCE(r.width,0) AS width,COALESCE(r.height,0) AS height,"
     "r.views_count,r.likes_count,r.comments_count,r.merchant_id,r.merchant_name,"
     "COALESCE(NULLIF(r.merchant_avatar,''),COALESCE(m.avatar_uri,'')) AS merchant_avatar,"
+    "COALESCE(r.moderation_status,'approved') AS moderation_status,"
     "r.date_added,r.created_at "
     "FROM reels r LEFT JOIN merchants m ON m.id = r.merchant_id ";
 
@@ -285,6 +286,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         ::utils::RedisCache::instance().set(cacheKey, cacheVal, 10);
         cb(resp);
     } catch (const std::exception& e) {
+        LOG_ERROR << "reel list failed: " << e.what();
         Json::Value err; err["error"] = "internal";
         auto r = HttpResponse::newHttpJsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
@@ -658,7 +660,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        auto chk = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1 AND is_deleted=false", id);
+        auto chk = db->execSqlSync("SELECT merchant_id, COALESCE(moderation_status,'approved') AS moderation_status FROM reels WHERE id=$1 AND is_deleted=false", id);
         if (chk.empty()) {
             Json::Value e; e["error"]="not_found";
             auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
@@ -694,7 +696,17 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             pushSet("category", c);
         }
         if (j->isMember("is_visible") || j->isMember("isVisible")) {
-            const bool vis = j->get("is_visible", j->get("isVisible", true)).asBool();
+            const bool vis = j->isMember("is_visible")
+                ? j->get("is_visible", true).asBool()
+                : j->get("isVisible", true).asBool();
+            if (vis) {
+                const std::string st = chk[0]["moderation_status"].isNull()
+                    ? "approved" : chk[0]["moderation_status"].as<std::string>();
+                if (st != "approved") {
+                    Json::Value e; e["error"]="reel_not_approved";
+                    auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+                }
+            }
             pushSet("is_visible", vis ? "true" : "false", "::boolean");
         }
 
@@ -801,6 +813,7 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
         auto res = db->execSqlSync(
             "UPDATE reels SET views_count=views_count+1 WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
         if (res.empty()) {
+            if (redisAvailable) ::utils::RedisCache::instance().del(debounceKey);
             Json::Value e; e["error"] = "not_found";
             auto r = HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
         }

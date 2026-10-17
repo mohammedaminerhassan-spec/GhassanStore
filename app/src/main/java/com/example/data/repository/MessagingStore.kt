@@ -344,42 +344,41 @@ class MessagingStore(
             val myId = session.currentUserValue()?.id
             val remote = response.body()?.messages.orEmpty()
             if (remote.isEmpty()) return@withContext true
-            val entities = remote.asSequence()
-                .filter { it.id.isNotBlank() }
-                .filter { shopDao.findMessageById(it.id) == null }
-                .map { message ->
-                    val product = message.product
-                    com.example.data.database.MessageEntity(
-                        id = message.id,
-                        conversationId = conversationId,
-                        senderId = message.senderId,
-                        messageText = message.text,
-                        messageType = message.messageType,
-                        mediaUrl = message.mediaUrl,
-                        isRead = message.isRead || message.senderId == myId,
-                        timestamp = message.createdAt.toLongOrNull() ?: System.currentTimeMillis(),
-                        status = "SENT",
-                        conversationSeq = message.conversationSeq,
-                        durationSeconds = message.durationSeconds,
-                        fileName = message.fileName,
-                        fileSize = message.fileSize,
-                        mimeType = message.mimeType,
-                        thumbnailUrl = message.thumbnailUrl,
-                        productJson = message.location?.let { l ->
-                            org.json.JSONObject().apply {
-                                put("lat", l.lat); put("lng", l.lng)
-                                put("address", l.address); put("name", l.name)
-                            }.toString()
-                        } ?: product?.let { p ->
-                            org.json.JSONObject().apply {
-                                put("id", p.id); put("title", p.title); put("price", p.price)
-                                put("currency", p.currency); put("image", p.image)
-                            }.toString()
-                        } ?: ""
-                    )
-                }
-                .sortedBy { it.conversationSeq }
-                .toList()
+            val entities = mutableListOf<com.example.data.database.MessageEntity>()
+            for (message in remote) {
+                if (message.id.isBlank()) continue
+                if (shopDao.findMessageById(message.id) != null) continue
+                val product = message.product
+                entities += com.example.data.database.MessageEntity(
+                    id = message.id,
+                    conversationId = conversationId,
+                    senderId = message.senderId,
+                    messageText = message.text,
+                    messageType = message.messageType,
+                    mediaUrl = message.mediaUrl,
+                    isRead = message.isRead || message.senderId == myId,
+                    timestamp = message.createdAt.toLongOrNull() ?: System.currentTimeMillis(),
+                    status = "SENT",
+                    conversationSeq = message.conversationSeq,
+                    durationSeconds = message.durationSeconds,
+                    fileName = message.fileName,
+                    fileSize = message.fileSize,
+                    mimeType = message.mimeType,
+                    thumbnailUrl = message.thumbnailUrl,
+                    productJson = message.location?.let { l ->
+                        org.json.JSONObject().apply {
+                            put("lat", l.lat); put("lng", l.lng)
+                            put("address", l.address); put("name", l.name)
+                        }.toString()
+                    } ?: product?.let { p ->
+                        org.json.JSONObject().apply {
+                            put("id", p.id); put("title", p.title); put("price", p.price)
+                            put("currency", p.currency); put("image", p.image)
+                        }.toString()
+                    } ?: ""
+                )
+            }
+            entities.sortBy { it.conversationSeq }
             if (entities.isNotEmpty()) {
                 shopDao.insertMessages(entities)
                 val newest = entities.maxBy { it.timestamp }
@@ -418,42 +417,42 @@ class MessagingStore(
             if (remote.isEmpty()) return@withContext 0
             val minSeq = shopDao.latestConversationSeq(conversationId) ?: Long.MAX_VALUE
             val myId = session.currentUserValue()?.id
-            val entities = remote.asSequence()
-                .filter { it.id.isNotBlank() && shopDao.findMessageById(it.id) == null }
-                .filter { it.conversationSeq <= 0L || it.conversationSeq < minSeq }
-                .map { message ->
-                    val product = message.product
-                    com.example.data.database.MessageEntity(
-                        id = message.id,
-                        conversationId = conversationId,
-                        senderId = message.senderId,
-                        messageText = message.text,
-                        messageType = message.messageType,
-                        mediaUrl = message.mediaUrl,
-                        isRead = message.isRead || message.senderId == myId,
-                        timestamp = message.createdAt.toLongOrNull() ?: System.currentTimeMillis(),
-                        status = "SENT",
-                        conversationSeq = message.conversationSeq,
-                        durationSeconds = message.durationSeconds,
-                        fileName = message.fileName,
-                        fileSize = message.fileSize,
-                        mimeType = message.mimeType,
-                        thumbnailUrl = message.thumbnailUrl,
-                        productJson = message.location?.let { l ->
-                            org.json.JSONObject().apply {
-                                put("lat", l.lat); put("lng", l.lng)
-                                put("address", l.address); put("name", l.name)
-                            }.toString()
-                        } ?: product?.let { p ->
-                            org.json.JSONObject().apply {
-                                put("id", p.id); put("title", p.title); put("price", p.price)
-                                put("currency", p.currency); put("image", p.image)
-                            }.toString()
-                        } ?: ""
-                    )
-                }
-                .sortedBy { it.conversationSeq }
-                .toList()
+            val entities = mutableListOf<com.example.data.database.MessageEntity>()
+            for (message in remote) {
+                if (message.id.isBlank()) continue
+                if (shopDao.findMessageById(message.id) != null) continue
+                if (message.conversationSeq > 0L && message.conversationSeq >= minSeq) continue
+                val product = message.product
+                entities += com.example.data.database.MessageEntity(
+                    id = message.id,
+                    conversationId = conversationId,
+                    senderId = message.senderId,
+                    messageText = message.text,
+                    messageType = message.messageType,
+                    mediaUrl = message.mediaUrl,
+                    isRead = message.isRead || message.senderId == myId,
+                    timestamp = message.createdAt.toLongOrNull() ?: System.currentTimeMillis(),
+                    status = "SENT",
+                    conversationSeq = message.conversationSeq,
+                    durationSeconds = message.durationSeconds,
+                    fileName = message.fileName,
+                    fileSize = message.fileSize,
+                    mimeType = message.mimeType,
+                    thumbnailUrl = message.thumbnailUrl,
+                    productJson = message.location?.let { l ->
+                        org.json.JSONObject().apply {
+                            put("lat", l.lat); put("lng", l.lng)
+                            put("address", l.address); put("name", l.name)
+                        }.toString()
+                    } ?: product?.let { p ->
+                        org.json.JSONObject().apply {
+                            put("id", p.id); put("title", p.title); put("price", p.price)
+                            put("currency", p.currency); put("image", p.image)
+                        }.toString()
+                    } ?: ""
+                )
+            }
+            entities.sortBy { it.conversationSeq }
             if (entities.isEmpty()) return@withContext 0
             shopDao.insertMessages(entities)
             widenRecentWindow()

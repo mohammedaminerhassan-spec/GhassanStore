@@ -45,6 +45,8 @@ import com.example.data.calls.CallRepository
 import com.example.data.calls.CallSessionManager
 import com.example.data.calls.CallSessionManager.CallSignalEvent
 import com.example.data.media.AgoraCallManager
+import com.example.data.calls.startCallForegroundService
+import com.example.data.calls.stopCallForegroundService
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -80,6 +82,7 @@ fun VideoCallScreen(
     fun endCallLocally(notifyBackend: Boolean, showToast: String? = null) {
         if (finished) return
         finished = true
+        scope.launch { stopCallForegroundService(context) }
         if (showToast != null) {
             Toast.makeText(context, showToast, Toast.LENGTH_SHORT).show()
         }
@@ -106,6 +109,7 @@ fun VideoCallScreen(
                 override fun onJoined() {
                     isCallConnected = true
                     CallSessionManager.markConnected()
+                    scope.launch { startCallForegroundService(context) }
                 }
 
                 override fun onRemoteUserJoined(uid: Int) {

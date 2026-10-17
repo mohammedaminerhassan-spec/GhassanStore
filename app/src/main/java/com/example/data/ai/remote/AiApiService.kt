@@ -9,15 +9,6 @@ interface AiApiService {
     @GET("api/v1/health")
     suspend fun getHealth(): Response<HealthResponseDto>
 
-    @Deprecated("Use moderateContentJson; kept for backward compat")
-    @POST("api/v1/moderation/check")
-    suspend fun moderateContent(
-        @Query("title") title: String,
-        @Query("category") category: String,
-        @Query("description") description: String,
-        @Query("language") language: String
-    ): Response<com.example.data.ai.dto.ContentModerationResponseDto>
-
     @POST("api/v1/moderation/check")
     suspend fun moderateContentJson(
         @Body request: com.example.data.ai.dto.ModerationCheckRequest
@@ -135,9 +126,6 @@ interface AiApiService {
         @Path("userId") targetUserId: String
     ): Response<ConversationCreateResponseDto>
 
-    @GET("api/v1/calls/history")
-    suspend fun getCallHistory(): Response<CallsHistoryEnvelopeDto>
-
     @POST("api/v1/calls/initiate")
     suspend fun initiateCall(
         @Body request: InitiateCallRequestDto
@@ -226,9 +214,6 @@ interface AiApiService {
     suspend fun createReelOnServer(
         @Body request: com.example.data.ai.dto.CreateReelRequest
     ): Response<CreateReelResponseDto>
-
-    @GET("api/v1/messages")
-    suspend fun getMessages(): Response<List<com.example.data.ai.dto.MessageConversationDto>>
 
     @POST("api/v1/auth/verify-email")
     suspend fun verifyEmail(

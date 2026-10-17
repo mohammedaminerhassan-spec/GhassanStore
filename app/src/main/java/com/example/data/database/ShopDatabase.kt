@@ -286,14 +286,8 @@ interface ShopDao {
     @Query("SELECT * FROM products WHERE id IN (:ids)")
     suspend fun getProductsByIds(ids: List<String>): List<ProductEntity>
 
-    @Query("SELECT * FROM products WHERE (:q = '' OR title LIKE '%' || :q || '%' ESCAPE '\\' OR description LIKE '%' || :q || '%' ESCAPE '\\') ORDER BY dateAdded DESC, id DESC")
-    fun pagingSearch(q: String): androidx.paging.PagingSource<Int, ProductEntity>
-
     @Query("SELECT * FROM products WHERE merchantId = :merchantId ORDER BY dateAdded DESC")
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>>
-
-    @Query("SELECT * FROM products WHERE merchantId = :merchantId ORDER BY dateAdded DESC LIMIT :limit OFFSET :offset")
-    suspend fun getProductsByMerchantSync(merchantId: String, limit: Int, offset: Int): List<ProductEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertProduct(product: ProductEntity)
@@ -440,13 +434,7 @@ interface ShopDao {
     suspend fun removeFollower(myId: String, targetId: String)
 
     @Query("SELECT COUNT(*) FROM followers WHERE followingId = :userId")
-    suspend fun getFollowerCount(userId: String): Int
-
-    @Query("SELECT COUNT(*) FROM followers WHERE followingId = :userId")
     fun getFollowerCountFlow(userId: String): Flow<Int>
-
-    @Query("SELECT COUNT(*) FROM followers WHERE followerId = :userId")
-    suspend fun getFollowingCount(userId: String): Int
 
     @Query("SELECT * FROM local_notifications ORDER BY createdAt DESC")
     fun getNotifications(): Flow<List<NotificationEntity>>

@@ -133,7 +133,7 @@ fun OsmMapView(
             lifecycleOwner.lifecycle.removeObserver(observer)
             mapView.onPause()
             mapView.overlays.clear()
-            mapView.setTileSource(null as org.osmdroid.tileprovider.tilesource.TileSource?)
+            mapView.setTileSource(null as org.osmdroid.tileprovider.tilesource.ITileSource?)
             mapView.onDetach()
         }
     }
@@ -183,7 +183,7 @@ fun OsmMapView(
             runCatching {
                 mv.onPause()
                 mv.overlays.clear()
-                mv.setTileSource(null as org.osmdroid.tileprovider.tilesource.TileSource?)
+                mv.setTileSource(null as org.osmdroid.tileprovider.tilesource.ITileSource?)
                 mv.onDetach()
             }
         },

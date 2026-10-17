@@ -571,7 +571,11 @@ LaunchedEffect(user, currentRoute) {
                             userId = callUserId,
                             lang = lang,
                             onEndCall = { navController.popBackStack() },
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onSwitchToVideo = {
+                                navController.popBackStack()
+                                navController.navigate(Screen.VideoCall.createRoute(callName, callInitial, callUserId))
+                            }
                         )
                     }
                     composable(Screen.VideoCall.route) { backStackEntry ->
@@ -591,7 +595,11 @@ LaunchedEffect(user, currentRoute) {
                             userId = callUserId,
                             lang = lang,
                             onEndCall = { navController.popBackStack() },
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onSwitchToVoice = {
+                                navController.popBackStack()
+                                navController.navigate(Screen.VoiceCall.createRoute(callName, callInitial, callUserId))
+                            }
                         )
                     }
                     composable(Screen.EmailVerification.route) { backStackEntry ->

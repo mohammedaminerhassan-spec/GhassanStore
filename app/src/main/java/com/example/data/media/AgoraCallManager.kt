@@ -8,9 +8,6 @@ import io.agora.rtc2.IRtcEngineEventHandler
 import io.agora.rtc2.RtcEngine
 import io.agora.rtc2.RtcEngineConfig
 import io.agora.rtc2.video.VideoCanvas
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 class AgoraCallManager(
     context: Context,
@@ -128,7 +125,8 @@ class AgoraCallManager(
         } catch (_: Exception) {
         }
         try {
-            eng.release()
+            RtcEngine.destroy()
         } catch (_: Exception) {
         }
     }
+}

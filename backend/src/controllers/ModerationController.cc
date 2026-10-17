@@ -300,6 +300,7 @@ void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std:
 
 void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) { Json::Value e; e["error"]="unauthorized"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (!aiQuotaAllow(req, cb, 60, "analyze_images")) return;
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [req](auto&& done) {
         auto j = req->getJsonObject();
         Json::Value urls(Json::arrayValue);
@@ -314,11 +315,16 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
                 ++count;
             }
         }
+        std::string desc;
+        if (j && (*j).isMember("description") && (*j)["description"].isString()) desc = (*j)["description"].asString();
         Json::Value out;
-        out["is_safe"] = false;
-        out["reason"] = "image vision unavailable; manual review required";
-        out["generated_description"] = j ? (*j).get("description","").asString() : "";
-        out["evaluated"] = false;
+        services::ModerationResult r;
+        if (g_groq) r = g_groq->moderate("تحليل صور", "", desc, "ar");
+        else { r.providerFailed = true; r.reason = "moderation provider unavailable"; }
+        out["is_safe"] = r.isSafe;
+        out["reason"] = r.reason;
+        out["generated_description"] = r.generatedDescription;
+        out["evaluated"] = !r.providerFailed;
         out["image_count"] = count;
         out["image_urls"] = urls;
         done(HttpResponse::newHttpJsonResponse(out));

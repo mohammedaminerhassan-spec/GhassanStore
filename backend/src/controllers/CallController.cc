@@ -3,7 +3,6 @@
 #include "../utils/RequestOffload.h"
 #include "ChatWsController.h"
 #include "../services/FcmService.h"
-#include "../services/AgoraService.h"
 #include "../utils/Globals.h"
 #include "../utils/WorkerPools.h"
 #include <json/json.h>
@@ -49,6 +48,7 @@ private:
  * Marks them as 'missed' in PostgreSQL and notifies both parties via WebSocket.
  * Called at the start of every createBlocking() so stale rows are cleaned up
  * on each new call attempt without needing a separate cron job.
+ */
 }
 
 void CallController::expireStaleRingingCalls() noexcept {

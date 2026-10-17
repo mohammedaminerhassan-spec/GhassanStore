@@ -24,13 +24,6 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
 
                 if (isNetworkAvailable(context)) triggerSync(context)
             }
-
-            "android.net.conn.CONNECTIVITY_CHANGE" -> {
-                if (isNetworkAvailable(context)) {
-                    Log.d(TAG, "Network connected (legacy broadcast) - triggering sync")
-                    triggerSync(context)
-                }
-            }
         }
     }
 
@@ -82,7 +75,7 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-
+                        Log.d("SyncNetworkCallback", "Network capabilities changed")
                     }
                 }
             }

@@ -95,7 +95,7 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
             normEmail, normPhone, login);
         if (res.empty()) {
 
-            try { services::PasswordService::verifyPbkdf2("dummy-timing-burn-0123456789", "PBKDF2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="); } catch (...) {}
+            try { services::PasswordService::verifyPbkdf2("dummy-timing-burn-0123456789", "PBKDF2$600000$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"); } catch (...) {}
             return {false,"","","","Invalid credentials",{}};
         }
         auto row = res[0];
@@ -695,6 +695,7 @@ bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string&
         if (sub.empty()) { LOG_WARN << "firebase-verify: missing sub"; return false; }
         long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         if (j.get("exp",0).asInt64() < now) { LOG_WARN << "firebase-verify: expired"; return false; }
+        if (!j.get("email_verified", false).asBool()) { LOG_WARN << "firebase-verify: email not verified"; return false; }
         outEmail = j.get("email","").asString();
         outName = j.get("name","").asString();
         outAvatar = j.get("picture","").asString();
@@ -1143,20 +1144,13 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
         std::string aud = j.get("aud","").asString();
         if (aud.empty()) return false;
         const char* expectedAud = std::getenv("GOOGLE_CLIENT_ID");
-        const char* envVal = std::getenv("ENV");
-        const char* renderFlag = std::getenv("RENDER");
-        const char* ociFlag = std::getenv("ORACLE_CLOUD");
-        bool isProd = (envVal && std::string(envVal)=="prod") ||
-                      (renderFlag && *renderFlag) || (ociFlag && *ociFlag);
-        if (isProd && (!expectedAud || std::string(expectedAud).size() < 5)) {
-            LOG_FATAL << "GOOGLE_CLIENT_ID must be configured in production — fail-closed (P1.5)";
+        if (!expectedAud || std::string(expectedAud).size() < 5) {
+            LOG_FATAL << "GOOGLE_CLIENT_ID must be configured — fail-closed";
             return false;
         }
-        if (expectedAud && std::string(expectedAud).size() > 5) {
-            if (aud != expectedAud) {
-                LOG_WARN << "Google aud mismatch: got " << aud << " expected " << expectedAud;
-                return false;
-            }
+        if (aud != expectedAud) {
+            LOG_WARN << "Google aud mismatch: got " << aud << " expected " << expectedAud;
+            return false;
         }
         std::string issStr = j.get("iss","").asString();
         if (issStr != "https://accounts.google.com" && issStr != "accounts.google.com") { LOG_WARN << "google-verify: iss=" << issStr; return false; }

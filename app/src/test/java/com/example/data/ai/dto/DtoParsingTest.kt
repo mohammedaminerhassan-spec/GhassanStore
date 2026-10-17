@@ -1,6 +1,5 @@
 package com.example.data.ai.dto
 
-import com.example.core.di.FlexibleLongAdapter
 import com.example.core.di.FlexibleStringAdapter
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -11,7 +10,6 @@ class DtoParsingTest {
 
     private val moshi: Moshi = Moshi.Builder()
         .add(FlexibleStringAdapter())
-        .add(FlexibleLongAdapter())
         .add(KotlinJsonAdapterFactory())
         .build()
 

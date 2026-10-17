@@ -64,7 +64,9 @@ CREATE TABLE IF NOT EXISTS products (
     barcode_type TEXT NOT NULL DEFAULT '',
     search_vector TSVECTOR,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    is_visible BOOLEAN NOT NULL DEFAULT TRUE,
+    moderation_status TEXT NOT NULL DEFAULT 'approved'
 );
 CREATE INDEX IF NOT EXISTS idx_products_merchant ON products(merchant_id);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
@@ -76,6 +78,8 @@ CREATE INDEX IF NOT EXISTS idx_products_merchant_active_date ON products(merchan
 CREATE INDEX IF NOT EXISTS idx_products_category_active_date ON products(category, date_added DESC) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_active_cursor ON products(date_added DESC, id DESC) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_created ON products(created_at) WHERE is_deleted=false;
+CREATE INDEX IF NOT EXISTS idx_products_visible ON products(is_deleted, is_visible, date_added DESC);
+CREATE INDEX IF NOT EXISTS idx_products_moderation_status ON products(moderation_status) WHERE is_deleted=false;
 
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='barcode_value') THEN
@@ -476,7 +480,7 @@ CREATE TABLE IF NOT EXISTS media_assets (
     storage_kind TEXT NOT NULL DEFAULT 'local',
     local_path TEXT NOT NULL DEFAULT '',
     remote_public_id TEXT NOT NULL DEFAULT '',
-    owner_id TEXT REFERENCES merchants(id) ON DELETE CASCADE,
+    owner_id TEXT REFERENCES merchants(id) ON DELETE SET NULL,
     kind TEXT NOT NULL DEFAULT 'private',
     ref_table TEXT NOT NULL DEFAULT '',
     ref_id TEXT NOT NULL DEFAULT '',

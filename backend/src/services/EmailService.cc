@@ -6,6 +6,7 @@
 #include <trantor/utils/Logger.h>
 #include <cstdlib>
 #include <chrono>
+#include <sstream>
 
 namespace services {
 
@@ -17,12 +18,34 @@ long long bumpCounter(const std::string& key, int windowSec) {
     return -1;
 }
 
+std::string providerReason(const std::string& body) {
+    if (body.empty() || body.size() > 4096) return {};
+    Json::CharReaderBuilder rb;
+    rb["collectComments"] = false;
+    Json::Value v;
+    std::string errs;
+    std::istringstream is(body);
+    if (!Json::parseFromStream(rb, is, &v, &errs)) return {};
+    const std::string msg = v.get("message", "").asString();
+    const std::string name = v.get("name", "").asString();
+    std::string out = name.empty() ? msg : (name + ": " + msg);
+    if (out.size() > 300) out.resize(300);
+    return out;
+}
+
+const char* envValue(const char* primary, const char* fallback) {
+    const char* v = std::getenv(primary);
+    if (v && *v) return v;
+    const char* f = std::getenv(fallback);
+    return (f && *f) ? f : nullptr;
+}
+
 }
 
 bool EmailService::send(const std::string& to, const std::string& subject, const std::string& textBody) {
     try {
         const char* key = std::getenv("RESEND_API_KEY");
-        const char* from = std::getenv("RESET_FROM_EMAIL");
+        const char* from = envValue("RESEND_FROM_EMAIL", "RESET_FROM_EMAIL");
         if (!key || !*key || !from || !*from || to.empty()) return false;
         if (to.size() > 320 || subject.size() > 200 || textBody.size() > 10000) return false;
         if (to.find('@') == std::string::npos) return false;
@@ -68,11 +91,17 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
             breaker.onFailure();
             probeGuard.dismiss();
         }
-        if (resp.code == 429) {
-            LOG_WARN << "EmailService: provider rate limited, recipient=" << to;
+        if (resp.code == 0) {
+            LOG_WARN << "EmailService: transport failure recipient=" << to
+                      << " err=" << resp.error.substr(0, 200);
+        } else if (resp.code == 429) {
+            LOG_WARN << "EmailService: provider rate limited, recipient=" << to
+                      << " reason=" << providerReason(resp.body);
         } else if (resp.code >= 400) {
             LOG_WARN << "EmailService: provider rejected request code=" << resp.code
-                      << " recipient=" << to;
+                      << " recipient=" << to
+                      << " from=" << from
+                      << " reason=" << providerReason(resp.body);
         }
         return false;
     } catch (...) {

@@ -88,6 +88,20 @@ fun ProfileScreen(
         if (subscriptionTier.isGold) "✦ بائع ذهبي" else "✓ بائع مميز"
     } else "بائع معتمد"
 
+    val storePrefsKey = user?.id ?: ""
+    val storeData = remember(storePrefsKey) {
+        mutableStateOf(
+            Triple(
+                prefs.getString("store_bio_$storePrefsKey", null)
+                    ?: prefs.getString("merchant_bio_$storePrefsKey", null),
+                prefs.getString("store_response_$storePrefsKey", null)
+                    ?: prefs.getString("merchant_response_$storePrefsKey", null),
+                prefs.getString("store_payment_$storePrefsKey", null)
+                    ?: prefs.getString("merchant_payment_$storePrefsKey", null)
+            )
+        )
+    }
+
     if (profileLoading) {
         SkeletonProfileScreen()
         return
@@ -186,19 +200,6 @@ fun ProfileScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isPremium) Success else LocalAppColors.current.onSurfaceMuted
                 )
-                val storePrefsKey = user?.id ?: ""
-                val storeData = remember(storePrefsKey) {
-                    mutableStateOf(
-                        Triple(
-                            prefs.getString("store_bio_$storePrefsKey", null)
-                                ?: prefs.getString("merchant_bio_$storePrefsKey", null),
-                            prefs.getString("store_response_$storePrefsKey", null)
-                                ?: prefs.getString("merchant_response_$storePrefsKey", null),
-                            prefs.getString("store_payment_$storePrefsKey", null)
-                                ?: prefs.getString("merchant_payment_$storePrefsKey", null)
-                        )
-                    )
-                }
                 val savedBio = storeData.value.first
                 Text(
                     text = savedBio ?: "تاجر مغربي موثوق على منصة غسان ستور",

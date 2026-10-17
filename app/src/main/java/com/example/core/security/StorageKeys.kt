@@ -38,9 +38,6 @@ object StorageKeys {
     const val SUBSCRIPTION_PLAN = "subscription_plan"
     const val PREMIUM_SINCE = "premium_since"
 
-    const val GEMINI_API_KEY = "gemini_api_key"
-    const val GROQ_API_SECRET = "groq_api_secret"
-
     const val PENDING_FCM_TOKEN = "pending_fcm_token"
 
     const val PENDING_PAYPAL_ORDER_ID = "pending_paypal_order_id"

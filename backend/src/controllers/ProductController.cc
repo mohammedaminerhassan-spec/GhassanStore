@@ -13,6 +13,7 @@
 #include "../utils/MediaCleanup.h"
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
+#include "../services/GroqService.h"
 #include <fmt/format.h>
 using namespace drogon;
 
@@ -57,6 +58,8 @@ std::vector<std::string> readImageList(const Json::Value& j, size_t cap) {
     const Json::Value* arr = nullptr;
     if (j.isMember("images_uris_list") && j["images_uris_list"].isArray()) arr = &j["images_uris_list"];
     else if (j.isMember("images") && j["images"].isArray()) arr = &j["images"];
+    else if (j.isMember("images_uris") && j["images_uris"].isArray()) arr = &j["images_uris"];
+    else if (j.isMember("imagesUris") && j["imagesUris"].isArray()) arr = &j["imagesUris"];
     if (arr) {
         for (Json::ArrayIndex k = 0; k < arr->size(); ++k) {
             const Json::Value& it = (*arr)[k];
@@ -64,8 +67,9 @@ std::vector<std::string> readImageList(const Json::Value& j, size_t cap) {
         }
         return out;
     }
-    std::string csv = j.get("images_uris", "").asString();
-    if (csv.empty()) csv = j.get("imagesUris", "").asString();
+    std::string csv;
+    if (j.isMember("images_uris") && j["images_uris"].isString()) csv = j["images_uris"].asString();
+    if (csv.empty() && j.isMember("imagesUris") && j["imagesUris"].isString()) csv = j["imagesUris"].asString();
     size_t i = 0;
     while (i <= csv.size()) {
         const size_t p = csv.find(',', i);
@@ -418,13 +422,40 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         const std::string merchantPhone = chk[0]["phone"].isNull() ? "" : chk[0]["phone"].as<std::string>();
         if (merchant_name == merchant_id) merchant_name = chk[0]["name"].as<std::string>();
 
+        // Moderation: check title/category/description before publishing
+        bool isVisible = true;
+        std::string moderationStatus = "approved";
+        if (g_groq) {
+            try {
+                services::ModerationResult mod = g_groq->moderate(title, category, description, "ar");
+                if (mod.providerFailed) {
+                    isVisible = false;
+                    moderationStatus = "pending";
+                    LOG_WARN << "product-moderation: provider unavailable, pending id=" << id;
+                } else if (!mod.isSafe) {
+                    Json::Value err;
+                    err["error"] = "content_policy_violation";
+                    err["reason"] = mod.reason.empty() ? "content violated community safety guidelines" : mod.reason;
+                    auto r = HttpResponse::newHttpJsonResponse(err);
+                    r->setStatusCode(k422UnprocessableEntity);
+                    cb(r);
+                    return;
+                }
+            } catch (const std::exception& e) {
+                isVisible = false;
+                moderationStatus = "pending";
+                LOG_WARN << "product-moderation: error, pending id=" << id << ": " << e.what();
+            }
+        }
+
         auto trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        auto ins = trx->execSqlSync("INSERT INTO products (id,title,description,category,price,merchant_id,merchant_name,merchant_phone,quantity,currency,logo_uri,images_uris,images_uris_json,reels_uri,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) ON CONFLICT(id) DO NOTHING RETURNING id",
+        const std::string visibleStr = isVisible ? "true" : "false";
+        auto ins = trx->execSqlSync("INSERT INTO products (id,title,description,category,price,merchant_id,merchant_name,merchant_phone,quantity,currency,logo_uri,images_uris,images_uris_json,reels_uri,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,is_visible,moderation_status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26) ON CONFLICT(id) DO NOTHING RETURNING id",
                         id, title, description, category, price, merchant_id, merchant_name, merchantPhone,
                         quantity, currency, logo_uri, images_uris, images_uris_json, reels_uri,
                         latitude, longitude, address, commercial_zone, facebook_link, instagram_link,
-                        whatsapp_number, barcode_value, barcode_image_uri, barcode_type);
+                        whatsapp_number, barcode_value, barcode_image_uri, barcode_type, visibleStr, moderationStatus);
         if (ins.empty()) { trx->rollback(); Json::Value e; e["error"]="product_exists"; auto r=HttpResponse::newHttpJsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
 
         ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Product, uid, "products", id, logo_uri);
@@ -439,6 +470,8 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         Json::Value out;
         out["id"]=id;
         out["message"]="created";
+        out["moderation_status"]=moderationStatus;
+        out["is_visible"]=isVisible;
         Json::Value imgs(Json::arrayValue);
         for (const auto& u : imageList) imgs.append(u);
         out["images_uris_list"]=imgs;

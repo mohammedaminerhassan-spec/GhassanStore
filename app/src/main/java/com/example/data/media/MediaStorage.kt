@@ -128,7 +128,12 @@ object MediaStorage {
     fun trimAgedCache(context: Context, maxAgeDays: Int = 3) {
         try {
             val cutoff = System.currentTimeMillis() - maxAgeDays * 24L * 60L * 60L * 1000L
-            listOf(getTempDir(context), getThumbnailsDir(context)).forEach { dir ->
+            listOf(
+                getTempDir(context),
+                getThumbnailsDir(context),
+                getProductMediaDir(context),
+                getReelMediaDir(context)
+            ).forEach { dir ->
                 dir.walkTopDown().filter { it.isFile && it.lastModified() < cutoff }.forEach {
                     try { it.delete() } catch (_: Exception) {}
                 }

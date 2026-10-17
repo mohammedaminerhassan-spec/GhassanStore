@@ -6,23 +6,25 @@
 namespace utils {
 
 void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
+    if (!state_) state_ = std::make_shared<State>();
     bool expected = false;
-    if (!running_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
+    if (!state_->running.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
 
     capacity_.store(capacity == 0 ? 1 : capacity, std::memory_order_release);
     workers_.reserve(nThreads);
+    auto s = state_;
     for (std::size_t i = 0; i < nThreads; ++i) {
-        workers_.emplace_back([this] {
+        workers_.emplace_back([s] {
             for (;;) {
                 std::function<void()> task;
                 {
-                    std::unique_lock<std::mutex> lk(mtx_);
-                    cv_.wait(lk, [this] { return !q_.empty() || !running_.load(std::memory_order_acquire); });
-                    if (q_.empty() && !running_.load(std::memory_order_acquire)) return;
-                    if (q_.empty()) continue;
-                    task = std::move(q_.front());
-                    q_.pop();
-                    active_.fetch_add(1, std::memory_order_acq_rel);
+                    std::unique_lock<std::mutex> lk(s->mtx);
+                    s->cv.wait(lk, [s] { return !s->q.empty() || !s->running.load(std::memory_order_acquire); });
+                    if (s->q.empty() && !s->running.load(std::memory_order_acquire)) return;
+                    if (s->q.empty()) continue;
+                    task = std::move(s->q.front());
+                    s->q.pop();
+                    s->active.fetch_add(1, std::memory_order_acq_rel);
                 }
                 try {
                     task();
@@ -31,7 +33,7 @@ void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
                 } catch (...) {
                     LOG_ERROR << "AsyncWorker task failed: unknown exception";
                 }
-                active_.fetch_sub(1, std::memory_order_acq_rel);
+                s->active.fetch_sub(1, std::memory_order_acq_rel);
             }
         });
     }
@@ -42,23 +44,24 @@ void AsyncWorker::stop() {
 }
 
 void AsyncWorker::stop(std::chrono::steady_clock::time_point deadline) {
-    bool wasRunning = running_.exchange(false, std::memory_order_acq_rel);
+    if (!state_) return;
+    bool wasRunning = state_->running.exchange(false, std::memory_order_acq_rel);
     if (!wasRunning && workers_.empty()) return;
 
     std::queue<std::function<void()>> remaining;
     {
-        std::lock_guard<std::mutex> lk(mtx_);
-        remaining.swap(q_);
+        std::lock_guard<std::mutex> lk(state_->mtx);
+        remaining.swap(state_->q);
     }
-    cv_.notify_all();
+    state_->cv.notify_all();
 
-    while (active_.load(std::memory_order_acquire) > 0) {
+    while (state_->active.load(std::memory_order_acquire) > 0) {
         if (std::chrono::steady_clock::now() >= deadline) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    const bool activeStuck = active_.load(std::memory_order_acquire) > 0;
+    const bool activeStuck = state_->active.load(std::memory_order_acquire) > 0;
     if (activeStuck) {
-        LOG_ERROR << "AsyncWorker shutdown: " << active_.load() << " active task(s) exceeded 5s; detaching to avoid blocking SIGTERM";
+        LOG_ERROR << "AsyncWorker shutdown: " << state_->active.load() << " active task(s) exceeded 5s; detaching to avoid blocking SIGTERM";
         for (auto& t : workers_) {
             if (t.joinable()) {
                 t.detach();
@@ -93,15 +96,16 @@ void AsyncWorker::stop(std::chrono::steady_clock::time_point deadline) {
 }
 
 bool AsyncWorker::pushLocked(std::function<void()> task) {
-    if (!running_.load(std::memory_order_acquire) || q_.size() >= capacity_.load(std::memory_order_acquire)) return false;
-    q_.push(std::move(task));
-    cv_.notify_one();
+    if (!state_ || !state_->running.load(std::memory_order_acquire) || state_->q.size() >= capacity_.load(std::memory_order_acquire)) return false;
+    state_->q.push(std::move(task));
+    state_->cv.notify_one();
     return true;
 }
 
 bool AsyncWorker::enqueue(std::function<void()> task) {
     if (!task) return false;
-    std::lock_guard<std::mutex> lk(mtx_);
+    if (!state_) return false;
+    std::lock_guard<std::mutex> lk(state_->mtx);
     const bool accepted = pushLocked(std::move(task));
     if (!accepted) {
         LOG_WARN << "AsyncWorker saturated: rejecting task instead of silently dropping queued work";
@@ -110,8 +114,9 @@ bool AsyncWorker::enqueue(std::function<void()> task) {
 }
 
 std::size_t AsyncWorker::queueSize() const {
-    std::lock_guard<std::mutex> lk(mtx_);
-    return q_.size();
+    if (!state_) return 0;
+    std::lock_guard<std::mutex> lk(state_->mtx);
+    return state_->q.size();
 }
 
 std::size_t AsyncWorker::capacity() const { return capacity_.load(std::memory_order_acquire); }

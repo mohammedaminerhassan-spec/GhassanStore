@@ -47,22 +47,9 @@ android {
     }
     val fileVersionCode = versionProps.getProperty("VERSION_CODE", "1").toIntOrNull() ?: 1
     val fileVersionName = versionProps.getProperty("VERSION_NAME", "1.0.0")
-    fun cloudinaryProp(name: String): String {
-        val fromProps = versionProps.getProperty(name, "").trim().trim('"')
-        if (fromProps.isNotEmpty()) return fromProps
-        val secretsFile = rootProject.file("app/secrets.properties")
-        if (secretsFile.exists()) {
-            try {
-                val p = Properties()
-                FileInputStream(secretsFile).use { p.load(it) }
-                val v = p.getProperty(name, "").trim().trim('"')
-                if (v.isNotEmpty()) return v
-            } catch (_: Exception) {}
-        }
-        return System.getenv(name) ?: ""
-    }
-    val cloudinaryCloudName = cloudinaryProp("CLOUDINARY_CLOUD_NAME")
-    val cloudinaryPreset = cloudinaryProp("CLOUDINARY_UPLOAD_PRESET")
+    val certPins = (System.getenv("CERT_PINS")
+        ?: project.findProperty("CERT_PINS")?.toString()
+        ?: "").trim()
     val ciBuildNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull()
         ?: project.findProperty("BUILD_NUMBER")?.toString()?.toIntOrNull()
     val computedVersionCode = ciBuildNumber?.let { fileVersionCode + it } ?: fileVersionCode
@@ -83,8 +70,7 @@ android {
         // "barcode-scanning" (non play-services) variant is required for
         // offline scanning to work at all.
 
-        buildConfigField("String", "CLOUDINARY_CLOUD_NAME", "\"$cloudinaryCloudName\"")
-        buildConfigField("String", "CLOUDINARY_UPLOAD_PRESET", "\"$cloudinaryPreset\"")
+        buildConfigField("String", "CERT_PINS", "\"$certPins\"")
     }
 
     signingConfigs {
@@ -140,7 +126,7 @@ android {
             // Point it at a device with: -PDEBUG_BASE_URL=http://<lan-ip>:8088/
             val debugUrl = System.getenv("DEBUG_BASE_URL")
                 ?: project.findProperty("DEBUG_BASE_URL")?.toString()
-                ?: "http://10.0.2.2:8080/"
+                ?: "http://10.0.2.2:8088/"
             buildConfigField("String", "BASE_URL", "\"$debugUrl\"")
         }
     }
@@ -150,8 +136,8 @@ android {
             // P3-2.18: Native code (Agora RTC, Media3 Transformer, ML Kit barcode) was ~214 MB of
             // a universal APK because it is duplicated per ABI. Per-ABI APKs keep
             // every feature identical while cutting the download to roughly a
-            // third. No universal APK: it would only re-add the bloat. For Play,
-            // prefer the AAB from bundleRelease — Play splits per device itself.
+            // third. For Play, prefer the AAB from bundleRelease — Play splits
+            // per device itself.
             isEnable = useAbiSplits
             reset()
             // x86_64 is emulator-only. Shipping it in release triples the native
@@ -161,7 +147,11 @@ android {
             } else {
                 arrayOf("arm64-v8a", "armeabi-v7a", "x86_64")
             }))
-            isUniversalApk = false
+            // A universal APK is emitted alongside the per-ABI splits so a single
+            // file can be handed to testers with mixed devices. It is roughly the
+            // sum of the per-ABI payloads, which is fine for sideloading; store
+            // distribution should still use the AAB.
+            isUniversalApk = true
         }
     }
 
@@ -208,6 +198,14 @@ android {
                 "**/libagora_screen_capture_extension.so",
                 "**/libagora_video_quality_analyzer_extension.so"
             )
+            if (isReleaseBuild()) {
+                // Release ships the two ARM ABIs only (see splits.abi above).
+                // The splits honour that, but the universal APK takes every ABI
+                // present in the merged native libs, so without this it also
+                // carries the x86/x86_64 emulator payload (~110 MB) that no
+                // tester device can execute.
+                excludes += setOf("**/x86/**", "**/x86_64/**")
+            }
         }
         resources {
             excludes += setOf(
@@ -248,6 +246,11 @@ secrets {
   // No defaultPropertiesFileName: there is deliberately no .env file anywhere
   // in the Android module.
   propertiesFileName = "secrets.properties"
+  // BASE_URL is per-build-type (debug vs release, with a release guard) and is
+  // driven by DEBUG_BASE_URL / RELEASE_BASE_URL or -P flags. Letting a secrets
+  // file inject it silently pins every build to whatever tunnel was last
+  // written there, which is how a dead trycloudflare host ended up baked in.
+  ignoreList.add("BASE_URL")
 }
 
 
@@ -315,6 +318,18 @@ tasks.configureEach {
                     "Refusing release build with non-production BASE_URL: $baseUrl (expected https://api.ghassanstore.ma/)"
                 }
             }
+            val pinsRaw = System.getenv("CERT_PINS")
+                ?: project.findProperty("CERT_PINS")?.toString()
+                ?: ""
+            val pins = pinsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            for (pin in pins) {
+                check(Regex("^sha256/[A-Za-z0-9+/]{43}=?$").matches(pin)) {
+                    "CERT_PINS entry is not a valid sha256/<base64 SPKI> pin: $pin"
+                }
+            }
+            if (pins.isEmpty() && baseUrl.contains("ghassanstore.ma", ignoreCase = true)) {
+                logger.warn("WARNING: release build targets $baseUrl without CERT_PINS - certificate pinning is disabled")
+            }
         }
     }
 }
@@ -337,7 +352,6 @@ dependencies {
   implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
-  implementation(libs.androidx.room.paging)
   implementation(libs.coil.compose)
   implementation(libs.coil.network.okhttp)
   implementation(libs.converter.moshi)

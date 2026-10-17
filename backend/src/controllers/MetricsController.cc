@@ -21,6 +21,40 @@ const auto kStartTime = std::chrono::steady_clock::now();
 
 std::atomic<long> g_maxRssKb{-1};
 
+bool metricsPeerAllowed(const std::string& ip) {
+    if (ip.empty() || ip.size() > 45) return false;
+    if (ip == "::1" || ip == "::ffff:127.0.0.1" || ip.rfind("127.", 0) == 0) return true;
+    if (ip.rfind("::ffff:", 0) == 0) return metricsPeerAllowed(ip.substr(7));
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    char extra = 0;
+    if (std::sscanf(ip.c_str(), "%u.%u.%u.%u%c", &a, &b, &c, &d, &extra) != 4) return false;
+    if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+    if (a == 10) return true;
+    if (a == 172 && b >= 16 && b <= 31) return true;
+    if (a == 192 && b == 168) return true;
+    if (a == 169 && b == 254) return true;
+    return false;
+}
+
+bool forwardedAllPrivate(const drogon::HttpRequestPtr& req) {
+    const std::string xff = req->getHeader("x-forwarded-for");
+    if (xff.empty() || xff.size() > 512) return true;
+    size_t pos = 0;
+    while (pos <= xff.size()) {
+        const size_t comma = xff.find(',', pos);
+        std::string part = xff.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        size_t b = part.find_first_not_of(" \t");
+        if (b == std::string::npos) b = part.size();
+        size_t e = part.find_last_not_of(" \t");
+        if (e == std::string::npos) e = part.size() ? part.size() - 1 : part.size();
+        part = part.substr(b, e >= b ? e - b + 1 : 0);
+        if (!part.empty() && !metricsPeerAllowed(part)) return false;
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    return true;
+}
+
 void startRssSampler() {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -46,9 +80,7 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
     startRssSampler();
 
     const std::string peerIp = req->peerAddr().toIp();
-    const bool loopback = peerIp == "127.0.0.1" || peerIp == "::1" || peerIp == "::ffff:127.0.0.1" ||
-        peerIp.rfind("127.", 0) == 0;
-    if (!loopback) {
+    if (!metricsPeerAllowed(peerIp) || !forwardedAllPrivate(req)) {
         auto r = HttpResponse::newHttpResponse();
         r->setStatusCode(k403Forbidden);
         cb(r);

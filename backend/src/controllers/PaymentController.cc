@@ -4,6 +4,7 @@
 #include "../utils/Globals.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/HttpClient.h"
+#include "../utils/ClientIp.h"
 #include "../utils/RequestOffload.h"
 #include "../utils/WorkerPools.h"
 #include <drogon/utils/Utilities.h>
@@ -107,6 +108,11 @@ public:
 private:
     using clock = std::chrono::steady_clock;
 
+    struct Entry {
+        std::vector<clock::time_point> hits;
+        clock::time_point lastSeen = clock::now();
+    };
+
     bool bucket(std::unordered_map<std::string, Entry>& map,
                 const std::string& key,
                 size_t cap,
@@ -134,11 +140,6 @@ private:
         return true;
     }
 
-    struct Entry {
-        std::vector<clock::time_point> hits;
-        clock::time_point lastSeen = clock::now();
-    };
-
     static constexpr size_t kMaxKeys = 20000;
     static constexpr size_t kPeerCap = 120;
     static constexpr std::chrono::seconds kPeerWindow{600};
@@ -151,16 +152,7 @@ private:
 
 bool webhookRateLimit(const HttpRequestPtr& req) {
     static WebhookLimiter limiter;
-    // peerAddr() is the nginx container for every request in this deployment, so
-    // keying on it would turn the per-peer cap into one platform-wide cap and
-    // start rejecting legitimate webhooks. Prefer the forwarded client address,
-    // matching AuthController::clientIp.
-    std::string peer = req->peerAddr().toIp();
-    const std::string fwd = req->getHeader("X-Forwarded-For");
-    if (!fwd.empty()) {
-        const auto comma = fwd.find(',');
-        peer = fwd.substr(0, comma == std::string::npos ? fwd.size() : comma);
-    }
+    std::string peer = ::utils::clientAddress(req);
     if (peer.empty()) peer = "unknown";
     if (!limiter.allowByPeer(peer)) return false;
     return limiter.allowTransmission(req->getHeader("PAYPAL-TRANSMISSION-ID"));

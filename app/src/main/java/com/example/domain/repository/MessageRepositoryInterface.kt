@@ -25,5 +25,7 @@ suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double
     fun getConversation(conversationId: String): Flow<MessageConversationDto?>
     fun getMessages(conversationId: String): Flow<List<com.example.data.database.MessageEntity>>
     suspend fun syncMessagesFromServer(conversationId: String, limit: Int = 100): Boolean
+    suspend fun loadOlderMessages(conversationId: String, limit: Int = 100): Int
+    fun widenRecentWindow()
     suspend fun uploadMedia(fileUri: String, mimeType: String, privateMedia: Boolean = false): Result<String?>
 }

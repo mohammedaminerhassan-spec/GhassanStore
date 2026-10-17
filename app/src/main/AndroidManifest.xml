@@ -134,6 +134,11 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".data.calls.CallForegroundService"
+            android:foregroundServiceType="microphone"
+            android:exported="false" />
+
         <receiver
             android:name=".data.push.CallActionReceiver"
             android:exported="false" />

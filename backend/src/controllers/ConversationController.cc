@@ -1,6 +1,7 @@
 #include "ConversationController.h"
 #include "ChatWsController.h"
 #include "../services/FcmService.h"
+#include "../services/GroqService.h"
 #include "../utils/Globals.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/RequestOffload.h"
@@ -194,7 +195,7 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                 auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
 
-                const auto rows = db->execSqlSync(
+                const auto rows = hasCursor ? db->execSqlSync(
                     "SELECT c.id, c.user1_id, c.user2_id, "
                     "COALESCE(o.name,'' ) AS other_name, COALESCE(o.avatar_uri,'') AS other_avatar, "
                     "COALESCE(c.last_message,'') AS last_message, COALESCE(c.last_message_at,0) AS last_message_at, COALESCE(c.is_online,false) AS is_online, "
@@ -208,11 +209,28 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                     "    AND m.conversation_seq > COALESCE(cr.last_read_seq,0)"
                     ") u ON TRUE "
                     "WHERE (c.user1_id=$1 OR c.user2_id=$1) AND COALESCE(o.is_banned,false)=false "
-                    + std::string(hasCursor ? "AND (c.last_message_at,c.id) < ($2::bigint,$3) " : "") +
+                    "AND (c.last_message_at,c.id) < ($2::bigint,$3) "
                     "ORDER BY c.last_message_at DESC, c.id DESC LIMIT $4",
                     uid,
                     std::to_string(cursorAt),
                     cursorId,
+                    std::to_string(limit + 1))
+                    : db->execSqlSync(
+                    "SELECT c.id, c.user1_id, c.user2_id, "
+                    "COALESCE(o.name,'' ) AS other_name, COALESCE(o.avatar_uri,'') AS other_avatar, "
+                    "COALESCE(c.last_message,'') AS last_message, COALESCE(c.last_message_at,0) AS last_message_at, COALESCE(c.is_online,false) AS is_online, "
+                    "GREATEST(0, COALESCE(u.total,0)) AS unread_count "
+                    "FROM conversations c "
+                    "JOIN merchants o ON o.id = CASE WHEN c.user1_id=$1 THEN c.user2_id ELSE c.user1_id END "
+                    "LEFT JOIN conversation_reads cr ON cr.conversation_id=c.id AND cr.user_id=$1 "
+                    "LEFT JOIN LATERAL ("
+                    "  SELECT COUNT(*) AS total FROM messages m"
+                    "  WHERE m.conversation_id=c.id AND m.sender_id<>$1"
+                    "    AND m.conversation_seq > COALESCE(cr.last_read_seq,0)"
+                    ") u ON TRUE "
+                    "WHERE (c.user1_id=$1 OR c.user2_id=$1) AND COALESCE(o.is_banned,false)=false "
+                    "ORDER BY c.last_message_at DESC, c.id DESC LIMIT $2",
+                    uid,
                     std::to_string(limit + 1));
 
                 Json::Value out(Json::arrayValue);
@@ -494,6 +512,17 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 }
 
                 if (!duplicate) {
+                    // Moderation: reject unsafe message text before writing
+                    if (g_groq && !text.empty()) {
+                        try {
+                            services::ModerationResult mod = g_groq->moderate("رسالة", "", text, "ar");
+                            if (!mod.providerFailed && !mod.isSafe) {
+                                try { trx->rollback(); } catch (...) {}
+                                done(errorResp(k422UnprocessableEntity, "content_policy_violation"));
+                                return;
+                            }
+                        } catch (...) {}
+                    }
                     msgId = drogon::utils::getUuid();
                     auto sr = trx->execSqlSync(
                         "UPDATE conversations SET last_seq=last_seq+1,last_message=$1,"
@@ -649,7 +678,7 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                     auto inserted = trx->execSqlSync(
                         "INSERT INTO conversations(id,user1_id,user2_id,other_user_name,other_user_avatar) "
                         "VALUES($1,$2,$3,$4,$5) "
-                        "ON CONFLICT ON CONSTRAINT ux_conversations_pair DO NOTHING "
+                        "ON CONFLICT (LEAST(user1_id,user2_id), GREATEST(user1_id,user2_id)) DO NOTHING "
                         "RETURNING id",
                         conv, a, b, target[0]["name"].as<std::string>(), target[0]["avatar_uri"].as<std::string>());
                     if (!inserted.empty()) {

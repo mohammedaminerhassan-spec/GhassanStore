@@ -46,6 +46,7 @@ services:
       - ./database/20_merchants_phone_unique.sql:/docker-entrypoint-initdb.d/20-merchants-phone-unique.sql:ro
       - ./database/21_performance_and_correctness.sql:/docker-entrypoint-initdb.d/21-performance-and-correctness.sql:ro
       - ./database/22_p1_fixes.sql:/docker-entrypoint-initdb.d/22-p1-fixes.sql:ro
+      - ./database/23_p1_product_moderation.sql:/docker-entrypoint-initdb.d/23-p1-product-moderation.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
@@ -171,6 +172,7 @@ services:
       FACEBOOK_APP_SECRET: "${FACEBOOK_APP_SECRET:-}"
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
       RESEND_API_KEY: "${RESEND_API_KEY:-}"
+      RESEND_FROM_EMAIL: "${RESEND_FROM_EMAIL:-}"
       RESET_FROM_EMAIL: "${RESET_FROM_EMAIL:-}"
       BASE_URL: "${BASE_URL:-https://api.ghassanstore.ma/}"
       CDN_BASE_URL: "${CDN_BASE_URL:-}"
@@ -298,6 +300,33 @@ services:
           cpus: "0.25"
         reservations:
           memory: 64M
+
+# Public domain through ngrok with a reserved (stable) hostname, so the app
+  # keeps one API URL instead of a new random host on every restart.
+  # NGROK_DOMAIN is the reserved domain from the ngrok dashboard
+  # (ngrok.com > Domains). NGROK_AUTHTOKEN is the agent token from
+  # ngrok dashboard > Settings > Authtoken; copy it into backend/.env.
+  # Either this service or the host-run tools/ngrok.exe may own the domain, but
+  # never both: the second one to bind fails with ERR_NGROK_334.
+  ngrok:
+    image: ngrok/ngrok:alpine
+    container_name: ghassanstore_ngrok
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    command: http http://nginx:80 --url=https://${NGROK_DOMAIN:-} --authtoken=${NGROK_AUTHTOKEN:-} --log=stdout
+    depends_on:
+      - nginx
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.25"
+        reservations:
+          memory: 32M
 
 volumes:
   pgdata:

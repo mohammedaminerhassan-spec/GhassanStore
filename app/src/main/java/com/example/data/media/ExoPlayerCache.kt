@@ -21,7 +21,7 @@ class ExoPlayerCache @Inject constructor(
     }
 
     fun trim() {
-        try { shared?.removeAll() } catch (_: Exception) {}
+        trimShared()
     }
 
     companion object {
@@ -45,7 +45,8 @@ class ExoPlayerCache @Inject constructor(
 
         fun trimShared() {
             synchronized(this) {
-                try { shared?.removeAll() } catch (_: Exception) {}
+                val cache = shared ?: return
+                try { cache.keys.toList().forEach { cache.removeResource(it) } } catch (_: Exception) {}
             }
         }
 

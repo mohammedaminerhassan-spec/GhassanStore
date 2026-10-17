@@ -3,7 +3,6 @@ package com.example.data.repository
 import android.content.Context
 import android.net.Uri
 import com.example.data.ai.remote.AiApiService
-import com.example.data.media.CloudinaryUploader
 import com.example.data.media.MediaStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -63,12 +62,6 @@ class MediaStore(
             android.util.Log.w(TAG, "unsupported media, refusing to upload: $localUri")
             return ""
         }
-        val direct = runCatching {
-            CloudinaryUploader.uploadPublicFile(
-                context, localUri, mime, onProgress
-            )
-        }.getOrNull()?.takeIf { it.startsWith("https://res.cloudinary.com/") }
-        if (direct != null) return direct
         return uploadMedia(localUri, mime, privateMedia = false, onProgress = onProgress)
             ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("/uploads/") }
             ?: ""
