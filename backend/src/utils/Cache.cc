@@ -284,8 +284,10 @@ bool RedisCache::get(const std::string& key, std::string& out){
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
     if (!pool_) return false;
+    bool borrowed = false;
     try {
         auto conn = pool_->conns->fetch();
+        borrowed = true;
         sw::redis::cmd::get(conn, key);
         auto reply = conn.recv();
         if (reply && reply->type == REDIS_REPLY_STRING) {
@@ -296,7 +298,7 @@ bool RedisCache::get(const std::string& key, std::string& out){
         recordSuccess();
         return false;
     } catch (...) {
-        recordFailure();
+        if (borrowed) recordFailure();
         return false;
     }
 #else
@@ -308,8 +310,10 @@ bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec)
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
     if (!pool_) return false;
+    bool borrowed = false;
     try {
         auto conn = pool_->conns->fetch();
+        borrowed = true;
         if (ttlSec > 0) {
             sw::redis::cmd::setex(conn, key, ttlSec, val);
         } else {
@@ -320,7 +324,7 @@ bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec)
         if (ok) recordSuccess(); else recordFailure();
         return ok;
     } catch (...) {
-        recordFailure();
+        if (borrowed) recordFailure();
         return false;
     }
 #else
@@ -332,15 +336,17 @@ bool RedisCache::del(const std::string& key){
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
     if (!pool_) return false;
+    bool borrowed = false;
     try {
         auto conn = pool_->conns->fetch();
+        borrowed = true;
         sw::redis::cmd::del(conn, key);
         auto reply = conn.recv();
         const bool ok = reply && reply->type == REDIS_REPLY_INTEGER;
         if (ok) recordSuccess(); else recordFailure();
         return ok;
     } catch (...) {
-        recordFailure();
+        if (borrowed) recordFailure();
         return false;
     }
 #else
@@ -353,6 +359,7 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
     if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
     if (!available_.load() && !probe()) return false;
     if (!pool_) return false;
+    bool borrowed = false;
     try {
         // INCR + first-hit EXPIRE in one atomic round trip: a crash between the two
         // commands used to leave a key with no TTL (permanent rate limit + leak).
@@ -365,6 +372,7 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
         std::vector<std::string> args;
         args.push_back(std::to_string(ttlSec));
         auto conn = pool_->conns->fetch();
+        borrowed = true;
         sw::redis::cmd::eval(conn, kIncrExpireLua, keys.begin(), keys.end(), args.begin(), args.end());
         auto reply = conn.recv();
         if (!reply || reply->type != REDIS_REPLY_INTEGER) {
@@ -375,7 +383,7 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
         recordSuccess();
         return true;
     } catch (...) {
-        recordFailure();
+        if (borrowed) recordFailure();
         return false;
     }
 #else
@@ -388,15 +396,17 @@ bool RedisCache::publish(const std::string& channel, const std::string& msg){
     if (channel.empty() || channel.size() > 256 || msg.size() > 131072) return false;
     if (!available_.load() && !probe()) return false;
     if (!pool_) return false;
+    bool borrowed = false;
     try {
         auto conn = pool_->conns->fetch();
+        borrowed = true;
         sw::redis::cmd::publish(conn, channel, msg);
         auto reply = conn.recv();
         const bool ok = reply && reply->type == REDIS_REPLY_INTEGER;
         if (ok) recordSuccess(); else recordFailure();
         return ok;
     } catch (...) {
-        recordFailure();
+        if (borrowed) recordFailure();
         return false;
     }
 #else
@@ -434,9 +444,16 @@ void RedisCache::subscribeLoop(const std::string& channel, SubCallback cb){
                 catch (...) {}
             }
             backoffSec = 1;
+        } catch (const std::exception& ex) {
+            if (c) redisFree(c);
+            LOG_WARN << "redis subscriber reconnecting in " << backoffSec
+                     << "s: " << ex.what();
+            std::this_thread::sleep_for(std::chrono::seconds(backoffSec));
+            if (backoffSec < 60) backoffSec *= 2;
         } catch (...) {
             if (c) redisFree(c);
-            recordFailure();
+            LOG_WARN << "redis subscriber reconnecting in " << backoffSec
+                     << "s: unknown exception";
             std::this_thread::sleep_for(std::chrono::seconds(backoffSec));
             if (backoffSec < 60) backoffSec *= 2;
         }

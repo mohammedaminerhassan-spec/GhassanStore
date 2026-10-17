@@ -261,22 +261,33 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                     return ::utils::jsonResponse(out);
                 }
             }
-            trx.reset();
 
-            auto res = db->execSqlSync(
+            // The response is built from the row as seen INSIDE this transaction.
+            // Reading it after trx.reset() meant the client could be answered 500
+            // while the stock decrement was already committed, leaking inventory on
+            // every miss. If the INSERT silently did nothing (ON CONFLICT DO
+            // NOTHING can swallow the row) there is no order to report, so roll the
+            // decrement back instead of committing it.
+            auto res = trx->execSqlSync(
                 std::string("SELECT ") + kOrderColumns +
                 " FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 AND o.buyer_id=$2",
                 finalId, uid);
-            if (res.empty()) return err(k500InternalServerError, "internal");
-
-            notifyStatusChange(db, merchantId, finalId, "pending");
+            if (res.empty()) {
+                LOG_ERROR << "orders/create insert not visible in transaction, rolling back: orderId="
+                          << finalId << " product=" << productId << " buyer=" << uid;
+                try { trx->rollback(); } catch (...) {}
+                return err(k500InternalServerError, "internal");
+            }
 
             Json::Value out;
             out["order"] = rowToOrder(res[0]);
             out["duplicate"] = duplicate;
-            auto r = ::utils::jsonResponse(out);
-            r->setStatusCode(k201Created);
-            return r;
+            auto created = ::utils::jsonResponse(out);
+            created->setStatusCode(k201Created);
+
+            trx.reset();
+            notifyStatusChange(db, merchantId, finalId, "pending");
+            return created;
         } catch (const drogon::orm::DrogonDbException& e) {
             std::string what;
             try { what = e.base().what(); } catch (...) {}

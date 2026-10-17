@@ -19,12 +19,24 @@
 #include <filesystem>
 #include <thread>
 #include <atomic>
+#include <mutex>
+#include <string>
 #include <cstdio>
 
 static bool envFlag(const char* name) {
     const char* v = std::getenv(name);
     return v != nullptr && *v != '\0';
 }
+
+// Hard ceiling for the Postgres connection pool. Each connection is a real
+// backend process on the server, so a runaway value does not just waste memory
+// here: the managed provider starts terminating connections once its own budget
+// is exhausted, which shows up as a mass "SSL SYSCALL error: EOF" and a total
+// API outage. A mobile API backed by a small instance needs a handful.
+static constexpr int kMaxDbConns = 32;
+
+// Window used by the log flood guard in main().
+static constexpr int kLogFloodWindowSec = 5;
 
 static void sweepStaleUploadTmp() {
     const char* dirs[] = {"./uploads/tmp", "/app/uploads/tmp"};
@@ -92,6 +104,60 @@ static std::string urlDecodeUserinfo(const std::string& v) {
 }
 
 int main() {
+
+    // The container's stdout is a pipe, and libstdc++ fully buffers a piped
+    // stdout. Without this, every INFO/WARN/ERROR line produced by trantor sits
+    // in the process buffer and `docker compose logs backend` stays empty until
+    // the process dies. Line buffering makes the log stream actually observable.
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+    setvbuf(stderr, nullptr, _IOLBF, 0);
+
+    // Flood guard. One transient database outage made trantor emit 35,700
+    // identical "Failed to create Postgres connection" lines in 82 seconds
+    // (7.8 MB), which buried every other signal an operator needs. Repeated
+    // identical lines are collapsed to one line plus a periodic count; every
+    // distinct line is still emitted verbatim.
+    {
+        static std::mutex logMx;
+        static std::string lastLine;
+        static unsigned long long dupes = 0;
+        static std::chrono::steady_clock::time_point lastAt;
+        trantor::Logger::setOutputFunction(
+            [](const char* msg, const uint64_t len) {
+                std::string line(msg, len);
+                while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
+                    line.pop_back();
+                std::lock_guard<std::mutex> lk(logMx);
+                const auto now = std::chrono::steady_clock::now();
+                if (!lastLine.empty() && line == lastLine) {
+                    ++dupes;
+                    if (now - lastAt < std::chrono::seconds(kLogFloodWindowSec))
+                        return;
+                    char buf[192];
+                    std::snprintf(buf, sizeof(buf),
+                                  "%s [flood-guard] %llu identical lines suppressed\n",
+                                  lastLine.c_str(), dupes);
+                    std::fputs(buf, stdout);
+                    std::fflush(stdout);
+                    dupes = 0;
+                    lastAt = now;
+                    return;
+                }
+                if (dupes > 0) {
+                    char buf[192];
+                    std::snprintf(buf, sizeof(buf),
+                                  "%s [flood-guard] %llu identical lines suppressed\n",
+                                  lastLine.c_str(), dupes);
+                    std::fputs(buf, stdout);
+                    dupes = 0;
+                }
+                lastLine = std::move(line);
+                lastAt = now;
+                std::fwrite(msg, 1, static_cast<size_t>(len), stdout);
+                std::fflush(stdout);
+            },
+            []() { std::fflush(stdout); });
+    }
 
     const char* jwtEnv = std::getenv("JWT_SECRET");
     std::string jwtSecret;
@@ -257,9 +323,9 @@ int main() {
 
             connInfo += isNeon ? " connect_timeout=30 keepalives=1 keepalives_idle=30" : " connect_timeout=10";
 
-            const bool isPooled = isNeon || host.find("-pooler.") != std::string::npos || query.find("pgbouncer") != std::string::npos;
+            const bool isPooled = host.find("-pooler.") != std::string::npos || query.find("pgbouncer") != std::string::npos;
             if (!isPooled) connInfo += " options='-c statement_timeout=30000 -c idle_in_transaction_session_timeout=30000'";
-            LOG_INFO << "Creating DB client from DATABASE_URL host=" << host << " db=" << dbname << (isNeon ? " (Neon pooled, 30s timeout)" : "");
+            LOG_INFO << "Creating DB client from DATABASE_URL host=" << host << " db=" << dbname << (isNeon ? " (Neon pooled, 30s timeout)" : "") << (isPooled ? " [pooler: no statement_timeout]" : " [direct: statement_timeout=30s]");
         } else {
             // No DATABASE_URL. Never fall back to a compiled-in credential.
             // Read the password from the environment so local docker-compose
@@ -274,10 +340,22 @@ int main() {
         }
         try {
 
-            int dbConns = 5;
-            if (const char* envConns = std::getenv("DB_CONNS")) { try{ dbConns = std::stoi(envConns); if(dbConns<1) dbConns=1; if(dbConns>250) dbConns=250; } catch(...){ LOG_ERROR<<"Invalid DB_CONNS, using 5"; } }
+            int dbConns = 10;
+            if (const char* envConns = std::getenv("DB_CONNS")) {
+                try {
+                    dbConns = std::stoi(envConns);
+                    if (dbConns < 1) dbConns = 1;
+                    if (dbConns > kMaxDbConns) {
+                        LOG_ERROR << "DB_CONNS=" << dbConns << " clamped to " << kMaxDbConns
+                                  << ": every extra connection is a separate Postgres backend process"
+                                     " (~5-8 MB each) and a managed plan will start terminating"
+                                     " connections once its budget is exceeded";
+                        dbConns = kMaxDbConns;
+                    }
+                } catch (...) { LOG_ERROR << "Invalid DB_CONNS, using 10"; dbConns = 10; }
+            }
             g_db = drogon::orm::DbClient::newPgClient(connInfo, dbConns);
-            LOG_INFO << "DB client created (" << dbConns << " conns, RAM-aware) -> " << connInfo.substr(0, connInfo.find("password")) << "***";
+            LOG_INFO << "DB client created (" << dbConns << " conns) -> " << connInfo.substr(0, connInfo.find("password")) << "***";
         } catch (const std::exception& e) {
             LOG_FATAL << "Failed to create DB client: " << e.what();
             return 1;

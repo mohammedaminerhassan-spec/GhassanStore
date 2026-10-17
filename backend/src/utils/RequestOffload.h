@@ -80,7 +80,11 @@ inline void offloadResponse(Worker& worker,
         drogon::HttpResponsePtr response;
         try {
             response = op();
+        } catch (const std::exception& e) {
+            LOG_ERROR << "offload task failed: " << e.what();
+            response = makeError("internal_error", drogon::k500InternalServerError);
         } catch (...) {
+            LOG_ERROR << "offload task failed: unknown exception";
             response = makeError("internal_error", drogon::k500InternalServerError);
         }
         once->send(responseCb, response);

@@ -308,6 +308,36 @@ inline long long asInt64Strict(const Json::Value &v, long long fallback, long lo
     return static_cast<long long>(d);
 }
 
+inline long long asInt64Exact(const Json::Value &v, long long fallback, long long lo, long long hi,
+                              bool &valid)
+{
+    valid = true;
+    if (v.isNull())
+        return fallback;
+    if (!v.isNumeric())
+    {
+        valid = false;
+        return fallback;
+    }
+    if (v.isIntegral())
+    {
+        const auto n = v.asLargestInt();
+        if (n < lo || n > hi)
+        {
+            valid = false;
+            return fallback;
+        }
+        return static_cast<long long>(n);
+    }
+    const double d = v.asDouble();
+    if (!std::isfinite(d) || d < static_cast<double>(lo) || d > static_cast<double>(hi))
+    {
+        valid = false;
+        return fallback;
+    }
+    return static_cast<long long>(d);
+}
+
 inline void setContentType(const drogon::HttpResponsePtr &resp, const std::string &mime)
 {
     resp->removeHeader("content-type");

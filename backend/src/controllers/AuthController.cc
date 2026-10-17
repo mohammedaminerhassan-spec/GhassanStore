@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <mutex>
 #include <chrono>
+#include <vector>
 #include "../utils/JsonWrite.h"
 using namespace drogon;
 
@@ -27,6 +28,13 @@ namespace {
 // unreachable (or when hiredis was not compiled in) — in that degraded mode we
 // deliberately keep BOTH limiters in sync locally too, so a Redis outage makes
 // the limit stricter, never looser.
+//
+// Every endpoint gets its OWN namespace and budget. A single shared bucket
+// coupled unrelated endpoints: burning the budget on one call (a login brute
+// force, or simply a client retrying) locked the user out of /auth/me,
+// /auth/refresh, /auth/logout and /auth/agora/token, because they all drew
+// from the same counter. Attackers could also weaponise login attempts to deny
+// service to every other user behind the same NAT/IP.
 class AuthRateLimiter {
 public:
     AuthRateLimiter(const char* ns, int maxAttempts, int windowSec)
@@ -81,7 +89,28 @@ private:
     std::chrono::seconds window_;
     std::mutex mtx_;
     std::unordered_map<std::string, std::pair<std::chrono::steady_clock::time_point, int>> buckets_;
-} authLimiter("rl:auth", 20, 300), identifierLimiter("rl:ident", 10, 300);
+};
+
+AuthRateLimiter registerLimiter("rl:register", 6, 300);
+AuthRateLimiter loginLimiter("rl:login", 10, 300);
+AuthRateLimiter providerLimiter("rl:provider", 12, 300);
+AuthRateLimiter refreshLimiter("rl:refresh", 30, 300);
+AuthRateLimiter checkEmailLimiter("rl:checkemail", 20, 300);
+AuthRateLimiter verifyEmailLimiter("rl:verifyemail", 12, 300);
+AuthRateLimiter resetRequestLimiter("rl:resetreq", 6, 300);
+AuthRateLimiter resetVerifyLimiter("rl:resetver", 12, 300);
+AuthRateLimiter resetApplyLimiter("rl:resetapply", 6, 300);
+AuthRateLimiter accountLimiter("rl:account", 6, 300);
+AuthRateLimiter pushLimiter("rl:push", 20, 300);
+AuthRateLimiter agoraLimiter("rl:agora", 30, 60);
+AuthRateLimiter identifierLimiter("rl:ident", 10, 300);
+
+std::vector<AuthRateLimiter*> allLimiters() {
+    return {&registerLimiter, &loginLimiter, &providerLimiter, &refreshLimiter,
+            &checkEmailLimiter, &verifyEmailLimiter, &resetRequestLimiter,
+            &resetVerifyLimiter, &resetApplyLimiter, &accountLimiter,
+            &pushLimiter, &agoraLimiter, &identifierLimiter};
+}
 
 std::string clientIp(const HttpRequestPtr& req) {
     return ::utils::clientAddress(req);
@@ -96,12 +125,13 @@ HttpResponsePtr tooManyRequests() {
     out["error"] = "too_many_attempts";
     auto r = ::utils::jsonResponse(out);
     r->setStatusCode(k429TooManyRequests);
+    r->addHeader("Retry-After", "60");
     return r;
 }
 
-bool rateLimitedIp(const std::string& ip) {
+bool rateLimitedIp(const std::string& ip, AuthRateLimiter& limiter) {
     if (ip.empty()) return false;
-    return !authLimiter.allow(ip);
+    return !limiter.allow(ip);
 }
 
 std::string normalizeEmail(std::string email) {
@@ -236,7 +266,7 @@ void AuthController::login(const HttpRequestPtr& req, std::function<void(const H
         auto r = ::utils::jsonResponse(out); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [ip, identifier, password = std::move(password)]() mutable {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, loginLimiter)) return tooManyRequests();
         if (!identifier.empty() && rateLimitedIdentifier(identifier)) return tooManyRequests();
         auto res = g_authService->loginNormal(identifier, password);
         OPENSSL_cleanse(password.data(), password.size());
@@ -262,7 +292,7 @@ void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(
     const std::string phone = json ? (*json)["phone"].asString() : "";
     std::string password = json ? (*json)["password"].asString() : "";
     ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [ip, email, name, phone, password = std::move(password)]() mutable {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, registerLimiter)) return tooManyRequests();
         auto res = g_authService->signupNormal(email, name, phone, password);
         OPENSSL_cleanse(password.data(), password.size());
         Json::Value out;
@@ -295,7 +325,7 @@ void AuthController::googleLogin(const HttpRequestPtr& req, std::function<void(c
     const std::string avatar = json ? (*json)["avatar"].asString() : "";
 
     ::utils::offloadResponse(::utils::WorkerPools::authPool(), [ip, idToken, email, name, avatar]() {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, providerLimiter)) return tooManyRequests();
         auto res = g_authService->loginGoogle(idToken, email, name, avatar);
         Json::Value out;
         if (res.ok) {
@@ -325,7 +355,7 @@ void AuthController::facebookLogin(const HttpRequestPtr& req, std::function<void
     }
 
     ::utils::offloadResponse(::utils::WorkerPools::authPool(), [ip, accessToken]() {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, providerLimiter)) return tooManyRequests();
         auto res = g_authService->loginFacebook(accessToken);
         Json::Value out;
         if (res.ok) {
@@ -356,7 +386,7 @@ void AuthController::firebaseLogin(const HttpRequestPtr& req, std::function<void
     }
 
     ::utils::offloadResponse(::utils::WorkerPools::authPool(), [ip, idToken]() {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, providerLimiter)) return tooManyRequests();
         auto res = g_authService->loginFirebase(idToken);
         Json::Value out;
         if (res.ok) {
@@ -394,7 +424,7 @@ void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const
         else if ((*json).isMember("refreshToken") && (*json)["refreshToken"].isString()) refresh = (*json)["refreshToken"].asString();
     }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [ip, refresh]() {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, refreshLimiter)) return tooManyRequests();
         auto res = g_authService->refreshAccessRotating(refresh);
         Json::Value out;
         if (res.ok && !res.accessToken.empty()) {
@@ -464,6 +494,8 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
 }
 
 void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    const std::string ip = requestIp(req);
+    if (rateLimitedIp(ip, accountLimiter)) { cb(tooManyRequests()); return; }
     std::string auth = req->getHeader("Authorization");
     std::string userId;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
@@ -530,7 +562,7 @@ void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(co
         auto r = ::utils::jsonResponse(out); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [ip, email]() {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, checkEmailLimiter)) return tooManyRequests();
         bool exists = false;
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -562,7 +594,7 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
 
         const bool accepted = ::utils::WorkerPools::notificationPool().enqueue([ip, email]() {
             try {
-                if (rateLimitedIp(ip)) return;
+                if (rateLimitedIp(ip, verifyEmailLimiter)) return;
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) return;
                 auto users = db->execSqlSync("SELECT id FROM merchants WHERE lower(email)=$1 LIMIT 1", email);
@@ -576,7 +608,7 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
         return;
     }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [ip, email, code]() {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, verifyEmailLimiter)) return tooManyRequests();
         Json::Value out;
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db || !g_jwt) { out["error"]="service_unavailable"; auto r=::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
@@ -613,7 +645,7 @@ void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::functi
         auto r = ::utils::jsonResponse(out); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     ::utils::offloadResponse(::utils::WorkerPools::notificationPool(), [ip, rawIdent, normEmail, normPhone, wantEmail]() {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, resetRequestLimiter)) return tooManyRequests();
         if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) return tooManyRequests();
         auto db = g_db ? g_db : drogon::app().getDbClient();
         Json::Value out; out["message"] = "If the account exists, a reset code has been sent.";
@@ -661,7 +693,7 @@ void AuthController::verifyResetCode(const HttpRequestPtr& req, std::function<vo
     const std::string normEmail = wantEmail ? normalizeEmail(rawIdent) : std::string{};
     const std::string normPhone = wantEmail ? std::string{} : normalizePhone(rawIdent);
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [ip, rawIdent, normEmail, normPhone, wantEmail, code]() {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, resetVerifyLimiter)) return tooManyRequests();
         if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) return tooManyRequests();
         Json::Value out; auto db=g_db ? g_db : drogon::app().getDbClient();
         if (!db || !g_jwt) { out["error"]="service_unavailable"; auto r=::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
@@ -724,7 +756,7 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
     const std::string normEmail = wantEmail ? normalizeEmail(rawIdent) : std::string{};
     const std::string normPhone = wantEmail ? std::string{} : normalizePhone(rawIdent);
     ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [ip, rawIdent, normEmail, normPhone, wantEmail, code, newPassword = std::move(newPassword)]() mutable {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, resetApplyLimiter)) return tooManyRequests();
         if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) return tooManyRequests();
         Json::Value out;
 
@@ -789,7 +821,8 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
 }
 
 void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-
+    const std::string ip = requestIp(req);
+    if (rateLimitedIp(ip, pushLimiter)) { cb(tooManyRequests()); return; }
     const auto json = req->getJsonObject();
     const std::string token = [&]() {
         if (!json) return std::string{};
@@ -856,7 +889,7 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
     int uid = static_cast<int>((raw % 2000000000u) + 1u);
 
     ::utils::offloadResponse(::utils::WorkerPools::callPool(), [ip, uidStr, channel, uid]() {
-        if (rateLimitedIp(ip)) return tooManyRequests();
+        if (rateLimitedIp(ip, agoraLimiter)) return tooManyRequests();
         long long agoraHits = 0;
         if (::utils::RedisCache::instance().incrWithTtl("agora:tok:" + uidStr, 60, agoraHits) && agoraHits > 10) {
             Json::Value e; e["error"]="too_many_agora_tokens";
@@ -880,6 +913,7 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
 }
 
 void AuthController::periodicCleanup() {
-    try { authLimiter.cleanup(); } catch (...) {}
-    try { identifierLimiter.cleanup(); } catch (...) {}
+    for (auto* limiter : allLimiters()) {
+        try { limiter->cleanup(); } catch (...) {}
+    }
 }

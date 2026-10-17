@@ -446,9 +446,9 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     const std::string mimeType = json.get("mimeType", json.get("mime_type", "")).asString();
     const std::string thumbnailUrl = json.get("thumbnailUrl", json.get("thumbnail_url", "")).asString();
 
-    const long long fileSizeRaw = ::utils::asInt64Clamped(json.get("fileSize", json.get("file_size", Json::Value())), 0, 0, 16777216);
-    if (fileSizeRaw < 0 || fileSizeRaw > 16777216) { cb(errorResp(k400BadRequest, "file_too_large")); return; }
-    const long long fileSize = fileSizeRaw;
+    bool fileSizeOk = true;
+    const long long fileSize = ::utils::asInt64Exact(json.get("fileSize", json.get("file_size", Json::Value())), 0, 0, 16777216, fileSizeOk);
+    if (!fileSizeOk) { cb(errorResp(k400BadRequest, "file_too_large")); return; }
 
     const std::string productJson =
         (json.isMember("product") && json["product"].isObject()) ? compactJson(json["product"]) : std::string{};

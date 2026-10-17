@@ -549,9 +549,9 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     if (mediaUrl.size() > 4096) { sendWsError("media_url_too_long"); return; }
     const int durationSeconds = ::utils::asIntClamped(j.get("durationSeconds", j.get("duration_seconds", Json::Value())), 0, 0, 86400);
     const std::string fileName = j.get("fileName", j.get("file_name", "")).asString();
-    const int64_t fileSizeRaw = ::utils::asInt64Clamped(j.get("fileSize", j.get("file_size", Json::Value())), 0, 0, 16777216);
-    if (fileSizeRaw < 0 || fileSizeRaw > 16777216LL) { sendWsError("file_too_large"); return; }
-    const int64_t fileSize = fileSizeRaw;
+    bool fileSizeOk = true;
+    const int64_t fileSize = ::utils::asInt64Exact(j.get("fileSize", j.get("file_size", Json::Value())), 0, 0, 16777216, fileSizeOk);
+    if (!fileSizeOk) { sendWsError("file_too_large"); return; }
     const std::string mimeType = j.get("mimeType", j.get("mime_type", "")).asString();
     const std::string thumbnailUrl = j.get("thumbnailUrl", j.get("thumbnail_url", "")).asString();
     const std::string productJson = j.isMember("product") && j["product"].isObject() ? jsonCompact(j["product"]) : std::string{};

@@ -6,6 +6,6 @@
     "enable_session": false,
     "client_max_body_size": "17M",
     "client_max_memory_body_size": "1M",
-    "log": { "log_path": "./logs", "logfile_base_name": "ghassanstore", "log_size_limit": 10000000, "log_level": "INFO" }
+    "log": { "log_level": "INFO" }
   }
 }
