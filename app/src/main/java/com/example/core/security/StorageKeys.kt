@@ -16,6 +16,7 @@ object StorageKeys {
     const val LANG_CODE = "lang_code"
     const val FAVORITE_PRODUCTS = "favorite_products"
     const val LIKED_REELS = "liked_reels"
+    const val SAVED_REELS = "saved_reels"
     const val REEL_REACTIONS = "reel_reactions_list"
     const val SEARCH_HISTORY = "search_history"
     const val SEARCH_HISTORY_ORDERED = "search_history_ordered_v1"

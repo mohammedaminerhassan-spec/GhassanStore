@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,18 +37,19 @@ fun FavoritesScreen(
     authViewModel: com.example.ui.viewmodel.AuthViewModel,
     onNavigateBack: () -> Unit,
     onProductClick: (String) -> Unit,
+    onReelClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
     val favoriteProductIds by viewModel.favoriteProductIds.collectAsStateWithLifecycle()
     val allReels by viewModel.allReels.collectAsStateWithLifecycle()
-    val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
+    val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val favoriteProducts = allProducts.filter { it.id in favoriteProductIds }
-    val savedReels = allReels.filter { it.id in likedReelIds }
+    val savedReels = allReels.filter { it.id in savedReelIds }
     var selectedTab by remember { mutableIntStateOf(0) }
     var shimmerDone by remember { mutableStateOf(false) }
-    LaunchedEffect(favoriteProductIds.size, likedReelIds.size) {
+    LaunchedEffect(favoriteProductIds.size, savedReelIds.size) {
         shimmerDone = false
         kotlinx.coroutines.delay(500)
         shimmerDone = true
@@ -151,7 +152,8 @@ fun FavoritesScreen(
                         items(savedReels, key = { it.id }) { reel ->
                             SavedReelCard(
                                 reel = reel,
-                                onRemove = { viewModel.toggleReelLike(reel.id, reel.productId) }
+                                onClick = { onReelClick(reel.id) },
+                                onRemove = { viewModel.toggleSavedReel(reel.id) }
                             )
                         }
                     }
@@ -226,10 +228,13 @@ private fun FavoriteProductCard(
 @Composable
 private fun SavedReelCard(
     reel: ReelEntity,
+    onClick: () -> Unit,
     onRemove: () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() },
         shape = RoundedCornerShape(AppRadius.lg),
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
@@ -248,12 +253,27 @@ private fun SavedReelCard(
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Default.PlayCircle,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.8f),
-                    modifier = Modifier.size(30.dp)
-                )
+                if (reel.thumbnailUri.isNotBlank()) {
+                    AsyncImage(
+                        model = reel.thumbnailUri,
+                        contentDescription = reel.description,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.25f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayCircle,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(

@@ -11,7 +11,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 object ReelPlayerBudget {
-    private val permits = kotlinx.coroutines.sync.Semaphore(2)
+    private val permits = kotlinx.coroutines.sync.Semaphore(3)
     suspend fun acquire() = permits.acquire()
     fun tryAcquire(): Boolean = permits.tryAcquire()
     fun release() = permits.release()
@@ -23,7 +23,7 @@ class ExoPlayerManager @Inject constructor(
 ) {
     private val players = mutableMapOf<String, ExoPlayer>()
     private val lock = Any()
-    private val maxPlayers = 2
+    private val maxPlayers = 3
     private fun buildPlayer(): ExoPlayer {
         val cacheSourceFactory = CacheDataSource.Factory()
             .setCache(cache.simpleCache)

@@ -101,6 +101,7 @@ class ShopViewModel @Inject constructor(
     val notifications: StateFlow<List<InAppNotification>> = _notifications.asStateFlow()
     val favoriteProductIds: StateFlow<Set<String>> = engagementRepository.favoriteProductIds
     val likedReelIds: StateFlow<Set<String>> = engagementRepository.likedReelIds
+    val savedReelIds: StateFlow<Set<String>> = engagementRepository.savedReelIds
     private val likedCategories: StateFlow<Map<String, Int>> = engagementRepository.likedCategories
     val reelReactions: StateFlow<Map<String, String>> = engagementRepository.reelReactions
     private val _reelCategoryMap = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -258,6 +259,9 @@ class ShopViewModel @Inject constructor(
     }
     fun toggleFavoriteProduct(productId: String) {
         viewModelScope.launch { engagementRepository.toggleFavorite(productId) }
+    }
+    fun toggleSavedReel(reelId: String) {
+        viewModelScope.launch { engagementRepository.toggleSavedReel(reelId) }
     }
     private fun addNotification(text: String, type: String? = null) {
         val inferred = type ?: when {

@@ -39,6 +39,7 @@ fun ReelViewScreen(
     val reels by viewModel.sortedReels.collectAsStateWithLifecycle()
     val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
+    val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val reel = reels.find { it.id == reelId }
     var showComments by remember { mutableStateOf(false) }
@@ -63,6 +64,8 @@ fun ReelViewScreen(
                 isActive = !showComments,
                 isLiked = likedReelIds.contains(reel.id),
                 onLikeToggle = { viewModel.toggleReelLike(reel.id, reel.productId) },
+                isSaved = savedReelIds.contains(reel.id),
+                onSaveToggle = { viewModel.toggleSavedReel(reel.id) },
                 lang = lang,
                 viewModel = viewModel,
                 isFollowingMerchant = reel.merchantId in followingIds,

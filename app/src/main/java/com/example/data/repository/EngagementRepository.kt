@@ -17,6 +17,8 @@ class EngagementRepository @Inject constructor(
     val favoriteProductIds: StateFlow<Set<String>> = _favoriteProductIds.asStateFlow()
     private val _likedReelIds = MutableStateFlow(loadLikedReels())
     val likedReelIds: StateFlow<Set<String>> = _likedReelIds.asStateFlow()
+    private val _savedReelIds = MutableStateFlow(loadSavedReels())
+    val savedReelIds: StateFlow<Set<String>> = _savedReelIds.asStateFlow()
     private val _searchHistory = MutableStateFlow(loadSearchHistory())
     val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
     private val _reelReactions = MutableStateFlow(loadReactions())
@@ -39,6 +41,8 @@ class EngagementRepository @Inject constructor(
         secureStorage.getStringSet(StorageKeys.FAVORITE_PRODUCTS, emptySet())?.toSet() ?: emptySet()
     private fun loadLikedReels(): Set<String> =
         secureStorage.getStringSet(StorageKeys.LIKED_REELS, emptySet())?.toSet() ?: emptySet()
+    private fun loadSavedReels(): Set<String> =
+        secureStorage.getStringSet(StorageKeys.SAVED_REELS, emptySet())?.toSet() ?: emptySet()
     private fun loadSearchHistory(): List<String> {
         try {
             secureStorage.getString(StorageKeys.SEARCH_HISTORY_ORDERED, null)?.let { json ->
@@ -96,6 +100,17 @@ class EngagementRepository @Inject constructor(
         secureStorage.putStringSet(StorageKeys.LIKED_REELS, current)
         isLikedNow
     }
+    suspend fun toggleSavedReel(reelId: String): Boolean = mutex.withLock {
+        val current = _savedReelIds.value.toMutableSet()
+        val isSavedNow = if (current.contains(reelId)) {
+            current.remove(reelId); false
+        } else {
+            current.add(reelId); true
+        }
+        _savedReelIds.value = current.toSet()
+        secureStorage.putStringSet(StorageKeys.SAVED_REELS, current)
+        isSavedNow
+    }
     suspend fun updateLikedCategory(category: String, delta: Int) = mutex.withLock {
         if (category.isBlank()) return@withLock
         val current = _likedCategories.value.toMutableMap()
@@ -141,6 +156,7 @@ class EngagementRepository @Inject constructor(
     fun refresh() {
         _favoriteProductIds.value = loadFavorites()
         _likedReelIds.value = loadLikedReels()
+        _savedReelIds.value = loadSavedReels()
         _searchHistory.value = loadSearchHistory()
         _reelReactions.value = loadReactions()
         _likedCategories.value = loadLikedCategories()
@@ -148,12 +164,14 @@ class EngagementRepository @Inject constructor(
     fun clearForLogout() {
         _favoriteProductIds.value = emptySet()
         _likedReelIds.value = emptySet()
+        _savedReelIds.value = emptySet()
         _searchHistory.value = emptyList()
         _reelReactions.value = emptyMap()
         _likedCategories.value = emptyMap()
         try {
             secureStorage.remove(StorageKeys.FAVORITE_PRODUCTS)
             secureStorage.remove(StorageKeys.LIKED_REELS)
+            secureStorage.remove(StorageKeys.SAVED_REELS)
             secureStorage.remove(StorageKeys.REEL_REACTIONS)
             secureStorage.remove(StorageKeys.SEARCH_HISTORY)
             secureStorage.remove(StorageKeys.SEARCH_HISTORY_ORDERED)

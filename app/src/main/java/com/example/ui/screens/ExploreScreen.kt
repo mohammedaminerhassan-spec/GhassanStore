@@ -111,6 +111,7 @@ fun ExploreScreen(
     val reels by viewModel.sortedReels.collectAsStateWithLifecycle()
     val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
+    val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val reelReactions by viewModel.reelReactions.collectAsStateWithLifecycle()
     val reelsLoading by viewModel.reelsLoading.collectAsStateWithLifecycle()
     var showCommentsForReelId by remember { mutableStateOf<String?>(null) }
@@ -150,7 +151,7 @@ fun ExploreScreen(
                 VerticalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
-                    beyondViewportPageCount = 0,
+                    beyondViewportPageCount = 1,
                     pageSpacing = 0.dp
                 ) { pageIndex ->
                     val reel = reels[pageIndex]
@@ -161,6 +162,8 @@ fun ExploreScreen(
                             isActive = activePage == pageIndex,
                             isLiked = likedReelIds.contains(reel.id),
                             onLikeToggle = { viewModel.toggleReelLike(reel.id, reel.productId) },
+                            isSaved = savedReelIds.contains(reel.id),
+                            onSaveToggle = { viewModel.toggleSavedReel(reel.id) },
                             lang = effectiveLang,
                             onNavigateToProfile = onNavigateToProfile,
                             viewModel = viewModel,
@@ -400,7 +403,9 @@ fun ReelFullScreenItem(
     isFollowingMerchant: Boolean = false,
     onCommentsClick: (String) -> Unit,
     onProductClick: ((String) -> Unit)? = null,
-    commentCount: Int = 0
+    commentCount: Int = 0,
+    isSaved: Boolean = false,
+    onSaveToggle: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val associatedProduct = remember(reel, allProducts) {
@@ -439,7 +444,7 @@ fun ReelFullScreenItem(
         var holdsBudget = false
         if (hasValidVideo && !videoError) {
             holdsBudget = com.example.data.media.ReelPlayerBudget.tryAcquire()
-            if (holdsBudget) waitingForBudget = false
+            waitingForBudget = !holdsBudget
         }
         if (hasValidVideo && !videoError && holdsBudget) {
             try {
@@ -496,10 +501,11 @@ fun ReelFullScreenItem(
     LaunchedEffect(waitingForBudget, reel.videoUri) {
         if (!waitingForBudget) return@LaunchedEffect
         var tries = 0
-        while (tries < 25 && waitingForBudget) {
-            kotlinx.coroutines.delay(400)
+        while (tries < 30 && waitingForBudget) {
+            kotlinx.coroutines.delay(200)
             if (com.example.data.media.ReelPlayerBudget.tryAcquire()) {
                 com.example.data.media.ReelPlayerBudget.release()
+                waitingForBudget = false
                 budgetRetry++
                 return@LaunchedEffect
             }
@@ -529,10 +535,12 @@ fun ReelFullScreenItem(
         if (!isActive) {
             try {
                 exoPlayer?.playWhenReady = false
-                isLocalPlaying = false
             } catch (_: Exception) {}
         } else {
-            try { exoPlayer?.playWhenReady = isLocalPlaying } catch (_: Exception) {}
+            isLocalPlaying = true
+            try {
+                exoPlayer?.playWhenReady = true
+            } catch (_: Exception) {}
         }
     }
     LaunchedEffect(isPlaying, isPrepared, isMuted) {
@@ -588,29 +596,32 @@ fun ReelFullScreenItem(
                         strokeWidth = 3.dp
                     )
                 }
-            } else if (reel.thumbnailUri.isNotBlank()) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(reel.thumbnailUri)
-                        .crossfade(true)
-                        .size(480, 480)
-                        .build(),
-                    placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                    error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                    contentDescription = "ريل",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
             } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFF1C1B2E), Color(0xFF0F0E17))
+                val posterUri = reel.thumbnailUri.ifBlank { associatedProduct?.logoUri ?: "" }
+                if (posterUri.isNotBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(posterUri)
+                            .crossfade(true)
+                            .size(480, 480)
+                            .build(),
+                        placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                        error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                        contentDescription = "ريل",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color(0xFF1C1B2E), Color(0xFF0F0E17))
+                                )
                             )
-                        )
-                )
+                    )
+                }
             }
         }
         Box(
@@ -845,6 +856,22 @@ fun ReelFullScreenItem(
                 label = formatCount(commentCount),
                 onClick = { onCommentsClick(reel.id) },
                 testTag = "reel_comments_button_${reel.id}"
+            )
+            val saveScale by animateFloatAsState(
+                targetValue = if (isSaved) 1.25f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessLow
+                ),
+                label = "save_scale"
+            )
+            ReelActionButton(
+                icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                tint = if (isSaved) Color(0xFFFFD700) else Color.White,
+                label = if (isSaved) "محفوظ" else "حفظ",
+                onClick = onSaveToggle,
+                scale = saveScale,
+                testTag = "reel_save_button_${reel.id}"
             )
             ReelActionButton(
                 icon = Icons.AutoMirrored.Filled.Reply,

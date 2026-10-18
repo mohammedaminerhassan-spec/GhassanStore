@@ -377,6 +377,9 @@ LaunchedEffect(user, currentRoute) {
                             onNavigateBack = { navController.popBackStack() },
                             onProductClick = { productId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
+                            },
+                            onReelClick = { reelId ->
+                                navController.navigate(Screen.ReelView.createRoute(reelId))
                             }
                         )
                     }
