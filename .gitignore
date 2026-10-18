@@ -75,6 +75,6 @@ backend/logs/
 *.log
 *.exe
 *.md
-!audit/**
+audit/
 .opencode/
 opencode.json
