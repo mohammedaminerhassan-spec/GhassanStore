@@ -18,8 +18,8 @@
     <color name="dark_on_surface_variant">#94A3B8</color>
     <color name="dark_on_surface_disabled">#475569</color>
 
-    <color name="background">#FFFFFF</color>
-    <color name="dark_background">#000000</color>
+    <color name="background">#F8F8FB</color>
+    <color name="dark_background">#0A0A0F</color>
     <color name="dark_on_background">#F8FAFC</color>
 
     <color name="brand_on_primary">#FFFFFF</color>

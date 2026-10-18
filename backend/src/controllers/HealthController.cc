@@ -23,8 +23,7 @@ Json::Value runProbe() {
     out["db"] = "down";
     out["redis"] = false;
     try {
-        out["redis"] = ::utils::RedisCache::instance().isAvailable() ||
-                       ::utils::RedisCache::instance().probe();
+        out["redis"] = ::utils::RedisCache::instance().probe();
     } catch (...) {}
     auto db = g_db;
     if (!db) {

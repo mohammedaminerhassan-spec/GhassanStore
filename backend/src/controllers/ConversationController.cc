@@ -491,7 +491,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                         "media_url,timestamp,idempotency_key,status,conversation_seq,duration_seconds,"
                         "file_name,file_size,mime_type,thumbnail_url,product_json) "
                         "VALUES($1,$2,$3,$4,$5,$6,$7::bigint,$8,'SENT',$9::bigint,$10,$11,$12::bigint,$13,$14,$15) "
-                        "ON CONFLICT (idempotency_key) WHERE idempotency_key <> '' DO NOTHING RETURNING id",
+                        "ON CONFLICT (conversation_id, sender_id, idempotency_key) WHERE idempotency_key <> '' DO NOTHING RETURNING id",
                         msgId, id, uid, text, type, media, std::to_string(ts), idem,
                         std::to_string(seq), durationSeconds, fileName, std::to_string(fileSize),
                         mimeType, thumbnailUrl, blobJson);

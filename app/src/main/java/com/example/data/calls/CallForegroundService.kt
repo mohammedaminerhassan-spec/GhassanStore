@@ -6,6 +6,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -23,6 +25,7 @@ class CallForegroundService : Service() {
             channel.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             manager.createNotificationChannel(channel)
         }
+        val isVideo = intent?.getBooleanExtra(EXTRA_IS_VIDEO, false) ?: false
         val activityIntent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
@@ -38,13 +41,25 @@ class CallForegroundService : Service() {
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .build()
-        ServiceCompat.startForeground(this, NOTIF_ID, notif, 0)
+        var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if (isVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, notif, type)
+        } catch (e: Exception) {
+            ServiceCompat.startForeground(this, NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        }
         return START_STICKY
     }
     override fun onBind(intent: Intent?): android.os.IBinder? = null
 }
-fun startCallForegroundService(context: Context) {
-    ContextCompat.startForegroundService(context, Intent(context, CallForegroundService::class.java))
+private const val EXTRA_IS_VIDEO = "ghassanstore_call_is_video"
+fun startCallForegroundService(context: Context, isVideo: Boolean = false) {
+    ContextCompat.startForegroundService(
+        context,
+        Intent(context, CallForegroundService::class.java).putExtra(EXTRA_IS_VIDEO, isVideo)
+    )
 }
 fun stopCallForegroundService(context: Context) {
     context.stopService(Intent(context, CallForegroundService::class.java))

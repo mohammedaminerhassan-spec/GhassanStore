@@ -39,7 +39,7 @@ class ServerProductPagingSource(
                     id = dto.id, title = dto.title, description = dto.description,
                     category = dto.category, quantity = dto.quantity, price = dto.price,
                     currency = dto.currency, logoUri = dto.logoUri, imagesUris = dto.imagesUris,
-                    reelsUri = "", merchantId = dto.merchantId, merchantName = dto.merchantName,
+                    reelsUri = dto.reelsUri, merchantId = dto.merchantId, merchantName = dto.merchantName,
                     merchantPhone = dto.merchantPhone, likes = dto.likes, rating = dto.rating,
                     dateAdded = dto.dateAdded.takeIf { it != 0L } ?: System.currentTimeMillis(),
                     latitude = dto.latitude, longitude = dto.longitude, address = dto.address,

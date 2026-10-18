@@ -67,7 +67,7 @@ fun FavoritesScreen(
                 .fillMaxWidth()
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(Color(0xFF1A0A3D), LocalAppColors.current.background)
+                        colors = listOf(if (LocalAppColors.current.isDark) Color(0xFF1A0A3D) else LocalAppColors.current.surfaceVariant, LocalAppColors.current.background)
                     )
                 )
                 .padding(AppSpacing.lg)

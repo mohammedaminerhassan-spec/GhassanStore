@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -96,7 +96,6 @@ fun MessagesScreen(
                     )
                 )
                 .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md)
-                .statusBarsPadding()
         ) {
             Box(
                 modifier = Modifier
@@ -225,6 +224,7 @@ fun MessagesScreen(
                 if (isEmpty) {
                     MessagesEmptyState(hasSearchQuery = searchQuery.isNotBlank(), lang = lang)
                 } else {
+                    val animatedConversationIds = remember { mutableStateListOf<String>() }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = AppSpacing.xxl)
@@ -233,9 +233,14 @@ fun MessagesScreen(
                             filteredConversations,
                             key = { _, conv -> conv.id }
                         ) { index, conv ->
+                            val shouldAnimate = animatedConversationIds.size < 12 &&
+                                conv.id !in animatedConversationIds &&
+                                index < 12
+                            if (shouldAnimate) animatedConversationIds.add(conv.id)
                             PremiumConversationItem(
                                 conversation = conv,
                                 index = index,
+                                animateIn = shouldAnimate,
                                 onClick = { onNavigateToChat(conv.id) }
                             )
                         }
@@ -324,6 +329,7 @@ private fun MessagesEmptyState(hasSearchQuery: Boolean, lang: AppLanguage = AppL
 fun PremiumConversationItem(
     conversation: ConversationUiModel,
     index: Int,
+    animateIn: Boolean = true,
     onClick: () -> Unit
 ) {
     val avatarInitial = conversation.name.take(1).uppercase()
@@ -339,8 +345,9 @@ fun PremiumConversationItem(
         palettes[Math.floorMod(avatarInitial.hashCode(), palettes.size)]
     }
     val hasUnread = conversation.unreadCount > 0
-    val enterAnim = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
+    val enterAnim = remember { Animatable(if (animateIn) 0f else 1f) }
+    LaunchedEffect(animateIn) {
+        if (!animateIn) return@LaunchedEffect
         kotlinx.coroutines.delay(index * 40L)
         enterAnim.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
     }

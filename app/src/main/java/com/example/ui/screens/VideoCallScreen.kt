@@ -103,7 +103,7 @@ fun VideoCallScreen(
                 override fun onJoined() {
                     isCallConnected = true
                     CallSessionManager.markConnected()
-                    scope.launch { startCallForegroundService(context) }
+                    scope.launch { startCallForegroundService(context, true) }
                 }
                 override fun onRemoteUserJoined(uid: Int) {
                     isCallConnected = true
@@ -458,7 +458,6 @@ fun VideoCallScreen(
                         )
                     )
                     .padding(horizontal = 20.dp, vertical = 16.dp)
-                    .statusBarsPadding()
             ) {
                 Box(
                     modifier = Modifier

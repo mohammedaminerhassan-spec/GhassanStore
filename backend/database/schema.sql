@@ -208,7 +208,7 @@ CREATE TABLE IF NOT EXISTS messages (
     thumbnail_url TEXT NOT NULL DEFAULT '',
     product_json TEXT NOT NULL DEFAULT ''
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_idempotency ON messages(idempotency_key) WHERE idempotency_key <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_conversation_idempotency ON messages(conversation_id, sender_id, idempotency_key) WHERE idempotency_key <> '';
 CREATE INDEX IF NOT EXISTS idx_messages_conv_seq ON messages(conversation_id, conversation_seq ASC);
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, timestamp ASC);
 CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);

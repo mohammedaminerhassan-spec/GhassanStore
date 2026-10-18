@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include "../services/GroqService.h"
 #include "../utils/Globals.h"
+#include "../utils/AuthGuard.h"
 #include "../utils/Cache.h"
 #include "../utils/AsyncWorker.h"
 #include "../utils/MediaCleanup.h"
@@ -284,6 +285,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     std::string uid;
     if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     auto j = req->getJsonObject();
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     try {
@@ -440,22 +442,23 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         if (!isVisible && g_groq) {
             const std::string ctitle=title, ccat=cat, cdesc=finalDesc, clang=lang, cid=id;
             drogon::app().getLoop()->runAfter(5.0, [ctitle, ccat, cdesc, clang, cid] {
-                ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid]{
+                const bool queued = ::utils::WorkerPools::aiPool().enqueue([ctitle, ccat, cdesc, clang, cid]{
                     try {
                         if (!g_db || !g_groq) return;
                         services::ModerationResult mod = g_groq->moderate(ctitle, ccat, cdesc, clang);
                         if (!mod.providerFailed) {
                             if (mod.isSafe) {
-                                g_db->execSqlSync("UPDATE reels SET is_visible=true, moderation_status='approved' WHERE id=$1", cid);
+                                g_db->execSqlSync("UPDATE reels SET is_visible=true, moderation_status='approved' WHERE id=$1 AND is_deleted=false AND moderation_status='pending'", cid);
                                 ::utils::LruCache::incrementReelVersion();
                                 LOG_INFO << "reel-moderation: background retry confirmed safe, published id=" << cid;
                             } else {
-                                g_db->execSqlSync("UPDATE reels SET is_visible=false, moderation_status='rejected' WHERE id=$1", cid);
+                                g_db->execSqlSync("UPDATE reels SET is_visible=false, moderation_status='rejected' WHERE id=$1 AND is_deleted=false AND moderation_status='pending'", cid);
                                 LOG_WARN << "reel-moderation: background retry confirmed unsafe, rejected id=" << cid;
                             }
                         }
                     } catch (...) {}
                 });
+                if (!queued) LOG_ERROR << "reel-moderation: retry dropped (aiPool saturated), reel stays pending for admin review id=" << cid;
             });
         }
         return;
@@ -543,6 +546,7 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
         Json::Value e; e["error"]="unauthorized";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) {
         Json::Value e; e["error"]="invalid_id";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -588,6 +592,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         Json::Value e; e["error"] = "unauthorized";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) {
         Json::Value e; e["error"] = "invalid_id";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;

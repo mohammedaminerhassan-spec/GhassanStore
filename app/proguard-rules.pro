@@ -46,7 +46,6 @@
     abstract <methods>;
 }
 
--keep,includedescriptorclasses class com.example.**$$serializer { *; }
 -keepclassmembers class com.example.** {
     *** Companion;
 }

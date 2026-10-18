@@ -34,15 +34,15 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = DarkOnSurface,
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = DarkOnSurfaceMuted,
-    surfaceContainerLowest = Color(0xFF0B0B12),
+    surfaceContainerLowest = DarkBackground,
     surfaceContainerLow = DarkSurface,
     surfaceContainer = DarkSurfaceVariant,
     surfaceContainerHigh = DarkSurfaceHigh,
-    surfaceContainerHighest = DarkBorderBright,
+    surfaceContainerHighest = DarkSurfaceHigh,
     surfaceBright = DarkSurfaceHigh,
     surfaceDim = Color(0xFF101018),
-    outline = Color(0xFF8E8EA3),
-    outlineVariant = Color(0xFF6A6A80),
+    outline = DarkBorderBright,
+    outlineVariant = DarkBorder,
     scrim = Color(0xFF000000),
     inverseSurface = Color(0xFFE8EAFF),
     inverseOnSurface = Color(0xFF0D0D1F),
@@ -72,15 +72,15 @@ private val LightColorScheme = lightColorScheme(
     onSurface = LightOnSurface,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightOnSurfaceMuted,
-    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLowest = LightSurface,
     surfaceContainerLow = LightSurface,
     surfaceContainer = LightSurfaceVariant,
-    surfaceContainerHigh = Color(0xFFECECEC),
-    surfaceContainerHighest = Color(0xFFE4E4EF),
+    surfaceContainerHigh = LightSurfaceHigh,
+    surfaceContainerHighest = LightSurfaceHigh,
     surfaceBright = Color(0xFFFFFFFF),
-    surfaceDim = Color(0xFFECECEC),
-    outline = Color(0xFF6E6E82),
-    outlineVariant = Color(0xFFC3C3D4),
+    surfaceDim = LightSurfaceVariant,
+    outline = LightOnSurfaceMuted,
+    outlineVariant = LightCardBorder,
     inverseSurface = Color(0xFF111111),
     inverseOnSurface = Color(0xFFF0EFFE),
     inversePrimary = BrandDark,
@@ -104,11 +104,7 @@ fun MyApplicationTheme(
     }
     val appColors = if (darkTheme) DarkAppColors else LightAppColors
     val appStrings = remember(language) { buildAppStrings(language) }
-    val layoutDirection = if (language == AppLanguage.ARABIC || language == AppLanguage.AMAZIGH) {
-        LayoutDirection.Rtl
-    } else {
-        LayoutDirection.Ltr
-    }
+    val layoutDirection = if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
     CompositionLocalProvider(
         LocalAppColors provides appColors,
         LocalAppStrings provides appStrings,

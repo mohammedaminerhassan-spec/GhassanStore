@@ -286,6 +286,7 @@ services:
         reservations:
           memory: 64M
   ngrok:
+    profiles: ["ngrok-tunnel"]
     image: ngrok/ngrok:alpine
     container_name: ghassanstore_ngrok
     restart: unless-stopped

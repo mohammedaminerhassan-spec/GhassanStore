@@ -9,6 +9,7 @@
 #include <vector>
 #include <memory>
 #include "../utils/Globals.h"
+#include "../utils/AuthGuard.h"
 #include "../utils/Cache.h"
 #include "../utils/MediaCleanup.h"
 #include <drogon/utils/Utilities.h>
@@ -204,16 +205,31 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 Json::Value pp;
                 pp["id"] = row["id"].as<std::string>();
                 pp["title"] = row["title"].isNull() ? "" : row["title"].as<std::string>();
+                pp["description"] = row["description"].isNull() ? "" : row["description"].as<std::string>();
                 pp["price"] = row["price"].isNull() ? 0 : row["price"].as<double>();
                 pp["currency"] = row["currency"].isNull() ? "MAD" : row["currency"].as<std::string>();
-                if (!row["category"].isNull()) pp["category"] = row["category"].as<std::string>();
-                if (!row["merchant_id"].isNull()) pp["merchant_id"] = row["merchant_id"].as<std::string>();
-                if (!row["merchant_name"].isNull()) pp["merchant_name"] = row["merchant_name"].as<std::string>();
+                pp["category"] = row["category"].isNull() ? "" : row["category"].as<std::string>();
                 pp["quantity"] = row["quantity"].isNull() ? 0 : row["quantity"].as<int>();
+                pp["logo_uri"] = row["logo_uri"].isNull() ? "" : row["logo_uri"].as<std::string>();
+                pp["images_uris"] = row["images_uris"].isNull() ? "" : row["images_uris"].as<std::string>();
+                pp["reels_uri"] = row["reels_uri"].isNull() ? "" : row["reels_uri"].as<std::string>();
+                pp["merchant_id"] = row["merchant_id"].isNull() ? "" : row["merchant_id"].as<std::string>();
+                pp["merchant_name"] = row["merchant_name"].isNull() ? "" : row["merchant_name"].as<std::string>();
+                pp["merchant_phone"] = row["merchant_phone"].isNull() ? "" : row["merchant_phone"].as<std::string>();
                 pp["likes"] = row["likes"].isNull() ? 0 : row["likes"].as<int>();
                 pp["rating"] = row["rating"].isNull() ? 4.8 : row["rating"].as<double>();
-                if (!row["logo_uri"].isNull()) pp["logo_uri"] = row["logo_uri"].as<std::string>();
+                pp["latitude"] = row["latitude"].isNull() ? 0.0 : row["latitude"].as<double>();
+                pp["longitude"] = row["longitude"].isNull() ? 0.0 : row["longitude"].as<double>();
+                pp["address"] = row["address"].isNull() ? "" : row["address"].as<std::string>();
+                pp["commercial_zone"] = row["commercial_zone"].isNull() ? "" : row["commercial_zone"].as<std::string>();
+                pp["facebook_link"] = row["facebook_link"].isNull() ? "" : row["facebook_link"].as<std::string>();
+                pp["instagram_link"] = row["instagram_link"].isNull() ? "" : row["instagram_link"].as<std::string>();
+                pp["whatsapp_number"] = row["whatsapp_number"].isNull() ? "" : row["whatsapp_number"].as<std::string>();
+                pp["barcode_value"] = row["barcode_value"].isNull() ? "" : row["barcode_value"].as<std::string>();
+                pp["barcode_image_uri"] = row["barcode_image_uri"].isNull() ? "" : row["barcode_image_uri"].as<std::string>();
+                pp["barcode_type"] = row["barcode_type"].isNull() ? "" : row["barcode_type"].as<std::string>();
                 if (!row["date_added"].isNull()) pp["date_added"] = Json::Int64(row["date_added"].as<long long>());
+                if (!row["created_at"].isNull()) pp["created_at"] = row["created_at"].as<std::string>();
                 arr.append(std::move(pp));
             }
             return arr;
@@ -243,7 +259,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 args.push_back(pat);
             }
         }
-        const std::string cols = "SELECT id,title,category,quantity,price,currency,logo_uri,merchant_id,merchant_name,likes,rating,date_added ";
+        const std::string cols = "SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,reels_uri,merchant_id,merchant_name,merchant_phone,likes,rating,date_added,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,created_at ";
         const std::string tail = boundary + " ORDER BY date_added DESC,id DESC LIMIT " + std::to_string(fetchLimit);
         auto execWithArgs = [&](const std::string& fullCond) {
             if (args.empty()) {
@@ -323,6 +339,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     std::string uid;
     if (auth.rfind("Bearer ",0)==0) { extern std::shared_ptr<::utils::JwtUtil> g_jwt; uid = g_jwt->verifyAccessToken(auth.substr(7)); }
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     auto j = req->getJsonObject();
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string id = (*j).get("id","").asString();
@@ -471,11 +488,11 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
             if (auth.rfind("Bearer ",0)==0 && g_jwt) viewerUid = g_jwt->verifyAccessToken(auth.substr(7));
         }
         const std::string publicKey = "product:" + id;
-        const std::string ownerKey = "product_own:" + id;
         const bool hasAuth = !viewerUid.empty();
-        auto serveCacheKey = [&](const std::string& key, const char* hit) -> bool {
+        auto serveCacheKey = [&](const std::string& key, const char* hit, bool skip404) -> bool {
             if (auto c = ::utils::LruCache::instance().getShared(key)) {
                 if (*c == "__404__") {
+                    if (skip404) return false;
                     Json::Value e; e["error"]="not found";
                     auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return true;
                 }
@@ -488,11 +505,13 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
             }
             std::string rv;
             if (::utils::RedisCache::instance().get(key, rv)) {
-                ::utils::LruCache::instance().put(key, rv, 60);
                 if (rv == "__404__") {
+                    if (skip404) return false;
+                    ::utils::LruCache::instance().put(key, rv, 60);
                     Json::Value e; e["error"]="not found";
                     auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return true;
                 }
+                ::utils::LruCache::instance().put(key, rv, 60);
                 auto r = HttpResponse::newHttpResponse();
                 r->setBody(rv);
                 ::utils::markJson(r);
@@ -502,8 +521,7 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
             }
             return false;
         };
-        if (hasAuth && serveCacheKey(ownerKey, "HIT-OWNER")) return;
-        if (serveCacheKey(publicKey, "HIT")) return;
+        if (serveCacheKey(publicKey, "HIT", hasAuth)) return;
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto res = db->execSqlSync("SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,COALESCE(images_uris_json,'[]'::jsonb) AS images_uris_json,reels_uri,merchant_id,merchant_name,COALESCE(merchant_phone,'') AS merchant_phone,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,likes,rating,date_added,created_at,COALESCE(is_visible,true) AS is_visible,COALESCE(moderation_status,'approved') AS moderation_status FROM products WHERE id=$1 AND is_deleted=false", id);
@@ -598,9 +616,10 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
         resp->setBody(body);
         ::utils::markJson(resp);
         resp->addHeader("X-Cache", "MISS");
-        const std::string& storeKey = ownerView ? ownerKey : publicKey;
-        ::utils::LruCache::instance().put(storeKey, body, 60);
-        ::utils::RedisCache::instance().set(storeKey, body, 60);
+        if (!ownerView) {
+            ::utils::LruCache::instance().put(publicKey, body, 60);
+            ::utils::RedisCache::instance().set(publicKey, body, 60);
+        }
         cb(resp);
     } catch (const std::exception& e) {
         Json::Value err; err["error"]="internal";
@@ -620,6 +639,7 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
     std::string uid;
     if (auth.rfind("Bearer ",0)==0) { extern std::shared_ptr<::utils::JwtUtil> g_jwt; uid = g_jwt->verifyAccessToken(auth.substr(7)); }
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     auto j = req->getJsonObject();
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     try {
@@ -815,6 +835,7 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
     std::string uid;
     if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();

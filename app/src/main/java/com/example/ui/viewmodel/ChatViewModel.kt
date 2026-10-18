@@ -1,4 +1,5 @@
 package com.example.ui.viewmodel
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.domain.Result
@@ -228,7 +229,7 @@ class ChatViewModel @Inject constructor(
                                         title = p.optString("title", msg.messageText.removePrefix("Product: ")),
                                         price = p.optDouble("price", 0.0),
                                         currency = p.optString("currency", "MAD"),
-                                        image = p.optString("image", msg.mediaUrl)
+                                        image = com.example.core.util.MediaUtils.resolveMediaUrl(p.optString("image", msg.mediaUrl))
                                     )
                                 } catch (_: Exception) { null }
                             } else if (msg.messageType == "product") {
@@ -237,7 +238,7 @@ class ChatViewModel @Inject constructor(
                                     title = msg.messageText.removePrefix("Product: "),
                                     price = 0.0,
                                     currency = "MAD",
-                                    image = msg.mediaUrl
+                                    image = com.example.core.util.MediaUtils.resolveMediaUrl(msg.mediaUrl)
                                 )
                             } else null,
                             location = if (msg.productJson.isNotBlank()) {
@@ -474,7 +475,16 @@ class ChatViewModel @Inject constructor(
             try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
     }
+    private val typingGate = java.util.concurrent.ConcurrentHashMap<String, Long>()
     fun sendTyping(conversationId: String, isTyping: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val last = typingGate[conversationId] ?: 0L
+        if (isTyping) {
+            if (now - last < 2000L) return
+            typingGate[conversationId] = now
+        } else {
+            typingGate[conversationId] = 0L
+        }
         wsClient.sendTyping(conversationId, isTyping)
     }
     fun markAsRead(conversationId: String) {

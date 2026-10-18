@@ -465,8 +465,24 @@ fun ChatScreen(
                 isOffline = isChatOffline,
                 onRetry = { chatViewModel.fetchMessages(conversationId) }
             )
+            val isHistoryReached by remember {
+                derivedStateOf {
+                    val info = scrollState.layoutInfo
+                    val lastIdx = info.visibleItemsInfo.lastOrNull()?.index
+                    val total = info.totalItemsCount
+                    total > 0 && lastIdx != null && lastIdx >= total - 1
+                }
+            }
+            val isNearLatest by remember {
+                derivedStateOf {
+                    val info = scrollState.layoutInfo
+                    val lastIdx = info.visibleItemsInfo.lastOrNull()?.index
+                    val total = info.totalItemsCount
+                    lastIdx != null && total > 0 && lastIdx >= total - 3
+                }
+            }
             LaunchedEffect(messages.firstOrNull()?.id) {
-                if (messages.isNotEmpty()) {
+                if (messages.isNotEmpty() && isNearLatest) {
                     try { scrollState.animateScrollToItem(0) } catch (_: Exception) {}
                 }
             }
@@ -513,9 +529,7 @@ fun ChatScreen(
                         WhatsAppMessageBubble(msg, otherUserId, chatViewModel.currentUserId, onProductClick)
                     }
                     item(key = "__history_loader__") {
-                        val lastIdx = scrollState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
-                        val reachedTop = messages.isNotEmpty() && lastIdx != null && lastIdx >= messages.size - 1
-                        if (reachedTop) {
+                        if (isHistoryReached) {
                             LaunchedEffect(messages.size) {
                                 chatViewModel.loadOlderMessages(conversationId)
                             }
@@ -571,8 +585,9 @@ fun ChatScreen(
                             )
                             Spacer(modifier = Modifier.weight(1f))
                             IconButton(onClick = {
-                                voiceRecorder.stopRecording()
+                                val cancelled = voiceRecorder.stopRecording()
                                 isRecording = false
+                                try { cancelled?.delete() } catch (_: Exception) {}
                             }) {
                                 Icon(Icons.Default.Delete, contentDescription = "إلغاء", tint = WaTextSecondary)
                             }
@@ -853,7 +868,13 @@ private fun WaVoiceBubble(
     var isPlaying by remember(msg.id) { mutableStateOf(false) }
     var progress by remember(msg.id) { mutableFloatStateOf(0f) }
     var playError by remember(msg.id) { mutableStateOf(false) }
-    val player = remember(msg.id) { android.media.MediaPlayer() }
+    var player by remember(msg.id) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    fun acquirePlayer(): android.media.MediaPlayer {
+        player?.let { return it }
+        val created = android.media.MediaPlayer()
+        player = created
+        return created
+    }
     DisposableEffect(msg.id) {
         val onActiveChanged: (String?) -> Unit = { activeId ->
             if (activeId != msg.id && isPlaying) {
@@ -864,35 +885,38 @@ private fun WaVoiceBubble(
         WaVoiceManager.observe(onActiveChanged)
         onDispose {
             WaVoiceManager.unobserve(onActiveChanged)
-            runCatching { if (player.isPlaying) player.stop() }
-            runCatching { player.release() }
+            runCatching { player?.takeIf { it.isPlaying }?.stop() }
+            runCatching { player?.release() }
+            player = null
             WaVoiceManager.stopIfActive(msg.id)
         }
     }
     LaunchedEffect(isPlaying) {
+        val activePlayer = player
         if (!isPlaying) {
-            runCatching { if (player.isPlaying) player.pause() }
-            runCatching { player.seekTo(0) }
+            runCatching { if (activePlayer?.isPlaying == true) activePlayer.pause() }
+            runCatching { activePlayer?.seekTo(0) }
             progress = 0f
             return@LaunchedEffect
         }
+        val mp = activePlayer ?: acquirePlayer()
         val prepared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
-                player.reset()
+                mp.reset()
                 val uri = Uri.parse(msg.mediaUrl)
                 if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
-                    player.setDataSource(context.applicationContext, uri)
+                    mp.setDataSource(context.applicationContext, uri)
                 } else if (msg.mediaUrl.startsWith("http")) {
                     val token = try { com.example.data.ai.remote.TokenStore.getToken() } catch (_: Exception) { null }
                     if (!token.isNullOrBlank()) {
-                        player.setDataSource(context.applicationContext, uri, mapOf("Authorization" to "Bearer $token"))
+                        mp.setDataSource(context.applicationContext, uri, mapOf("Authorization" to "Bearer $token"))
                     } else {
-                        player.setDataSource(msg.mediaUrl)
+                        mp.setDataSource(msg.mediaUrl)
                     }
                 } else {
-                    player.setDataSource(msg.mediaUrl)
+                    mp.setDataSource(msg.mediaUrl)
                 }
-                player.prepare()
+                mp.prepare()
                 true
             } catch (_: Exception) {
                 false
@@ -904,29 +928,29 @@ private fun WaVoiceBubble(
             progress = 0f
             return@LaunchedEffect
         }
-        WaVoiceManager.claim(msg.id, player)
-        player.setOnCompletionListener {
+        WaVoiceManager.claim(msg.id, mp)
+        mp.setOnCompletionListener {
             playError = false
             isPlaying = false
             progress = 0f
         }
-        val started = runCatching { player.start() }.isSuccess
+        val started = runCatching { mp.start() }.isSuccess
         if (!started) {
             playError = true
             isPlaying = false
             return@LaunchedEffect
         }
         while (isActive && isPlaying) {
-            val playing = runCatching { player.isPlaying }.getOrDefault(false)
+            val playing = runCatching { mp.isPlaying }.getOrDefault(false)
             if (!playing) break
-            val d = runCatching { player.duration }.getOrDefault(0).coerceAtLeast(1)
-            val p = runCatching { player.currentPosition }.getOrDefault(0)
+            val d = runCatching { mp.duration }.getOrDefault(0).coerceAtLeast(1)
+            val p = runCatching { mp.currentPosition }.getOrDefault(0)
             progress = (p.toFloat() / d.toFloat()).coerceIn(0f, 1f)
             delay(100)
         }
         if (!isPlaying) {
-            runCatching { player.pause() }
-            runCatching { player.seekTo(0) }
+            runCatching { mp.pause() }
+            runCatching { mp.seekTo(0) }
             progress = 0f
         }
     }

@@ -2,6 +2,7 @@
 #include <drogon/drogon.h>
 #include "../utils/RequestOffload.h"
 #include "../utils/Globals.h"
+#include "../utils/AuthGuard.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/Cache.h"
 #include "../utils/MediaCleanup.h"
@@ -145,6 +146,7 @@ void SocialController::follow(const HttpRequestPtr& req, std::function<void(cons
 void SocialController::followBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     auto j = req->getJsonObject();
     std::string target = j ? (*j).get("following_id","").asString() : "";
     if (target.empty()) target = j ? (*j).get("user_id","").asString() : "";
@@ -455,6 +457,7 @@ void SocialController::addComment(const HttpRequestPtr& req, std::function<void(
 void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     if (reelId.empty() || reelId.size() > 128) {
         Json::Value e; e["error"]="invalid_request";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -539,6 +542,7 @@ void SocialController::deleteComment(const HttpRequestPtr& req, std::function<vo
 void SocialController::deleteCommentBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId, std::string commentId) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     if (reelId.empty() || reelId.size() > 128 || commentId.empty() || commentId.size() > 128) {
         Json::Value e; e["error"]="invalid_request";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -594,6 +598,7 @@ void SocialController::likeReel(const HttpRequestPtr& req, std::function<void(co
 void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     auto j = req->getJsonObject();
     const bool liked = j ? (*j).get("liked", true).asBool() : true;
     try {

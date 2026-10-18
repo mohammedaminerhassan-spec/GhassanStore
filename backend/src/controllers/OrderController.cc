@@ -4,6 +4,7 @@
 #include "../utils/RequestOffload.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/Globals.h"
+#include "../utils/AuthGuard.h"
 #include "../utils/JwtUtil.h"
 #include "../services/FcmService.h"
 #include <json/json.h>
@@ -147,6 +148,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [req, bearer]() {
         const std::string uid = verifyBearer(bearer);
         if (uid.empty()) return err(k401Unauthorized, "unauthorized");
+        if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto j = req->getJsonObject();
         if (!j) return err(k400BadRequest, "invalid_json");
         const std::string productId = (*j).get("product_id", "").asString().empty()

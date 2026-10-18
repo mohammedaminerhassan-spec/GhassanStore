@@ -252,8 +252,10 @@ if(!aiQuotaAllow(uid,kTrackDailyCap,cb)) return;
         std::string pid = e.get("product_id","").asString();
         if (evt.empty() || evt.size() > 64) return ::utils::jsonResponse(Json::Value(Json::objectValue));
         if (!pid.empty()) {
-            auto owns = db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", pid, uid);
-            if (owns.empty()) return ::utils::jsonResponse(Json::Value(Json::objectValue));
+            auto visible = db->execSqlSync(
+                "SELECT 1 FROM products WHERE id=$1 AND is_deleted=false "
+                "AND is_visible=true AND moderation_status='approved'", pid);
+            if (visible.empty()) return ::utils::jsonResponse(Json::Value(Json::objectValue));
         }
         db->execSqlSync("INSERT INTO analytics_events(id,event_type,product_id,user_id,query,results_count,session_id,event_at) VALUES($1,lower($2),NULLIF($3,''),$4,$5,$6,$7,NOW())",drogon::utils::getUuid(),evt,pid,uid,e.get("query","").asString(),::utils::asIntClamped(e.get("results_count",Json::Value()),0,0,1000000),e.get("session_id","").asString());
         return ::utils::jsonResponse(Json::Value(Json::objectValue));

@@ -18,17 +18,29 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
     val uiPrefs: SharedPreferences by lazy {
         context.getSharedPreferences(uiPrefsName, Context.MODE_PRIVATE)
     }
+    fun warmUpAsync() {
+        if (secureInitAttempted) return
+        secureInitAttempted = true
+        Thread {
+            try {
+                encryptedPrefs
+            } catch (_: Exception) {
+            }
+        }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
+    }
     @Volatile private var secureBroken = false
     @Volatile private var secureInitAttempted = false
     private val memFallback = java.util.concurrent.ConcurrentHashMap<String, Any>()
     private val encryptedPrefs: SharedPreferences by lazy {
         secureInitAttempted = true
+        val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        val retries = if (onMain) 0 else MAX_INIT_RETRIES
         try {
             createEncryptedPrefs()
         } catch (first: Exception) {
             var last: Throwable = first
             var recovered: SharedPreferences? = null
-            for (attempt in 1..MAX_INIT_RETRIES) {
+            for (attempt in 1..retries) {
                 try {
                     Thread.sleep(RETRY_BACKOFF_MS)
                     recovered = createEncryptedPrefs()
@@ -39,7 +51,7 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             }
             if (recovered == null) {
                 secureBroken = true
-                android.util.Log.e("SecureStorage", "Encrypted prefs unavailable after $MAX_INIT_RETRIES attempts; secure store disabled", last)
+                android.util.Log.e("SecureStorage", "Encrypted prefs unavailable after $retries retries; secure store disabled", last)
                 throw SecureStorageUnavailableException("Secure storage unavailable", last)
             }
             android.util.Log.w("SecureStorage", "Encrypted prefs recovered after retry; existing session data preserved")

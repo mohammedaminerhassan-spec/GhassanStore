@@ -88,6 +88,7 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
     }
     override fun onCreate() {
         super.onCreate()
+        secureStorage.warmUpAsync()
         TokenStore.init(this)
         TokenStore.bind(secureStorage)
         CallRepository.bind(callRepository)

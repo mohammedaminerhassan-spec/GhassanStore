@@ -2,6 +2,7 @@ package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -74,11 +75,18 @@ fun ExploreScreen(
     onProductClick: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val isOnline = remember { mutableStateOf(com.example.core.util.ConnectivityUtil.isOnline(context)) }
-    LaunchedEffect(Unit) {
-        isOnline.value = com.example.core.util.ConnectivityUtil.isOnline(context)
+    val isReelsOnline by produceState(initialValue = com.example.core.util.ConnectivityUtil.isOnline(context)) {
+        val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) { value = true }
+            override fun onLost(network: android.net.Network) {
+                value = com.example.core.util.ConnectivityUtil.isOnline(context)
+            }
+        }
+        try { cm.registerDefaultNetworkCallback(cb) } catch (_: Exception) {}
+        awaitDispose { try { cm.unregisterDefaultNetworkCallback(cb) } catch (_: Exception) {} }
     }
-    if (!isOnline.value) {
+    if (!isReelsOnline) {
         Box(
             modifier = modifier.fillMaxSize().background(LocalAppColors.current.background),
             contentAlignment = Alignment.Center
@@ -129,12 +137,14 @@ fun ExploreScreen(
                     initialPage = 0,
                     pageCount = { reelCount }
                 )
-                val activeReelId = remember(reels, pagerState.currentPage) {
-                    if (reels.isNotEmpty() && pagerState.currentPage < reels.size) {
-                        reels[pagerState.currentPage].id
+                val activePage by remember(pagerState) { derivedStateOf { pagerState.currentPage } }
+                val activeReelId = remember(reels, activePage) {
+                    if (reels.isNotEmpty() && activePage < reels.size) {
+                        reels[activePage].id
                     } else ""
                 }
                 val activeReelComments by viewModel.getCommentsForReel(activeReelId).collectAsStateWithLifecycle(initialValue = emptyList())
+                val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
                 VerticalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
@@ -146,15 +156,16 @@ fun ExploreScreen(
                         ReelFullScreenItem(
                             reel = reel,
                             allProducts = allProducts,
-                            isActive = pagerState.currentPage == pageIndex,
+                            isActive = activePage == pageIndex,
                             isLiked = likedReelIds.contains(reel.id),
                             onLikeToggle = { viewModel.toggleReelLike(reel.id, reel.productId) },
                             lang = effectiveLang,
                             onNavigateToProfile = onNavigateToProfile,
                             viewModel = viewModel,
+                            isFollowingMerchant = followingIds.contains(reel.merchantId),
                             onCommentsClick = { reelId -> showCommentsForReelId = reelId },
                             onProductClick = onProductClick,
-                            commentCount = if (pageIndex == pagerState.currentPage) activeReelComments.size else 0
+                            commentCount = if (pageIndex == activePage) activeReelComments.size else 0
                         )
                     }
                 }
@@ -164,8 +175,7 @@ fun ExploreScreen(
             LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding(),
+                    .align(Alignment.TopCenter),
                 color = Color(0xFF7C3AED),
                 trackColor = Color.Transparent
             )
@@ -183,7 +193,6 @@ fun ExploreScreen(
                         endY = 220f
                     )
                 )
-                .statusBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
             Icon(
@@ -232,7 +241,6 @@ fun ExploreScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .statusBarsPadding()
                     .padding(top = 10.dp, end = 16.dp)
                     .size(44.dp)
                     .clip(CircleShape)
@@ -387,6 +395,7 @@ fun ReelFullScreenItem(
     lang: com.example.core.localization.AppLanguage,
     onNavigateToProfile: ((String) -> Unit)? = null,
     viewModel: ShopViewModel,
+    isFollowingMerchant: Boolean = false,
     onCommentsClick: (String) -> Unit,
     onProductClick: ((String) -> Unit)? = null,
     commentCount: Int = 0
@@ -636,7 +645,6 @@ fun ReelFullScreenItem(
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .statusBarsPadding()
                 .padding(top = 60.dp, end = 16.dp)
                 .size(36.dp)
                 .background(Color.Black.copy(alpha = 0.45f), CircleShape)
@@ -693,8 +701,7 @@ fun ReelFullScreenItem(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
-                val isFollowingReel = followingIds.contains(reel.merchantId)
+                val isFollowingReel = isFollowingMerchant
                 Box(
                     modifier = Modifier
                         .background(if (isFollowingReel) Color.White.copy(alpha = 0.2f) else Color.Transparent, RoundedCornerShape(6.dp))
@@ -1311,31 +1318,57 @@ fun InstagramCommentsSheet(
 @Composable
 fun AudioEqualizerSimulator(isPlaying: Boolean) {
     val transition = rememberInfiniteTransition(label = "eq")
-    val heights = listOf(0.4f, 0.9f, 0.6f, 0.8f)
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.Bottom,
-        modifier = Modifier.height(12.dp)
+    val scale0 by transition.animateFloat(
+        initialValue = 0.2f,
+        targetValue = 0.4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(350, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bar_0"
+    )
+    val scale1 by transition.animateFloat(
+        initialValue = 0.2f,
+        targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(450, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bar_1"
+    )
+    val scale2 by transition.animateFloat(
+        initialValue = 0.2f,
+        targetValue = 0.6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(550, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bar_2"
+    )
+    val scale3 by transition.animateFloat(
+        initialValue = 0.2f,
+        targetValue = 0.8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(650, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bar_3"
+    )
+    Canvas(
+        modifier = Modifier
+            .width(20.dp)
+            .height(12.dp)
     ) {
-        heights.forEachIndexed { i, target ->
-            val scale by if (isPlaying) {
-                transition.animateFloat(
-                    initialValue = 0.2f,
-                    targetValue = target,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(350 + i * 100, easing = FastOutSlowInEasing),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "bar_$i"
-                )
-            } else {
-                remember { mutableStateOf(0.2f) }
-            }
-            Box(
-                modifier = Modifier
-                    .width(2.dp)
-                    .fillMaxHeight(scale)
-                    .background(Color(0xFF8B5CF6), RoundedCornerShape(1.dp))
+        val barWidth = size.width / 8f
+        val gap = barWidth
+        val values = if (isPlaying) floatArrayOf(scale0, scale1, scale2, scale3) else floatArrayOf(0.2f, 0.2f, 0.2f, 0.2f)
+        values.forEachIndexed { index, value ->
+            val barHeight = size.height * value
+            drawRoundRect(
+                color = Color(0xFF8B5CF6),
+                topLeft = androidx.compose.ui.geometry.Offset(index * (barWidth + gap), size.height - barHeight),
+                size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(1f, 1f)
             )
         }
     }

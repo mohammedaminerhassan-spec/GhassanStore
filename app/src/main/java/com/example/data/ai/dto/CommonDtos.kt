@@ -54,8 +54,8 @@ data class CreateReelResponseDto(
     val id: String = "",
     val message: String = "",
     val status: String = "",
-    val moderationStatus: String = "",
-    val isVisible: Boolean = true
+    @Json(name = "moderation_status") val moderationStatus: String = "",
+    @Json(name = "is_visible") val isVisible: Boolean = true
 )
 @JsonClass(generateAdapter = true)
 data class CallActionResponseDto(

@@ -65,7 +65,7 @@ fun EditProfileScreen(
                     Text(
                         text = if (lang == AppLanguage.ENGLISH) "Edit Profile" else "تعديل الملف الشخصي",
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = LocalAppColors.current.onBackground
                     )
                 },
                 navigationIcon = {
@@ -73,7 +73,7 @@ fun EditProfileScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "رجوع",
-                            tint = Color.White
+                            tint = LocalAppColors.current.onBackground
                         )
                     }
                 },
@@ -282,8 +282,8 @@ private fun EditProfileField(
                 unfocusedBorderColor = LocalAppColors.current.border,
                 focusedContainerColor = LocalAppColors.current.surface,
                 unfocusedContainerColor = LocalAppColors.current.surface,
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
+                focusedTextColor = LocalAppColors.current.onSurface,
+                unfocusedTextColor = LocalAppColors.current.onSurface,
                 cursorColor = BrandLight
             ),
             shape = RoundedCornerShape(AppRadius.md),

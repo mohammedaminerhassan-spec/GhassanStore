@@ -4,5 +4,6 @@ data class ContentModerationResult(
     val reason: String,
     val violations: List<String>,
     val generatedDescription: String,
-    val confidenceScore: Float
+    val confidenceScore: Float,
+    val providerUnavailable: Boolean = false
 )

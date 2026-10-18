@@ -40,7 +40,7 @@ class VisionAiRepositoryImpl @Inject constructor(
                 )
             )
             if (response.isSuccessful) {
-                val dto = response.body() ?: return Result.failure(IllegalStateException("empty_vision_response"))
+                val dto = response.body() ?: return Result.success(defaultImageAnalysis())
                 if (!dto.authoritative) return Result.success(defaultImageAnalysis())
                 Result.success(com.example.domain.model.ai.ImageAnalysis(
                     score = dto.image_score, isBlurry = dto.is_blurry, blurScore = dto.blur_score,
@@ -51,6 +51,8 @@ class VisionAiRepositoryImpl @Inject constructor(
                     issues = dto.issues,
                     resolution = com.example.domain.model.ai.ImageResolution(dto.resolution_width, dto.resolution_height, (dto.resolution_width * dto.resolution_height / 1_000_000f), com.example.domain.model.ai.ResolutionQuality.values().firstOrNull { it.name == dto.resolution_quality } ?: com.example.domain.model.ai.ResolutionQuality.ACCEPTABLE)
                 ))
+            } else if (response.code() == 503 || response.code() == 501) {
+                Result.success(defaultImageAnalysis())
             } else {
                 Result.failure(IllegalStateException("vision_http_${response.code()}"))
             }

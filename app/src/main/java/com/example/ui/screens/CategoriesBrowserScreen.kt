@@ -1,8 +1,5 @@
 ﻿package com.example.ui.screens
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,7 +21,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,19 +44,31 @@ fun CategoriesBrowserScreen(
     productViewModel: ProductViewModel = hiltViewModel(),
     authViewModel: AuthViewModel = hiltViewModel(),
     onBack: () -> Unit = {},
+    onProductClick: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val products by productViewModel.products.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     val categories = remember(products) {
-        listOf(
-            CategoryNode("سيارات", Icons.Default.DirectionsCar, Color(0xFF8B5CF6), products.filter { it.category == "سيارات" }),
-            CategoryNode("إلكترونيات", Icons.Default.PhoneAndroid, Color(0xFF3B82F6), products.filter { it.category == "إلكترونيات" }),
-            CategoryNode("ملابس", Icons.Default.Checkroom, Color(0xFF10B981), products.filter { it.category == "ملابس" }),
-            CategoryNode("منازل", Icons.Default.Home, Color(0xFFF59E0B), products.filter { it.category == "منازل" }),
-            CategoryNode("ساعات", Icons.Default.Watch, Color(0xFFEC4899), products.filter { it.category == "ساعات" })
+        val featured = listOf(
+            Triple("سيارات", Icons.Default.DirectionsCar, Color(0xFF8B5CF6)),
+            Triple("إلكترونيات", Icons.Default.PhoneAndroid, Color(0xFF3B82F6)),
+            Triple("ملابس", Icons.Default.Checkroom, Color(0xFF10B981)),
+            Triple("منازل", Icons.Default.Home, Color(0xFFF59E0B)),
+            Triple("ساعات", Icons.Default.Watch, Color(0xFFEC4899))
         )
+        val observed = products.map { it.category.trim() }.filter { it.isNotEmpty() }.distinct()
+        val names = (featured.map { it.first } + observed).distinct()
+        val fallbackColors = listOf(Color(0xFF0D9488), Color(0xFF2563EB), Color(0xFF9333EA), Color(0xFFCA8A04))
+        names.mapIndexed { index, name ->
+            val definition = featured.firstOrNull { it.first == name }
+            CategoryNode(
+                name = name,
+                icon = definition?.second ?: Icons.Default.Category,
+                color = definition?.third ?: fallbackColors[index % fallbackColors.size],
+                products = products.filter { it.category.trim() == name }
+            )
+        }
     }
     var expandedCategory by remember { mutableStateOf<String?>(null) }
     Scaffold(
@@ -71,7 +79,7 @@ fun CategoriesBrowserScreen(
                         Text(
                             text = "تصفح الفئات",
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            color = LocalAppColors.current.onBackground,
                             fontSize = 18.sp
                         )
                         Text(
@@ -86,7 +94,7 @@ fun CategoriesBrowserScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "رجوع",
-                            tint = Color.White
+                            tint = LocalAppColors.current.onBackground
                         )
                     }
                 },
@@ -111,16 +119,7 @@ fun CategoriesBrowserScreen(
                     onToggle = {
                         expandedCategory = if (expandedCategory == category.name) null else category.name
                     },
-                    onProductClick = { product ->
-                        val phone = product.merchantPhone.ifEmpty { "2127857264" }
-                        val msg = "مرحباً، أنا مهتم بـ ${product.title}"
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(
-                                "https://api.whatsapp.com/send?phone=$phone&text=${java.net.URLEncoder.encode(msg, "UTF-8")}"
-                            ))
-                            context.startActivity(intent)
-                        } catch (_: Exception) {}
-                    }
+                    onProductClick = { product -> onProductClick(product.id) }
                 )
             }
         }
@@ -172,7 +171,7 @@ private fun TreeCategoryItem(
                     text = category.name,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
-                    color = Color.White,
+                    color = LocalAppColors.current.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 Box(
@@ -273,7 +272,7 @@ private fun ProductTreeItem(
                 text = product.title,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White,
+                color = LocalAppColors.current.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

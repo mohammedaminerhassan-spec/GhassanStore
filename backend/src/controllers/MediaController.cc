@@ -3,6 +3,7 @@
 #include <drogon/MultiPart.h>
 #include <json/json.h>
 #include <filesystem>
+#include <exception>
 #include <fstream>
 #include <algorithm>
 #include <atomic>
@@ -31,11 +32,15 @@ bool allowUploadBurst(const std::string& uid, int maxPerWindow, long long window
     const long long now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> lk(g_rlMutex);
-    if (g_rlBuckets.size() > 20000) {
+    constexpr std::size_t kMaxLocalBuckets = 25000;
+    if (g_rlBuckets.size() >= 20000) {
         for (auto it = g_rlBuckets.begin(); it != g_rlBuckets.end();) {
             if (now - it->second.windowStart > windowSec * 4) it = g_rlBuckets.erase(it);
             else ++it;
         }
+    }
+    if (g_rlBuckets.find(uid) == g_rlBuckets.end() && g_rlBuckets.size() >= kMaxLocalBuckets) {
+        return false;
     }
     auto& b = g_rlBuckets[uid];
     if (now - b.windowStart >= windowSec) { b.windowStart = now; b.count = 0; }
@@ -153,14 +158,27 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     for (auto &f : files) {
         const std::string ext = safeExtFrom(f.getFileName());
         if (ext.empty()) { Json::Value e; e["error"]="unsupported file type"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-        try {
-            auto sp = std::filesystem::space(subDir);
-            if (sp.available < static_cast<std::uintmax_t>(512) * 1024 * 1024) {
-                LOG_WARN << "Upload rejected: low disk space";
-                Json::Value e; e["error"]="storage_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
-            }
-        } catch (...) {}
         const long long fileLen = static_cast<long long>(f.fileLength());
+        try {
+            const auto sp = std::filesystem::space(subDir);
+            constexpr std::uintmax_t kDiskReserveBytes = 128u * 1024u * 1024u;
+            const auto incomingBytes = static_cast<std::uintmax_t>(std::max<long long>(fileLen, 0));
+            if (sp.available < kDiskReserveBytes || sp.available - kDiskReserveBytes < incomingBytes) {
+                LOG_WARN << "Upload rejected: insufficient disk headroom (available=" << sp.available
+                         << ", incoming=" << incomingBytes << ")";
+                Json::Value e; e["error"]="storage_unavailable";
+                auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            }
+        } catch (const std::exception& ex) {
+            LOG_ERROR << "Upload rejected: unable to inspect storage capacity: " << ex.what();
+            Json::Value e; e["error"] = "storage_unavailable";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        } catch (...) {
+            LOG_ERROR << "Upload rejected: unable to inspect storage capacity";
+            Json::Value e; e["error"] = "storage_unavailable";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        }
+
         const long long quotaMb = envQuotaMb();
         auto quotaDb = g_db ? g_db : drogon::app().getDbClient();
         bool quotaReserved = false;
@@ -177,12 +195,18 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         }
         try {
             auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint) AS total", uid, std::to_string(fileLen));
-            const long long total = qr.empty() ? 0 : qr[0]["total"].as<long long>();
+            if (qr.empty() || qr[0]["total"].isNull()) {
+                try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) {}
+                LOG_ERROR << "Upload rejected: quota reservation returned no result";
+                Json::Value e; e["error"] = "storage_unavailable";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            }
+            const long long total = qr[0]["total"].as<long long>();
             if (total > quotaMb * 1024 * 1024) {
                 try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) {}
                 Json::Value e; e["error"]="quota_exceeded"; auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
             }
-                quotaReserved = true;
+            quotaReserved = true;
             reservedBytes = fileLen;
         } catch (...) {
             LOG_ERROR << "Upload rejected: upload quota store unavailable (apply 07_media_quota.sql)";

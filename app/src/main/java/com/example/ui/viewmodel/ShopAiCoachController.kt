@@ -29,6 +29,8 @@ class ShopAiCoachController(
                     val moderationResult = result.data
                     if (moderationResult.is_safe) {
                         onEvaluationResult(true, "", moderationResult.generated_description)
+                    } else if (moderationResult.providerUnavailable) {
+                        onEvaluationResult(false, "خدمة مراجعة المحتوى غير متاحة مؤقتًا، حاول مرة أخرى بعد قليل", "")
                     } else {
                         onEvaluationResult(false, moderationResult.reason, "")
                     }
@@ -58,6 +60,8 @@ class ShopAiCoachController(
                     val moderationResult = result.data
                     if (moderationResult.is_safe) {
                         onDecision(ShopViewModel.PublishModerationDecision.Accepted(moderationResult.generated_description))
+                    } else if (moderationResult.providerUnavailable) {
+                        onDecision(ShopViewModel.PublishModerationDecision.OfflineSkipped)
                     } else {
                         onDecision(ShopViewModel.PublishModerationDecision.Rejected(moderationResult.reason))
                     }

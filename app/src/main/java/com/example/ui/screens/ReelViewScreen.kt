@@ -39,6 +39,7 @@ fun ReelViewScreen(
     val reels by viewModel.sortedReels.collectAsStateWithLifecycle()
     val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
+    val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val reel = reels.find { it.id == reelId }
     var showComments by remember { mutableStateOf(false) }
     var isLoadingReel by remember { mutableStateOf(reel == null) }
@@ -64,6 +65,7 @@ fun ReelViewScreen(
                 onLikeToggle = { viewModel.toggleReelLike(reel.id, reel.productId) },
                 lang = lang,
                 viewModel = viewModel,
+                isFollowingMerchant = reel.merchantId in followingIds,
                 onCommentsClick = { showComments = true },
                 onNavigateToProfile = onNavigateToProfile,
                 onProductClick = onProductClick

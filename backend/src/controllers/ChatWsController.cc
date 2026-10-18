@@ -571,7 +571,8 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 try { trx->execSqlSync("SET LOCAL statement_timeout='8s'"); } catch (...) {}
                 auto existing = trx->execSqlSync(
                     "SELECT id,conversation_id,sender_id,conversation_seq,timestamp "
-                    "FROM messages WHERE idempotency_key=$1 LIMIT 1 FOR UPDATE", idempotencyKey);
+                    "FROM messages WHERE idempotency_key=$1 AND sender_id=$2 AND conversation_id=$3 "
+                    "LIMIT 1 FOR UPDATE", idempotencyKey, senderId, convId);
                 if (!existing.empty()) {
                     const std::string existingConversation = existing[0]["conversation_id"].as<std::string>();
                     const std::string existingSender = existing[0]["sender_id"].as<std::string>();
@@ -617,13 +618,14 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                         "(id,conversation_id,sender_id,message_text,message_type,media_url,timestamp,idempotency_key,status,conversation_seq,"
                         "duration_seconds,file_name,file_size,mime_type,thumbnail_url,product_json) "
                         "VALUES ($1,$2,$3,$4,$5,$6,$7::bigint,$8,'SENT',$9::bigint,$10,$11,$12::bigint,$13,$14,$15) "
-                        "ON CONFLICT (idempotency_key) WHERE idempotency_key <> '' DO NOTHING RETURNING id",
+                        "ON CONFLICT (conversation_id, sender_id, idempotency_key) WHERE idempotency_key <> '' DO NOTHING RETURNING id",
                         msgId, convId, senderId, text, mType, mediaUrl, std::to_string(nowMs), idempotencyKey, std::to_string(seq),
                         durationSeconds, fileName, std::to_string(fileSize), mimeType, thumbnailUrl, locationJson.empty() ? productJson : locationJson);
                     if (insRow.empty()) {
                         auto winner = trx->execSqlSync(
-                            "SELECT id,conversation_seq,timestamp FROM messages WHERE idempotency_key=$1 LIMIT 1",
-                            idempotencyKey);
+                            "SELECT id,conversation_seq,timestamp FROM messages "
+                            "WHERE idempotency_key=$1 AND sender_id=$2 AND conversation_id=$3 LIMIT 1",
+                            idempotencyKey, senderId, convId);
                         if (winner.empty()) { try { trx->rollback(); } catch (...) {} return; }
                         result.ok = true;
                         result.duplicate = true;

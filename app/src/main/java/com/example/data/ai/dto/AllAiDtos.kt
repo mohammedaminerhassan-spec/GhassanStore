@@ -108,7 +108,7 @@ data class RecommendationSectionDto(
     val type: String,
     val title: String,
     val subtitle: String?,
-    val algorithm: String,
+    val algorithm: String = "",
     val items: List<RecommendedProductDto>
 )
 @JsonClass(generateAdapter = true)
@@ -156,7 +156,9 @@ data class ContentModerationResponseDto(
     val reason: String = "",
     val violations: List<String> = emptyList(),
     val generated_description: String = "",
-    val confidence_score: Float = 0.5f
+    val confidence_score: Float = 0.5f,
+    val evaluated: Boolean = true,
+    val verdict: String = ""
 )
 @JsonClass(generateAdapter = true)
 data class ImageAnalysisResponseDto(
@@ -310,6 +312,7 @@ data class CreateProductRequest(
     @Json(name = "quantity") val quantity: Int = 0,
     @Json(name = "logo_uri") val logoUri: String = "",
     @Json(name = "images_uris") val imagesUris: String = "",
+    @Json(name = "reels_uri") val reelsUri: String = "",
     @Json(name = "merchant_id") val merchantId: String = "",
     @Json(name = "merchant_name") val merchantName: String = "",
     @Json(name = "latitude") val latitude: Double = 0.0,
@@ -334,6 +337,7 @@ data class ProductSyncDto(
     @Json(name = "quantity") val quantity: Int = 0,
     @Json(name = "logo_uri") val logoUri: String = "",
     @Json(name = "images_uris") val imagesUris: String = "",
+    @Json(name = "reels_uri") val reelsUri: String = "",
     @Json(name = "merchant_id") val merchantId: String = "",
     @Json(name = "merchant_name") val merchantName: String = "",
     @Json(name = "latitude") val latitude: Double = 0.0,
@@ -383,7 +387,9 @@ data class CreateReelRequest(
 @JsonClass(generateAdapter = true)
 data class CreateProductResponse(
     @Json(name = "id") val id: String,
-    @Json(name = "title") val title: String = ""
+    @Json(name = "title") val title: String = "",
+    @Json(name = "moderation_status") val moderationStatus: String = "approved",
+    @Json(name = "is_visible") val isVisible: Boolean = true
 )
 @JsonClass(generateAdapter = true)
 data class MerchantSyncDto(

@@ -45,7 +45,7 @@ android {
     val computedVersionCode = ciBuildNumber?.let { fileVersionCode + it } ?: fileVersionCode
     val computedVersionName = if (ciBuildNumber != null) "$fileVersionName.$ciBuildNumber" else fileVersionName
     defaultConfig {
-        applicationId = "com.example.ghassanstore"
+        applicationId = "ma.ghassanstore.app"
         minSdk = 24
         targetSdk = 36
         versionCode = computedVersionCode
@@ -170,6 +170,18 @@ android {
 secrets {
   propertiesFileName = "secrets.properties"
   ignoreList.add("BASE_URL")
+  ignoreList.add("GEMINI_API_KEY")
+  ignoreList.add("GROQ_API_KEY")
+  ignoreList.add("AGORA_APP_ID")
+  ignoreList.add("AGORA_APP_CERTIFICATE")
+  ignoreList.add("FCM_PROJECT_ID")
+  ignoreList.add("FCM_SERVICE_ACCOUNT_JSON")
+  ignoreList.add("PAYPAL_CLIENT_ID")
+  ignoreList.add("PAYPAL_SECRET")
+  ignoreList.add("PAYPAL_WEBHOOK_ID")
+  ignoreList.add("FACEBOOK_APP_ID")
+  ignoreList.add("FACEBOOK_APP_SECRET")
+  ignoreList.add("GOOGLE_CLIENT_ID")
 }
 tasks.configureEach {
     if (name == "assembleRelease" || name == "bundleRelease") {
@@ -277,7 +289,6 @@ dependencies {
   implementation(libs.firebase.auth)
   implementation(libs.firebase.crashlytics)
   implementation(libs.firebase.crashlytics.ndk)
-  implementation(libs.play.services.auth)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services.auth)
   implementation(libs.googleid)

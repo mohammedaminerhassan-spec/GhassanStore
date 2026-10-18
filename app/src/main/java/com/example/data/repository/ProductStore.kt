@@ -161,7 +161,7 @@ class ProductStore(
                 throw e
             } catch (_: Exception) { }
         }
-        activeProductId = productId
+        activeProductId = if (confirmed) productId else "local_$productId"
         val updatedUser = user.copy(productsCount = user.productsCount + 1)
         shopDao.insertMerchant(updatedUser)
         session.setCurrentUser(updatedUser)
@@ -365,10 +365,10 @@ class ProductStore(
                                     quantity = dto.quantity,
                                     logoUri = dto.logoUri,
                                     imagesUris = dto.imagesUris,
-                                    reelsUri = "",
+                                    reelsUri = dto.reelsUri,
                                     merchantId = dto.merchantId,
                                     merchantName = dto.merchantName,
-                                    merchantPhone = "",
+                                    merchantPhone = dto.merchantPhone,
                                     likes = dto.likes,
                                     rating = dto.rating,
                                     dateAdded = if (dto.dateAdded != 0L) dto.dateAdded else System.currentTimeMillis(),
@@ -389,14 +389,28 @@ class ProductStore(
                             val existing = existingById[dto.id]
                             if (existing != null) {
                                 shopDao.insertProduct(existing.copy(
-                                    title = dto.title, description = dto.description, price = dto.price,
-                                    category = dto.category, quantity = dto.quantity, logoUri = dto.logoUri,
-                                    imagesUris = dto.imagesUris, likes = dto.likes, rating = dto.rating,
-                                    latitude = dto.latitude, longitude = dto.longitude, address = dto.address,
-                                    commercialZone = dto.commercialZone, facebookLink = dto.facebookLink,
-                                    instagramLink = dto.instagramLink, whatsappNumber = dto.whatsappNumber,
-                                    barcodeValue = dto.barcodeValue, barcodeImageUri = dto.barcodeImageUri,
-                                    barcodeType = dto.barcodeType
+                                    title = dto.title.ifBlank { existing.title },
+                                    description = dto.description.ifBlank { existing.description },
+                                    price = dto.price,
+                                    currency = dto.currency.ifBlank { existing.currency },
+                                    category = dto.category.ifBlank { existing.category },
+                                    quantity = dto.quantity,
+                                    logoUri = dto.logoUri.ifBlank { existing.logoUri },
+                                    imagesUris = dto.imagesUris.ifBlank { existing.imagesUris },
+                                    reelsUri = dto.reelsUri.ifBlank { existing.reelsUri },
+                                    merchantName = dto.merchantName.ifBlank { existing.merchantName },
+                                    merchantPhone = dto.merchantPhone.ifBlank { existing.merchantPhone },
+                                    likes = dto.likes, rating = dto.rating,
+                                    latitude = dto.latitude.takeIf { it != 0.0 } ?: existing.latitude,
+                                    longitude = dto.longitude.takeIf { it != 0.0 } ?: existing.longitude,
+                                    address = dto.address.ifBlank { existing.address },
+                                    commercialZone = dto.commercialZone.ifBlank { existing.commercialZone },
+                                    facebookLink = dto.facebookLink.ifBlank { existing.facebookLink },
+                                    instagramLink = dto.instagramLink.ifBlank { existing.instagramLink },
+                                    whatsappNumber = dto.whatsappNumber.ifBlank { existing.whatsappNumber },
+                                    barcodeValue = dto.barcodeValue.ifBlank { existing.barcodeValue },
+                                    barcodeImageUri = dto.barcodeImageUri.ifBlank { existing.barcodeImageUri },
+                                    barcodeType = dto.barcodeType.ifBlank { existing.barcodeType }
                                 ).resolved())
                             }
                         }

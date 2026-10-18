@@ -267,13 +267,30 @@ void RedisCache::recordFailure(){
     if (f >= 2) available_.store(false);
 }
 bool RedisCache::probe(){
-    if (available_.load()) return true;
-    long long now = (long long)std::chrono::duration_cast<std::chrono::seconds>(
-                        std::chrono::system_clock::now().time_since_epoch()).count();
+#ifdef HAVE_HIREDIS
+    const long long now = static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
     long long last = lastProbeSec_.load();
-    if (now - last < kRedisProbeIntervalSec) return false;
+    if (now - last < kRedisProbeIntervalSec) return available_.load();
     if (!lastProbeSec_.compare_exchange_strong(last, now)) return available_.load();
-    return initPool();
+
+    const auto livePool = snapshotPool();
+    if (!livePool) return initPool();
+    if (livePool->alive()) {
+        recordSuccess();
+        return true;
+    }
+
+    available_.store(false);
+    {
+        std::lock_guard<std::mutex> lk(initMtx_);
+        if (pool_ == livePool) pool_.reset();
+    }
+    return false;
+#else
+    available_.store(false);
+    return false;
+#endif
 }
 bool RedisCache::get(const std::string& key, std::string& out){
 #ifdef HAVE_HIREDIS

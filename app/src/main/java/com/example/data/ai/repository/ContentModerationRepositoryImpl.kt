@@ -57,12 +57,18 @@ class ContentModerationRepositoryImpl @Inject constructor(
         val response = apiService.analyzeProductImages(request)
         if (response.isSuccessful) {
             response.body()?.let { dto ->
+                val violations = buildList {
+                    addAll(dto.violations)
+                    if (!dto.imagesAnalyzed && dto.imageCount > 0) {
+                        add("الصور لم يتم فحصها: التحليل متوفر للنص فقط")
+                    }
+                }
                 Result.Success(ContentModerationResult(
-                    isSafe = dto.is_safe,
-                    reason = dto.reason,
-                    violations = dto.violations,
+                    isSafe = dto.is_safe && dto.imagesAnalyzed,
+                    reason = if (dto.imagesAnalyzed || dto.imageCount == 0) dto.reason else (dto.reason.ifBlank { "تحليل الصور غير متاح" }),
+                    violations = violations,
                     generatedDescription = dto.generated_description,
-                    confidenceScore = dto.confidence_score
+                    confidenceScore = if (dto.imagesAnalyzed) dto.confidence_score else 0f
                 ))
             } ?: Result.Error(AppError.Unknown(Exception("Empty response")))
         } else {

@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceError
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,14 +43,16 @@ fun PrivacyPolicyScreen(
     var currentUrl by remember { mutableStateOf(privacyUrl) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var webView by remember { mutableStateOf<WebView?>(null) }
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
             TopAppBar(
-                title = { Text(Localization.getString("privacy_policy", lang), fontWeight = FontWeight.Bold, color = Color.White) },
+                title = { Text(Localization.getString("privacy_policy", lang), fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = LocalAppColors.current.onBackground)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = LocalAppColors.current.background)
@@ -65,7 +69,7 @@ fun PrivacyPolicyScreen(
                     label = Localization.getString("privacy_policy", lang),
                     desc = Localization.getString("privacy_policy", lang),
                     selected = selectedTab == 0,
-                    onClick = { selectedTab = 0; currentUrl = privacyUrl; isLoading = true },
+                    onClick = { selectedTab = 0; currentUrl = privacyUrl; isLoading = true; loadFailed = false },
                     modifier = Modifier.weight(1f)
                 )
                 LegalTab(
@@ -73,7 +77,7 @@ fun PrivacyPolicyScreen(
                     label = Localization.getString("terms_of_service", lang),
                     desc = Localization.getString("terms_desc", lang),
                     selected = selectedTab == 1,
-                    onClick = { selectedTab = 1; currentUrl = termsUrl; isLoading = true },
+                    onClick = { selectedTab = 1; currentUrl = termsUrl; isLoading = true; loadFailed = false },
                     modifier = Modifier.weight(1f)
                 )
                 LegalTab(
@@ -81,7 +85,7 @@ fun PrivacyPolicyScreen(
                     label = Localization.getString("data_deletion", lang),
                     desc = Localization.getString("deletion_desc", lang),
                     selected = selectedTab == 2,
-                    onClick = { selectedTab = 2; currentUrl = deletionUrl; isLoading = true },
+                    onClick = { selectedTab = 2; currentUrl = deletionUrl; isLoading = true; loadFailed = false },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -97,16 +101,30 @@ fun PrivacyPolicyScreen(
                     factory = { ctx ->
                         @SuppressLint("SetJavaScriptEnabled")
                         WebView(ctx).apply {
+                            webView = this
                             webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                    isLoading = true
+                                    loadFailed = false
+                                    super.onPageStarted(view, url, favicon)
+                                }
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     isLoading = false
                                     super.onPageFinished(view, url)
+                                }
+                                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                    if (request?.isForMainFrame == true) {
+                                        isLoading = false
+                                        loadFailed = true
+                                    }
+                                    super.onReceivedError(view, request, error)
                                 }
                             }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
                             settings.allowFileAccess = false
+                            settings.allowContentAccess = false
                             settings.textZoom = 100
                             loadUrl(currentUrl)
                         }
@@ -121,8 +139,27 @@ fun PrivacyPolicyScreen(
                 if (isLoading) {
                     CircularProgressIndicator(
                         modifier = Modifier.align(Alignment.Center),
-                        color = Color(0xFF7C3AED)
+                        color = MaterialTheme.colorScheme.primary
                     )
+                }
+                if (loadFailed) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Filled.Description, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(36.dp))
+                        Text(
+                            text = "تعذّر تحميل الصفحة القانونية. تحقق من الاتصال وحاول مرة أخرى.",
+                            color = LocalAppColors.current.onSurface,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Button(onClick = {
+                            loadFailed = false
+                            isLoading = true
+                            webView?.reload()
+                        }) { Text("إعادة المحاولة") }
+                    }
                 }
             }
         }

@@ -222,22 +222,6 @@ LaunchedEffect(user, currentRoute) {
                             productViewModel = productViewModel,
                             authViewModel = authViewModel,
                             onNavigateToChat = { navController.navigate(Screen.Messages.route) },
-                            onNavigateToTab = { index ->
-                                val route = when (index) {
-                                    1 -> Screen.Explore.route
-                                    2 -> Screen.Dashboard.route
-                                    3 -> Screen.Dashboard.route
-                                    4 -> Screen.Profile.route
-                                    else -> Screen.Home.route
-                                }
-                                navController.navigate(route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
                             onProductClick = { productId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
                             },
@@ -247,6 +231,9 @@ LaunchedEffect(user, currentRoute) {
                             },
                             onOrdersClick = {
                                 navController.navigate(Screen.Orders.route) { launchSingleTop = true }
+                            },
+                            onOpenCategories = {
+                                navController.navigate(Screen.CategoriesBrowser.route) { launchSingleTop = true }
                             }
                         )
                     }
@@ -697,7 +684,10 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.CategoriesBrowser.route) {
                         CategoriesBrowserScreen(
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onProductClick = { productId ->
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
+                            }
                         )
                     }
                     composable(Screen.EditProfile.route) {

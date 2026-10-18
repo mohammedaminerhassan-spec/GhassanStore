@@ -262,8 +262,8 @@ fun LoginScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(AppRadius.xl),
-                    color = LocalAppColors.current.surface.copy(alpha = 0.95f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, LocalAppColors.current.border.copy(alpha = 0.7f))
+                    color = com.example.ui.theme.DarkAppColors.surface.copy(alpha = 0.95f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, com.example.ui.theme.DarkAppColors.border.copy(alpha = 0.7f))
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),

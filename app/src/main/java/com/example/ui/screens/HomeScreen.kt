@@ -1,5 +1,4 @@
 package com.example.ui.screens
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.*
@@ -55,11 +54,11 @@ fun HomeScreen(
     productViewModel: ProductViewModel,
     authViewModel: com.example.ui.viewmodel.AuthViewModel,
     onNavigateToChat: () -> Unit,
-    onNavigateToTab: (Int) -> Unit,
     onProductClick: (String) -> Unit,
     onOpenDrawer: () -> Unit,
     onOpenQrScanner: () -> Unit = {},
     onOrdersClick: () -> Unit = {},
+    onOpenCategories: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
@@ -116,6 +115,8 @@ fun HomeScreen(
         HomeAppBar(
             onOpenDrawer = onOpenDrawer,
             onOrdersClick = onOrdersClick,
+            onOpenQrScanner = onOpenQrScanner,
+            onNavigateToChat = onNavigateToChat,
             ordersCount = ordersCount,
             lang = lang
         )
@@ -178,10 +179,17 @@ fun HomeScreen(
                     }
                 }
             }
-            HeroBannerCarousel()
+            HeroBannerCarousel(onBannerClick = { category ->
+                activeCategory = category
+                searchQuery = ""
+                productViewModel.setShowOnlyFavorites(false)
+            })
             CategoryRow(
                 activeCategory = activeCategory,
-                onCategoryClick = { cat -> activeCategory = if (activeCategory == cat) "الكل" else cat },
+                onCategoryClick = { cat ->
+                    if (cat == "المزيد") onOpenCategories()
+                    else activeCategory = if (activeCategory == cat) "الكل" else cat
+                },
                 lang = lang
             )
             ProductsSection(
@@ -206,11 +214,11 @@ data class BannerData(
     val subtitle: String,
     val cta: String,
     val gradient: List<Color>,
-    val drawableRes: Int
+    val drawableRes: Int,
+    val category: String = "الكل"
 )
 @Composable
-fun HeroBannerCarousel() {
-    val context = LocalContext.current
+fun HeroBannerCarousel(onBannerClick: (String) -> Unit = {}) {
     val banners = remember {
         listOf(
             BannerData(
@@ -218,28 +226,32 @@ fun HeroBannerCarousel() {
                 subtitle = "ادعم تجارنا المحليين",
                 cta = "اكتشف الآن",
                 gradient = listOf(Color(0xFF7C3AED), Color(0xFF4C1D95), Color(0xFF2D1B69)),
-                drawableRes = com.example.R.drawable.banner_shop
+                drawableRes = com.example.R.drawable.banner_shop,
+                category = "الكل"
             ),
             BannerData(
                 title = "أحدث الإلكترونيات\nبأسعار مميزة",
-                subtitle = "عروض حصرية للمغرب",
+                subtitle = "اكتشف الأجهزة والإلكترونيات",
                 cta = "تسوق الآن",
                 gradient = listOf(Color(0xFF3B82F6), Color(0xFF1E40AF), Color(0xFF0F172A)),
-                drawableRes = com.example.R.drawable.banner_electronics
+                drawableRes = com.example.R.drawable.banner_electronics,
+                category = "إلكترونيات"
             ),
             BannerData(
                 title = "أزياء عصرية\nلكل المناسبات",
                 subtitle = "تشكيلة واسعة من الملابس",
                 cta = "تصفح المجموعة",
                 gradient = listOf(Color(0xFF10B981), Color(0xFF065F46), Color(0xFF064E3B)),
-                drawableRes = com.example.R.drawable.banner_fashion
+                drawableRes = com.example.R.drawable.banner_fashion,
+                category = "ملابس"
             ),
             BannerData(
                 title = "لمنزلك الأحلام\nكل ما تحتاجه",
-                subtitle = "عروض المنازل والمفروشات",
-                cta = "اكتشف العروض",
+                subtitle = "أثاث وديكور واحتياجات يومية",
+                cta = "اكتشف المنتجات",
                 gradient = listOf(Color(0xFFF59E0B), Color(0xFF92400E), Color(0xFF78350F)),
-                drawableRes = com.example.R.drawable.banner_home_deals
+                drawableRes = com.example.R.drawable.banner_home_deals,
+                category = "منازل"
             )
         )
     }
@@ -268,7 +280,7 @@ fun HeroBannerCarousel() {
             beyondViewportPageCount = 1
         ) { pageIndex ->
             val banner = banners[pageIndex]
-            BannerCard(banner = banner, context = context)
+            BannerCard(banner = banner, onClick = { onBannerClick(banner.category) })
         }
         Row(
             modifier = Modifier
@@ -291,7 +303,7 @@ fun HeroBannerCarousel() {
     }
 }
 @Composable
-private fun BannerCard(banner: BannerData, context: Context) {
+private fun BannerCard(banner: BannerData, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -345,7 +357,7 @@ private fun BannerCard(banner: BannerData, context: Context) {
             )
             Spacer(modifier = Modifier.height(12.dp))
             Surface(
-                onClick = {},
+                onClick = onClick,
                 shape = RoundedCornerShape(AppRadius.sm),
                 color = Color.White.copy(alpha = 0.18f),
                 border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
@@ -387,6 +399,8 @@ private fun BannerCard(banner: BannerData, context: Context) {
 fun HomeAppBar(
     onOpenDrawer: () -> Unit,
     onOrdersClick: () -> Unit,
+    onOpenQrScanner: () -> Unit,
+    onNavigateToChat: () -> Unit,
     ordersCount: Int,
     lang: AppLanguage
 ) {
@@ -431,7 +445,7 @@ fun HomeAppBar(
                     Icon(
                         Icons.Default.ShoppingCart,
                         contentDescription = "طلباتي",
-                        tint = Color.White,
+                        tint = LocalAppColors.current.onBackground,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -452,6 +466,28 @@ fun HomeAppBar(
                         )
                     }
                 }
+            }
+            IconButton(
+                onClick = onOpenQrScanner,
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(
+                    Icons.Default.QrCodeScanner,
+                    contentDescription = "مسح QR أو باركود",
+                    tint = LocalAppColors.current.onBackground,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            IconButton(
+                onClick = onNavigateToChat,
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(
+                    Icons.Default.ChatBubbleOutline,
+                    contentDescription = "الرسائل",
+                    tint = LocalAppColors.current.onBackground,
+                    modifier = Modifier.size(22.dp)
+                )
             }
             IconButton(
                 onClick = onOpenDrawer,

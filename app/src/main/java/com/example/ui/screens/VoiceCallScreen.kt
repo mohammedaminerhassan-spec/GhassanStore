@@ -97,7 +97,7 @@ fun VoiceCallScreen(
                 override fun onJoined() {
                     isCallActive = true
                     CallSessionManager.markConnected()
-                    scope.launch { startCallForegroundService(context) }
+                    scope.launch { startCallForegroundService(context, false) }
                 }
                 override fun onRemoteUserJoined(uid: Int) {
                     isCallActive = true
@@ -297,7 +297,6 @@ fun VoiceCallScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
