@@ -37,6 +37,7 @@ New folder/
 .idea/
 **/.idea/
 backend/build_test/
+backend/compile_commands.json
 backend/certs/
 backend/cf*.txt
 backend/cf_*.txt
@@ -73,6 +74,5 @@ backend/uploads/
 backend/logs/
 *.log
 *.exe
-.opencode/
-opencode.json
 *.md
+!/.opencode/**
