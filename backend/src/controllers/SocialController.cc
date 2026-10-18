@@ -100,7 +100,7 @@ static void pushNotification(const std::string& userId, const std::string& title
             auto db = g_db;
             if (db) {
                 Json::Value meta; meta["type"] = ty;
-                Json::StreamWriterBuilder wb; wb["indentation"] = "";
+                thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
                 try {
                     db->execSqlSync(
                         "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
@@ -181,7 +181,7 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
                 if (!nres.empty()) { myName = nres[0]["name"].as<std::string>(); myAvatar = nres[0]["avatar_uri"].as<std::string>(); }
             } catch (...) {}
             Json::Value fex; fex["actor_id"] = me; fex["actor_name"] = myName; fex["actor_avatar"] = myAvatar;
-            Json::StreamWriterBuilder fwb; fwb["indentation"] = "";
+            thread_local Json::StreamWriterBuilder fwb; fwb["indentation"] = "";
             pushNotification(target, myName, myName + " بدأ يتابعك ✓", "follow", Json::writeString(fwb, fex));
         }
         Json::Value out; out["ok"]=true;
@@ -519,7 +519,7 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
                 }
                 pushNotification(ownerId, "تعليق جديد", preview.substr(0, cut), "comment",
                     [&]{ Json::Value x; x["reel_id"]=reelId; x["actor_id"]=me; x["actor_name"]=myName; x["actor_avatar"]=avatar;
-                        Json::StreamWriterBuilder wb; wb["indentation"]=""; return Json::writeString(wb, x); }());
+                        thread_local Json::StreamWriterBuilder wb; wb["indentation"]=""; return Json::writeString(wb, x); }());
             }
         }
         Json::Value out;
@@ -660,7 +660,7 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                         if (!lr.empty()) { likerName = lr[0]["name"].as<std::string>(); likerAvatar = lr[0]["avatar_uri"].as<std::string>(); }
                     } catch (...) {}
                 Json::Value lx; lx["reel_id"]=reelId; lx["actor_id"]=me; lx["actor_name"]=likerName; lx["actor_avatar"]=likerAvatar;
-                    Json::StreamWriterBuilder lwb; lwb["indentation"]="";
+                    thread_local Json::StreamWriterBuilder lwb; lwb["indentation"]="";
                     pushNotification(ownerId, "إعجاب جديد ❤️", likerName + " أعجب بـ ريلزك", "like", Json::writeString(lwb, lx));
                 }
             }

@@ -117,26 +117,7 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-    fun demoLogin() {
-        if (!com.example.core.common.DemoConfig.isDemoAllowed()) return
-        _isLoading.value = true
-        _error.value = null
-        viewModelScope.launch {
-            try {
-                val result = shopRepository.demoLogin()
-                _loginResult.value = result
-                if (result != LoginResult.SUCCESS) {
-                    _error.value = Localization.getString("error_network", _appLanguage.value)
-                } else {
-                    refreshPremiumStatus()
-                }
-            } catch (_: Exception) {
-                _error.value = Localization.getString("error_network", _appLanguage.value)
-            } finally {
-                _isLoading.value = false
-            }
-        }
-    }
+
     private fun registerPushTokenForCurrentUser() {
         viewModelScope.launch {
             try {

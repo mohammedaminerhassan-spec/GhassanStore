@@ -307,7 +307,7 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
         appCtx["return_url"] = env("PAYPAL_RETURN_URL", joinUrl(env("BASE_URL", ""), "payment/success"));
         appCtx["cancel_url"] = env("PAYPAL_CANCEL_URL", joinUrl(env("BASE_URL", ""), "payment/cancel"));
         payload["application_context"] = appCtx;
-        Json::StreamWriterBuilder wb; wb["indentation"] = "";
+        thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
         auto r = http.postJson(paypalBase() + "/v2/checkout/orders", Json::writeString(wb, payload), token, true);
         if (r.code < 200 || r.code >= 300) {
             try { LOG_ERROR << "PayPal create-order failed: HTTP " << r.code; } catch (...) {}
@@ -563,7 +563,7 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
         verify["transmission_time"] = transmissionTime;
         verify["webhook_id"] = webhookId;
         verify["webhook_event"] = event;
-        Json::StreamWriterBuilder wb; wb["indentation"] = "";
+        thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
         auto vr = http.postJson(paypalBase() + "/v1/notifications/verify-webhook-signature",
                                 Json::writeString(wb, verify), token, true);
         if (vr.code < 200 || vr.code >= 300) {

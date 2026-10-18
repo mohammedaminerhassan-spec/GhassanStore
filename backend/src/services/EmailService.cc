@@ -63,7 +63,7 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
         body["to"][0] = to;
         body["subject"] = subject;
         body["text"] = textBody;
-        Json::StreamWriterBuilder wb; wb["indentation"] = "";
+        thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
         const std::string payload = Json::writeString(wb, body);
         utils::HttpClient client;
         const auto resp = client.postJsonWithHeaders(

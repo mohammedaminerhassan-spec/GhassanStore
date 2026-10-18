@@ -95,7 +95,7 @@ std::string GroqService::chat(const std::string& userMessage, const std::string&
     Json::Value usr; usr["role"]="user"; usr["content"]=usrMsg;
     msgs.append(usr);
     req["messages"]=msgs;
-    Json::StreamWriterBuilder wb; wb["indentation"]="";
+    thread_local Json::StreamWriterBuilder wb; wb["indentation"]="";
     std::string body = Json::writeString(wb, req);
     ::utils::CircuitBreaker::ProbeGuard probe(groqBreaker);
     auto resp = http_->postJson(url, body, apiKey_, true, 20L);
@@ -166,7 +166,7 @@ ModerationResult GroqService::moderate(const std::string& title, const std::stri
     usr["content"]="Title: " + t + " | Category: " + c + " | Description: " + d;
     msgs.append(usr);
     req["messages"]=msgs;
-    Json::StreamWriterBuilder wb; wb["indentation"]="";
+    thread_local Json::StreamWriterBuilder wb; wb["indentation"]="";
     ::utils::CircuitBreaker::ProbeGuard probe(groqModBreaker);
     auto resp = http_->postJson("https://api.groq.com/openai/v1/chat/completions",
                                 Json::writeString(wb, req), apiKey_, true, timeoutSeconds);

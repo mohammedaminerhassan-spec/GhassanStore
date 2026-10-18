@@ -33,10 +33,8 @@ struct ConversationMembers {
     std::string user1;
     std::string user2;
 };
-std::string jsonCompact(const Json::Value& value) {
-    Json::StreamWriterBuilder wb;
-    wb["indentation"] = "";
-    return Json::writeString(wb, value);
+inline std::string jsonCompact(const Json::Value& value) {
+    return ::utils::jsonString(value);
 }
 bool parseMembers(const drogon::orm::Result& rows, ConversationMembers& out) {
     if (rows.empty()) return false;
@@ -724,7 +722,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                                     Json::Value extra;
                                     extra["conversation_id"] = cid;
                                     extra["sender_id"] = sid;
-                                    Json::StreamWriterBuilder ewb; ewb["indentation"] = "";
+                                    thread_local Json::StreamWriterBuilder ewb; ewb["indentation"] = "";
                                     const std::string ej = Json::writeString(ewb, extra);
                                     std::vector<std::string> toks;
                                     toks.reserve(tokRows.size());

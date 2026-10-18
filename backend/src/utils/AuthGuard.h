@@ -14,6 +14,14 @@ inline bool callerBannedState(const std::string& uid, bool& known) {
             return *cached == "1";
         }
     } catch (...) {}
+    try {
+        std::string val;
+        if (RedisCache::instance().get(key, val)) {
+            known = true;
+            LruCache::instance().put(key, val, 60);
+            return val == "1";
+        }
+    } catch (...) {}
     auto db = resolveDb();
     if (!db) return false;
     bool banned = false;
@@ -35,7 +43,9 @@ inline bool callerBannedState(const std::string& uid, bool& known) {
         LOG_WARN << "ban check failed for " << uid << ": unknown exception";
         return false;
     }
-    try { LruCache::instance().put(key, banned ? "1" : "0", 10); } catch (...) {}
+    const std::string banStr = banned ? "1" : "0";
+    try { LruCache::instance().put(key, banStr, 60); } catch (...) {}
+    try { RedisCache::instance().set(key, banStr, 60); } catch (...) {}
     known = true;
     return banned;
 }

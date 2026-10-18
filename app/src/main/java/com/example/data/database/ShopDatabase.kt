@@ -240,7 +240,7 @@ interface ShopDao {
     suspend fun clearCredentials()
     @Query("DELETE FROM ai_cache")
     suspend fun clearAiCache()
-    @Query("SELECT * FROM products ORDER BY dateAdded DESC")
+    @Query("SELECT * FROM products WHERE id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC")
     fun getAllProducts(): Flow<List<ProductEntity>>
     @Query("SELECT * FROM products ORDER BY dateAdded DESC LIMIT :limit OFFSET :offset")
     suspend fun getProductsSync(limit: Int, offset: Int): List<ProductEntity>
@@ -258,7 +258,7 @@ interface ShopDao {
     suspend fun deleteProduct(product: ProductEntity)
     @Query("DELETE FROM products WHERE id = :id")
     suspend fun deleteProductById(id: String)
-    @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 ORDER BY dateAdded DESC")
+    @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC")
     fun getAllReels(): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels WHERE id = :id")
     suspend fun getReelById(id: String): ReelEntity?
@@ -282,11 +282,11 @@ interface ShopDao {
     suspend fun getLocalCredential(userId: String): LocalCredentialEntity?
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLocalCredential(credential: LocalCredentialEntity)
-    @Query("SELECT COUNT(*) FROM merchants")
+    @Query("SELECT COUNT(*) FROM merchants WHERE id NOT LIKE 'demo-%'")
     suspend fun getMerchantsCount(): Int
-    @Query("SELECT COUNT(*) FROM products")
+    @Query("SELECT COUNT(*) FROM products WHERE id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%'")
     suspend fun getProductsCount(): Int
-    @Query("SELECT * FROM merchants ORDER BY name ASC")
+    @Query("SELECT * FROM merchants WHERE id NOT LIKE 'demo-%' ORDER BY name ASC")
     fun getAllMerchants(): Flow<List<MerchantEntity>>
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMerchant(merchant: MerchantEntity)
@@ -415,6 +415,16 @@ abstract class ShopDatabase : RoomDatabase() {
                 )
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+                .addCallback(object : androidx.room.RoomDatabase.Callback() {
+                    override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        super.onOpen(db)
+                        try {
+                            db.execSQL("DELETE FROM products WHERE id LIKE 'demo-%' OR merchantId LIKE 'demo-%'")
+                            db.execSQL("DELETE FROM reels WHERE id LIKE 'demo-%' OR merchantId LIKE 'demo-%'")
+                            db.execSQL("DELETE FROM merchants WHERE id LIKE 'demo-%'")
+                        } catch (_: Exception) {}
+                    }
+                })
                 builder.fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4)
                 if (BuildConfig.DEBUG) {
                     builder.fallbackToDestructiveMigrationOnDowngrade(true)

@@ -57,7 +57,6 @@ class ShopRepository @Inject constructor(
         auth.performGoogleLogin(idToken, email, name, avatarUrl)
     suspend fun performFacebookLogin(firebaseIdToken: String): Boolean =
         auth.performFacebookLogin(firebaseIdToken)
-    suspend fun demoLogin(): LoginResult = auth.demoLogin()
     suspend fun fetchMe(): com.example.data.ai.remote.UserDto? = auth.fetchMe()
     suspend fun deleteAccount(): Boolean = auth.deleteAccount()
     fun logout() = auth.logout()

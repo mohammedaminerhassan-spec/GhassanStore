@@ -44,7 +44,7 @@ long long nowMs() {
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 std::string compactJson(const Json::Value& value) {
-    Json::StreamWriterBuilder wb;
+    thread_local Json::StreamWriterBuilder wb;
     wb["indentation"] = "";
     return Json::writeString(wb, value);
 }
@@ -114,7 +114,7 @@ void pushChatNotification(const std::string& senderId, const std::string& target
                 ex["actor_id"] = senderId;
                 ex["actor_name"] = senderName;
                 ex["actor_avatar"] = senderAvatar;
-                Json::StreamWriterBuilder wb;
+                thread_local Json::StreamWriterBuilder wb;
                 wb["indentation"] = "";
                 const std::string extra = Json::writeString(wb, ex);
                 const std::string body = truncateUtf8(preview, 120);

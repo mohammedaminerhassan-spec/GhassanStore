@@ -71,7 +71,8 @@ void AdminController::statsBlocking(const HttpRequestPtr& req, std::function<voi
         auto resp = ::utils::jsonResponse(out);
         resp->addHeader("X-Cache","MISS");
         resp->addHeader("Cache-Control","no-store");
-        std::string body = Json::writeString(Json::StreamWriterBuilder(), out);
+        thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
+        std::string body = Json::writeString(wb, out);
         ::utils::LruCache::instance().put(cacheKey, body, 60);
         cb(resp);
     } catch(const std::exception& e){

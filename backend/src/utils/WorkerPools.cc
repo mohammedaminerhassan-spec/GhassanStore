@@ -3,10 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
-#include <iostream>
-#include <sstream>
 #include <string>
 #include <thread>
+#include <trantor/utils/Logger.h>
 namespace utils {
 AsyncWorker& WorkerPools::cpuPool() { static AsyncWorker cpuWorker; return cpuWorker; }
 AsyncWorker& WorkerPools::criticalPool() { static AsyncWorker criticalWorker; return criticalWorker; }
@@ -29,7 +28,7 @@ int envThreads(const char* name, int fallback, int ceiling) {
         try {
             const int v = std::stoi(e);
             if (v > ceiling) {
-                std::cerr << "[WorkerPools] " << name << "=" << v << " clamped to " << ceiling << std::endl;
+                LOG_WARN << "[WorkerPools] " << name << "=" << v << " clamped to " << ceiling;
                 return ceiling;
             }
             return std::clamp(v, 1, ceiling);
@@ -41,7 +40,7 @@ std::size_t readCap(const char* name, std::size_t fallback, std::size_t ceiling)
     if (const char* e = std::getenv(name)) {
         try {
             auto v = static_cast<std::size_t>(std::stoull(e));
-            if (v > ceiling) std::cerr << "[WorkerPools] " << name << "=" << v << " exceeds ceiling " << ceiling << " — clamped" << std::endl;
+            if (v > ceiling) LOG_WARN << "[WorkerPools] " << name << "=" << v << " exceeds ceiling " << ceiling << " — clamped";
             return std::max<std::size_t>(1, std::min(v, ceiling));
         } catch (...) {}
     }
@@ -106,23 +105,21 @@ void WorkerPools::startAll() {
     int total = 0;
     for (const int v : t) total += v;
     if (total > totalBudget) {
-        std::cerr << "[WorkerPools] worker thread total " << total << " exceeds budget "
-                  << totalBudget << " for " << hw << " cores - scaling all pools down proportionally"
-                  << std::endl;
+        LOG_WARN << "[WorkerPools] worker thread total " << total << " exceeds budget "
+                  << totalBudget << " for " << hw << " cores - scaling all pools down proportionally";
         int scaled = 0;
         for (int& v : t) { v = std::max(1, (v * totalBudget) / total); scaled += v; }
         total = scaled;
     }
-    std::cerr << "[WorkerPools] total worker threads = " << total << " (hw_cores=" << hw
-              << ", cgroup_quota=" << quota << ", effective_cores=" << effCores
-              << ", per-pool ceiling=" << poolCeiling << ", budget=" << totalBudget << ")" << std::endl;
-    std::cerr << "[WorkerPools] plan cpu=" << t[0] << " critical=" << t[1] << " call=" << t[2]
-              << " admin=" << t[3] << " health=" << t[4] << " read=" << t[5] << " chat=" << t[6]
-              << " notif=" << t[7] << " media=" << t[8] << " webhook=" << t[9]
-              << " moderation=" << t[10] << " ai=" << t[11] << " auth=" << t[12]
-              << " analytics=" << t[13] << " metrics=" << t[14]
-              << " | fixed threads: drogon_io + heartbeat + metrics_collector + redis_subscriber"
-              << std::endl;
+    LOG_INFO << "[WorkerPools] total worker threads = " << total << " (hw_cores=" << hw
+             << ", cgroup_quota=" << quota << ", effective_cores=" << effCores
+             << ", per-pool ceiling=" << poolCeiling << ", budget=" << totalBudget << ")";
+    LOG_INFO << "[WorkerPools] plan cpu=" << t[0] << " critical=" << t[1] << " call=" << t[2]
+             << " admin=" << t[3] << " health=" << t[4] << " read=" << t[5] << " chat=" << t[6]
+             << " notif=" << t[7] << " media=" << t[8] << " webhook=" << t[9]
+             << " moderation=" << t[10] << " ai=" << t[11] << " auth=" << t[12]
+             << " analytics=" << t[13] << " metrics=" << t[14]
+             << " | fixed threads: drogon_io + heartbeat + metrics_collector + redis_subscriber";
     cpuPool().start(t[0], readCap("CPU_QUEUE_CAPACITY", 512, 16384));
     criticalPool().start(t[1], readCap("CRITICAL_QUEUE_CAPACITY", 512, 16384));
     callPool().start(t[2], readCap("CALL_QUEUE_CAPACITY", 128, 8192));

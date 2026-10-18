@@ -87,10 +87,9 @@ std::string joinComma(const std::vector<std::string>& v) {
 std::string toJsonbArrayLiteral(const std::vector<std::string>& v) {
     Json::Value arr(Json::arrayValue);
     for (const auto& s : v) arr.append(s);
-    Json::StreamWriterBuilder wb;
-    wb["indentation"] = "";
-    return Json::writeString(wb, arr);
+    return ::utils::jsonString(arr);
 }
+
 bool singleMediaUrlOk(const std::string& u, bool allowEmpty) {
     if (u.empty()) return allowEmpty;
     if (u.rfind("data:", 0) == 0) return false;

@@ -39,7 +39,7 @@ void flattenExtraData(const std::string& extraJson, Json::Value& data) {
         else if (v.isNumeric()) s = v.asString();
         else if (v.isNull()) s.clear();
         else {
-            Json::StreamWriterBuilder nested;
+            thread_local Json::StreamWriterBuilder nested;
             nested["indentation"] = "";
             s = Json::writeString(nested, v);
         }
@@ -148,7 +148,7 @@ std::string FcmService::refreshAccessTokenNow() {
     payload["aud"]="https://oauth2.googleapis.com/token";
     payload["iat"]=Json::Int64(now);
     payload["exp"]=Json::Int64(now + 3600);
-    Json::StreamWriterBuilder wb; wb["indentation"]="";
+    thread_local Json::StreamWriterBuilder wb; wb["indentation"]="";
     std::string encH = ::utils::JwtUtil::base64UrlEncode(Json::writeString(wb, header));
     std::string encP = ::utils::JwtUtil::base64UrlEncode(Json::writeString(wb, payload));
     std::string signing = encH + "." + encP;
@@ -184,7 +184,7 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
     if (access.empty()) return false;
     std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
     Json::Value msg = buildMessage(token, title, body, type, extraJson);
-    Json::StreamWriterBuilder wb; wb["indentation"]="";
+    thread_local Json::StreamWriterBuilder wb; wb["indentation"]="";
     const std::string jsonStr = Json::writeString(wb, msg);
     std::vector<std::string> hdrs = {"Content-Type: application/json", "Authorization: Bearer " + access};
     const std::string authHeaderPrefix = "Authorization: Bearer ";
@@ -234,7 +234,7 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
             const std::string& t = tokens[i];
             if (t.empty() || t.size() > 4096) continue;
             Json::Value msg = buildMessage(t, title, body, type, extraJson);
-            Json::StreamWriterBuilder wb; wb["indentation"] = "";
+            thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
             const std::string bodyStr = Json::writeString(wb, msg);
             for (int attempt = 0; attempt < 2; ++attempt) {
                 auto resp = http_->postJsonWithHeaders(url, bodyStr, hdrs, 8L);
@@ -272,15 +272,14 @@ bool FcmService::sendCallIncoming(const std::string& token, long callId, const s
     extra["actor_id"]=peerId;
     extra["actor_name"]=peerName;
     extra["actor_avatar"]=peerAvatar;
-    Json::StreamWriterBuilder wb; wb["indentation"]="";
+    thread_local Json::StreamWriterBuilder wb; wb["indentation"]="";
     std::string ej = Json::writeString(wb, extra);
     if (token.empty() || projectId_.empty() || token.size() > 4096) return false;
     std::string access = getAccessToken();
     if (access.empty()) return false;
     std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
     Json::Value msg = buildCallDataOnlyMessage(token, ej);
-    Json::StreamWriterBuilder wb2; wb2["indentation"]="";
-    const std::string jsonStr = Json::writeString(wb2, msg);
+    const std::string jsonStr = Json::writeString(wb, msg);
     std::vector<std::string> hdrs = {"Content-Type: application/json", "Authorization: Bearer " + access};
     bool didRefresh = false;
     for (int attempt = 0; attempt < 3; ++attempt) {

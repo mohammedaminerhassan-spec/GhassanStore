@@ -38,7 +38,14 @@ private:
     static constexpr long kVerifyCacheTtlSec = 20;
     mutable std::array<CacheShard, kShards> shards_;
     size_t shardFor(const std::string& token) const {
-        return std::hash<std::string>{}(token) % kShards;
+        uint32_t h = 2166136261u;
+        const size_t len = token.size();
+        const size_t start = len > 32 ? len - 32 : 0;
+        for (size_t i = start; i < len; ++i) {
+            h ^= static_cast<uint8_t>(token[i]);
+            h *= 16777619u;
+        }
+        return h % kShards;
     }
 };
 }

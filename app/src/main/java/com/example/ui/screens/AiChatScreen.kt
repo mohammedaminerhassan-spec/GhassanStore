@@ -1,6 +1,5 @@
 package com.example.ui.screens
 import com.example.BuildConfig
-import com.example.core.common.DemoConfig
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
@@ -170,8 +169,7 @@ fun AiChatScreen(
             )
         }
     ) { padding ->
-        val aiTestUnlocked = BuildConfig.DEBUG && DemoConfig.isDemoAllowed()
-        if (!isPremium && !aiTestUnlocked) {
+        if (!isPremium) {
             LockedAiScreen(
                 modifier = Modifier.padding(padding),
                 onSubscribeClick = onNavigateToSubscription

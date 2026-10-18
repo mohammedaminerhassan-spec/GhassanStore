@@ -242,23 +242,6 @@ fun LoginScreen(
                     .padding(horizontal = 20.dp, vertical = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Spacer(modifier = Modifier.height(48.dp))
-                AppLogo(maxWidth = 112.dp, corner = 26.dp)
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Ghassanstore",
-                    color = Color.White,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 22.sp,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    text = if (lang == AppLanguage.ENGLISH) "Moroccan Marketplace" else "سوق المغرب الأصيل",
-                    color = Color.White.copy(alpha = 0.7f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Spacer(modifier = Modifier.height(16.dp))
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(AppRadius.xl),
@@ -451,15 +434,7 @@ fun LoginScreen(
                                     }
                                 }
                             }
-                            if (com.example.BuildConfig.DEBUG && com.example.core.common.DemoConfig.isDemoAllowed()) {
-                                Spacer(Modifier.height(10.dp))
-                                OutlinedButton(
-                                    onClick = { authViewModel.demoLogin() },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("دخول تجريبي — بدون سيرفر")
-                                }
-                            }
+
                             Spacer(Modifier.height(14.dp))
                             SocialDivider(lang = lang)
                             Spacer(Modifier.height(14.dp))

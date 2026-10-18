@@ -7,6 +7,7 @@
 #include "../utils/RequestOffload.h"
 #include "../utils/Cache.h"
 #include "../utils/ClientIp.h"
+#include "../utils/ApiUtil.h"
 #include "../services/AgoraService.h"
 #include "../services/EmailService.h"
 #include "../services/PasswordService.h"
@@ -91,8 +92,8 @@ std::vector<AuthRateLimiter*> allLimiters() {
 std::string clientIp(const HttpRequestPtr& req) {
     return ::utils::clientAddress(req);
 }
-std::string requestIp(const HttpRequestPtr& req) {
-    return clientIp(req);
+inline std::string requestIp(const HttpRequestPtr& req) {
+    return ::utils::clientAddress(req);
 }
 HttpResponsePtr tooManyRequests() {
     Json::Value out;
@@ -114,22 +115,8 @@ std::string normalizeEmail(std::string email) {
     for (char& c : email) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return email;
 }
-std::string normalizePhone(const std::string& in) {
-    std::string d;
-    d.reserve(in.size());
-    for (char c : in) {
-        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '-' ||
-            c == '(' || c == ')' || c == '.' || c == '/')
-            continue;
-        d.push_back(c);
-    }
-    if (d.empty()) return {};
-    if (d.rfind("00212", 0) == 0) d = "+212" + d.substr(5);
-    else if (d.rfind("+212", 0) == 0) { }
-    else if (d.rfind("212", 0) == 0 && d.size() > 9) d = "+" + d;
-    else if (d.size() == 10 && d[0] == '0') d = "+212" + d.substr(1);
-    else if (d.size() == 9 && (d[0] == '6' || d[0] == '7')) d = "+212" + d;
-    return d;
+inline std::string normalizePhone(const std::string& in) {
+    return ::utils::normalizePhone(in);
 }
 inline bool isEmailIdent(const std::string& s) { return s.find('@') != std::string::npos; }
 std::string identifierRateKey(const std::string& raw) {
@@ -231,6 +218,7 @@ void AuthController::login(const HttpRequestPtr& req, std::function<void(const H
         Json::Value out;
         if (res.ok) {
             out["token"] = res.accessToken;
+            out["access_token"] = res.accessToken;
             out["refresh_token"] = res.refreshToken;
             out["user"] = res.userJson;
             return ::utils::jsonResponse(out);
@@ -255,6 +243,7 @@ void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(
         Json::Value out;
         if (res.ok) {
             out["token"] = res.accessToken;
+            out["access_token"] = res.accessToken;
             out["refresh_token"] = res.refreshToken;
             out["user"] = res.userJson;
             auto response = ::utils::jsonResponse(out);
@@ -284,6 +273,7 @@ void AuthController::googleLogin(const HttpRequestPtr& req, std::function<void(c
         Json::Value out;
         if (res.ok) {
             out["token"] = res.accessToken;
+            out["access_token"] = res.accessToken;
             out["refresh_token"] = res.refreshToken;
             out["user"] = res.userJson;
             return ::utils::jsonResponse(out);
@@ -311,6 +301,7 @@ void AuthController::facebookLogin(const HttpRequestPtr& req, std::function<void
         Json::Value out;
         if (res.ok) {
             out["token"] = res.accessToken;
+            out["access_token"] = res.accessToken;
             out["refresh_token"] = res.refreshToken;
             out["user"] = res.userJson;
             return ::utils::jsonResponse(out);
@@ -340,6 +331,7 @@ void AuthController::firebaseLogin(const HttpRequestPtr& req, std::function<void
         Json::Value out;
         if (res.ok) {
             out["token"] = res.accessToken;
+            out["access_token"] = res.accessToken;
             out["refresh_token"] = res.refreshToken;
             out["user"] = res.userJson;
             return ::utils::jsonResponse(out);
@@ -425,7 +417,12 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
                 r->setStatusCode(k403Forbidden);
                 return r;
             }
-            Json::Value out; out["token"] = tokenStr; out["refresh_token"] = ""; out["user"] = u;
+            Json::Value out;
+            // Return both "token" and "access_token" for Android Kotlin compatibility
+            out["token"] = tokenStr;
+            out["access_token"] = tokenStr;
+            // Do NOT return refresh_token from /me — client should use /auth/refresh instead
+            out["user"] = u;
             return ::utils::jsonResponse(out);
         } catch (const std::exception& e) {
             Json::Value err; err["error"] = "internal";

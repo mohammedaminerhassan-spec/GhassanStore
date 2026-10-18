@@ -100,7 +100,8 @@ int main() {
         static std::chrono::steady_clock::time_point lastAt;
         trantor::Logger::setOutputFunction(
             [](const char* msg, const uint64_t len) {
-                std::string line(msg, len);
+                const size_t trackLen = (len > 256) ? 256 : static_cast<size_t>(len);
+                std::string line(msg, trackLen);
                 while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
                     line.pop_back();
                 std::lock_guard<std::mutex> lk(logMx);
@@ -109,9 +110,9 @@ int main() {
                     ++dupes;
                     if (now - lastAt < std::chrono::seconds(kLogFloodWindowSec))
                         return;
-                    char buf[192];
+                    char buf[384];
                     std::snprintf(buf, sizeof(buf),
-                                  "%s [flood-guard] %llu identical lines suppressed\n",
+                                  "%.120s... [flood-guard] %llu identical lines suppressed\n",
                                   lastLine.c_str(), dupes);
                     std::fputs(buf, stdout);
                     std::fflush(stdout);
@@ -120,9 +121,9 @@ int main() {
                     return;
                 }
                 if (dupes > 0) {
-                    char buf[192];
+                    char buf[384];
                     std::snprintf(buf, sizeof(buf),
-                                  "%s [flood-guard] %llu identical lines suppressed\n",
+                                  "%.120s... [flood-guard] %llu identical lines suppressed\n",
                                   lastLine.c_str(), dupes);
                     std::fputs(buf, stdout);
                     dupes = 0;

@@ -171,7 +171,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
             groqHist.append(std::move(m));
         }
     }
-    Json::StreamWriterBuilder hwb; hwb["indentation"]="";
+    thread_local Json::StreamWriterBuilder hwb; hwb["indentation"]="";
     std::string histStr = Json::writeString(hwb, groqHist);
     std::string storeCtx = "Merchant: " + merchant +
         " | products:" + std::to_string(products) +
@@ -261,7 +261,7 @@ void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::func
     if (j && (*j).isMember("history")) {
         const auto& h = (*j)["history"];
         if (h.isArray()) {
-            Json::StreamWriterBuilder wb; wb["indentation"]="";
+            thread_local Json::StreamWriterBuilder wb; wb["indentation"]="";
             history = Json::writeString(wb, h);
             if (history.size() > 16000) history.resize(16000);
         } else if (h.isString()) {
