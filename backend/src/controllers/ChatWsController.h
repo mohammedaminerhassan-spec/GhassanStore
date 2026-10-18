@@ -71,5 +71,6 @@ private:
     static constexpr int kPingIntervalSec = 30;
     static constexpr int kIdleTimeoutSec = 300;
     static void startHeartbeatOnce();
+    static void completeConnection(const WebSocketConnectionPtr& wsConn, const std::string& userId, bool isAnalytics);
     bool checkRateLimit(const std::string& userId);
 };

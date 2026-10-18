@@ -500,7 +500,9 @@ void PaymentController::cancelSubscription(const drogon::HttpRequestPtr& req, st
             if (!trx) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             try {
                 trx->execSqlSync("SET LOCAL statement_timeout='30s'");
-                trx->execSqlSync("DELETE FROM subscriptions WHERE user_id=$1 AND status IN ('active','pending')", uid);
+                trx->execSqlSync(
+                    "UPDATE subscriptions SET status='cancelled', expires_at=LEAST(COALESCE(expires_at, NOW()), NOW()) "
+                    "WHERE user_id=$1 AND status IN ('active','pending')", uid);
                 trx->execSqlSync(
                     "UPDATE merchants SET has_subscription=false, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", uid);
             } catch (...) {

@@ -110,7 +110,7 @@ bool isWsBannedCached(const std::string& userId, bool& known) {
 }
 void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnectionPtr& wsConn) {
     const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId, wsConn]() {
-        bool banned = false;
+        bool banned = true;
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
             if (db) {
@@ -120,14 +120,28 @@ void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnecti
                     try { banned = !r[0]["is_banned"].isNull() && r[0]["is_banned"].as<bool>(); }
                     catch (...) {
                         try { const std::string s = r[0]["is_banned"].as<std::string>(); banned = (s == "t" || s == "true" || s == "1"); }
-                        catch (...) {}
+                        catch (...) { banned = false; }
                     }
+                } else {
+                    banned = false;
                 }
             }
         } catch (const std::exception& e) {
             LOG_ERROR << "WS ban check failed for " << userId << ": " << e.what();
+            try {
+                if (wsConn && wsConn->connected()) {
+                    if (auto* loop = drogon::app().getLoop()) {
+                        loop->queueInLoop([wsConn]() {
+                            try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
+                        });
+                    } else {
+                        wsConn->shutdown();
+                    }
+                }
+            } catch (...) {}
             return;
         } catch (...) {
+            try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
             return;
         }
         try { ::utils::LruCache::instance().put("ban:" + userId, banned ? "1" : "0", 60); } catch (...) {}
@@ -146,7 +160,10 @@ void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnecti
             } catch (...) {}
         }
     });
-    (void)accepted;
+    if (!accepted) {
+        LOG_WARN << "WS async ban check rejected: queue full, shutting down connection for user " << userId;
+        try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
+    }
 }
 }
 void ChatWsController::periodicCleanup() {
@@ -232,32 +249,15 @@ void ChatWsController::startHeartbeatOnce() {
         });
     });
 }
-void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) {
-    std::string auth = req->getHeader("Authorization");
-    std::string userId;
-    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) {
-        userId = g_jwt->verifyAccessToken(auth.substr(7));
-    }
-    if (userId.empty()) {
-        wsConn->shutdown();
-        return;
-    }
-    bool banKnown = false;
-    if (isWsBannedCached(userId, banKnown) && banKnown) {
-        LOG_WARN << "WS rejected banned user " << userId;
-        try { wsConn->shutdown(); } catch (...) {}
-        return;
-    }
-    if (!banKnown) {
-        verifyWsBanAsync(userId, wsConn);
-    }
+void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, const std::string& userId, bool isAnalytics) {
+    if (!wsConn || !wsConn->connected()) return;
     const std::size_t wsMaxConns = maxConnections();
     if (g_liveConns.load(std::memory_order_relaxed) >= wsMaxConns) {
         LOG_WARN << "WS over capacity (limit=" << wsMaxConns << "), rejecting user " << userId;
         try { wsConn->shutdown(); } catch (...) {}
         return;
     }
-    wsConn->setContext(std::make_shared<WsCtx>(WsCtx{userId, req->getPath().find("analytics") != std::string::npos}));
+    wsConn->setContext(std::make_shared<WsCtx>(WsCtx{userId, isAnalytics}));
     bool overCapacity = false;
     {
         auto& s = shards_[shardIdx(userId)];
@@ -288,6 +288,83 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
     out["type"] = "connected";
     out["user_id"] = userId;
     wsConn->send(jsonCompact(out));
+}
+void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) {
+    std::string auth = req->getHeader("Authorization");
+    std::string userId;
+    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) {
+        userId = g_jwt->verifyAccessToken(auth.substr(7));
+    }
+    if (userId.empty()) {
+        wsConn->shutdown();
+        return;
+    }
+    const bool isAnalytics = req->getPath().find("analytics") != std::string::npos;
+    bool banKnown = false;
+    const bool isBanned = isWsBannedCached(userId, banKnown);
+    if (banKnown) {
+        if (isBanned) {
+            LOG_WARN << "WS rejected banned user " << userId;
+            try { wsConn->shutdown(); } catch (...) {}
+            return;
+        }
+        completeConnection(wsConn, userId, isAnalytics);
+        return;
+    }
+    // GSA-004 FIX: Ban status is not yet in cache.
+    // Fail-closed gate: verify ban in DB BEFORE registering connection or sending 'connected'.
+    const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId, wsConn, isAnalytics]() {
+        bool banned = true;
+        try {
+            auto db = g_db ? g_db : drogon::app().getDbClient();
+            if (db) {
+                auto r = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
+                if (!r.empty()) {
+                    try { banned = !r[0]["is_banned"].isNull() && r[0]["is_banned"].as<bool>(); }
+                    catch (...) {
+                        try { const std::string s = r[0]["is_banned"].as<std::string>(); banned = (s == "t" || s == "true" || s == "1"); }
+                        catch (...) { banned = false; }
+                    }
+                } else {
+                    banned = false;
+                }
+            }
+        } catch (const std::exception& e) {
+            LOG_ERROR << "WS ban check failed for " << userId << ": " << e.what();
+            try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
+            return;
+        } catch (...) {
+            try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
+            return;
+        }
+        try { ::utils::LruCache::instance().put("ban:" + userId, banned ? "1" : "0", 60); } catch (...) {}
+        if (banned) {
+            LOG_WARN << "WS rejected banned user " << userId;
+            try {
+                if (wsConn && wsConn->connected()) {
+                    if (auto* loop = drogon::app().getLoop()) {
+                        loop->queueInLoop([wsConn]() {
+                            try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
+                        });
+                    } else {
+                        wsConn->shutdown();
+                    }
+                }
+            } catch (...) {}
+            return;
+        }
+        if (auto* loop = drogon::app().getLoop()) {
+            loop->queueInLoop([wsConn, userId, isAnalytics]() {
+                completeConnection(wsConn, userId, isAnalytics);
+            });
+        } else {
+            completeConnection(wsConn, userId, isAnalytics);
+        }
+    });
+    if (!accepted) {
+        LOG_WARN << "WS ban check queue full, rejecting connection for " << userId;
+        try { wsConn->shutdown(); } catch (...) {}
+    }
 }
 void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                                          std::string&& message,
@@ -554,7 +631,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 if (g_groq && !text.empty()) {
                     try {
                         services::ModerationResult mod = g_groq->moderate("رسالة", "", text, "ar", 5);
-                        if (!mod.providerFailed && !mod.isSafe) {
+                        if (!mod.isSafe) {
                             Json::Value err;
                             err["type"] = "error";
                             err["code"] = "CONTENT_POLICY_VIOLATION";
@@ -562,7 +639,39 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                             ChatWsController::sendToUser(senderId, err);
                             return;
                         }
-                    } catch (...) {}
+                        if (mod.providerFailed) {
+                            const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
+                            if (!permissive || std::string(permissive) != "1") {
+                                Json::Value err;
+                                err["type"] = "error";
+                                err["code"] = "MODERATION_UNAVAILABLE";
+                                err["reason"] = "Message moderation temporarily unavailable; please retry shortly";
+                                ChatWsController::sendToUser(senderId, err);
+                                return;
+                            }
+                        }
+                    } catch (const std::exception& e) {
+                        LOG_ERROR << "Moderation exception on chat message: " << e.what();
+                        const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
+                        if (!permissive || std::string(permissive) != "1") {
+                            Json::Value err;
+                            err["type"] = "error";
+                            err["code"] = "MODERATION_FAILED";
+                            err["reason"] = "Safety check failed";
+                            ChatWsController::sendToUser(senderId, err);
+                            return;
+                        }
+                    } catch (...) {
+                        const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
+                        if (!permissive || std::string(permissive) != "1") {
+                            Json::Value err;
+                            err["type"] = "error";
+                            err["code"] = "MODERATION_FAILED";
+                            err["reason"] = "Safety check failed";
+                            ChatWsController::sendToUser(senderId, err);
+                            return;
+                        }
+                    }
                 }
                 auto trx = db->newTransaction();
                 if (!trx) return;

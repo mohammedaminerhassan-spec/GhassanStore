@@ -64,6 +64,20 @@ private:
     std::unordered_map<std::string, Entry> counts_;
 };
 bool aiQuotaAllow(const std::string& uid, int cap, std::function<void(const HttpResponsePtr&)>& cb) {
+    if (uid.empty()) return false;
+    if (::utils::RedisCache::instance().isAvailable()) {
+        const long day = std::chrono::duration_cast<std::chrono::hours>(
+            std::chrono::system_clock::now().time_since_epoch()).count() / 24;
+        const std::string rkey = "ai:quota:" + std::to_string(day) + ":" + uid;
+        long long current = 0;
+        if (::utils::RedisCache::instance().incrWithTtl(rkey, 86400, current)) {
+            if (current > cap) {
+                cb(err(k429TooManyRequests, "ai_quota_exceeded"));
+                return false;
+            }
+            return true;
+        }
+    }
     static AiQuota quota;
     if (quota.allow(uid, cap)) return true;
     cb(err(k429TooManyRequests, "ai_quota_exceeded"));
@@ -129,7 +143,29 @@ void AiController::productScore(const HttpRequestPtr& req,std::function<void(con
     if(!aiQuotaAllow(uid,kTrackDailyCap,cb)) return;
     const std::string cacheKey="ai:product_score:"+id;
     if(auto c=::utils::LruCache::instance().getShared(cacheKey)){ auto r=HttpResponse::newHttpResponse(); r->setBody(*c); ::utils::markJson(r); r->addHeader("X-Cache","HIT"); cb(r); return; }
-    ::utils::offloadResponse(::utils::WorkerPools::readPool(),[id,cacheKey](){ auto db=g_db?g_db:drogon::app().getDbClient(); if(!db) return err(k503ServiceUnavailable,"database_unavailable"); auto r=db->execSqlSync("SELECT title,description,logo_uri,price,category FROM products WHERE id=$1 AND is_deleted=false",id); if(r.empty()) return err(k404NotFound,"not_found"); bool img=!r[0]["logo_uri"].as<std::string>().empty(); double score=(std::min<size_t>(r[0]["title"].as<std::string>().size(),30)/30.0)*30+(std::min<size_t>(r[0]["description"].as<std::string>().size(),200)/200.0)*40+(img?20:0)+(r[0]["price"].as<double>()>0?10:0); Json::Value o;o["score"]=score/100.0f; o["overall_score"]=score; o["model"]="heuristic-v1"; o["authoritative"]=false; auto resp=::utils::jsonResponse(o); thread_local Json::StreamWriterBuilder wb; wb["indentation"]=""; ::utils::LruCache::instance().put(cacheKey,Json::writeString(wb,o),300); return resp;},std::move(cb));
+    ::utils::offloadResponse(::utils::WorkerPools::readPool(),[id,uid,cacheKey](){
+        auto db=g_db?g_db:drogon::app().getDbClient();
+        if(!db) return err(k503ServiceUnavailable,"database_unavailable");
+        // GSA-013 FIX: Check merchant ownership and visibility status
+        auto r=db->execSqlSync("SELECT title,description,logo_uri,price,category,merchant_id,is_visible,moderation_status FROM products WHERE id=$1 AND is_deleted=false",id);
+        if(r.empty()) return err(k404NotFound,"not_found");
+        const std::string ownerId = r[0]["merchant_id"].as<std::string>();
+        const bool isOwner = (ownerId == uid);
+        const bool isVisible = !r[0]["is_visible"].isNull() && r[0]["is_visible"].as<bool>();
+        const std::string modStatus = r[0]["moderation_status"].as<std::string>();
+        if (!isOwner && (!isVisible || modStatus != "approved")) {
+            return err(k403Forbidden, "forbidden");
+        }
+        bool img=!r[0]["logo_uri"].as<std::string>().empty();
+        double score=(std::min<size_t>(r[0]["title"].as<std::string>().size(),30)/30.0)*30+(std::min<size_t>(r[0]["description"].as<std::string>().size(),200)/200.0)*40+(img?20:0)+(r[0]["price"].as<double>()>0?10:0);
+        Json::Value o;o["score"]=score/100.0f; o["overall_score"]=score; o["model"]="heuristic-v1"; o["authoritative"]=false;
+        auto resp=::utils::jsonResponse(o);
+        if (isOwner || (isVisible && modStatus == "approved")) {
+            thread_local Json::StreamWriterBuilder wb; wb["indentation"]="";
+            ::utils::LruCache::instance().put(cacheKey,Json::writeString(wb,o),300);
+        }
+        return resp;
+    },std::move(cb));
 }
 void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){
     const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=req->getJsonObject(); if(!j){cb(err(k400BadRequest,"invalid_json"));return;}

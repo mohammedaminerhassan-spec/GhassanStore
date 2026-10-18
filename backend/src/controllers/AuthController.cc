@@ -529,16 +529,22 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
         if (!db || !g_jwt) { out["error"]="service_unavailable"; auto r=::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
         const std::string hash = codeHash(code);
         try {
-            auto rows = db->execSqlSync(
-                "SELECT id,user_id FROM email_verification_tokens WHERE lower(email)=$1 AND code_hash=$2 AND used_at IS NULL AND expires_at>NOW() AND attempts<5 ORDER BY created_at DESC LIMIT 1",
+            auto trx = db->newTransaction();
+            if (!trx) { out["error"]="service_unavailable"; auto r=::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
+            auto rows = trx->execSqlSync(
+                "UPDATE email_verification_tokens SET used_at=NOW() "
+                "WHERE id = ("
+                "    SELECT id FROM email_verification_tokens "
+                "    WHERE lower(email)=$1 AND code_hash=$2 AND used_at IS NULL AND expires_at>NOW() AND attempts<5 "
+                "    ORDER BY created_at DESC LIMIT 1 FOR UPDATE"
+                ") RETURNING user_id",
                 email, hash);
             if (rows.empty()) {
-                try { db->execSqlSync("UPDATE email_verification_tokens SET attempts=attempts+1 WHERE lower(email)=$1 AND used_at IS NULL AND expires_at>NOW()", email); } catch (...) {}
-                out["error"]="invalid_code"; auto r=::utils::jsonResponse(out); r->setStatusCode(k400BadRequest); return r; }
-            const std::string tokenId = rows[0]["id"].as<std::string>();
+                try { trx->execSqlSync("UPDATE email_verification_tokens SET attempts=attempts+1 WHERE lower(email)=$1 AND used_at IS NULL AND expires_at>NOW()", email); } catch (...) {}
+                out["error"]="invalid_code"; auto r=::utils::jsonResponse(out); r->setStatusCode(k400BadRequest); return r;
+            }
             const std::string userId = rows[0]["user_id"].as<std::string>();
-            db->execSqlSync("UPDATE email_verification_tokens SET used_at=NOW() WHERE id=$1", tokenId);
-            db->execSqlSync("UPDATE merchants SET is_verified=true, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", userId);
+            trx->execSqlSync("UPDATE merchants SET is_verified=true, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", userId);
             out["verified"] = true;
             return ::utils::jsonResponse(out);
         } catch (...) { out["error"]="verification_failed"; auto r=::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
