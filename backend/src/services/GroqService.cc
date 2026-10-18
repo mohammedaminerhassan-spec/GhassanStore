@@ -55,7 +55,8 @@ std::string GroqService::chat(const std::string& userMessage, const std::string&
     if (!groqBreaker.allow()) return kUnavailable;
     std::string url = "https://api.groq.com/openai/v1/chat/completions";
     Json::Value req;
-    req["model"]="qwen/qwen3.8-27b";
+    const char* envChatModel = std::getenv("GROQ_CHAT_MODEL");
+    req["model"] = (envChatModel && std::strlen(envChatModel) > 0) ? envChatModel : "qwen/qwen3.8-27b";
     req["max_completion_tokens"]=1024;
     req["temperature"]=0.7;
     req["reasoning_effort"]="low";
@@ -147,7 +148,8 @@ ModerationResult GroqService::moderate(const std::string& title, const std::stri
     const std::string d = sanitizeUntrusted(description, 4000);
     const std::string l = sanitizeUntrusted(lang, 16).empty() ? std::string("ar") : sanitizeUntrusted(lang, 16);
     Json::Value req;
-    req["model"]="openai/gpt-oss-safeguard-20b";
+    const char* envModModel = std::getenv("GROQ_MODERATION_MODEL");
+    req["model"] = (envModModel && std::strlen(envModModel) > 0) ? envModModel : "openai/gpt-oss-20b";
     req["max_completion_tokens"]=512;
     req["temperature"]=0.1;
     req["reasoning_effort"]="low";
