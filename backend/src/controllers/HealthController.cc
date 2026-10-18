@@ -38,7 +38,11 @@ Json::Value runProbe() {
             out["db"] = "down";
         }
     }
-    if (out["db"].asString() != "up") out["status"] = "not_ready";
+    const bool dbUp = out["db"].asString() == "up";
+    const bool redisUp = out["redis"].asBool();
+    out["redis_required"] = false;
+    if (!dbUp) out["status"] = "not_ready";
+    else if (!redisUp) out["status"] = "degraded";
     return out;
 }
 drogon::HttpResponsePtr probeResponse() {
@@ -51,14 +55,20 @@ drogon::HttpResponsePtr probeResponse() {
         if (fresh) {
             out = g_probe.body;
         } else {
-            out = runProbe();
+            g_probe.at = now - kProbeTtl + std::chrono::milliseconds(1);
+        }
+    }
+    if (!out.isObject() || out.empty()) {
+        out = runProbe();
+        {
+            std::lock_guard<std::mutex> lk(g_probeMtx);
             g_probe.body = out;
             g_probe.ready = out["status"].asString() == "ready";
-            g_probe.at = now;
+            g_probe.at = std::chrono::steady_clock::now();
         }
     }
     auto r = ::utils::jsonResponse(out);
-    if (out["status"].asString() != "ready") r->setStatusCode(drogon::k503ServiceUnavailable);
+    if (out["status"].asString() == "not_ready") r->setStatusCode(drogon::k503ServiceUnavailable);
     return r;
 }
 }

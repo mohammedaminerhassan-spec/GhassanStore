@@ -75,7 +75,6 @@ private:
     RedisCache();
     ~RedisCache();
     bool initPool();
-    void clearPool();
     std::mutex initMtx_;
     std::atomic<size_t> poolSize_{0};
     std::atomic<bool> available_{false};
@@ -89,6 +88,7 @@ private:
 #ifdef HAVE_HIREDIS
     struct Pool;
     std::shared_ptr<Pool> pool_;
+    std::shared_ptr<Pool> snapshotPool();
 #endif
 };
 }

@@ -21,11 +21,35 @@ CREATE INDEX IF NOT EXISTS idx_products_title_trgm2 ON products USING gin (title
 CREATE INDEX IF NOT EXISTS idx_products_desc_trgm2 ON products USING gin (description gin_trgm_ops);
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='messages' AND column_name='conversation_seq') THEN
-    WITH ranked AS (
-      SELECT id, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY timestamp, id) AS rn
-      FROM messages
+    WITH base AS (
+      SELECT conversation_id, max(conversation_seq) AS max_seq
+        FROM messages
+       WHERE conversation_seq > 0
+       GROUP BY conversation_id
+    ), ranked AS (
+      SELECT m.id,
+             ROW_NUMBER() OVER (PARTITION BY m.conversation_id ORDER BY m.timestamp, m.id)
+               + COALESCE(base.max_seq, 0) AS new_seq
+        FROM messages m
+        LEFT JOIN base ON base.conversation_id = m.conversation_id
+       WHERE m.conversation_seq IS NULL OR m.conversation_seq <= 0
     )
-    UPDATE messages m SET conversation_seq = r.rn FROM ranked r WHERE m.id = r.id AND (m.conversation_seq IS NULL OR m.conversation_seq = 0);
+    UPDATE messages m SET conversation_seq = r.new_seq
+      FROM ranked r
+     WHERE m.id = r.id
+       AND m.conversation_seq IS DISTINCT FROM r.new_seq;
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='conversations' AND column_name='last_seq') THEN
+      UPDATE conversations c
+         SET last_seq = COALESCE(mx.max_seq, 0)
+        FROM conversations c2
+        LEFT JOIN LATERAL (
+              SELECT max(m.conversation_seq) AS max_seq
+                FROM messages m
+               WHERE m.conversation_id = c2.id
+        ) mx ON TRUE
+       WHERE c.id = c2.id
+         AND c.last_seq IS DISTINCT FROM COALESCE(mx.max_seq, 0);
+    END IF;
   END IF;
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_conv_seq_unique ON messages(conversation_id, conversation_seq) WHERE conversation_seq IS NOT NULL AND conversation_seq <> 0;

@@ -9,13 +9,9 @@ services:
         max-size: "10m"
         max-file: "3"
     restart: unless-stopped
-    deploy:
-      resources:
-        limits:
-          memory: 1G
-          cpus: "1.0"
-        reservations:
-          memory: 256M
+    mem_limit: 1G
+    memswap_limit: 1280M
+    cpus: 1.0
     environment:
       POSTGRES_DB: ghassanstore
       POSTGRES_USER: ghassan
@@ -61,7 +57,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    command: ["redis-server", "--maxmemory", "768mb", "--maxmemory-policy", "volatile-lru", "--save", "", "--hz", "10", "--tcp-keepalive", "60", "--timeout", "0", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    command: ["redis-server", "--maxmemory", "448mb", "--maxmemory-policy", "volatile-lru", "--save", "", "--hz", "10", "--tcp-keepalive", "60", "--timeout", "0", "--maxmemory-samples", "8", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     ports:
       - "127.0.0.1:6379:6379"
     environment:
@@ -72,6 +68,9 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    mem_limit: 600M
+    memswap_limit: 700M
+    cpus: 0.5
     deploy:
       resources:
         limits:
@@ -108,13 +107,9 @@ services:
     expose:
       - "6432"
     restart: unless-stopped
-    deploy:
-      resources:
-        limits:
-          memory: 128M
-          cpus: "0.25"
-        reservations:
-          memory: 32M
+    mem_limit: 128M
+    memswap_limit: 160M
+    cpus: 0.25
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U ghassan || exit 1"]
       interval: 10s
@@ -126,6 +121,7 @@ services:
       dockerfile: Dockerfile
       args:
         USE_MIMALLOC: "${USE_MIMALLOC:-ON}"
+        BUILD_JOBS: "${BUILD_JOBS:-2}"
     container_name: ghassanstore_backend
     logging:
       driver: json-file
@@ -146,7 +142,7 @@ services:
     environment:
       ENV: "${DEPLOY_ENV:-prod}"
       ORACLE_CLOUD: "${ORACLE_CLOUD:-}"
-      DATABASE_URL: "${DATABASE_URL:-postgresql://ghassan:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}@db:5432/ghassanstore}"
+      DATABASE_URL: "${DATABASE_URL:?Set DATABASE_URL in backend/.env (use db:5432 only together with --profile local-db, or point to your managed PostgreSQL)}"
       REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
       REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in backend/.env}"
       JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET (64 hex chars) in backend/.env}"
@@ -169,7 +165,10 @@ services:
       RESET_FROM_EMAIL: "${RESET_FROM_EMAIL:-}"
       BASE_URL: "${BASE_URL:-https://api.ghassanstore.ma/}"
       CDN_BASE_URL: "${CDN_BASE_URL:-}"
+      STORAGE_MODE: "${STORAGE_MODE:-local}"
       STORAGE_PUBLIC_HOSTS: "${STORAGE_PUBLIC_HOSTS:-}"
+      WS_MAX_CONNECTIONS: "${WS_MAX_CONNECTIONS:-8000}"
+      SHUTDOWN_DRAIN_SECONDS: "${SHUTDOWN_DRAIN_SECONDS:-5}"
       REDIS_POOL_SIZE: "${REDIS_POOL_SIZE:-16}"
       DROGON_THREADS: "${DROGON_THREADS:-4}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
@@ -205,13 +204,16 @@ services:
       ANALYTICS_QUEUE_CAPACITY: "${ANALYTICS_QUEUE_CAPACITY:-1000}"
       METRICS_QUEUE_CAPACITY: "${METRICS_QUEUE_CAPACITY:-2048}"
       MIMALLOC_ARENA_LIMIT: "${MIMALLOC_ARENA_LIMIT:-8}"
-      MIMALLOC_LARGE_OS_PAGES: "1"
+      MIMALLOC_LARGE_OS_PAGES: "${MIMALLOC_LARGE_OS_PAGES:-0}"
     expose:
       - "8080"
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
     restart: unless-stopped
+    mem_limit: 4G
+    memswap_limit: 5G
+    cpus: 4.0
     ulimits:
       nofile:
         soft: 65536
@@ -229,13 +231,14 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    deploy:
-      resources:
-        limits:
-          memory: 128M
-          cpus: "0.5"
-        reservations:
-          memory: 32M
+    mem_limit: 128M
+    memswap_limit: 160M
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1/api/v1/health/live || exit 1"]
       interval: 15s
@@ -256,6 +259,7 @@ services:
         soft: 65536
         hard: 65536
   cloudflare:
+    profiles: ["cloudflare-tunnel"]
     image: cloudflare/cloudflared:2025.1.1
     container_name: ghassanstore_cloudflare
     restart: on-failure:3
@@ -264,7 +268,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN:-}
+    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN:?Set TUNNEL_TOKEN in backend/.env to use the cloudflare profile}
     depends_on:
       - nginx
     healthcheck:
@@ -272,6 +276,8 @@ services:
       interval: 60s
       timeout: 10s
       retries: 3
+    mem_limit: 256M
+    cpus: 0.25
     deploy:
       resources:
         limits:
@@ -288,9 +294,11 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    command: http http://nginx:80 --url=https://${NGROK_DOMAIN:-} --authtoken=${NGROK_AUTHTOKEN:-} --log=stdout
+    command: http http://nginx:80 --url=https://${NGROK_DOMAIN:?Set NGROK_DOMAIN in backend/.env} --authtoken=${NGROK_AUTHTOKEN:?Set NGROK_AUTHTOKEN in backend/.env} --log=stdout
     depends_on:
       - nginx
+    mem_limit: 128M
+    cpus: 0.25
     deploy:
       resources:
         limits:

@@ -9,6 +9,7 @@
 #include "utils/AsyncWorker.h"
 #include "utils/WorkerPools.h"
 #include "utils/Cache.h"
+#include "utils/MediaCleanup.h"
 #include "controllers/AuthController.h"
 #include "controllers/ChatWsController.h"
 #include "controllers/MediaController.h"
@@ -167,6 +168,15 @@ int main() {
         return 1;
     }
     const char* eGroq = std::getenv("GROQ_API_KEY"); std::string groqKey = eGroq ? eGroq : "";
+    const std::string storageMode = ::utils::MediaCleanup::storageMode();
+    if (storageMode != "local") {
+        LOG_FATAL << "STORAGE_MODE=" << storageMode
+                  << " is not supported by this build (only 'local' writes bytes); refusing to start"
+                  << " so CDN_BASE_URL cannot advertise unreachable URLs";
+        return 1;
+    }
+    LOG_INFO << "Media storage mode: local (bytes under " << ::utils::MediaCleanup::uploadBase()
+             << ", CDN_BASE_URL is a URL prefix only)";
     const char* eAgora = std::getenv("AGORA_APP_ID"); std::string agoraId = eAgora ? eAgora : "";
     const char* eAgoraCert = std::getenv("AGORA_APP_CERTIFICATE"); std::string agoraCert = eAgoraCert ? eAgoraCert : "";
     const char* eFcmProj = std::getenv("FCM_PROJECT_ID"); std::string fcmProject = eFcmProj ? eFcmProj : "";
@@ -371,8 +381,7 @@ int main() {
                                 "       COUNT(*) "
                                 "FROM analytics_events e JOIN products p ON p.id = e.product_id "
                                 "WHERE e.product_id IS NOT NULL "
-                                "  AND e.event_at >= COALESCE((SELECT MAX(day) + INTERVAL '1 day' FROM analytics_events_daily), DATE '2000-01-01') "
-                                "  AND e.event_at >= NOW() - INTERVAL '7 days' "
+                                "  AND e.event_at >= (NOW() AT TIME ZONE 'UTC')::date - INTERVAL '2 days' "
                                 "GROUP BY 1,2,3 "
                                 "ON CONFLICT (day, merchant_id, event_type) DO UPDATE "
                                 "SET n = EXCLUDED.n");
@@ -381,7 +390,7 @@ int main() {
                             LOG_WARN << "main: analytics_events_daily rollup failed: " << e.what();
                         }
                     }))
-                    LOG_WARN << "main: 6h retention job skipped (analytics queue full)";
+                    LOG_WARN << "main: 6h retention + analytics rollup job skipped (analytics queue full)";
             });
         } catch (...) {}
     });

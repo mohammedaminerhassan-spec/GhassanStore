@@ -164,24 +164,29 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         const long long quotaMb = envQuotaMb();
         auto quotaDb = g_db ? g_db : drogon::app().getDbClient();
         bool quotaReserved = false;
+        long long reservedBytes = 0;
         auto releaseQuota = [&]() {
-            if (!quotaReserved || !quotaDb) return;
-            try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) {}
+            if (!quotaReserved || !quotaDb || reservedBytes <= 0) return;
+            try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(reservedBytes)); } catch (...) {}
             quotaReserved = false;
+            reservedBytes = 0;
         };
-        if (quotaDb) {
-            try {
-                auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint) AS total", uid, std::to_string(fileLen));
-                const long long total = qr.empty() ? 0 : qr[0]["total"].as<long long>();
-                if (total > quotaMb * 1024 * 1024) {
-                    try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) {}
-                    Json::Value e; e["error"]="quota_exceeded"; auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
-                }
-                quotaReserved = true;
-            } catch (...) {
-                static std::atomic<bool> quotaWarned{false};
-                if (!quotaWarned.exchange(true)) LOG_WARN << "Upload quota table unavailable (apply 07_media_quota.sql) — continuing with file/disk caps only";
+        if (!quotaDb) {
+            LOG_ERROR << "Upload rejected: database unavailable, quota cannot be enforced";
+            Json::Value e; e["error"]="storage_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        }
+        try {
+            auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint) AS total", uid, std::to_string(fileLen));
+            const long long total = qr.empty() ? 0 : qr[0]["total"].as<long long>();
+            if (total > quotaMb * 1024 * 1024) {
+                try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) {}
+                Json::Value e; e["error"]="quota_exceeded"; auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
             }
+                quotaReserved = true;
+            reservedBytes = fileLen;
+        } catch (...) {
+            LOG_ERROR << "Upload rejected: upload quota store unavailable (apply 07_media_quota.sql)";
+            Json::Value e; e["error"]="storage_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         const std::string newName = drogon::utils::getUuid() + ext;
         const std::string savePath = subDir + "/" + newName;
@@ -201,13 +206,36 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             std::filesystem::remove(savePath); releaseQuota();
             Json::Value e; e["error"]="upload failed"; auto r=::utils::jsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
+        if (byteSize != fileLen && quotaReserved) {
+            const long long delta = byteSize - fileLen;
+            if (delta > 0) {
+                bool overQuota = false;
+                try {
+                    auto ar = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint) AS total", uid, std::to_string(delta));
+                    const long long total = ar.empty() ? 0 : ar[0]["total"].as<long long>();
+                    overQuota = total > quotaMb * 1024 * 1024;
+                    if (overQuota) { try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(delta)); } catch (...) {} }
+                    else { reservedBytes = byteSize; }
+                } catch (...) { overQuota = true; }
+                if (overQuota) {
+                    std::filesystem::remove(savePath); releaseQuota();
+                    Json::Value e; e["error"]="quota_exceeded"; auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+                }
+            } else {
+                try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(-delta)); } catch (...) {}
+                reservedBytes = byteSize;
+            }
+        }
         if (!::utils::MediaCleanup::validateFileSignature(savePath, ext, byteSize)) {
             std::filesystem::remove(savePath); releaseQuota();
             Json::Value e; e["error"]="invalid file content"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
         }
         mimeType = ::utils::MediaCleanup::mimeForExtension(ext);
         cdnUrl = isPrivate ? ::utils::MediaCleanup::privateUrlFor(newName) : ::utils::MediaCleanup::publicUrlFor(newName);
-        ::utils::MediaCleanup::registerUpload(quotaDb, ::utils::StorageKind::Local, assetKind, uid, newName, "", byteSize, mimeType);
+        if (!::utils::MediaCleanup::registerUpload(quotaDb, ::utils::StorageKind::Local, assetKind, uid, newName, "", byteSize, mimeType)) {
+            std::filesystem::remove(savePath); releaseQuota();
+            Json::Value e; e["error"]="upload failed"; auto r=::utils::jsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
+        }
         break;
     }
     Json::Value out;

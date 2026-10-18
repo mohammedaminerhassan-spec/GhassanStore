@@ -306,6 +306,11 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         out["evaluated"] = !r.providerFailed;
         out["image_count"] = count;
         out["image_urls"] = urls;
+        out["text_evaluated"] = !r.providerFailed;
+        out["images_analyzed"] = false;
+        out["images_inspected"] = false;
+        out["scope"] = "text_only";
+        out["note"] = count > 0 ? "image bytes are not inspected by this endpoint; only the text description was moderated" : "no image urls received; only the text description was moderated";
         done(::utils::jsonResponse(out));
     }, std::move(cb));
 }

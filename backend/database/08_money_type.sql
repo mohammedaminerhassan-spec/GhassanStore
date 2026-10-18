@@ -47,6 +47,7 @@ DO $$ BEGIN
   ) THEN
     ALTER TABLE subscriptions
       ALTER COLUMN price TYPE NUMERIC(12,2) USING price::NUMERIC(12,2);
+    RAISE NOTICE '08_money_type: legacy subscriptions.price converted to NUMERIC(12,2)';
   END IF;
 END $$;
 CREATE OR REPLACE VIEW v_products_full AS

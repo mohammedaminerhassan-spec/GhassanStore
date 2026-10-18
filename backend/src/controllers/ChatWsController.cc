@@ -253,8 +253,9 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
     if (!banKnown) {
         verifyWsBanAsync(userId, wsConn);
     }
-    if (g_liveConns.load(std::memory_order_relaxed) >= kMaxConnections) {
-        LOG_WARN << "WS over capacity, rejecting user " << userId;
+    const std::size_t wsMaxConns = maxConnections();
+    if (g_liveConns.load(std::memory_order_relaxed) >= wsMaxConns) {
+        LOG_WARN << "WS over capacity (limit=" << wsMaxConns << "), rejecting user " << userId;
         try { wsConn->shutdown(); } catch (...) {}
         return;
     }
@@ -269,7 +270,7 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
     }
     g_liveConns.fetch_add(1, std::memory_order_relaxed);
     startHeartbeatOnce();
-    if (g_liveConns.load(std::memory_order_relaxed) > kMaxConnections) overCapacity = true;
+    if (g_liveConns.load(std::memory_order_relaxed) > wsMaxConns) overCapacity = true;
     if (overCapacity) {
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);

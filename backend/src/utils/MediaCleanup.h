@@ -7,6 +7,7 @@ enum class AssetKind { Product, Reel, Private, Comment, Avatar, Chat };
 enum class StorageKind { Local, Cloudinary };
 class MediaCleanup {
 public:
+    static std::string storageMode();
     static std::string uploadBase();
     static std::string publicBaseUrl();
     static std::string publicUrlFor(const std::string& filename);
@@ -21,7 +22,7 @@ public:
     static bool isAllowedMediaUrl(const std::string& u, bool allowEmpty);
     static bool validateFileSignature(const std::string& path, const std::string& ext, long long fileSize);
     static std::string extensionOf(const std::string& url);
-    static void registerUpload(const drogon::orm::DbClientPtr& db,
+    static bool registerUpload(const drogon::orm::DbClientPtr& db,
                                StorageKind storage,
                                AssetKind kind,
                                const std::string& ownerId,

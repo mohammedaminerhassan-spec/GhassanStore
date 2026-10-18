@@ -28,16 +28,23 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_push_tokens_user_seen
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_buyer_status
     ON orders(buyer_id, status, created_at DESC);
 DO $$
+DECLARE
+    bad_row RECORD;
 BEGIN
-    IF EXISTS (
-        SELECT 1 FROM notifications
+    FOR bad_row IN
+        SELECT ctid::text AS rid, metadata_json
+        FROM notifications
         WHERE metadata_json IS NOT NULL
           AND metadata_json <> ''
-          AND NOT pg_input_is_valid(metadata_json, 'jsonb')
-    ) THEN
-        RAISE EXCEPTION
-            'notifications.metadata_json contains invalid JSON rows; clean them before migrating';
-    END IF;
+        LIMIT 1
+    LOOP
+        BEGIN
+            PERFORM bad_row.metadata_json::jsonb;
+        EXCEPTION WHEN others THEN
+            RAISE EXCEPTION
+                'notifications.metadata_json contains invalid JSON (row %); clean it before migrating', bad_row.rid;
+        END;
+    END LOOP;
 END $$;
 DO $$
 DECLARE
@@ -97,9 +104,6 @@ SELECT
 FROM analytics_events e
 JOIN products p ON p.id = e.product_id
 WHERE e.product_id IS NOT NULL
-  AND e.event_at >= COALESCE(
-      (SELECT MAX(day) + INTERVAL '1 day' FROM analytics_events_daily),
-      DATE '2000-01-01')
   AND e.event_at >= NOW() - INTERVAL '90 days'
 GROUP BY 1, 2, 3
 ON CONFLICT (day, merchant_id, event_type) DO UPDATE

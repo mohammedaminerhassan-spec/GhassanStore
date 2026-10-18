@@ -76,6 +76,11 @@ bool fileSizeOfPath(const std::string& p, long long& out) {
     }
 }
 }
+std::string MediaCleanup::storageMode() {
+    const char* m = std::getenv("STORAGE_MODE");
+    if (m && *m) return m;
+    return "local";
+}
 std::string MediaCleanup::uploadBase() {
     try {
         std::error_code ec;
@@ -376,7 +381,7 @@ bool MediaCleanup::validateFileSignature(const std::string& path, const std::str
     }
     return false;
 }
-void MediaCleanup::registerUpload(const drogon::orm::DbClientPtr& db,
+bool MediaCleanup::registerUpload(const drogon::orm::DbClientPtr& db,
                                   StorageKind storage,
                                   AssetKind kind,
                                   const std::string& ownerId,
@@ -384,17 +389,21 @@ void MediaCleanup::registerUpload(const drogon::orm::DbClientPtr& db,
                                   const std::string& remotePublicId,
                                   long long byteSize,
                                   const std::string& mimeType) {
-    if (!db) return;
-    if (storage == StorageKind::Local && localPath.empty()) return;
-    if (storage == StorageKind::Cloudinary && remotePublicId.empty()) return;
-    if (ownerId.empty() || ownerId.size() > 128) return;
+    if (!db) return false;
+    if (storage == StorageKind::Local && localPath.empty()) return false;
+    if (storage == StorageKind::Cloudinary && remotePublicId.empty()) return false;
+    if (ownerId.empty() || ownerId.size() > 128) return false;
     try {
         db->execSqlSync(
             "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
             "VALUES ($1,$2,$3,$4,$5,'','',$6::bigint,$7)",
             std::string(storageKindName(storage)), localPath, remotePublicId, ownerId,
             std::string(assetKindName(kind)), std::to_string(byteSize < 0 ? 0 : byteSize), mimeType);
-    } catch (...) {}
+        return true;
+    } catch (const std::exception& e) {
+        LOG_ERROR << "media: registerUpload failed for owner=" << ownerId << " path=" << localPath << " err=" << e.what();
+        return false;
+    }
 }
 void MediaCleanup::markDeletedByRef(const drogon::orm::DbClientPtr& db,
                                     const std::string& refTable,

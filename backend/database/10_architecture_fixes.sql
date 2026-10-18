@@ -13,11 +13,37 @@ ALTER TABLE IF EXISTS conversations DROP COLUMN IF EXISTS unread_count;
 DROP INDEX IF EXISTS idx_merchants_banned_created;
 CREATE INDEX IF NOT EXISTS idx_merchants_active_created
   ON merchants(is_banned, created_at DESC) WHERE is_banned=false;
-UPDATE products p
-SET merchant_name = m.name
-FROM merchants m
-WHERE p.merchant_id = m.id
-  AND (p.merchant_name IS NULL OR p.merchant_name = '' OR p.merchant_name <> m.name);
+DO $$
+DECLARE
+    v_batch CONSTANT integer := 1000;
+    v_cursor TEXT := '';
+    v_next TEXT;
+    v_rows integer;
+BEGIN
+    LOOP
+        WITH picked AS (
+            SELECT p.id
+              FROM products p
+              JOIN merchants m ON m.id = p.merchant_id
+             WHERE p.id > v_cursor
+               AND (p.merchant_name IS NULL OR p.merchant_name = '' OR p.merchant_name <> m.name)
+             ORDER BY p.id
+             LIMIT v_batch
+        ), upd AS (
+            UPDATE products p
+               SET merchant_name = m.name
+              FROM picked k
+              JOIN merchants m ON m.id = p.merchant_id
+             WHERE p.id = k.id
+            RETURNING 1
+        )
+        SELECT count(*) INTO v_rows FROM upd;
+        SELECT COALESCE(max(p.id), '') INTO v_next FROM products p WHERE p.id > v_cursor;
+        v_cursor := v_next;
+        EXIT WHEN v_next = '';
+    END LOOP;
+    RAISE NOTICE '10_architecture_fixes: merchant_name backfill completed';
+END $$;
 CREATE OR REPLACE FUNCTION sync_product_merchant_name() RETURNS trigger AS $$
 BEGIN
   IF NEW.name IS DISTINCT FROM OLD.name THEN

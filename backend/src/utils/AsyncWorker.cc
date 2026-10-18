@@ -36,7 +36,14 @@ void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
     }
 }
 void AsyncWorker::stop() {
-    stop(std::chrono::steady_clock::now() + std::chrono::seconds(5));
+    int seconds = 5;
+    if (const char* e = std::getenv("SHUTDOWN_DRAIN_SECONDS")) {
+        try {
+            const int v = std::stoi(e);
+            if (v >= 1 && v <= 120) seconds = v;
+        } catch (...) {}
+    }
+    stop(std::chrono::steady_clock::now() + std::chrono::seconds(seconds));
 }
 void AsyncWorker::stop(std::chrono::steady_clock::time_point deadline) {
     if (!state_) return;
@@ -54,7 +61,7 @@ void AsyncWorker::stop(std::chrono::steady_clock::time_point deadline) {
     }
     const bool activeStuck = state_->active.load(std::memory_order_acquire) > 0;
     if (activeStuck) {
-        LOG_ERROR << "AsyncWorker shutdown: " << state_->active.load() << " active task(s) exceeded 5s; detaching to avoid blocking SIGTERM";
+        LOG_ERROR << "AsyncWorker shutdown: " << state_->active.load() << " active task(s) exceeded drain deadline; detaching to avoid blocking SIGTERM";
         for (auto& t : workers_) {
             if (t.joinable()) {
                 t.detach();

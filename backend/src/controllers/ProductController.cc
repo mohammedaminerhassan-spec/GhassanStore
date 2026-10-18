@@ -112,6 +112,13 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     std::string merchantId = req->getParameter("merchant_id");
     if (merchantId.empty()) merchantId = req->getParameter("merchantId");
     if (merchantId.size() > 128) { Json::Value e; e["error"] = "invalid_merchant"; auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    std::string viewerUid;
+    {
+        std::string auth = req->getHeader("Authorization");
+        if (auth.rfind("Bearer ",0)==0 && g_jwt) viewerUid = g_jwt->verifyAccessToken(auth.substr(7));
+    }
+    const bool ownView = !viewerUid.empty() && !merchantId.empty() && merchantId == viewerUid;
+    const std::string visibilityCond = ownView ? std::string() : " AND is_visible=true AND moderation_status='approved'";
     std::string category = req->getParameter("category");
     if (category.size() > 100) { Json::Value e; e["error"] = "invalid_category"; auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string search = req->getParameter("search");
@@ -149,7 +156,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     normSearch.erase(0, normSearch.find_first_not_of(" \t\n\r"));
     normSearch.erase(normSearch.find_last_not_of(" \t\n\r") + 1);
     for (auto &c : normSearch) c = std::tolower((unsigned char)c);
-    const std::string rawKey = merchantId + ":" + category + ":" + normSearch + ":" + cursor + ":" + std::to_string(limit);
+    const std::string rawKey = merchantId + ":" + category + ":" + normSearch + ":" + cursor + ":" + std::to_string(limit) + (ownView ? ":own" : ":pub");
     const std::string cacheKey = ::utils::LruCache::versionedKey("products", rawKey);
     auto serveCached = [&](const std::string& cached, const char* hitVal) -> bool {
         std::string cursorOut, bodyOut, hasMoreOut = "false", totalOut;
@@ -213,7 +220,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         };
         const std::string boundary = " AND ($1::boolean = false OR date_added < $2 OR (date_added = $2 AND id < $3))";
         drogon::orm::Result res{nullptr};
-        std::string cond = "FROM products WHERE is_deleted=false";
+        std::string cond = "FROM products WHERE is_deleted=false" + visibilityCond;
         std::vector<std::string> args;
         if (!merchantId.empty()) { cond += " AND merchant_id=$" + std::to_string(args.size() + 4); args.push_back(merchantId); }
         if (!category.empty()) { cond += " AND category=$" + std::to_string(args.size() + 4); args.push_back(category); }
@@ -253,7 +260,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         res = execWithArgs(cond);
         if (useFts && res.empty() && !search.empty()) {
             try {
-                std::string likeCond = "FROM products WHERE is_deleted=false";
+                std::string likeCond = "FROM products WHERE is_deleted=false" + visibilityCond;
                 std::vector<std::string> likeArgs;
                 if (!merchantId.empty()) { likeCond += " AND merchant_id=$" + std::to_string(likeArgs.size() + 4); likeArgs.push_back(merchantId); }
                 if (!category.empty()) { likeCond += " AND category=$" + std::to_string(likeArgs.size() + 4); likeArgs.push_back(category); }
@@ -427,6 +434,8 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         trx.reset();
         ::utils::LruCache::instance().del("product:" + id);
         ::utils::RedisCache::instance().del("product:" + id);
+        ::utils::LruCache::instance().del("product_own:" + id);
+        ::utils::RedisCache::instance().del("product_own:" + id);
         ::utils::LruCache::incrementProductVersion();
         Json::Value out;
         out["id"]=id;
@@ -450,45 +459,72 @@ void ProductController::getOne(const HttpRequestPtr& req, std::function<void(con
         },
         std::move(cb));
 }
-void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     if (id.empty() || id.size() > 128) {
         Json::Value e; e["error"]="invalid id";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
-        std::string cacheKey = "product:" + id;
-        if (auto c = ::utils::LruCache::instance().getShared(cacheKey)) {
-            if (*c == "__404__") {
-                Json::Value e; e["error"]="not found";
-                auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+        std::string viewerUid;
+        {
+            std::string auth = req->getHeader("Authorization");
+            if (auth.rfind("Bearer ",0)==0 && g_jwt) viewerUid = g_jwt->verifyAccessToken(auth.substr(7));
+        }
+        const std::string publicKey = "product:" + id;
+        const std::string ownerKey = "product_own:" + id;
+        const bool hasAuth = !viewerUid.empty();
+        auto serveCacheKey = [&](const std::string& key, const char* hit) -> bool {
+            if (auto c = ::utils::LruCache::instance().getShared(key)) {
+                if (*c == "__404__") {
+                    Json::Value e; e["error"]="not found";
+                    auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return true;
+                }
+                auto r = HttpResponse::newHttpResponse();
+                r->setBody(*c);
+                ::utils::markJson(r);
+                r->addHeader("X-Cache", hit);
+                cb(r);
+                return true;
             }
-            auto r = HttpResponse::newHttpResponse();
-            r->setBody(*c);
-            ::utils::markJson(r);
-            r->addHeader("X-Cache", "HIT");
-            cb(r);
-            return;
-        }
-        std::string rv;
-        if (::utils::RedisCache::instance().get(cacheKey, rv)) {
-            ::utils::LruCache::instance().put(cacheKey, rv, 60);
-            auto r = HttpResponse::newHttpResponse();
-            r->setBody(rv);
-            ::utils::markJson(r);
-            r->addHeader("X-Cache", "HIT-REDIS");
-            cb(r);
-            return;
-        }
+            std::string rv;
+            if (::utils::RedisCache::instance().get(key, rv)) {
+                ::utils::LruCache::instance().put(key, rv, 60);
+                if (rv == "__404__") {
+                    Json::Value e; e["error"]="not found";
+                    auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return true;
+                }
+                auto r = HttpResponse::newHttpResponse();
+                r->setBody(rv);
+                ::utils::markJson(r);
+                r->addHeader("X-Cache", hit);
+                cb(r);
+                return true;
+            }
+            return false;
+        };
+        if (hasAuth && serveCacheKey(ownerKey, "HIT-OWNER")) return;
+        if (serveCacheKey(publicKey, "HIT")) return;
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        auto res = db->execSqlSync("SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,COALESCE(images_uris_json,'[]'::jsonb) AS images_uris_json,reels_uri,merchant_id,merchant_name,COALESCE(merchant_phone,'') AS merchant_phone,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,likes,rating,date_added,created_at FROM products WHERE id=$1 AND is_deleted=false", id);
+        auto res = db->execSqlSync("SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,COALESCE(images_uris_json,'[]'::jsonb) AS images_uris_json,reels_uri,merchant_id,merchant_name,COALESCE(merchant_phone,'') AS merchant_phone,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,likes,rating,date_added,created_at,COALESCE(is_visible,true) AS is_visible,COALESCE(moderation_status,'approved') AS moderation_status FROM products WHERE id=$1 AND is_deleted=false", id);
         if (res.empty()) {
-            ::utils::LruCache::instance().put(cacheKey, "__404__", 5);
-            ::utils::RedisCache::instance().set(cacheKey, "__404__", 5);
+            ::utils::LruCache::instance().put(publicKey, "__404__", 5);
+            ::utils::RedisCache::instance().set(publicKey, "__404__", 5);
             Json::Value e; e["error"]="not found";
             auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
         }
         auto row = res[0];
+        bool rowVisible = true;
+        std::string rowStatus = "approved";
+        try { rowVisible = row["is_visible"].as<bool>(); } catch (...) { try { rowVisible = row["is_visible"].as<std::string>()=="t"; } catch (...) {} }
+        try { rowStatus = row["moderation_status"].as<std::string>(); } catch (...) {}
+        const bool ownerView = hasAuth && !row["merchant_id"].isNull() && row["merchant_id"].as<std::string>() == viewerUid;
+        if (!ownerView && !(rowVisible && rowStatus == "approved")) {
+            ::utils::LruCache::instance().put(publicKey, "__404__", 5);
+            ::utils::RedisCache::instance().set(publicKey, "__404__", 5);
+            Json::Value e; e["error"]="not found";
+            auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+        }
         Json::Value p;
         p["id"]=row["id"].as<std::string>();
         if (!row["title"].isNull()) p["title"]=row["title"].as<std::string>();
@@ -551,6 +587,10 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
         try { if (!row["rating"].isNull()) p["rating"]=row["rating"].as<double>(); else p["rating"]=4.8; } catch (...) { p["rating"]=4.8; }
         try { if (!row["date_added"].isNull()) p["date_added"]=Json::Int64(row["date_added"].as<long long>()); } catch (...) {}
         try { if (!row["created_at"].isNull()) p["created_at"]=row["created_at"].as<std::string>(); } catch (...) {}
+        if (ownerView) {
+            p["moderation_status"]=rowStatus;
+            p["is_visible"]=rowVisible;
+        }
         thread_local Json::StreamWriterBuilder wbOnce;
         wbOnce["indentation"] = "";
         const std::string body = Json::writeString(wbOnce, p);
@@ -558,8 +598,9 @@ void ProductController::getOneBlocking(const HttpRequestPtr&, std::function<void
         resp->setBody(body);
         ::utils::markJson(resp);
         resp->addHeader("X-Cache", "MISS");
-        ::utils::LruCache::instance().put(cacheKey, body, 60);
-        ::utils::RedisCache::instance().set(cacheKey, body, 60);
+        const std::string& storeKey = ownerView ? ownerKey : publicKey;
+        ::utils::LruCache::instance().put(storeKey, body, 60);
+        ::utils::RedisCache::instance().set(storeKey, body, 60);
         cb(resp);
     } catch (const std::exception& e) {
         Json::Value err; err["error"]="internal";
@@ -587,6 +628,8 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
         std::vector<std::string> sets;
         std::vector<std::string> vals;
         std::vector<std::string> mediaToAttach;
+        bool contentChanged = false;
+        std::string modTitle, modDesc, modCategory;
         {
             std::string title = trimAscii((*j).get("title","").asString());
             std::string description;
@@ -651,6 +694,39 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 pushSet("images_uris_json", imgJson, "::jsonb");
                 for (const auto& u : imageList) mediaToAttach.push_back(u);
             }
+            contentChanged = !title.empty() || hasDesc || !category.empty() || hasLogo || hasBarcodeImg || hasReels || hasImg;
+            modTitle = title;
+            modDesc = description;
+            modCategory = category;
+        }
+        bool modPending = false;
+        bool modApproved = false;
+        if (contentChanged && g_groq) {
+            try {
+                services::ModerationResult mod = g_groq->moderate(modTitle, modCategory, modDesc, "ar");
+                if (mod.providerFailed) {
+                    modPending = true;
+                    LOG_WARN << "product-moderation: provider unavailable, pending id=" << id;
+                } else if (!mod.isSafe) {
+                    Json::Value err;
+                    err["error"] = "content_policy_violation";
+                    err["reason"] = mod.reason.empty() ? "content violated community safety guidelines" : mod.reason;
+                    auto r = ::utils::jsonResponse(err);
+                    r->setStatusCode(k422UnprocessableEntity);
+                    cb(r);
+                    return;
+                } else {
+                    modApproved = true;
+                }
+            } catch (const std::exception& e) {
+                modPending = true;
+                LOG_WARN << "product-moderation: error, pending id=" << id << ": " << e.what();
+            }
+        }
+        if (contentChanged && modPending) {
+            db->execSqlSync("UPDATE products SET is_visible=false, moderation_status='pending' WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", id, uid);
+        } else if (contentChanged && modApproved) {
+            db->execSqlSync("UPDATE products SET is_visible=true, moderation_status='approved' WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", id, uid);
         }
         {
             if (sets.empty()) {
@@ -712,8 +788,14 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
         }
         ::utils::LruCache::instance().del("product:" + id);
         ::utils::RedisCache::instance().del("product:" + id);
+        ::utils::LruCache::instance().del("product_own:" + id);
+        ::utils::RedisCache::instance().del("product_own:" + id);
         ::utils::LruCache::incrementProductVersion();
         Json::Value out; out["id"]=id; out["message"]="updated";
+        if (contentChanged) {
+            out["moderation_status"] = modPending ? "pending" : "approved";
+            out["is_visible"] = !modPending;
+        }
         cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
         LOG_ERROR << "Product update error: " << e.what();
@@ -744,6 +826,8 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
         ::utils::MediaCleanup::markDeletedByRef(db, "products", id);
         ::utils::LruCache::instance().del("product:" + id);
         ::utils::RedisCache::instance().del("product:" + id);
+        ::utils::LruCache::instance().del("product_own:" + id);
+        ::utils::RedisCache::instance().del("product_own:" + id);
         ::utils::LruCache::incrementProductVersion();
         Json::Value out; out["message"]="deleted"; out["id"]=id; out["media_purge"]="scheduled";
         cb(::utils::jsonResponse(out));

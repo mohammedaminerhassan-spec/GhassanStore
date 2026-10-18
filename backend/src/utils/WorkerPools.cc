@@ -1,7 +1,11 @@
 #include "WorkerPools.h"
 #include <cstdlib>
 #include <algorithm>
+#include <cmath>
+#include <fstream>
 #include <iostream>
+#include <sstream>
+#include <string>
 #include <thread>
 namespace utils {
 AsyncWorker& WorkerPools::cpuPool() { static AsyncWorker cpuWorker; return cpuWorker; }
@@ -14,8 +18,8 @@ AsyncWorker& WorkerPools::chatPool() { static AsyncWorker chatWorker; return cha
 AsyncWorker& WorkerPools::notificationPool() { static AsyncWorker notificationWorker; return notificationWorker; }
 AsyncWorker& WorkerPools::mediaPool() { static AsyncWorker mediaWorker; return mediaWorker; }
 AsyncWorker& WorkerPools::webhookPool() { static AsyncWorker webhookWorker; return webhookWorker; }
+AsyncWorker& WorkerPools::moderationPool() { static AsyncWorker moderationWorker; return moderationWorker; }
 AsyncWorker& WorkerPools::aiPool() { static AsyncWorker aiWorker; return aiWorker; }
-AsyncWorker& WorkerPools::providerPool() { static AsyncWorker providerWorker; return providerWorker; }
 AsyncWorker& WorkerPools::authPool() { static AsyncWorker authWorker; return authWorker; }
 AsyncWorker& WorkerPools::analyticsPool() { static AsyncWorker analyticsWorker; return analyticsWorker; }
 AsyncWorker& WorkerPools::metricsPool() { static AsyncWorker metricsWorker; return metricsWorker; }
@@ -43,28 +47,60 @@ std::size_t readCap(const char* name, std::size_t fallback, std::size_t ceiling)
     }
     return std::min(fallback, ceiling);
 }
+double cgroupCpuQuota() {
+    {
+        std::ifstream v2("/sys/fs/cgroup/cpu.max");
+        std::string quotaStr, periodStr;
+        if (v2 >> quotaStr >> periodStr) {
+            if (quotaStr != "max") {
+                try {
+                    const double quota = std::stod(quotaStr);
+                    const double period = periodStr == "max" ? 100000.0 : std::stod(periodStr);
+                    if (quota > 0 && period > 0) return quota / period;
+                } catch (...) {}
+            } else {
+                return 0.0;
+            }
+        }
+    }
+    {
+        std::ifstream quotaFile("/sys/fs/cgroup/cpu/cpu.cfs_quota_us");
+        std::ifstream periodFile("/sys/fs/cgroup/cpu/cpu.cfs_period_us");
+        double quota = 0, period = 0;
+        if ((quotaFile >> quota) && (periodFile >> period) && quota > 0 && period > 0) {
+            return quota / period;
+        }
+    }
+    return 0.0;
+}
 }
 void WorkerPools::startAll() {
     unsigned hw = std::thread::hardware_concurrency();
     if (hw == 0) hw = 4;
-    if (hw > 16) hw = 16;
-    const int poolCeiling = std::max(2, static_cast<int>(hw) * 4);
-    const int totalBudget = std::max(30, static_cast<int>(hw) * 12);
+    const double quota = cgroupCpuQuota();
+    unsigned effCores = hw;
+    if (quota > 0) {
+        effCores = static_cast<unsigned>(std::ceil(quota));
+        if (effCores == 0) effCores = 1;
+    }
+    if (effCores > 16) effCores = 16;
+    const int poolCeiling = std::max(2, static_cast<int>(effCores) * 4);
+    const int totalBudget = std::max(24, static_cast<int>(effCores) * 12);
     int t[15] = {
         envThreads("CPU_THREADS", 2, poolCeiling),
-        envThreads("CRITICAL_THREADS", 2, poolCeiling),
-        envThreads("CALL_THREADS", 2, poolCeiling),
+        envThreads("CRITICAL_THREADS", 3, poolCeiling),
+        envThreads("CALL_THREADS", 1, poolCeiling),
         envThreads("ADMIN_THREADS", 1, poolCeiling),
         envThreads("HEALTH_THREADS", 1, poolCeiling),
-        envThreads("READ_THREADS", 3, poolCeiling),
-        envThreads("CHAT_THREADS", 4, poolCeiling),
-        envThreads("NOTIF_THREADS", 4, poolCeiling),
-        envThreads("MEDIA_THREADS", 2, poolCeiling),
-        envThreads("WEBHOOK_THREADS", 2, poolCeiling),
-        envThreads("AI_THREADS", 3, poolCeiling),
-        envThreads("PROVIDER_THREADS", 2, poolCeiling),
-        envThreads("AUTH_THREADS", 3, poolCeiling),
-        envThreads("ANALYTICS_THREADS", 2, poolCeiling),
+        envThreads("READ_THREADS", 2, poolCeiling),
+        envThreads("CHAT_THREADS", 2, poolCeiling),
+        envThreads("NOTIF_THREADS", 2, poolCeiling),
+        envThreads("MEDIA_THREADS", 1, poolCeiling),
+        envThreads("WEBHOOK_THREADS", 1, poolCeiling),
+        envThreads("MODERATION_THREADS", 2, poolCeiling),
+        envThreads("AI_THREADS", 2, poolCeiling),
+        envThreads("AUTH_THREADS", 1, poolCeiling),
+        envThreads("ANALYTICS_THREADS", 1, poolCeiling),
         envThreads("METRICS_THREADS", 1, poolCeiling),
     };
     int total = 0;
@@ -77,40 +113,53 @@ void WorkerPools::startAll() {
         for (int& v : t) { v = std::max(1, (v * totalBudget) / total); scaled += v; }
         total = scaled;
     }
-    std::cerr << "[WorkerPools] total worker threads = " << total << " (cores=" << hw
+    std::cerr << "[WorkerPools] total worker threads = " << total << " (hw_cores=" << hw
+              << ", cgroup_quota=" << quota << ", effective_cores=" << effCores
               << ", per-pool ceiling=" << poolCeiling << ", budget=" << totalBudget << ")" << std::endl;
+    std::cerr << "[WorkerPools] plan cpu=" << t[0] << " critical=" << t[1] << " call=" << t[2]
+              << " admin=" << t[3] << " health=" << t[4] << " read=" << t[5] << " chat=" << t[6]
+              << " notif=" << t[7] << " media=" << t[8] << " webhook=" << t[9]
+              << " moderation=" << t[10] << " ai=" << t[11] << " auth=" << t[12]
+              << " analytics=" << t[13] << " metrics=" << t[14]
+              << " | fixed threads: drogon_io + heartbeat + metrics_collector + redis_subscriber"
+              << std::endl;
     cpuPool().start(t[0], readCap("CPU_QUEUE_CAPACITY", 512, 16384));
-    criticalPool().start(t[1], readCap("CRITICAL_QUEUE_CAPACITY", 1024, 16384));
-    callPool().start(t[2], readCap("CALL_QUEUE_CAPACITY", 256, 8192));
+    criticalPool().start(t[1], readCap("CRITICAL_QUEUE_CAPACITY", 512, 16384));
+    callPool().start(t[2], readCap("CALL_QUEUE_CAPACITY", 128, 8192));
     adminPool().start(t[3], readCap("ADMIN_QUEUE_CAPACITY", 64, 4096));
-    healthPool().start(t[4], readCap("HEALTH_QUEUE_CAPACITY", 64, 2048));
-    readPool().start(t[5], readCap("READ_QUEUE_CAPACITY", 2048, 32768));
-    chatPool().start(t[6], readCap("CHAT_QUEUE_CAPACITY", 2048, 16384));
-    notificationPool().start(t[7], readCap("NOTIF_QUEUE_CAPACITY", 4096, 32768));
-    mediaPool().start(t[8], readCap("MEDIA_QUEUE_CAPACITY", 256, 8192));
+    healthPool().start(t[4], readCap("HEALTH_QUEUE_CAPACITY", 32, 2048));
+    readPool().start(t[5], readCap("READ_QUEUE_CAPACITY", 1024, 32768));
+    chatPool().start(t[6], readCap("CHAT_QUEUE_CAPACITY", 1024, 16384));
+    notificationPool().start(t[7], readCap("NOTIF_QUEUE_CAPACITY", 2048, 32768));
+    mediaPool().start(t[8], readCap("MEDIA_QUEUE_CAPACITY", 128, 8192));
     webhookPool().start(t[9], readCap("WEBHOOK_QUEUE_CAPACITY", 1024, 8192));
-    aiPool().start(t[10], readCap("AI_QUEUE_CAPACITY", 128, 8192));
-    providerPool().start(t[11], readCap("PROVIDER_QUEUE_CAPACITY", 64, 4096));
-    authPool().start(t[12], readCap("AUTH_QUEUE_CAPACITY", 256, 8192));
-    analyticsPool().start(t[13], readCap("ANALYTICS_QUEUE_CAPACITY", 1000, 16384));
-    metricsPool().start(t[14], readCap("METRICS_QUEUE_CAPACITY", 2048, 8192));
+    moderationPool().start(t[10], readCap("MODERATION_QUEUE_CAPACITY", 256, 8192));
+    aiPool().start(t[11], readCap("AI_QUEUE_CAPACITY", 64, 8192));
+    authPool().start(t[12], readCap("AUTH_QUEUE_CAPACITY", 128, 8192));
+    analyticsPool().start(t[13], readCap("ANALYTICS_QUEUE_CAPACITY", 512, 16384));
+    metricsPool().start(t[14], readCap("METRICS_QUEUE_CAPACITY", 1024, 8192));
 }
 void WorkerPools::stopAll() {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
-    cpuPool().stop(deadline);
-    criticalPool().stop(deadline);
-    callPool().stop(deadline);
-    adminPool().stop(deadline);
-    healthPool().stop(deadline);
-    readPool().stop(deadline);
-    chatPool().stop(deadline);
-    notificationPool().stop(deadline);
-    mediaPool().stop(deadline);
-    webhookPool().stop(deadline);
-    aiPool().stop(deadline);
-    providerPool().stop(deadline);
-    authPool().stop(deadline);
-    analyticsPool().stop(deadline);
-    metricsPool().stop(deadline);
+    const auto base = std::chrono::steady_clock::now();
+    int idx = 0;
+    auto stop = [&](AsyncWorker& w) {
+        w.stop(base + std::chrono::milliseconds(250 + idx * 60));
+        ++idx;
+    };
+    stop(cpuPool());
+    stop(criticalPool());
+    stop(callPool());
+    stop(adminPool());
+    stop(healthPool());
+    stop(readPool());
+    stop(chatPool());
+    stop(notificationPool());
+    stop(mediaPool());
+    stop(webhookPool());
+    stop(moderationPool());
+    stop(aiPool());
+    stop(authPool());
+    stop(analyticsPool());
+    stop(metricsPool());
 }
 }

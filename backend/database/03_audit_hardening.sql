@@ -1,6 +1,8 @@
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 DO $$
+DECLARE
+    r RECORD;
 BEGIN
     IF EXISTS (
         SELECT 1 FROM information_schema.columns
@@ -10,8 +12,23 @@ BEGIN
         WHERE table_name = 'push_tokens' AND column_name = 'user_id'
     ) THEN
         ALTER TABLE push_tokens RENAME COLUMN id TO user_id;
-        ALTER TABLE push_tokens DROP CONSTRAINT IF EXISTS push_tokens_pkey;
         ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS device_id UUID DEFAULT gen_random_uuid();
+        FOR r IN
+            SELECT con.conname
+              FROM pg_constraint con
+              JOIN pg_class c ON c.oid = con.conrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relname = 'push_tokens'
+               AND n.nspname = current_schema()
+               AND con.contype = 'p'
+        LOOP
+            EXECUTE format('ALTER TABLE push_tokens DROP CONSTRAINT %I', r.conname);
+        END LOOP;
+        UPDATE push_tokens SET device_id = gen_random_uuid() WHERE device_id IS NULL;
+        IF EXISTS (SELECT 1 FROM push_tokens WHERE device_id IS NULL) THEN
+            RAISE EXCEPTION '03_audit_hardening: push_tokens.device_id is still NULL, cannot add the primary key';
+        END IF;
+        ALTER TABLE push_tokens ALTER COLUMN device_id SET NOT NULL;
         ALTER TABLE push_tokens ADD PRIMARY KEY (device_id);
     END IF;
 END $$;

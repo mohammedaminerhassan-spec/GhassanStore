@@ -174,8 +174,8 @@ struct RedisCache::Pool {
         connOpts.port = port;
         connOpts.password = pass;
         connOpts.keep_alive = true;
-        connOpts.connect_timeout = std::chrono::milliseconds(1000);
-        connOpts.socket_timeout = std::chrono::milliseconds(1000);
+        connOpts.connect_timeout = std::chrono::milliseconds(600);
+        connOpts.socket_timeout = std::chrono::milliseconds(600);
         conns = std::make_shared<sw::redis::ConnectionPool>(poolOpts, connOpts);
     }
     bool alive() {
@@ -192,6 +192,12 @@ struct RedisCache::Pool {
 };
 #endif
 RedisCache& RedisCache::instance(){ static RedisCache c; return c; }
+#ifdef HAVE_HIREDIS
+std::shared_ptr<RedisCache::Pool> RedisCache::snapshotPool(){
+    std::lock_guard<std::mutex> lk(initMtx_);
+    return pool_;
+}
+#endif
 RedisCache::RedisCache(){
     const char* url = std::getenv("REDIS_URL");
     std::string u = url?url:"redis://redis:6379";
@@ -216,37 +222,49 @@ RedisCache::RedisCache(){
 #endif
     initPool();
 }
-RedisCache::~RedisCache(){ clearPool(); }
+RedisCache::~RedisCache(){
+#ifdef HAVE_HIREDIS
+    {
+        std::lock_guard<std::mutex> lk(initMtx_);
+        pool_.reset();
+    }
+#endif
+    available_.store(false);
+}
 bool RedisCache::initPool(){
 #ifdef HAVE_HIREDIS
-    std::lock_guard<std::mutex> lk(initMtx_);
-    if (pool_ && pool_->alive()) { available_.store(true); return true; }
+    {
+        std::lock_guard<std::mutex> lk(initMtx_);
+        if (pool_) return true;
+    }
+    auto candidate = std::shared_ptr<Pool>();
     try {
-        pool_ = std::make_shared<Pool>(host_, port_, password_, poolSize_.load());
-        consecFails_.store(0);
-        available_.store(true);
-        return true;
+        candidate = std::make_shared<Pool>(host_, port_, password_, poolSize_.load());
     } catch (...) {
-        pool_.reset();
         available_.store(false);
         return false;
     }
+    const bool healthy = candidate->alive();
+    {
+        std::lock_guard<std::mutex> lk(initMtx_);
+        if (!pool_) pool_ = candidate;
+    }
+    consecFails_.store(0);
+    available_.store(healthy);
+    if (!healthy) {
+        std::lock_guard<std::mutex> lk(initMtx_);
+        pool_.reset();
+    }
+    return healthy;
 #else
     available_.store(false);
     return false;
 #endif
 }
-void RedisCache::clearPool(){
-#ifdef HAVE_HIREDIS
-    std::lock_guard<std::mutex> lk(initMtx_);
-    pool_.reset();
-#endif
-    available_.store(false);
-}
 void RedisCache::recordSuccess(){ consecFails_.store(0); available_.store(true); }
 void RedisCache::recordFailure(){
     int f = consecFails_.fetch_add(1) + 1;
-    if (f > 3) available_.store(false);
+    if (f >= 2) available_.store(false);
 }
 bool RedisCache::probe(){
     if (available_.load()) return true;
@@ -260,10 +278,11 @@ bool RedisCache::probe(){
 bool RedisCache::get(const std::string& key, std::string& out){
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
-    if (!pool_) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
     bool borrowed = false;
     try {
-        auto conn = pool_->conns->fetch();
+        auto conn = livePool->conns->fetch();
         borrowed = true;
         sw::redis::cmd::get(conn, key);
         auto reply = conn.recv();
@@ -285,10 +304,11 @@ bool RedisCache::get(const std::string& key, std::string& out){
 bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec){
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
-    if (!pool_) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
     bool borrowed = false;
     try {
-        auto conn = pool_->conns->fetch();
+        auto conn = livePool->conns->fetch();
         borrowed = true;
         if (ttlSec > 0) {
             sw::redis::cmd::setex(conn, key, ttlSec, val);
@@ -310,10 +330,11 @@ bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec)
 bool RedisCache::del(const std::string& key){
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
-    if (!pool_) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
     bool borrowed = false;
     try {
-        auto conn = pool_->conns->fetch();
+        auto conn = livePool->conns->fetch();
         borrowed = true;
         sw::redis::cmd::del(conn, key);
         auto reply = conn.recv();
@@ -332,7 +353,8 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
 #ifdef HAVE_HIREDIS
     if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
     if (!available_.load() && !probe()) return false;
-    if (!pool_) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
     bool borrowed = false;
     try {
         static const std::string kIncrExpireLua =
@@ -343,7 +365,7 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
         keys.push_back(key);
         std::vector<std::string> args;
         args.push_back(std::to_string(ttlSec));
-        auto conn = pool_->conns->fetch();
+        auto conn = livePool->conns->fetch();
         borrowed = true;
         sw::redis::cmd::eval(conn, kIncrExpireLua, keys.begin(), keys.end(), args.begin(), args.end());
         auto reply = conn.recv();
@@ -366,10 +388,11 @@ bool RedisCache::publish(const std::string& channel, const std::string& msg){
 #ifdef HAVE_HIREDIS
     if (channel.empty() || channel.size() > 256 || msg.size() > 131072) return false;
     if (!available_.load() && !probe()) return false;
-    if (!pool_) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
     bool borrowed = false;
     try {
-        auto conn = pool_->conns->fetch();
+        auto conn = livePool->conns->fetch();
         borrowed = true;
         sw::redis::cmd::publish(conn, channel, msg);
         auto reply = conn.recv();

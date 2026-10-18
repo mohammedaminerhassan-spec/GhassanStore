@@ -1,6 +1,8 @@
 #pragma once
 #include <drogon/WebSocketController.h>
 #include <drogon/HttpAppFramework.h>
+#include <cstdlib>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <mutex>
@@ -51,7 +53,21 @@ private:
         return std::hash<std::string>{}(userId) % kShards;
 #endif
     }
-    static constexpr std::size_t kMaxConnections = 8000;
+    static std::size_t maxConnections() {
+        static const std::size_t value = [] {
+            const char* e = std::getenv("WS_MAX_CONNECTIONS");
+            if (e) {
+                try {
+                    const long long v = std::stoll(e);
+                    if (v >= 100 && v <= 200000) return static_cast<std::size_t>(v);
+                    LOG_WARN << "WS_MAX_CONNECTIONS=" << v << " out of range [100,200000], using default";
+                } catch (...) {}
+            }
+            return static_cast<std::size_t>(8000);
+        }();
+        return value;
+    }
+    static constexpr std::size_t kMaxConnectionsDefault = 8000;
     static constexpr int kPingIntervalSec = 30;
     static constexpr int kIdleTimeoutSec = 300;
     static void startHeartbeatOnce();

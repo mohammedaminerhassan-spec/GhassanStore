@@ -4,6 +4,7 @@
 #include "../utils/Globals.h"
 #include "../utils/Cache.h"
 #include <json/json.h>
+#include <algorithm>
 #include "../utils/JwtUtil.h"
 #include "../utils/JsonWrite.h"
 using namespace drogon;
@@ -130,4 +131,97 @@ void AdminController::revenueBlocking(const HttpRequestPtr& req, std::function<v
         out["active_by_plan"]=plans;
         cb(::utils::jsonResponse(out));
     } catch(...){ Json::Value err; err["error"]="internal"; auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r); }
+}
+
+void AdminController::pendingProducts(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::offloadCallback(::utils::WorkerPools::adminPool(),
+        [this, req](auto&& workerCb) {
+            this->pendingProductsBlocking(req, std::move(workerCb));
+        },
+        std::move(cb));
+}
+void AdminController::pendingProductsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb){
+    std::string uid = checkAdmin(req);
+    if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    int limit = 50;
+    if (!req->getParameter("limit").empty()) {
+        try { limit = std::stoi(req->getParameter("limit")); } catch (...) { limit = 50; }
+    }
+    limit = std::clamp(limit, 1, 100);
+    try {
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        auto res = db->execSqlSync("SELECT id,title,description,merchant_id,merchant_name,price,currency,created_at,is_visible,moderation_status FROM products WHERE moderation_status<>'approved' AND is_deleted=false ORDER BY created_at DESC LIMIT $1", static_cast<long long>(limit));
+        Json::Value arr(Json::arrayValue);
+        for (auto &r : res) {
+            Json::Value x;
+            x["id"]=r["id"].as<std::string>();
+            x["title"]=r["title"].isNull()?"":r["title"].as<std::string>();
+            x["description"]=r["description"].isNull()?"":r["description"].as<std::string>();
+            x["merchant_id"]=r["merchant_id"].isNull()?"":r["merchant_id"].as<std::string>();
+            x["merchant_name"]=r["merchant_name"].isNull()?"":r["merchant_name"].as<std::string>();
+            x["price"]=r["price"].isNull()?0:r["price"].as<double>();
+            x["currency"]=r["currency"].isNull()?"MAD":r["currency"].as<std::string>();
+            x["created_at"]=r["created_at"].isNull()?"":r["created_at"].as<std::string>();
+            x["moderation_status"]=r["moderation_status"].isNull()?"":r["moderation_status"].as<std::string>();
+            try { x["is_visible"]=r["is_visible"].as<bool>(); } catch (...) { try { x["is_visible"]=r["is_visible"].as<std::string>()=="t"; } catch (...) { x["is_visible"]=false; } }
+            arr.append(x);
+        }
+        Json::Value out; out["products"]=arr; out["count"]=static_cast<int>(arr.size()); out["limit"]=limit;
+        auto resp = ::utils::jsonResponse(out);
+        resp->addHeader("Cache-Control", "no-store");
+        cb(resp);
+    } catch(const std::exception& e){ try { LOG_ERROR << "admin/pending-products failed: " << e.what(); } catch (...) {} Json::Value err; err["error"]="internal"; auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r); }
+}
+
+void AdminController::approveProduct(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::offloadCallback(::utils::WorkerPools::adminPool(),
+        [this, req, id](auto&& workerCb) {
+            this->approveProductBlocking(req, std::move(workerCb), id);
+        },
+        std::move(cb));
+}
+void AdminController::rejectProduct(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::offloadCallback(::utils::WorkerPools::adminPool(),
+        [this, req, id](auto&& workerCb) {
+            this->rejectProductBlocking(req, std::move(workerCb), id);
+        },
+        std::move(cb));
+}
+void AdminController::approveProductBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    std::string uid = checkAdmin(req);
+    if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    try {
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        auto upd = db->execSqlSync("UPDATE products SET is_visible=true, moderation_status='approved' WHERE id=$1 AND is_deleted=false", id);
+        if (upd.empty()) { Json::Value e; e["error"]="not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
+        ::utils::LruCache::instance().del("product:" + id);
+        ::utils::RedisCache::instance().del("product:" + id);
+        ::utils::LruCache::instance().del("product_own:" + id);
+        ::utils::RedisCache::instance().del("product_own:" + id);
+        ::utils::LruCache::incrementProductVersion();
+        Json::Value out; out["id"]=id; out["message"]="approved"; out["moderation_status"]="approved"; out["is_visible"]=true;
+        cb(::utils::jsonResponse(out));
+    } catch(const std::exception& e){ try { LOG_ERROR << "admin/approve-product failed: " << e.what(); } catch (...) {} Json::Value err; err["error"]="internal"; auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r); }
+}
+
+void AdminController::rejectProductBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    std::string uid = checkAdmin(req);
+    if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    try {
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        auto upd = db->execSqlSync("UPDATE products SET is_visible=false, moderation_status='rejected' WHERE id=$1 AND is_deleted=false", id);
+        if (upd.empty()) { Json::Value e; e["error"]="not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
+        ::utils::LruCache::instance().del("product:" + id);
+        ::utils::RedisCache::instance().del("product:" + id);
+        ::utils::LruCache::instance().del("product_own:" + id);
+        ::utils::RedisCache::instance().del("product_own:" + id);
+        ::utils::LruCache::incrementProductVersion();
+        Json::Value out; out["id"]=id; out["message"]="rejected"; out["moderation_status"]="rejected"; out["is_visible"]=false;
+        cb(::utils::jsonResponse(out));
+    } catch(const std::exception& e){ try { LOG_ERROR << "admin/reject-product failed: " << e.what(); } catch (...) {} Json::Value err; err["error"]="internal"; auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r); }
 }

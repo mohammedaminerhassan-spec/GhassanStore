@@ -14,8 +14,8 @@ public:
     static AsyncWorker& notificationPool();
     static AsyncWorker& mediaPool();
     static AsyncWorker& webhookPool();
+    static AsyncWorker& moderationPool();
     static AsyncWorker& aiPool();
-    static AsyncWorker& providerPool();
     static AsyncWorker& authPool();
     static AsyncWorker& analyticsPool();
     static AsyncWorker& metricsPool();

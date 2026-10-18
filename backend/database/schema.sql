@@ -73,9 +73,13 @@ CREATE INDEX IF NOT EXISTS idx_products_merchant_active_date ON products(merchan
 CREATE INDEX IF NOT EXISTS idx_products_category_active_date ON products(category, date_added DESC) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_active_cursor ON products(date_added DESC, id DESC) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_created ON products(created_at) WHERE is_deleted=false;
-CREATE INDEX IF NOT EXISTS idx_products_visible ON products(is_deleted, is_visible, date_added DESC);
-CREATE INDEX IF NOT EXISTS idx_products_moderation_status ON products(moderation_status) WHERE is_deleted=false;
 DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='is_visible') THEN
+    ALTER TABLE products ADD COLUMN is_visible BOOLEAN NOT NULL DEFAULT TRUE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='moderation_status') THEN
+    ALTER TABLE products ADD COLUMN moderation_status TEXT NOT NULL DEFAULT 'approved';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='barcode_value') THEN
     ALTER TABLE products ADD COLUMN barcode_value TEXT NOT NULL DEFAULT '';
   END IF;
@@ -92,6 +96,8 @@ DO $$ BEGIN
     ALTER TABLE products ADD COLUMN merchant_phone TEXT NOT NULL DEFAULT '';
   END IF;
 END $$;
+CREATE INDEX IF NOT EXISTS idx_products_visible ON products(is_deleted, is_visible, date_added DESC);
+CREATE INDEX IF NOT EXISTS idx_products_moderation_status ON products(moderation_status) WHERE is_deleted=false;
 CREATE OR REPLACE FUNCTION products_search_trigger() RETURNS trigger AS $$
 BEGIN
   NEW.search_vector := to_tsvector('simple', COALESCE(NEW.title,'') || ' ' || COALESCE(NEW.description,'') || ' ' || COALESCE(NEW.category,''));
