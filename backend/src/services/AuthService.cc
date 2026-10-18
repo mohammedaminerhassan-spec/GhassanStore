@@ -274,18 +274,33 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
             }
             return o;
         };
+        const char* appId = std::getenv("FACEBOOK_APP_ID");
+        const char* appSecret = std::getenv("FACEBOOK_APP_SECRET");
+        const bool hasFbCreds = appId && std::strlen(appId) >= 5 && appSecret && std::strlen(appSecret) > 5;
+        const std::string fbAppId = hasFbCreds ? std::string(appId) : "";
         const std::vector<std::string> fbAuth = {"Authorization: Bearer " + accessToken};
         const std::string encToken = urlEncode(accessToken);
         std::string url = "https://graph.facebook.com/v21.0/me?fields=id,name,email,picture.width(200).height(200)";
         auto resp = hc.getWithHeaders(url, fbAuth);
         noteFbResult(resp.code);
+        // SEC-01 FIX: verify app_id in BOTH the happy path (200) and the error/fallback path.
+        // Previously app_id was only checked in the fallback path, allowing tokens from other
+        // Facebook apps to be accepted when the /me endpoint returned 200.
+        auto verifyAppId = [&](const std::string& inputToken) -> bool {
+            if (!hasFbCreds) return true; // no creds configured → skip app verification (warn at startup)
+            std::string appToken = urlEncode(fbAppId) + "|" + urlEncode(std::string(appSecret));
+            std::string debugUrl = "https://graph.facebook.com/debug_token?input_token=" + urlEncode(inputToken);
+            auto dbg = hc.getWithHeaders(debugUrl, {"Authorization: Bearer " + appToken});
+            noteFbResult(dbg.code);
+            if (dbg.code != 200 || dbg.body.empty()) return false;
+            Json::Value dj; std::string errs; std::istringstream dss(dbg.body);
+            if (!Json::parseFromStream(Json::CharReaderBuilder(), dss, &dj, &errs)) return false;
+            if (!dj["data"]["is_valid"].asBool()) return false;
+            const std::string dbgAppId = dj["data"]["app_id"].asString();
+            return dbgAppId == fbAppId;
+        };
         if (resp.code != 200 || resp.body.empty()) {
-            const char* appId = std::getenv("FACEBOOK_APP_ID");
-            const char* appSecret = std::getenv("FACEBOOK_APP_SECRET");
-            if (!appId || std::strlen(appId) < 5 || !appSecret || std::strlen(appSecret) <= 5) {
-                return {false,"","","","Invalid Facebook token",{}};
-            }
-            std::string fbAppId = appId;
+            if (!hasFbCreds) return {false,"","","","Invalid Facebook token",{}};
             std::string appToken = urlEncode(fbAppId) + "|" + urlEncode(std::string(appSecret));
             std::string debugUrl = "https://graph.facebook.com/debug_token?input_token=" + encToken;
             auto dbg = hc.getWithHeaders(debugUrl, {"Authorization: Bearer " + appToken});
@@ -302,6 +317,11 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
             resp = hc.getWithHeaders(url, fbAuth);
             noteFbResult(resp.code);
             if (resp.code != 200) return {false,"","","","Invalid Facebook token",{}};
+        } else {
+            // Happy path: /me returned 200 — still must verify this token was issued for OUR app.
+            if (!verifyAppId(accessToken)) {
+                return {false,"","","","Invalid Facebook token: wrong app",{}};
+            }
         }
         Json::Value j; std::string errs; std::istringstream iss(resp.body);
         if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) return {false,"","","","Invalid Facebook token",{}};
@@ -327,9 +347,9 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
             auto identity = db_->execSqlSync(
                 "SELECT user_id FROM auth_identities WHERE provider='facebook' AND provider_subject=$1 LIMIT 1", fbId);
             drogon::orm::Result res{nullptr};
-        if (identity.empty()) {
-            res = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
-        }
+            if (identity.empty()) {
+                res = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
+            }
             if (!identity.empty()) {
                 id = identity[0]["user_id"].as<std::string>();
             } else if (res.empty()) {

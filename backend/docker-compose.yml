@@ -43,6 +43,19 @@ services:
       - ./database/21_performance_and_correctness.sql:/docker-entrypoint-initdb.d/21-performance-and-correctness.sql:ro
       - ./database/22_p1_fixes.sql:/docker-entrypoint-initdb.d/22-p1-fixes.sql:ro
       - ./database/23_p1_product_moderation.sql:/docker-entrypoint-initdb.d/23-p1-product-moderation.sql:ro
+      - ./database/24_conversation_seq_backfill.sql:/docker-entrypoint-initdb.d/24-conversation-seq-backfill.sql:ro
+      - ./database/25_notifications_jsonb_safety.sql:/docker-entrypoint-initdb.d/25-notifications-jsonb-safety.sql:ro
+      - ./database/26_maintenance_jobs.sql:/docker-entrypoint-initdb.d/26-maintenance-jobs.sql:ro
+      - ./database/27_messages_idempotency_scope.sql:/docker-entrypoint-initdb.d/27-messages-idempotency-scope.sql:ro
+      - ./database/28_messages_idempotency_drop_global.sql:/docker-entrypoint-initdb.d/28-messages-idempotency-drop-global.sql:ro
+      - ./database/29_subscription_expiry.sql:/docker-entrypoint-initdb.d/29-subscription-expiry.sql:ro
+      - ./database/30_payments_refund_integrity.sql:/docker-entrypoint-initdb.d/30-payments-refund-integrity.sql:ro
+      - ./database/31_drop_dead_objects.sql:/docker-entrypoint-initdb.d/31-drop-dead-objects.sql:ro
+      - ./database/32_missing_indexes.sql:/docker-entrypoint-initdb.d/32-missing-indexes.sql:ro
+      - ./database/33_public_feed_covering_index.sql:/docker-entrypoint-initdb.d/33-public-feed-covering-index.sql:ro
+      - ./database/34_drop_duplicate_indexes.sql:/docker-entrypoint-initdb.d/34-drop-duplicate-indexes.sql:ro
+      - ./database/35_denormalized_counters.sql:/docker-entrypoint-initdb.d/35-denormalized-counters.sql:ro
+      - ./database/36_constraints_hardening.sql:/docker-entrypoint-initdb.d/36-constraints-hardening.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
@@ -131,11 +144,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 4G
-          cpus: "4.0"
+          memory: 6G
+          cpus: "1.8"
         reservations:
-          memory: 1G
-          cpus: "2.0"
+          memory: 512M
+          cpus: "1.0"
     depends_on:
       redis:
         condition: service_healthy
@@ -211,9 +224,9 @@ services:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
     restart: unless-stopped
-    mem_limit: 4G
-    memswap_limit: 5G
-    cpus: 4.0
+    mem_limit: 6G
+    memswap_limit: 7G
+    cpus: 1.8
     ulimits:
       nofile:
         soft: 65536
@@ -231,14 +244,9 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    mem_limit: 128M
-    memswap_limit: 160M
+    mem_limit: 256M
+    memswap_limit: 320M
     cpus: 0.5
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1/api/v1/health/live || exit 1"]
       interval: 15s

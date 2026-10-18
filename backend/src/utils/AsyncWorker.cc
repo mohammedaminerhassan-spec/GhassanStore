@@ -101,10 +101,8 @@ bool AsyncWorker::pushLocked(std::function<void()> task) {
 bool AsyncWorker::enqueue(std::function<void()> task) {
     if (!task) return false;
     if (!state_) return false;
-
-    if (state_->q.size() >= capacity_.load(std::memory_order_relaxed)) {
-        if (!state_->running.load(std::memory_order_acquire)) return false;
-    }
+    // NOTE: do NOT read state_->q.size() here without the lock — that was a TOCTOU race.
+    // All capacity enforcement is done atomically inside pushLocked() under the mutex.
     std::lock_guard<std::mutex> lk(state_->mtx);
     const bool accepted = pushLocked(std::move(task));
     if (!accepted) {

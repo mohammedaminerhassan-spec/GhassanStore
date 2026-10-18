@@ -128,7 +128,8 @@ int main() {
                     std::fputs(buf, stdout);
                     dupes = 0;
                 }
-                lastLine = std::move(line);
+                // Assign BEFORE writing so lastLine is always consistent (no std::move before write).
+                lastLine = line;
                 lastAt = now;
                 std::fwrite(msg, 1, static_cast<size_t>(len), stdout);
                 std::fflush(stdout);
@@ -322,11 +323,12 @@ int main() {
     if (const char* envThreads = std::getenv("DROGON_THREADS")) {
         try { int t = std::stoi(envThreads); if(t>=1 && t<=32) drogon::app().setThreadNum(t); } catch(...){ LOG_ERROR<<"Invalid DROGON_THREADS, using default"; }
     } else {
+        // For Oracle Cloud Free Tier (2 vCPU): 2 I/O threads is optimal.
+        // Drogon I/O threads should match physical cores, not over-subscribe.
         unsigned hc = std::thread::hardware_concurrency();
         if (hc >= 8) drogon::app().setThreadNum(6);
         else if (hc >= 4) drogon::app().setThreadNum(4);
-        else if (hc >= 2) drogon::app().setThreadNum(4);
-        else drogon::app().setThreadNum(2);
+        else drogon::app().setThreadNum(2); // 1-3 cores (e.g., Oracle Free Tier: 2 vCPU)
     }
     try {
         drogon::app().setClientMaxBodySize(17u * 1024u * 1024u);

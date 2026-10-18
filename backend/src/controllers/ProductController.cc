@@ -281,11 +281,10 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 if (!category.empty()) { likeCond += " AND category=$" + std::to_string(likeArgs.size() + 4); likeArgs.push_back(category); }
                 const std::string pat = "%" + escapeLike(search) + "%";
                 const std::string ph = std::to_string(likeArgs.size() + 4);
-                likeCond += " AND (title ILIKE $" + ph + " ESCAPE '\\' OR description ILIKE $" + ph + " ESCAPE '\\')";
+                likeCond += " AND (title ILIKE $" + ph + " ESCAPE '\\' OR description ILIKE $" + ph + " ESCAPE '\\')"; 
                 likeArgs.push_back(pat);
-                if (likeArgs.empty()) {
-                    res = db->execSqlSync(cols + likeCond + tail, hasCursor, cursorDate, cursorId);
-                } else if (likeArgs.size() == 1) {
+                // likeArgs always has at least 1 element (pat), so the dispatch starts at size()>=1.
+                if (likeArgs.size() == 1) {
                     res = db->execSqlSync(cols + likeCond + tail, hasCursor, cursorDate, cursorId, likeArgs[0]);
                 } else if (likeArgs.size() == 2) {
                     res = db->execSqlSync(cols + likeCond + tail, hasCursor, cursorDate, cursorId, likeArgs[0], likeArgs[1]);

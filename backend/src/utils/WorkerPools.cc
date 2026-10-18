@@ -137,26 +137,32 @@ void WorkerPools::startAll() {
     metricsPool().start(t[14], readCap("METRICS_QUEUE_CAPACITY", 1024, 8192));
 }
 void WorkerPools::stopAll() {
+    // Use a shared base deadline for fast pools, but give auth/critical more time
+    // because PBKDF2 password hashing takes 200ms+ per call.
     const auto base = std::chrono::steady_clock::now();
-    int idx = 0;
-    auto stop = [&](AsyncWorker& w) {
-        w.stop(base + std::chrono::milliseconds(250 + idx * 60));
-        ++idx;
-    };
-    stop(cpuPool());
-    stop(criticalPool());
-    stop(callPool());
-    stop(adminPool());
-    stop(healthPool());
-    stop(readPool());
-    stop(chatPool());
-    stop(notificationPool());
-    stop(mediaPool());
-    stop(webhookPool());
-    stop(moderationPool());
-    stop(aiPool());
-    stop(authPool());
-    stop(analyticsPool());
-    stop(metricsPool());
+    // Fast I/O-bound pools: 1s each
+    const auto fastDl    = base + std::chrono::milliseconds(1000);
+    // CPU-bound or transactional pools: 2s
+    const auto normalDl  = base + std::chrono::milliseconds(2000);
+    // Auth pool does PBKDF2 (200ms+): needs longer drain
+    const auto authDl    = base + std::chrono::milliseconds(4000);
+    // Critical pool does DB transactions: 3s
+    const auto criticalDl = base + std::chrono::milliseconds(3000);
+
+    cpuPool().stop(normalDl);
+    criticalPool().stop(criticalDl);
+    callPool().stop(fastDl);
+    adminPool().stop(fastDl);
+    healthPool().stop(fastDl);
+    readPool().stop(normalDl);
+    chatPool().stop(fastDl);
+    notificationPool().stop(fastDl);
+    mediaPool().stop(normalDl);
+    webhookPool().stop(fastDl);
+    moderationPool().stop(normalDl);
+    aiPool().stop(normalDl);
+    authPool().stop(authDl);
+    analyticsPool().stop(normalDl);
+    metricsPool().stop(fastDl);
 }
 }
