@@ -34,9 +34,6 @@ import com.example.ui.theme.LocalAppColors
 @Composable
 fun DeliveryCompaniesScreen(
     lang: AppLanguage,
-    isDarkTheme: Boolean,
-    onToggleTheme: () -> Unit,
-    onLanguageChange: (AppLanguage) -> Unit,
     onBack: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -79,41 +76,7 @@ fun DeliveryCompaniesScreen(
                 fontWeight = FontWeight.ExtraBold,
                 color = LocalAppColors.current.onBackground
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(LocalAppColors.current.surfaceVariant)
-                        .clickable {
-                            val newLang = if (lang == AppLanguage.ARABIC) AppLanguage.FRENCH else AppLanguage.ARABIC
-                            onLanguageChange(newLang)
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (lang == AppLanguage.ARABIC) "AR" else "FR",
-                        fontWeight = FontWeight.Bold,
-                        color = LocalAppColors.current.onBackground,
-                        fontSize = 12.sp
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(LocalAppColors.current.surfaceVariant)
-                        .clickable { onToggleTheme() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                        contentDescription = "تبديل المظهر",
-                        tint = LocalAppColors.current.onBackground,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.size(40.dp))
         }
         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             GsTextField(

@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -124,88 +125,195 @@ fun HomeScreen(
             isOffline = isOffline,
             onRetry = { productViewModel.refreshProducts() }
         )
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .padding(bottom = 80.dp)
+                .weight(1f),
+            contentPadding = PaddingValues(bottom = 96.dp)
         ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                placeholder = { Text("ابحث عن منتج...", color = LocalAppColors.current.onSurfaceMuted) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BrandLight) },
-                trailingIcon = {
-                    if (searchQuery.isNotBlank()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "مسح", tint = LocalAppColors.current.onSurfaceMuted)
+            item {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    placeholder = { Text("ابحث عن منتج...", color = LocalAppColors.current.onSurfaceMuted) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BrandLight) },
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "مسح", tint = LocalAppColors.current.onSurfaceMuted)
+                            }
                         }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = BrandLight,
-                    unfocusedBorderColor = LocalAppColors.current.border,
-                    focusedContainerColor = LocalAppColors.current.surfaceVariant,
-                    unfocusedContainerColor = LocalAppColors.current.surfaceVariant,
-                    focusedTextColor = LocalAppColors.current.onSurface,
-                    unfocusedTextColor = LocalAppColors.current.onSurface
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandLight,
+                        unfocusedBorderColor = LocalAppColors.current.border,
+                        focusedContainerColor = LocalAppColors.current.surfaceVariant,
+                        unfocusedContainerColor = LocalAppColors.current.surfaceVariant,
+                        focusedTextColor = LocalAppColors.current.onSurface,
+                        unfocusedTextColor = LocalAppColors.current.onSurface
+                    )
                 )
-            )
+            }
             if (serverSearchQuery.isNotBlank()) {
-                androidx.compose.foundation.lazy.LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                ) {
-                    items(pagedProducts.itemCount) { idx ->
-                        val prod = pagedProducts[idx]
-                        if (prod != null) {
-                            ProductItemCard(
-                                product = prod,
-                                isFavorite = favoriteProductIds.contains(prod.id),
-                                onFavoriteToggle = { productViewModel.toggleFavorite(prod.id) },
-                                onClick = { onProductClick(prod.id) }
-                            )
+                item {
+                    androidx.compose.foundation.lazy.LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    ) {
+                        items(pagedProducts.itemCount) { idx ->
+                            val prod = pagedProducts[idx]
+                            if (prod != null) {
+                                ProductItemCard(
+                                    product = prod,
+                                    isFavorite = favoriteProductIds.contains(prod.id),
+                                    onFavoriteToggle = { productViewModel.toggleFavorite(prod.id) },
+                                    onClick = { onProductClick(prod.id) }
+                                )
+                            }
                         }
-                    }
-                    pagedProducts.apply {
-                        when {
-                            loadState.refresh is androidx.paging.LoadState.Loading -> item { Box(modifier = Modifier.size(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = BrandLight) } }
-                            loadState.append is androidx.paging.LoadState.Loading -> item { CircularProgressIndicator(color = BrandLight, modifier = Modifier.size(24.dp)) }
+                        pagedProducts.apply {
+                            when {
+                                loadState.refresh is androidx.paging.LoadState.Loading -> item { Box(modifier = Modifier.size(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = BrandLight) } }
+                                loadState.append is androidx.paging.LoadState.Loading -> item { CircularProgressIndicator(color = BrandLight, modifier = Modifier.size(24.dp)) }
+                            }
                         }
                     }
                 }
             }
-            HeroBannerCarousel(onBannerClick = { category ->
-                activeCategory = category
-                searchQuery = ""
-                productViewModel.setShowOnlyFavorites(false)
-            })
-            CategoryRow(
-                activeCategory = activeCategory,
-                onCategoryClick = { cat ->
-                    if (cat == "المزيد") onOpenCategories()
-                    else activeCategory = if (activeCategory == cat) "الكل" else cat
-                },
-                lang = lang
-            )
-            ProductsSection(
-                products = filteredProducts,
-                isLoading = isLoading,
-                showOnlyFavorites = showOnlyFavorites,
-                favoriteProductIds = favoriteProductIds,
-                onProductClick = onProductClick,
-                onFavoriteToggle = { productViewModel.toggleFavorite(it) },
-                onShowAllClick = {
-                    activeCategory = "الكل"
+            item {
+                HeroBannerCarousel(onBannerClick = { category ->
+                    activeCategory = category
                     searchQuery = ""
                     productViewModel.setShowOnlyFavorites(false)
-                },
-                lang = lang
-            )
+                })
+            }
+            item {
+                CategoryRow(
+                    activeCategory = activeCategory,
+                    onCategoryClick = { cat ->
+                        if (cat == "المزيد") onOpenCategories()
+                        else activeCategory = if (activeCategory == cat) "الكل" else cat
+                    },
+                    lang = lang
+                )
+            }
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = if (showOnlyFavorites) "المنتجات المفضلة" else if (activeCategory != "الكل") "منتجات: $activeCategory" else "أحدث العروض والمنتجات",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 18.sp,
+                            color = LocalAppColors.current.onBackground
+                        )
+                        if (filteredProducts.isNotEmpty()) {
+                            Text(
+                                text = "${filteredProducts.size} منتج متاح",
+                                fontSize = 12.sp,
+                                color = LocalAppColors.current.onSurfaceMuted
+                            )
+                        }
+                    }
+                    if (activeCategory != "الكل" || showOnlyFavorites) {
+                        Text(
+                            text = "عرض الكل",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Brand,
+                            modifier = Modifier.clickable {
+                                activeCategory = "الكل"
+                                searchQuery = ""
+                                productViewModel.setShowOnlyFavorites(false)
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (isLoading && filteredProducts.isEmpty()) {
+                item {
+                    ProductSkeletonList()
+                }
+            } else if (filteredProducts.isEmpty()) {
+                item {
+                    EmptyProductsState(showOnlyFavorites = showOnlyFavorites)
+                }
+            } else {
+                if (filteredProducts.size > 2 && activeCategory == "الكل" && !showOnlyFavorites) {
+                    item {
+                        Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                            Text(
+                                text = "وصل حديثاً 🔥",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = LocalAppColors.current.onBackground,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            )
+                            androidx.compose.foundation.lazy.LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(filteredProducts.take(8), key = { "h_feat_" + it.id }) { product ->
+                                    ProductItemCard(
+                                        product = product,
+                                        isFavorite = favoriteProductIds.contains(product.id),
+                                        onFavoriteToggle = { productViewModel.toggleFavorite(product.id) },
+                                        onClick = { onProductClick(product.id) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Text(
+                            text = "جميع المنتجات",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = LocalAppColors.current.onBackground,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
+                        )
+                    }
+                }
+
+                items(filteredProducts.chunked(2), key = { pair -> "grid_row_" + pair.first().id }) { pair ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ProductItemCard(
+                            product = pair[0],
+                            isFavorite = favoriteProductIds.contains(pair[0].id),
+                            onFavoriteToggle = { productViewModel.toggleFavorite(pair[0].id) },
+                            onClick = { onProductClick(pair[0].id) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (pair.size > 1) {
+                            ProductItemCard(
+                                product = pair[1],
+                                isFavorite = favoriteProductIds.contains(pair[1].id),
+                                onFavoriteToggle = { productViewModel.toggleFavorite(pair[1].id) },
+                                onClick = { onProductClick(pair[1].id) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -667,68 +775,6 @@ data class CategoryData(
     val bgColor: Color
 )
 @Composable
-fun ProductsSection(
-    products: List<ProductEntity>,
-    isLoading: Boolean,
-    showOnlyFavorites: Boolean,
-    favoriteProductIds: Set<String>,
-    onProductClick: (String) -> Unit,
-    onFavoriteToggle: (String) -> Unit,
-    onShowAllClick: () -> Unit,
-    lang: AppLanguage
-) {
-    var skeletonTimeout by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(isLoading, products.size) {
-        if (isLoading && products.isEmpty()) {
-            delay(3000)
-            skeletonTimeout = true
-        }
-    }
-    Row(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = if (showOnlyFavorites) "المنتجات المفضلة" else "أحدث المنتجات",
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 17.sp,
-            color = LocalAppColors.current.onSurface
-        )
-        Text(
-            text = "عرض الكل",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = Brand,
-            modifier = Modifier.clickable { onShowAllClick() }
-        )
-    }
-    if ((isLoading || products.isEmpty()) && !showOnlyFavorites && !skeletonTimeout) {
-        ProductSkeletonList()
-    } else if (products.isEmpty() && showOnlyFavorites) {
-        EmptyProductsState(showOnlyFavorites = true)
-    } else if (products.isEmpty() && skeletonTimeout) {
-        EmptyProductsState(showOnlyFavorites = false)
-    } else {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp)
-        ) {
-            items(products, key = { it.id }) { product ->
-                ProductItemCard(
-                    product = product,
-                    isFavorite = favoriteProductIds.contains(product.id),
-                    onFavoriteToggle = { onFavoriteToggle(product.id) },
-                    onClick = { onProductClick(product.id) }
-                )
-            }
-        }
-    }
-}
-@Composable
 fun ProductSkeletonList() {
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -840,7 +886,8 @@ fun ProductItemCard(
     product: ProductEntity,
     isFavorite: Boolean,
     onFavoriteToggle: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier.width(168.dp)
 ) {
     val rawDisplayImage = when {
         product.logoUri.isNotBlank() && product.logoUri != "placeholder" && product.logoUri != "default_logo" -> product.logoUri
@@ -851,8 +898,7 @@ fun ProductItemCard(
     val displayImage = if (rawDisplayImage.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(rawDisplayImage)
     val isBarcode = rawDisplayImage.isNotBlank() && rawDisplayImage == product.barcodeImageUri && product.logoUri.isBlank()
     GsCard(
-        modifier = Modifier
-            .width(168.dp)
+        modifier = modifier
             .clickable { onClick() },
         containerColor = LocalAppColors.current.surfaceVariant
     ) {

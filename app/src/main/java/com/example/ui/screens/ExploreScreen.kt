@@ -75,8 +75,10 @@ fun ExploreScreen(
     onProductClick: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val isReelsOnline by produceState(initialValue = com.example.core.util.ConnectivityUtil.isOnline(context)) {
+    var retryTrigger by remember { mutableIntStateOf(0) }
+    val isReelsOnline by produceState(initialValue = com.example.core.util.ConnectivityUtil.isOnline(context), retryTrigger) {
         val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        value = com.example.core.util.ConnectivityUtil.isOnline(context)
         val cb = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) { value = true }
             override fun onLost(network: android.net.Network) {
@@ -84,7 +86,7 @@ fun ExploreScreen(
             }
         }
         try { cm.registerDefaultNetworkCallback(cb) } catch (_: Exception) {}
-        awaitDispose { try { cm.unregisterDefaultNetworkCallback(cb) } catch (_: Exception) {} }
+        awaitDispose { try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {} }
     }
     if (!isReelsOnline) {
         Box(
@@ -96,7 +98,7 @@ fun ExploreScreen(
                 Text("لا يوجد اتصال بالإنترنت", color = LocalAppColors.current.onBackground, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text("يرجى التحقق من اتصالك والمحاولة مرة أخرى", color = LocalAppColors.current.onSurfaceMuted, fontSize = 14.sp)
                 Spacer(modifier = Modifier.height(16.dp))
-                Button(onClick = { isOnline.value = com.example.core.util.ConnectivityUtil.isOnline(context) },
+                Button(onClick = { retryTrigger++ },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))) {
                     Text("تحديث", color = Color.White)
                 }

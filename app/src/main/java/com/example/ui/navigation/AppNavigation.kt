@@ -125,7 +125,17 @@ fun AppNavigation() {
             Scaffold(
                 containerColor = LocalAppColors.current.background,
                 bottomBar = {
-                    if (showBar) {
+                    AnimatedVisibility(
+                        visible = showBar,
+                        enter = slideInVertically(
+                            initialOffsetY = { it },
+                            animationSpec = androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = androidx.compose.animation.core.tween(200)),
+                        exit = slideOutVertically(
+                            targetOffsetY = { it },
+                            animationSpec = androidx.compose.animation.core.tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = androidx.compose.animation.core.tween(140))
+                    ) {
                         AppBottomNavigation(
                             navController = navController,
                             currentRoute = currentRoute,
@@ -676,9 +686,6 @@ LaunchedEffect(user, currentRoute) {
                     composable(Screen.DeliveryCompanies.route) {
                         DeliveryCompaniesScreen(
                             lang = lang,
-                            isDarkTheme = isDarkTheme,
-                            onToggleTheme = { authViewModel.toggleDarkTheme(!isDarkTheme) },
-                            onLanguageChange = { authViewModel.setLanguage(it) },
                             onBack = { navController.popBackStack() }
                         )
                     }
