@@ -210,6 +210,32 @@ object NetworkModule {
         if (normalized.startsWith("/api/v1/health/")) return true
         return false
     }
+
+    /**
+     * The product and reel FEEDS are viewer independent as long as the caller
+     * does not ask for a specific merchant.
+     *
+     * The backend answers a feed request without a merchant scope with exactly
+     * the same payload for every caller, and it marks that response
+     * `Cache-Control: public`. The reverse proxy (and any CDN in front of it)
+     * can only reuse such a response when the request itself carries no
+     * `Authorization` header - nginx's `proxy_cache_bypass $http_authorization`
+     * skips the cache for every authenticated request. The Android client used
+     * to attach the bearer token to *every* call, so the shared feed cache was
+     * effectively dead and every feed request reached the backend.
+     *
+     * When a merchant scope IS requested the header is kept, because that
+     * variant can contain products that are still pending moderation and must
+     * only be visible to their owner.
+     */
+    private fun isViewerIndependentFeed(url: okhttp3.HttpUrl): Boolean {
+        val path = url.encodedPath.trimEnd('/')
+        if (path != "/api/v1/products" && path != "/api/v1/reels") return false
+        if (url.queryParameter("merchant_id") != null) return false
+        if (url.queryParameter("merchantId") != null) return false
+        if (url.queryParameter("user_id") != null) return false
+        return true
+    }
     @Provides
     @Singleton
     fun provideOkHttpClient(
@@ -237,7 +263,9 @@ object NetworkModule {
                 val firstParty = isFirstPartyHost(host)
                 val path = original.url.encodedPath
                 val isPublic = isPublicPath(path)
-                val token = if (firstParty && !isPublic) secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) else null
+                val token = if (firstParty && !isPublic && !isViewerIndependentFeed(original.url)) {
+                    secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+                } else null
                 val builder = original.newBuilder()
                     .header("X-App-Version", BuildConfig.VERSION_NAME)
                     .header("X-Platform", "android")

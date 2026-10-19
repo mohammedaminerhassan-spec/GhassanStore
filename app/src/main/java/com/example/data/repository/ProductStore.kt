@@ -275,12 +275,16 @@ class ProductStore(
     }
     suspend fun fetchProductById(productId: String): com.example.data.database.ProductEntity? {
         if (productId.isBlank()) return null
-        shopDao.getProductById(productId)?.let { return it }
+        // The feed endpoint truncates the marketing description to keep the
+        // page small, so the locally cached copy can be a shortened one. The
+        // detail endpoint returns the complete text, therefore it is always
+        // consulted first and the local copy is only the offline fallback.
+        val local = shopDao.getProductById(productId)
         return try {
             val response = aiApiService.getProductById(productId)
-            if (!response.isSuccessful) return null
-            val dto = response.body() ?: return null
-            if (dto.id.isBlank()) return null
+            if (!response.isSuccessful) return local
+            val dto = response.body() ?: return local
+            if (dto.id.isBlank()) return local
             val entity = com.example.data.database.ProductEntity(
                 id = dto.id,
                 title = dto.title,
@@ -313,7 +317,7 @@ class ProductStore(
             entity
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) { null }
+        } catch (_: Exception) { local }
     }
     suspend fun deleteProduct(id: String) {
         val user = session.currentUserValue()
@@ -390,7 +394,12 @@ class ProductStore(
                             if (existing != null) {
                                 shopDao.insertProduct(existing.copy(
                                     title = dto.title.ifBlank { existing.title },
-                                    description = dto.description.ifBlank { existing.description },
+                                    // A truncated feed description must never
+                                    // overwrite the complete one that the
+                                    // detail endpoint already delivered.
+                                    description = if (
+                                        dto.descriptionTruncated && existing.description.isNotBlank()
+                                    ) existing.description else dto.description.ifBlank { existing.description },
                                     price = dto.price,
                                     currency = dto.currency.ifBlank { existing.currency },
                                     category = dto.category.ifBlank { existing.category },

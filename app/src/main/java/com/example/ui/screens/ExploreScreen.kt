@@ -61,8 +61,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 private fun formatCount(count: Int): String = when {
-    count >= 1_000_000 -> String.format("%.1fم", count / 1_000_000.0)
-    count >= 1_000 -> String.format("%.1fك", count / 1_000.0)
+    count >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fم", count / 1_000_000.0)
+    count >= 1_000 -> String.format(java.util.Locale.US, "%.1fك", count / 1_000.0)
     else -> count.toString()
 }
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -118,10 +118,24 @@ fun ExploreScreen(
     var skeletonTimeout by remember { mutableStateOf(false) }
     LaunchedEffect(reelsLoading, reels.size) {
         if (reelsLoading && reels.isEmpty()) {
+            // Reset first: the flag was only ever set to true, so once the
+            // skeleton timed out it never appeared again for the rest of the
+            // screen's life.
+            skeletonTimeout = false
             kotlinx.coroutines.delay(3000)
             skeletonTimeout = true
+        } else {
+            skeletonTimeout = false
         }
     }
+    // Hoisted to the Box scope: the header shows the position in the feed,
+    // which lives outside the `when` branch that owns the pager.
+    val reelCount = reels.size
+    val pagerState = rememberPagerState(
+        initialPage = 0,
+        pageCount = { reelCount.coerceAtLeast(1) }
+    )
+    val activePage by remember(pagerState) { derivedStateOf { pagerState.currentPage } }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -135,18 +149,19 @@ fun ExploreScreen(
                 ReelsEmptyState(onRefresh = { viewModel.refreshReels() })
             }
             else -> {
-                val reelCount = reels.size
-                val pagerState = rememberPagerState(
-                    initialPage = 0,
-                    pageCount = { reelCount }
-                )
-                val activePage by remember(pagerState) { derivedStateOf { pagerState.currentPage } }
                 val activeReelId = remember(reels, activePage) {
                     if (reels.isNotEmpty() && activePage < reels.size) {
                         reels[activePage].id
                     } else ""
                 }
-                val activeReelComments by viewModel.getCommentsForReel(activeReelId).collectAsStateWithLifecycle(initialValue = emptyList())
+                // The repository returns a NEW Room Flow on every call, so
+                // collecting it directly restarted the query on every
+                // recomposition of the pager. The flow is now remembered per
+                // reel id.
+                val activeCommentsFlow = remember(activeReelId) {
+                    viewModel.getCommentsForReel(activeReelId)
+                }
+                val activeReelComments by activeCommentsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
                 val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
                 VerticalPager(
                     state = pagerState,
@@ -200,13 +215,16 @@ fun ExploreScreen(
                 )
                 .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Search,
-                contentDescription = "بحث",
-                tint = Color.White,
-                modifier = Modifier
-                    .size(26.dp)
-                    .align(Alignment.CenterStart)
+            // The decorative search icon announced "search" to a screen
+            // reader but had no onClick and no search UI behind it: a false
+            // affordance. It is replaced by the position in the feed, which
+            // is genuinely useful in a vertical pager.
+            Text(
+                text = if (reelCount > 0) "${(activePage + 1).coerceAtMost(reelCount)} / $reelCount" else "",
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                color = Color.White.copy(alpha = 0.75f),
+                modifier = Modifier.align(Alignment.CenterStart)
             )
             Text(
                 text = "ريلز",
@@ -311,7 +329,7 @@ fun ExploreScreen(
         }
         val commentsReelId = showCommentsForReelId
         if (commentsReelId != null) {
-            InstagramCommentsSheet(
+            ReelCommentsSheet(
                 reelId = commentsReelId,
                 viewModel = viewModel,
                 onDismiss = { showCommentsForReelId = null }
@@ -408,8 +426,11 @@ fun ReelFullScreenItem(
     onSaveToggle: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val associatedProduct = remember(reel, allProducts) {
-        allProducts.find { it.id == reel.productId }
+    // A linear scan over the whole catalogue for every visible reel page.
+    // The index is built once per catalogue version and shared by all pages.
+    val productIndex = remember(allProducts) { allProducts.associateBy { it.id } }
+    val associatedProduct = remember(reel.productId, productIndex) {
+        productIndex[reel.productId]
     }
     val rawPhone = associatedProduct?.merchantPhone ?: "212785726415"
     val merchantPhone = remember(rawPhone) {
@@ -421,7 +442,9 @@ fun ReelFullScreenItem(
     }
     var isLocalPlaying by remember(isActive) { mutableStateOf(isActive) }
     val isPlaying = isActive && isLocalPlaying
-    var isMuted by remember { mutableStateOf(false) }
+    // Keyed by the reel: VerticalPager reuses the composition slot, so an
+    // unkeyed remember carried the mute state from one reel to the next.
+    var isMuted by remember(reel.id) { mutableStateOf(false) }
     var videoError by remember { mutableStateOf(false) }
     var budgetRetry by remember { mutableIntStateOf(0) }
     var waitingForBudget by remember { mutableStateOf(false) }
@@ -846,6 +869,7 @@ fun ReelFullScreenItem(
                 icon = if (isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
                 tint = if (isLiked) Color(0xFFFF3B5C) else Color.White,
                 label = formatCount(reel.likesCount),
+                actionLabel = "إعجاب",
                 onClick = onLikeToggle,
                 scale = likeScale,
                 testTag = "reel_like_button"
@@ -854,6 +878,7 @@ fun ReelFullScreenItem(
                 icon = Icons.Outlined.ChatBubbleOutline,
                 tint = Color.White,
                 label = formatCount(commentCount),
+                actionLabel = "التعليقات",
                 onClick = { onCommentsClick(reel.id) },
                 testTag = "reel_comments_button_${reel.id}"
             )
@@ -869,6 +894,7 @@ fun ReelFullScreenItem(
                 icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                 tint = if (isSaved) Color(0xFFFFD700) else Color.White,
                 label = if (isSaved) "محفوظ" else "حفظ",
+                actionLabel = if (isSaved) "إزالة من المحفوظات" else "حفظ",
                 onClick = onSaveToggle,
                 scale = saveScale,
                 testTag = "reel_save_button_${reel.id}"
@@ -877,6 +903,7 @@ fun ReelFullScreenItem(
                 icon = Icons.AutoMirrored.Filled.Reply,
                 tint = Color.White,
                 label = "مشاركة",
+                actionLabel = "مشاركة",
                 onClick = {
                     val productTitle = associatedProduct?.title ?: reel.description
                     val productPrice = associatedProduct?.price ?: 0.0
@@ -917,7 +944,8 @@ private fun ReelActionButton(
     label: String,
     onClick: () -> Unit,
     scale: Float = 1f,
-    testTag: String = ""
+    testTag: String = "",
+    actionLabel: String = label
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -925,7 +953,7 @@ private fun ReelActionButton(
     ) {
         Box(
             modifier = Modifier
-                .size(46.dp)
+                .size(48.dp)
                 .scale(scale)
                 .background(Color.Black.copy(alpha = 0.38f), CircleShape)
                 .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
@@ -939,7 +967,10 @@ private fun ReelActionButton(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                // The content description used to be the COUNT, so a screen
+                // reader announced "1.2K" for the like button. The action is
+                // announced instead and the count stays a separate label.
+                contentDescription = actionLabel,
                 tint = tint,
                 modifier = Modifier.size(26.dp)
             )
@@ -963,12 +994,13 @@ private fun ReelActionButton(
 }
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun InstagramCommentsSheet(
+fun ReelCommentsSheet(
     reelId: String,
     viewModel: ShopViewModel,
     onDismiss: () -> Unit
 ) {
-    val comments by viewModel.getCommentsForReel(reelId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val commentsFlow = remember(reelId) { viewModel.getCommentsForReel(reelId) }
+    val comments by commentsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val sessionUser by viewModel.currentUser.collectAsStateWithLifecycle()
     var commentText by remember { mutableStateOf("") }
     var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
@@ -991,14 +1023,14 @@ fun InstagramCommentsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF1C1C1E),
+        containerColor = LocalAppColors.current.surface,
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
         dragHandle = {
             Box(
                 modifier = Modifier
                     .padding(vertical = 10.dp)
                     .size(width = 36.dp, height = 4.dp)
-                    .background(Color(0xFF48484A), RoundedCornerShape(2.dp))
+                    .background(LocalAppColors.current.border, RoundedCornerShape(2.dp))
             )
         },
         tonalElevation = 0.dp
@@ -1015,7 +1047,7 @@ fun InstagramCommentsSheet(
             ) {
                 Text(
                     text = "التعليقات",
-                    color = Color.White,
+                    color = LocalAppColors.current.onSurface,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp,
                     modifier = Modifier.align(Alignment.Center)
@@ -1023,7 +1055,7 @@ fun InstagramCommentsSheet(
                 Icon(
                     imageVector = Icons.Default.Close,
                     contentDescription = "إغلاق",
-                    tint = Color(0xFF8E8E93),
+                    tint = LocalAppColors.current.onSurfaceMuted,
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .size(24.dp)
@@ -1033,7 +1065,7 @@ fun InstagramCommentsSheet(
                         ) { onDismiss() }
                 )
             }
-            HorizontalDivider(color = Color(0xFF38383A), thickness = 0.5.dp)
+            HorizontalDivider(color = LocalAppColors.current.border, thickness = 0.5.dp)
             if (comments.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -1048,18 +1080,18 @@ fun InstagramCommentsSheet(
                         Icon(
                             imageVector = Icons.Outlined.ChatBubbleOutline,
                             contentDescription = null,
-                            tint = Color(0xFF48484A),
+                            tint = LocalAppColors.current.border,
                             modifier = Modifier.size(52.dp)
                         )
                         Text(
                             text = "لا توجد تعليقات بعد",
-                            color = Color(0xFF8E8E93),
+                            color = LocalAppColors.current.onSurfaceMuted,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
                             text = "كن أول من يعلق!",
-                            color = Color(0xFF636366),
+                            color = LocalAppColors.current.onSurfaceDim,
                             fontSize = 13.sp
                         )
                     }
@@ -1102,14 +1134,14 @@ fun InstagramCommentsSheet(
                                         text = comment.merchantName,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.sp,
-                                        color = Color.White
+                                        color = LocalAppColors.current.onSurface
                                     )
                                     val isMine = comment.merchantId == sessionUser?.id
                                     if (isMine) {
                                         Icon(
                                             imageVector = Icons.Default.Delete,
                                             contentDescription = "حذف",
-                                            tint = Color(0xFFFF453A).copy(alpha = 0.7f),
+                                            tint = Error.copy(alpha = 0.7f),
                                             modifier = Modifier
                                                 .size(14.dp)
                                                 .clickable(
@@ -1123,7 +1155,7 @@ fun InstagramCommentsSheet(
                                 Text(
                                     text = comment.commentText,
                                     fontSize = 14.sp,
-                                    color = Color(0xFFEBEBF5),
+                                    color = LocalAppColors.current.onSurface,
                                     lineHeight = 20.sp
                                 )
                                 if (comment.imageUrl.isNotBlank()) {
@@ -1152,18 +1184,18 @@ fun InstagramCommentsSheet(
                                     Text(
                                         text = "قبل لحظات",
                                         fontSize = 11.sp,
-                                        color = Color(0xFF636366)
+                                        color = LocalAppColors.current.onSurfaceDim
                                     )
                                     Text(
                                         text = "إعجاب",
                                         fontSize = 11.sp,
-                                        color = Color(0xFF636366),
+                                        color = LocalAppColors.current.onSurfaceDim,
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
                                         text = "رد",
                                         fontSize = 11.sp,
-                                        color = Color(0xFF636366),
+                                        color = LocalAppColors.current.onSurfaceDim,
                                         fontWeight = FontWeight.Medium
                                     )
                                 }
@@ -1175,7 +1207,7 @@ fun InstagramCommentsSheet(
                                 Icon(
                                     imageVector = Icons.Outlined.FavoriteBorder,
                                     contentDescription = "إعجاب بالتعليق",
-                                    tint = Color(0xFF636366),
+                                    tint = LocalAppColors.current.onSurfaceDim,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -1183,7 +1215,7 @@ fun InstagramCommentsSheet(
                     }
                 }
             }
-            HorizontalDivider(color = Color(0xFF38383A), thickness = 0.5.dp)
+            HorizontalDivider(color = LocalAppColors.current.border, thickness = 0.5.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1193,7 +1225,7 @@ fun InstagramCommentsSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF1C1C1E))
+                        .background(LocalAppColors.current.surface)
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Box(modifier = Modifier.align(Alignment.Center)) {
@@ -1208,7 +1240,7 @@ fun InstagramCommentsSheet(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "إزالة",
-                            tint = Color.White,
+                            tint = LocalAppColors.current.onSurface,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .size(20.dp)
@@ -1225,7 +1257,7 @@ fun InstagramCommentsSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF1C1C1E))
+                    .background(LocalAppColors.current.surface)
                     .padding(horizontal = 12.dp, vertical = 10.dp)
                     .navigationBarsPadding(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1254,13 +1286,13 @@ fun InstagramCommentsSheet(
                     Icon(
                         imageVector = if (attachedImageUri != null) Icons.Default.Image else Icons.Outlined.Image,
                         contentDescription = "إرفاق صورة",
-                        tint = if (attachedImageUri != null) Color(0xFF0A84FF) else Color.White
+                        tint = if (attachedImageUri != null) Brand else LocalAppColors.current.onSurfaceMuted
                     )
                 }
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .background(Color(0xFF2C2C2E), RoundedCornerShape(24.dp))
+                        .background(LocalAppColors.current.surfaceVariant, RoundedCornerShape(24.dp))
                         .padding(horizontal = 16.dp, vertical = 2.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
@@ -1280,7 +1312,7 @@ fun InstagramCommentsSheet(
                                 }
                             },
                         textStyle = androidx.compose.ui.text.TextStyle(
-                            color = Color.White,
+                            color = LocalAppColors.current.onSurface,
                             fontSize = 14.sp,
                             textAlign = TextAlign.Start
                         ),
@@ -1310,7 +1342,7 @@ fun InstagramCommentsSheet(
                                 if (commentText.isEmpty()) {
                                     Text(
                                         text = "أضف تعليقاً...",
-                                        color = Color(0xFF636366),
+                                        color = LocalAppColors.current.onSurfaceDim,
                                         fontSize = 14.sp
                                     )
                                 }
@@ -1322,7 +1354,7 @@ fun InstagramCommentsSheet(
                 if (commentText.trim().isNotEmpty() || attachedImageUri != null) {
                     Text(
                         text = "نشر",
-                        color = Color(0xFF0A84FF),
+                        color = Brand,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
                         modifier = Modifier.clickable(

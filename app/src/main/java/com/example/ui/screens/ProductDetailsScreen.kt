@@ -64,16 +64,38 @@ fun ProductDetailsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val products by productViewModel.products.collectAsStateWithLifecycle()
+    val favoriteIds by productViewModel.favoriteProductIds.collectAsStateWithLifecycle()
     val orderSnackbar = remember { SnackbarHostState() }
     var remoteProduct by remember(productId) { mutableStateOf<com.example.data.database.ProductEntity?>(null) }
     var remoteLoading by remember(productId) { mutableStateOf(false) }
     var remoteAttempted by remember(productId) { mutableStateOf(false) }
-    val product = products.find { it.id == productId } ?: remoteProduct
-    if (product == null && !remoteAttempted) {
+    var remoteFailed by remember(productId) { mutableStateOf(false) }
+    // The lookup used to run over the whole product list on every
+    // recomposition. It is now keyed and memoised.
+    val localProduct = remember(products, productId) { products.find { it.id == productId } }
+    // The server copy wins: the locally cached copy can hold the shortened
+    // description that the feed endpoint returns, while the detail endpoint
+    // returns the complete text.
+    val product = remoteProduct ?: localProduct
+    // The ViewModels were obtained inside the Scaffold's bottomBar slot.
+    // hiltViewModel() needs a ViewModelStoreOwner and a slot that is not
+    // scoped to the screen is the wrong place to resolve one, so they are
+    // hoisted to the screen scope here.
+    val ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = hiltViewModel()
+    val ordersRepo = ordersViewModel.repository
+    val shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel()
+    val shopRepo = shopViewModel.repository
+    if (!remoteAttempted) {
         LaunchedEffect(productId) {
             remoteLoading = true
             try {
                 remoteProduct = productViewModel.fetchProductById(productId)
+                remoteFailed = remoteProduct == null
+            } catch (_: Exception) {
+                // A network failure is not the same thing as a missing
+                // product; the previous code showed "product not found" for
+                // both, which sent users to a dead end.
+                remoteFailed = true
             } finally {
                 remoteLoading = false
                 remoteAttempted = true
@@ -82,13 +104,38 @@ fun ProductDetailsScreen(
     }
     if (product == null) {
         Box(modifier = modifier.fillMaxSize().background(LocalAppColors.current.background), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(AppSpacing.xl)
+            ) {
                 if (remoteLoading) {
                     CircularProgressIndicator(color = BrandLight)
                     Text("جاري تحميل المنتج...", color = LocalAppColors.current.onSurface)
                 } else {
-                    Text("المنتج غير موجود", color = LocalAppColors.current.onSurface)
-                    Button(onClick = onBack) { Text("رجوع") }
+                    Icon(
+                        Icons.Default.CloudOff,
+                        contentDescription = null,
+                        tint = LocalAppColors.current.onSurfaceMuted,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Text(
+                        text = if (remoteFailed) "تعذر تحميل المنتج" else "المنتج غير موجود",
+                        color = LocalAppColors.current.onSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (remoteFailed) {
+                        Text(
+                            "تحقق من اتصالك بالإنترنت وحاول مرة أخرى",
+                            color = LocalAppColors.current.onSurfaceMuted,
+                            fontSize = 13.sp
+                        )
+                    }
+                    PrimaryButton(
+                        text = "رجوع",
+                        onClick = onBack,
+                        modifier = Modifier.padding(top = AppSpacing.sm)
+                    )
                 }
             }
         }
@@ -98,12 +145,19 @@ fun ProductDetailsScreen(
         buildList {
             if (product.logoUri.isNotBlank() && product.logoUri != "default_logo") add(product.logoUri)
             if (product.imagesUris.isNotBlank()) addAll(product.imagesUris.split(","))
-        }.distinct()
+        }.filter { it.isNotBlank() }.distinct()
     }
     val hasLocation = product.latitude != 0.0 || product.longitude != 0.0
     val whatsappNumber = product.whatsappNumber.ifBlank { product.merchantPhone }
     val hasSocial = whatsappNumber.isNotBlank() || product.facebookLink.isNotBlank() || product.instagramLink.isNotBlank()
     var showMapDialog by remember { mutableStateOf(false) }
+    // The QR sheet used to keep its own `remember` inside a Row scope, which
+    // meant the state was owned by a layout node instead of by the screen.
+    var showQrSheet by remember { mutableStateOf(false) }
+    var orderQuantity by remember(productId) { mutableStateOf(1) }
+    val isFavorite = remember(favoriteIds, productId) { productId in favoriteIds }
+    val maxOrderable = remember(product) { product.quantity.coerceAtLeast(1) }
+    val canOrder = product.quantity <= 0
     if (showMapDialog) {
         ProductLocationDialog(
             productTitle = product.title,
@@ -113,6 +167,95 @@ fun ProductDetailsScreen(
             commercialZone = product.commercialZone,
             onDismiss = { showMapDialog = false }
         )
+    }
+    if (showQrSheet) {
+        val qrValue = "https://ghassanstore.ma/product/${product.id}"
+        var qrBitmapLarge by remember(qrValue) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        LaunchedEffect(qrValue) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                qrBitmapLarge = com.example.core.util.QrCodeUtils.generateQrBitmap(qrValue, 600)
+            }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showQrSheet = false },
+            containerColor = LocalAppColors.current.surface,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("رمز QR", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(product.title, color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, maxLines = 1)
+                    }
+                    IconButton(onClick = { showQrSheet = false }) {
+                        Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = LocalAppColors.current.onBackground)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(220.dp)
+                        .background(Color.White, RoundedCornerShape(16.dp))
+                        .padding(12.dp)
+                        .border(2.dp, BrandLight, RoundedCornerShape(16.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val large = qrBitmapLarge
+                    if (large != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = large.asImageBitmap(),
+                            contentDescription = "رمز الاستجابة السريعة",
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(Icons.Default.QrCode2, contentDescription = "رمز الاستجابة السريعة", tint = Color.Black, modifier = Modifier.fillMaxSize())
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(LocalAppColors.current.surfaceVariant)
+                        .padding(14.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AsyncImage(
+                                model = images.firstOrNull(),
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)),
+                                contentScale = ContentScale.Crop
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(product.title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text("${product.price} ${product.currency} • ${product.category}", color = BrandLight, fontSize = 12.sp)
+                            }
+                        }
+                        Text(product.description.take(120), color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, lineHeight = 16.sp)
+                    }
+                }
+                PrimaryButton(
+                    text = "نسخ الرابط",
+                    onClick = {
+                        try {
+                            val cm = androidx.core.content.ContextCompat.getSystemService(context, android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("qr", qrValue))
+                            android.widget.Toast.makeText(context, "تم النسخ ✓", android.widget.Toast.LENGTH_SHORT).show()
+                        } catch (_: Exception) {}
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
     }
     Scaffold(
         containerColor = LocalAppColors.current.background,
@@ -125,54 +268,152 @@ fun ProductDetailsScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = LocalAppColors.current.onSurface)
                     }
                 },
+                actions = {
+                    IconButton(onClick = { productViewModel.toggleFavorite(productId) }) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = if (isFavorite) "إزالة من المفضلة" else "إضافة إلى المفضلة",
+                            tint = if (isFavorite) Error else LocalAppColors.current.onSurface
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val shareText = "${product.title} - ${product.price} ${product.currency}"
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, product.title)
+                                putExtra(Intent.EXTRA_TEXT, shareText)
+                            }
+                            try {
+                                context.startActivity(Intent.createChooser(shareIntent, "مشاركة المنتج"))
+                            } catch (_: Exception) {}
+                        }
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = LocalAppColors.current.onSurface)
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = LocalAppColors.current.background)
             )
         },
         bottomBar = {
-            val ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = hiltViewModel()
-            val ordersRepo = ordersViewModel.repository
-            val shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel()
-            val shopRepo = shopViewModel.repository
             var isOrdering by remember { mutableStateOf(false) }
             var isChatting by remember { mutableStateOf(false) }
-            val orderFeedback = remember { mutableStateOf<String?>(null) }
-            LaunchedEffect(orderFeedback.value) {
-                orderFeedback.value?.let { msg ->
-                    orderSnackbar.showSnackbar(msg)
-                    orderFeedback.value = null
-                }
-            }
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(LocalAppColors.current.surfaceVariant)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Quantity selector. The order was hard-coded to a single
+                // unit even though the backend supports a quantity and the
+                // product carries a stock level, so a buyer could never order
+                // more than one item.
+                if (!canOrder) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "الكمية",
+                                color = LocalAppColors.current.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(Modifier.width(AppSpacing.sm))
+                            Text(
+                                text = "(متوفر: $maxOrderable)",
+                                color = LocalAppColors.current.onSurfaceMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(AppRadius.pill))
+                                .background(LocalAppColors.current.surface)
+                                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(AppRadius.pill))
+                        ) {
+                            IconButton(
+                                onClick = { if (orderQuantity > 1) orderQuantity-- },
+                                enabled = orderQuantity > 1,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Remove,
+                                    contentDescription = "إنقاص الكمية",
+                                    tint = if (orderQuantity > 1) BrandLight else LocalAppColors.current.onSurfaceDim,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Text(
+                                text = orderQuantity.toString(),
+                                color = LocalAppColors.current.onSurface,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.widthIn(min = 22.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                            IconButton(
+                                onClick = { if (orderQuantity < maxOrderable) orderQuantity++ },
+                                enabled = orderQuantity < maxOrderable,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = "زيادة الكمية",
+                                    tint = if (orderQuantity < maxOrderable) BrandLight else LocalAppColors.current.onSurfaceDim,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 Button(
                     onClick = {
                         if (isOrdering) return@Button
                         isOrdering = true
                         scope.launch {
-                            val result = ordersRepo.submitOrder(product, 1)
+                            val result = ordersRepo.submitOrder(product, orderQuantity)
                             isOrdering = false
-                            orderFeedback.value = result.fold(
-                                onSuccess = { "✓ تمت إضافة الطلب" },
-                                onFailure = { "تعذر إنشاء الطلب: ${it.message ?: "خطأ غير معروف"}" }
+                            // The snackbar is shown directly. The previous
+                            // implementation used a MutableState as a one-shot
+                            // event channel and cleared the very key its
+                            // LaunchedEffect was keyed on, which relaunched
+                            // the effect.
+                            orderSnackbar.showSnackbar(
+                                result.fold(
+                                    onSuccess = { "✓ تمت إضافة الطلب" },
+                                    onFailure = { "تعذر إنشاء الطلب: ${it.message ?: "خطأ غير معروف"}" }
+                                )
                             )
                         }
                     },
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(AppRadius.md),
-                    colors = ButtonDefaults.buttonColors(containerColor = Brand),
-                    enabled = !isOrdering
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Brand,
+                        disabledContainerColor = LocalAppColors.current.surfaceHigh
+                    ),
+                    enabled = !isOrdering && !canOrder
                 ) {
                     if (isOrdering) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
                     } else {
                         Icon(Icons.Default.ShoppingBag, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("طلب +", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            text = if (canOrder) "نفدت الكمية" else "طلب ${orderQuantity.toString()}",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
                     }
                 }
                 OutlinedButton(
@@ -212,6 +453,7 @@ fun ProductDetailsScreen(
                         Text("تواصل", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
+                }
             }
         }
     ) { innerPadding ->
@@ -221,8 +463,44 @@ fun ProductDetailsScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
         ) {
-            val pagerState = rememberPagerState(pageCount = { images.size })
+            // A product without any image produced a HorizontalPager with
+            // pageCount = 0, which throws. The pager is therefore only
+            // created when there is at least one image; otherwise a themed
+            // placeholder is shown.
+            val pagerState = rememberPagerState(pageCount = { images.size.coerceAtLeast(1) })
             Box(modifier = Modifier.fillMaxWidth().height(300.dp)) {
+                if (images.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        LocalAppColors.current.surfaceVariant,
+                                        LocalAppColors.current.surface
+                                    )
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+                        ) {
+                            Icon(
+                                Icons.Default.ImageNotSupported,
+                                contentDescription = null,
+                                tint = LocalAppColors.current.onSurfaceMuted,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                "لا توجد صور لهذا المنتج",
+                                color = LocalAppColors.current.onSurfaceMuted,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                } else {
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize()
@@ -245,10 +523,12 @@ fun ProductDetailsScreen(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .padding(start = 8.dp)
-                            .size(36.dp)
-                            .background(Color.Black.copy(alpha = 0.4f), CircleShape)
+                            .size(48.dp)
+                            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "السابق", tint = Color.White)
+                        // In an RTL layout "previous" is the item on the right,
+                        // so the auto-mirrored left arrow is the correct one.
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "الصورة السابقة", tint = Color.White)
                     }
                     IconButton(
                         onClick = {
@@ -260,13 +540,14 @@ fun ProductDetailsScreen(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .padding(end = 8.dp)
-                            .size(36.dp)
-                            .background(Color.Black.copy(alpha = 0.4f), CircleShape)
+                            .size(48.dp)
+                            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "التالي", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "الصورة التالية", tint = Color.White)
                     }
                 }
             }
+                }
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -310,6 +591,39 @@ fun ProductDetailsScreen(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                    // Stock state is part of the buyer's decision, but it was
+                    // only revealed in the bottom bar after the product had
+                    // already been read.
+                    if (!canOrder) {
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    if (maxOrderable <= 3) Warning.copy(alpha = 0.18f) else Success.copy(alpha = 0.18f),
+                                    RoundedCornerShape(AppRadius.sm)
+                                )
+                                .padding(horizontal = AppSpacing.sm, vertical = AppSpacing.xs)
+                        ) {
+                            Text(
+                                text = if (maxOrderable <= 3) "آخر $maxOrderable قطع" else "متوفر: $maxOrderable",
+                                color = if (maxOrderable <= 3) Warning else Success,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .background(Error.copy(alpha = 0.16f), RoundedCornerShape(AppRadius.sm))
+                                .padding(horizontal = AppSpacing.sm, vertical = AppSpacing.xs)
+                        ) {
+                            Text(
+                                text = "نفدت الكمية",
+                                color = Error,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
@@ -361,14 +675,7 @@ fun ProductDetailsScreen(
                                 }
                             }
                         }
-                        var showQrSheet by remember { mutableStateOf(false) }
                         val qrValue = "https://ghassanstore.ma/product/${product.id}"
-                        var qrThumb by remember(qrValue) { mutableStateOf<android.graphics.Bitmap?>(null) }
-                        LaunchedEffect(qrValue) {
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                qrThumb = com.example.core.util.QrCodeUtils.generateQrBitmap(qrValue, 300)
-                            }
-                        }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -380,76 +687,28 @@ fun ProductDetailsScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Box(modifier = Modifier.size(56.dp).background(Color.White, RoundedCornerShape(10.dp)).padding(4.dp)) {
-                                    val thumb = qrThumb
-                                    if (thumb != null) {
-                                        androidx.compose.foundation.Image(bitmap = thumb.asImageBitmap(), contentDescription = "رمز الاستجابة السريعة", modifier = Modifier.fillMaxSize())
-                                    } else {
-                                        Icon(Icons.Default.QrCode2, contentDescription = "رمز الاستجابة السريعة", tint = Color.Black, modifier = Modifier.fillMaxSize().padding(8.dp))
-                                    }
+                                // The QR bitmap is generated lazily when the
+                                // sheet is opened. It used to be rendered as
+                                // soon as the screen appeared, which burned
+                                // CPU and held a bitmap in memory for every
+                                // visitor who never opened the sheet.
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .background(Color.White, RoundedCornerShape(10.dp))
+                                        .padding(4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.QrCode2,
+                                        contentDescription = "رمز الاستجابة السريعة",
+                                        tint = Color.Black,
+                                        modifier = Modifier.fillMaxSize().padding(8.dp)
+                                    )
                                 }
                                 Text(product.title.take(12), color = LocalAppColors.current.onBackground, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                 Box(modifier = Modifier.background(BrandLight, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
                                     Text("قراءة", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                        if (showQrSheet) {
-                            ModalBottomSheet(
-                                onDismissRequest = { showQrSheet = false },
-                                containerColor = LocalAppColors.current.surface,
-                                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(20.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Column {
-                                            Text("رمز QR", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                            Text(product.title, color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, maxLines = 1)
-                                        }
-                                        IconButton(onClick = { showQrSheet = false }) {
-                                            Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = LocalAppColors.current.onBackground)
-                                        }
-                                    }
-                                    var qrBitmapLarge by remember(qrValue) { mutableStateOf<android.graphics.Bitmap?>(null) }
-                                    LaunchedEffect(qrValue) {
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                            qrBitmapLarge = com.example.core.util.QrCodeUtils.generateQrBitmap(qrValue, 600)
-                                        }
-                                    }
-                                    Box(
-                                        modifier = Modifier.size(220.dp).background(Color.White, RoundedCornerShape(16.dp)).padding(12.dp).border(2.dp, BrandLight, RoundedCornerShape(16.dp)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        val large = qrBitmapLarge
-                                        if (large != null) {
-                                            androidx.compose.foundation.Image(
-                                                bitmap = large.asImageBitmap(),
-                                                contentDescription = "رمز الاستجابة السريعة",
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Icon(Icons.Default.QrCode2, contentDescription = "رمز الاستجابة السريعة", tint = Color.Black, modifier = Modifier.fillMaxSize())
-                                        }
-                                    }
-                                    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LocalAppColors.current.surfaceVariant).padding(14.dp)) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                AsyncImage(model = images.firstOrNull(), contentDescription = null, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(product.title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                                    Text("${product.price} ${product.currency} • ${product.category}", color = BrandLight, fontSize = 12.sp)
-                                                }
-                                            }
-                                            Text(product.description.take(120), color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, lineHeight = 16.sp)
-                                        }
-                                    }
-                                    PrimaryButton(text = "نسخ الرابط", onClick = { try { val cm = androidx.core.content.ContextCompat.getSystemService(context, android.content.ClipboardManager::class.java); cm?.setPrimaryClip(android.content.ClipData.newPlainText("qr", qrValue)); android.widget.Toast.makeText(context, "تم النسخ ✓", android.widget.Toast.LENGTH_SHORT).show() } catch (_: Exception) {} }, modifier = Modifier.fillMaxWidth())
-                                    Spacer(modifier = Modifier.height(8.dp))
                                 }
                             }
                         }
@@ -573,7 +832,10 @@ fun ProductDetailsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "بائع معتمد",
+                            // The previous label claimed every merchant was a
+                            // "certified seller" regardless of the actual
+                            // verification state.
+                            text = "بائع على Ghassanstore",
                             color = BrandLight,
                             fontSize = 12.sp
                         )

@@ -216,7 +216,20 @@ fun MessagesScreen(
                 if (isEmpty) {
                     MessagesEmptyState(hasSearchQuery = searchQuery.isNotBlank(), lang = lang)
                 } else {
+                    // The set of ids that already played their entrance
+                    // animation lived inside the AnimatedContent content
+                    // lambda, so it was reset on every empty/non-empty
+                    // transition, and it was MUTATED DURING COMPOSITION,
+                    // which is a state-write violation and can throw under
+                    // concurrent modification.
                     val animatedConversationIds = remember { mutableStateListOf<String>() }
+                    LaunchedEffect(filteredConversations.map { it.id }) {
+                        filteredConversations.take(12).forEach { conv ->
+                            if (conv.id !in animatedConversationIds) {
+                                animatedConversationIds.add(conv.id)
+                            }
+                        }
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = AppSpacing.xxl)
@@ -225,10 +238,7 @@ fun MessagesScreen(
                             filteredConversations,
                             key = { _, conv -> conv.id }
                         ) { index, conv ->
-                            val shouldAnimate = animatedConversationIds.size < 12 &&
-                                conv.id !in animatedConversationIds &&
-                                index < 12
-                            if (shouldAnimate) animatedConversationIds.add(conv.id)
+                            val shouldAnimate = index < 12
                             PremiumConversationItem(
                                 conversation = conv,
                                 index = index,

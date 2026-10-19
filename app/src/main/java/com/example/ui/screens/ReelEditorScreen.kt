@@ -70,6 +70,12 @@ fun ReelEditorScreen(
     var reelDescription by rememberSaveable { mutableStateOf("") }
     var reelHashtags by rememberSaveable { mutableStateOf("") }
     var processingStep by remember { mutableIntStateOf(0) }
+    // The publish-moderation verdict is tracked separately from the progress
+    // state. The AI "generate a description" action also writes
+    // `processingStep`, and it used to be able to turn a REJECTED reel back
+    // into "approved" (step 3), which silently bypassed the safety gate.
+    var moderationRejected by remember { mutableStateOf(false) }
+    var isGeneratingDescription by remember { mutableStateOf(false) }
     var processingMessage by remember { mutableStateOf("") }
     var isPublishing by remember { mutableStateOf(false) }
     var aiRejectionReason by remember { mutableStateOf("") }
@@ -105,11 +111,20 @@ fun ReelEditorScreen(
             }
         )
     }
+    // The action that was waiting for the permission grant. Without this the
+    // first tap on "choose a video" opened the permission dialog and the file
+    // picker never opened afterwards, because the callback only updated a
+    // flag.
+    var pendingMediaAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
         hasMediaPermission = perms.values.any { it }
-        if (!hasMediaPermission) {
+        val action = pendingMediaAction
+        pendingMediaAction = null
+        if (hasMediaPermission) {
+            action?.invoke()
+        } else {
             Toast.makeText(context, "إذن الوسائط مطلوب لاختيار الفيديو", Toast.LENGTH_SHORT).show()
         }
     }
@@ -122,6 +137,9 @@ fun ReelEditorScreen(
                 hasMediaPermission = true
                 onGranted()
             } else {
+                // Remember the action and continue it from the launcher
+                // callback once the user has answered the dialog.
+                pendingMediaAction = onGranted
                 mediaPermissionLauncher.launch(
                     arrayOf(
                         Manifest.permission.READ_MEDIA_IMAGES,
@@ -369,10 +387,12 @@ fun ReelEditorScreen(
                                 reelDescription = decision.generatedDescription
                             }
                             reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
+                            moderationRejected = false
                             processingStep = 3
                             processingMessage = "✅ المحتوى مقبول — سيتم الضغط عند النشر!"
                         }
                         is ShopViewModel.PublishModerationDecision.Rejected -> {
+                            moderationRejected = true
                             processingStep = 4
                             aiRejectionReason = decision.reason
                             showRejectionDialog = true
@@ -391,7 +411,7 @@ fun ReelEditorScreen(
     val scrollState = rememberScrollState()
     val reelFilledSteps = (if (selectedVideoUri != null) 1 else 0) +
         (if (reelTitle.isNotBlank()) 1 else 0) +
-        (if (processingStep >= 3) 1 else 0)
+        (if (processingStep >= 3 && !moderationRejected) 1 else 0)
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -402,7 +422,7 @@ fun ReelEditorScreen(
                 visible = selectedVideoUri != null,
                 isLoading = isPublishing,
                 onPublish = {
-                    if (processingStep == 4) {
+                    if (moderationRejected) {
                         Toast.makeText(context, "المحتوى مرفوض — يرجى تعديل العنوان أو الوصف", Toast.LENGTH_SHORT).show()
                         return@ReelPublishBar
                     }
@@ -499,7 +519,7 @@ fun ReelEditorScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = LocalAppColors.current.onSurfaceMuted
                             )
-                            if (processingStep == 2) {
+                            if (isGeneratingDescription) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -529,7 +549,7 @@ fun ReelEditorScreen(
                                             return@clickable
                                         }
                                         coroutineScope.launch {
-                                            processingStep = 2
+                                            isGeneratingDescription = true
                                             viewModel.inspectAndGenerateAd(
                                                 title = reelTitle,
                                                 category = "منتجات",
@@ -540,7 +560,12 @@ fun ReelEditorScreen(
                                                 } else if (!isSafe) {
                                                     Toast.makeText(context, "تعذر التوليد: $reason", Toast.LENGTH_SHORT).show()
                                                 }
-                                                if (processingStep != 4) processingStep = 3
+                                                // This callback is a text
+                                                // generator, not the publish
+                                                // moderation. It must never
+                                                // change the moderation
+                                                // verdict.
+                                                isGeneratingDescription = false
                                             }
                                         }
                                     }
@@ -735,6 +760,10 @@ fun ReelEditorScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showRejectionDialog = false
+                    // The user is editing the content, so the previous
+                    // verdict no longer applies and the reel has to be
+                    // re-checked.
+                    moderationRejected = false
                     processingStep = 1
                     processingMessage = ""
                 }) {
@@ -756,6 +785,7 @@ fun ReelEditorScreen(
                     reelTitle = ""
                     reelDescription = ""
                     aiRejectionReason = ""
+                    moderationRejected = false
                     processingStep = 0
                     processingMessage = ""
                     onCancel()

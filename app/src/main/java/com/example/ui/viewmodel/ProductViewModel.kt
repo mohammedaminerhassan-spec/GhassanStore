@@ -36,6 +36,9 @@ class ProductViewModel @Inject constructor(
 ) : AndroidViewModel(application) {
     private val _allProducts = MutableStateFlow<List<ProductEntity>>(emptyList())
     val allProducts: StateFlow<List<ProductEntity>> = _allProducts.asStateFlow()
+    // The signed-in merchant. Screens that manage the catalogue need it to
+    // scope the list to the current seller.
+    val currentUser = repository.currentUser
     private val _merchantProducts = MutableStateFlow<List<ProductEntity>>(emptyList())
     val merchantProducts: StateFlow<List<ProductEntity>> = _merchantProducts.asStateFlow()
     val favoriteProductIds: StateFlow<Set<String>> = engagementRepository.favoriteProductIds

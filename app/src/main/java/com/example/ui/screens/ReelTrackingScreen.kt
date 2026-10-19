@@ -56,14 +56,18 @@ var editTitle by rememberSaveable { mutableStateOf("") }
     var initializedFor by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(reelId, reel?.id) {
         if (reel == null || initializedFor == reelId) return@LaunchedEffect
+        // The stored description is "<title>\n<description>\n<hashtags>".
+        // The previous code copied the title into the description field and
+        // then wrote "title\ntitle\nhashtags" back, so every round trip
+        // through this screen duplicated the title inside the description.
         val parts = reel.description.split("\n")
-        if (parts.size >= 2 && parts.last().trimStart().startsWith("#")) {
-            editHashtags = parts.last().trim()
-            editTitle = parts.dropLast(1).joinToString("\n").trim()
-        } else {
-            editTitle = reel.description.trim()
-        }
-        editDesc = editTitle
+        val hasHashtags = parts.size >= 2 && parts.last().trimStart().startsWith("#")
+        val body = if (hasHashtags) parts.dropLast(1) else parts
+        editHashtags = if (hasHashtags) parts.last().trim() else ""
+        val firstLine = body.firstOrNull()?.trim().orEmpty()
+        val remainder = body.drop(1).joinToString("\n").trim()
+        editTitle = firstLine
+        editDesc = remainder
         initializedFor = reelId
     }
     val hasRemoteVideo = remember(reel) {

@@ -57,8 +57,20 @@ fun ContentManagementScreen(
     onPublishSuccess: () -> Unit = {},
     onNavigateToAddProduct: () -> Unit = {}
 ) {
-    val products by productViewModel.products.collectAsStateWithLifecycle()
-    val reels by reelViewModel.reels.collectAsStateWithLifecycle()
+    val allProducts by productViewModel.products.collectAsStateWithLifecycle()
+    val allReels by reelViewModel.reels.collectAsStateWithLifecycle()
+    val sessionUser by productViewModel.currentUser.collectAsStateWithLifecycle()
+    // The management screen must only ever show the signed-in merchant's own
+    // content. It previously listed every merchant's products and reels and
+    // offered a delete button on them, so a seller could remove another
+    // seller's catalogue from the device.
+    val myId = sessionUser?.id.orEmpty()
+    val products = remember(allProducts, myId) {
+        if (myId.isBlank()) emptyList() else allProducts.filter { it.merchantId == myId }
+    }
+    val reels = remember(allReels, myId) {
+        if (myId.isBlank()) emptyList() else allReels.filter { it.merchantId == myId }
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable { mutableStateOf(0) }

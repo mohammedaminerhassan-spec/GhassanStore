@@ -1,6 +1,7 @@
 package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -109,10 +110,18 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
                 modifier = Modifier
                     .size(60.dp)
                     .clip(RoundedCornerShape(AppRadius.sm))
-                    .background(Color.White),
+                    .background(Color.White)
+                    .clickable { onProductClick(order.product.id) },
                 contentScale = ContentScale.Crop
             )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(AppRadius.sm))
+                    .clickable { onProductClick(order.product.id) }
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
                 Text(
                     text = order.product.title,
                     color = LocalAppColors.current.onSurface,

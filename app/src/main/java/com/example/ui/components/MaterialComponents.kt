@@ -133,12 +133,18 @@ fun GsTextField(
     errorText: String? = null,
     singleLine: Boolean = true,
     isPassword: Boolean = false,
+    // The field used to hard-code height(56.dp), which silently clamped every
+    // caller that asked for a taller box: the multi-line product description
+    // rendered as a single 56 dp line. Callers now express the minimum
+    // height they need and the field grows.
+    minHeight: androidx.compose.ui.unit.Dp = 56.dp,
+    maxLines: Int = 1,
     keyboardOptions: androidx.compose.foundation.text.KeyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth().height(56.dp),
+        modifier = modifier.fillMaxWidth().heightIn(min = minHeight),
         label = label?.let { { Text(text = it, color = LocalAppColors.current.onSurfaceMuted, fontSize = 13.sp) } },
         placeholder = placeholder?.let { { Text(text = it, color = LocalAppColors.current.onSurfaceMuted.copy(alpha = 0.6f)) } },
         leadingIcon = leadingIcon?.let { { Icon(imageVector = it, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted) } },
@@ -148,6 +154,10 @@ fun GsTextField(
         } },
         isError = isError,
         singleLine = singleLine,
+        // The error message was accepted as a parameter but never rendered,
+        // so every caller that passed one showed a red border and nothing else.
+        supportingText = errorText?.let { { Text(text = it, fontSize = 12.sp) } },
+        maxLines = if (singleLine) 1 else maxLines,
         visualTransformation = if (isPassword) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         keyboardOptions = keyboardOptions,
         colors = gsTextFieldColors(isError),
@@ -243,8 +253,16 @@ fun GsFab(
     }
 }
 @OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Themed bottom sheet.
+ *
+ * The `onDismissRequest` was hard-coded to `{}`, which meant the sheet could
+ * not be closed by a swipe-down or by the back gesture. It is now a required
+ * parameter, exactly like the other GsBottomSheet in Layouts.kt.
+ */
 @Composable
 fun GsBottomSheet(
+    onDismissRequest: () -> Unit,
     sheetState: SheetState,
     modifier: Modifier = Modifier,
     containerColor: Color = LocalAppColors.current.surface,
@@ -253,7 +271,7 @@ fun GsBottomSheet(
     content: @Composable ColumnScope.() -> Unit
 ) {
     ModalBottomSheet(
-        onDismissRequest = {},
+        onDismissRequest = onDismissRequest,
         sheetState = sheetState,
         containerColor = containerColor,
         contentColor = contentColor,

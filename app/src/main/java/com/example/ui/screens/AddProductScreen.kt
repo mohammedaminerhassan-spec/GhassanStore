@@ -45,6 +45,9 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.ProductViewModel
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+/** Maximum number of product images the editor accepts. */
+private const val kMaxProductImages = 6
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddProductScreen(
@@ -78,29 +81,45 @@ fun AddProductScreen(
     var hasLocationPermission by remember {
         mutableStateOf(com.example.core.util.GeoUtils.hasLocationPermission(context))
     }
+    // The picker only needs the image permission. Asking for video and audio
+    // as well made the prompt far broader than the feature and it was
+    // routinely denied.
     val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        if (uris.isNotEmpty()) productImages = productImages + uris.map { it.toString() }
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val remaining = (kMaxProductImages - productImages.size).coerceAtLeast(0)
+        if (remaining == 0) {
+            Toast.makeText(context, "الحد الأقصى $kMaxProductImages صور", Toast.LENGTH_SHORT).show()
+            return@rememberLauncherForActivityResult
+        }
+        val picked = uris.map { it.toString() }.take(remaining)
+        productImages = productImages + picked
+        if (uris.size > remaining) {
+            Toast.makeText(context, "تمت إضافة $remaining صورة فقط (الحد $kMaxProductImages)", Toast.LENGTH_SHORT).show()
+        }
     }
+    // The action that was waiting for the permission grant. The previous
+    // implementation invoked onGranted() immediately, before the permission
+    // dialog had even been answered, and never continued the action after the
+    // grant landed.
+    var pendingImagePickerAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val addProductMediaPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
-        if (perms.values.none { it }) {
+        val action = pendingImagePickerAction
+        pendingImagePickerAction = null
+        if (perms.values.any { it }) {
+            action?.invoke()
+        } else {
             Toast.makeText(context, "إذن الوسائط مطلوب لاختيار الصور", Toast.LENGTH_SHORT).show()
         }
     }
     fun ensureAddProductMediaPermission(onGranted: () -> Unit) {
         if (Build.VERSION.SDK_INT >= 33) {
             val hasImages = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-            val hasVideo = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
-            val hasAudio = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
-            if (!hasImages || !hasVideo || !hasAudio) {
-                addProductMediaPermissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.READ_MEDIA_IMAGES,
-                        Manifest.permission.READ_MEDIA_VIDEO,
-                        Manifest.permission.READ_MEDIA_AUDIO
-                    )
-                )
+            if (!hasImages) {
+                pendingImagePickerAction = onGranted
+                addProductMediaPermissionLauncher.launch(arrayOf(Manifest.permission.READ_MEDIA_IMAGES))
+                return
             }
         }
         onGranted()
@@ -135,17 +154,51 @@ fun AddProductScreen(
             Triple("amana", "أمانة", "212522111111")
         )
     }
-    val filledSteps = (if (productImages.isNotEmpty()) 1 else 0) +
-        (if (title.isNotBlank() && price.toDoubleOrNull()?.let { it > 0 } == true) 1 else 0)
+    // Four sections, four steps. The previous counter only tracked two of
+    // them while the header advertised "4 خطوات", so the progress ring could
+    // never leave 3/3 and told the user nothing.
+    val mediaDone = productImages.isNotEmpty()
+    val detailsDone = title.isNotBlank() && (price.toDoubleOrNull() ?: 0.0) > 0.0
+    val locationDone = geoLat != 0.0 || geoLng != 0.0 || geoAddress.isNotBlank()
+    val contactDone = whatsappNumber.isNotBlank() && whatsappNumber != "+212"
+    val filledSteps = listOf(mediaDone, detailsDone, locationDone, contactDone).count { it }
+    val totalSteps = 4
+    val titleError = remember { mutableStateOf<String?>(null) }
+    val priceError = remember { mutableStateOf<String?>(null) }
+    val stockError = remember { mutableStateOf<String?>(null) }
+    val publishAttempted = remember { mutableStateOf(false) }
     fun tryPublish() {
+        publishAttempted.value = true
         val p = price.toDoubleOrNull()
+        val parsedStock = stock.toIntOrNull()
+        titleError.value = when {
+            title.isBlank() -> "اكتب اسم المنتج"
+            title.length > 200 -> "اسم المنتج طويل جداً (200 حرف كحد أقصى)"
+            else -> null
+        }
+        priceError.value = when {
+            p == null -> "أدخل سعراً صحيحاً"
+            p <= 0.0 -> "أدخل سعراً صحيحاً"
+            p > 1_000_000.0 -> "السعر خارج النطاق المسموح"
+            else -> null
+        }
+        stockError.value = when {
+            parsedStock == null -> "أدخل كمية صحيحة"
+            parsedStock < 0 -> "الكمية لا يمكن أن تكون سالبة"
+            parsedStock > 100_000 -> "الكمية خارج النطاق المسموح"
+            else -> null
+        }
         when {
-            title.isBlank() -> Toast.makeText(context, "اكتب اسم المنتج", Toast.LENGTH_SHORT).show()
-            p == null || p <= 0 -> Toast.makeText(context, "أدخل سعراً صحيحاً", Toast.LENGTH_SHORT).show()
+            titleError.value != null -> Toast.makeText(context, titleError.value!!, Toast.LENGTH_SHORT).show()
+            priceError.value != null -> Toast.makeText(context, priceError.value!!, Toast.LENGTH_SHORT).show()
+            stockError.value != null -> Toast.makeText(context, stockError.value!!, Toast.LENGTH_SHORT).show()
+            // `p` is a local val, so the compiler can smart-cast it to a
+            // non-null Double here because the null case was handled above.
+            p == null -> Toast.makeText(context, "أدخل سعراً صحيحاً", Toast.LENGTH_SHORT).show()
             else -> {
                 productViewModel.addProduct(
                     title, description, category,
-                    stock.toIntOrNull() ?: 10,
+                    parsedStock ?: 10,
                     p, currency,
                     productImages.firstOrNull() ?: "",
                     productImages.joinToString(","),
@@ -184,7 +237,7 @@ fun AddProductScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Spacer(Modifier.height(4.dp))
-            EditorSectionCard(number = "1", title = "صور المنتج", subtitle = "أول صورة هي الغلاف — حتى 6 صور") {
+            EditorSectionCard(number = "1", title = "صور المنتج", subtitle = "أول صورة هي الغلاف — حتى $kMaxProductImages صور") {
                 val coverImage = productImages.firstOrNull()
                 if (coverImage == null) {
                     Box(
@@ -298,18 +351,34 @@ fun AddProductScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     GsTextField(
                         value = title,
-                        onValueChange = { title = it },
+                        onValueChange = {
+                            title = it
+                            if (publishAttempted.value) titleError.value = null
+                        },
                         label = "اسم المنتج *",
                         placeholder = "مثال: iPhone 15",
                         leadingIcon = Icons.Default.ShoppingBag,
+                        isError = titleError.value != null,
+                        errorText = titleError.value,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                         GsTextField(
                             value = price,
-                            onValueChange = { price = it },
+                            onValueChange = {
+                                // Only digits and one separator, so the
+                                // numeric keyboard and the parser agree.
+                                val filtered = it.filter { c -> c.isDigit() || c == '.' || c == ',' }
+                                price = filtered.replace(',', '.')
+                                if (publishAttempted.value) priceError.value = null
+                            },
                             label = "السعر *",
                             leadingIcon = Icons.Default.AttachMoney,
+                            isError = priceError.value != null,
+                            errorText = priceError.value,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal
+                            ),
                             modifier = Modifier.weight(1f)
                         )
                         ExposedDropdownMenuBox(
@@ -371,9 +440,17 @@ fun AddProductScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                         GsTextField(
                             value = stock,
-                            onValueChange = { stock = it },
+                            onValueChange = {
+                                stock = it.filter { c -> c.isDigit() }.take(6)
+                                if (publishAttempted.value) stockError.value = null
+                            },
                             label = "الكمية",
                             leadingIcon = Icons.Default.Inventory,
+                            isError = stockError.value != null,
+                            errorText = stockError.value,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = KeyboardType.Number
+                            ),
                             modifier = Modifier.weight(1f)
                         )
                         GsTextField(
@@ -386,11 +463,13 @@ fun AddProductScreen(
                     }
                     GsTextField(
                         value = description,
-                        onValueChange = { description = it },
+                        onValueChange = { if (it.length <= 5000) description = it },
                         label = "الوصف التسويقي",
                         placeholder = "اكتب وصفاً جذاباً...",
-                        modifier = Modifier.fillMaxWidth().height(120.dp),
-                        singleLine = false
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = false,
+                        minHeight = 120.dp,
+                        maxLines = 8
                     )
                 }
             }
@@ -608,13 +687,13 @@ private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
             }
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp)) {
                 CircularProgressIndicator(
-                    progress = { (filledSteps + 1) / 3f },
+                    progress = { filledSteps / 4f },
                     modifier = Modifier.fillMaxSize(),
                     color = BrandLight,
                     trackColor = subtitleColor.copy(alpha = 0.25f),
                     strokeWidth = 4.dp
                 )
-                Text("${filledSteps + 1}/3", color = titleColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text("$filledSteps/4", color = titleColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

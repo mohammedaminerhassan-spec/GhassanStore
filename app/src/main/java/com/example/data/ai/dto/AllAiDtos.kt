@@ -363,7 +363,10 @@ data class ProductSyncDto(
     @Json(name = "barcode_value") val barcodeValue: String = "",
     @Json(name = "barcode_image_uri") val barcodeImageUri: String = "",
     @Json(name = "barcode_type") val barcodeType: String = "",
-    @Json(name = "created_at") val createdAt: String = ""
+    @Json(name = "created_at") val createdAt: String = "",
+    // The feed endpoint truncates the marketing description to keep the page
+    // small and flags it here. The detail endpoint returns the full text.
+    @Json(name = "description_truncated") val descriptionTruncated: Boolean = false
 )
 @JsonClass(generateAdapter = true)
 data class ReelSyncDto(
