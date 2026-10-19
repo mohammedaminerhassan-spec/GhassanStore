@@ -10,9 +10,11 @@
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
 #include "../utils/JsonWrite.h"
+#include "../utils/ModerationRunner.h"
 #include <sstream>
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -26,6 +28,17 @@ namespace {
 inline const std::string& processInstanceId() {
     static const std::string id = drogon::utils::getUuid();
     return id;
+}
+// Cross-replica WebSocket fan-out costs one blocking Redis PUBLISH per outbound
+// frame (3 per chat message). In a single-replica deployment every published
+// frame is discarded by the self-filter in deliverRemoteFanout, so it is pure
+// latency on the chat pool. Opt in explicitly when running >1 replica.
+inline bool wsFanoutEnabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("WS_MULTI_INSTANCE");
+        return v && *v && std::string(v) != "0" && std::string(v) != "false";
+    }();
+    return on;
 }
 void startWsFanoutOnce();
 struct ConversationMembers {
@@ -630,15 +643,11 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 if (!db) return;
                 if (g_groq && !text.empty()) {
                     try {
-                        services::ModerationResult mod = g_groq->moderate("رسالة", "", text, "ar", 5);
-                        if (!mod.isSafe) {
-                            Json::Value err;
-                            err["type"] = "error";
-                            err["code"] = "CONTENT_POLICY_VIOLATION";
-                            err["reason"] = mod.reason.empty() ? "message violated community safety guidelines" : mod.reason;
-                            ChatWsController::sendToUser(senderId, err);
-                            return;
-                        }
+                        services::ModerationResult mod = ::utils::moderateOnPool("رسالة", "", text, "ar", 4, 5);
+                        // providerFailed MUST be checked first: isSafe defaults to
+                        // false, so testing !isSafe first reports a provider outage
+                        // as a content policy violation and makes the
+                        // MODERATION_PERMISSIVE_WITHOUT_KEY escape hatch dead code.
                         if (mod.providerFailed) {
                             const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
                             if (!permissive || std::string(permissive) != "1") {
@@ -649,6 +658,13 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                                 ChatWsController::sendToUser(senderId, err);
                                 return;
                             }
+                        } else if (!mod.isSafe) {
+                            Json::Value err;
+                            err["type"] = "error";
+                            err["code"] = "CONTENT_POLICY_VIOLATION";
+                            err["reason"] = mod.reason.empty() ? "message violated community safety guidelines" : mod.reason;
+                            ChatWsController::sendToUser(senderId, err);
+                            return;
                         }
                     } catch (const std::exception& e) {
                         LOG_ERROR << "Moderation exception on chat message: " << e.what();
@@ -832,7 +848,6 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                                     extra["conversation_id"] = cid;
                                     extra["sender_id"] = sid;
                                     thread_local Json::StreamWriterBuilder ewb; ewb["indentation"] = "";
-                                    const std::string ej = Json::writeString(ewb, extra);
                                     std::vector<std::string> toks;
                                     toks.reserve(tokRows.size());
                                     for (const auto& row : tokRows) {
@@ -840,7 +855,23 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                                         if (!tok.empty()) toks.push_back(tok);
                                     }
                                     if (toks.empty()) return;
-                                    g_fcm->sendBatch(toks, sid, preview, "new_message", ej);
+                                    // Resolve the real sender name: passing the raw
+                                    // UUID made the notification title a UUID, and the
+                                    // client then fell back to a generic string.
+                                    std::string sname, savatar;
+                                    try {
+                                        auto sr = db->execSqlSync(
+                                            "SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", sid);
+                                        if (!sr.empty()) {
+                                            sname = sr[0]["name"].as<std::string>();
+                                            savatar = sr[0]["avatar_uri"].as<std::string>();
+                                        }
+                                    } catch (...) {}
+                                    if (sname.empty()) sname = "Ghassanstore";
+                                    extra["sender_name"] = sname;
+                                    extra["sender_avatar"] = savatar;
+                                    const std::string ej = Json::writeString(ewb, extra);
+                                    g_fcm->sendBatch(toks, sname, preview, "new_message", ej);
                                 } catch (...) {}
                             });
                     }
@@ -927,7 +958,7 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
             }
         }
     }
-    if (!userId.empty() && !rawJson.empty() && rawJson.size() <= 128u * 1024u) {
+    if (wsFanoutEnabled() && !userId.empty() && !rawJson.empty() && rawJson.size() <= 128u * 1024u) {
         try {
             const std::string payload = processInstanceId() + "\t" + userId + "\n" + rawJson;
             ::utils::WorkerPools::chatPool().enqueue([payload]() {
@@ -968,6 +999,7 @@ void deliverRemoteFanout(const std::string& payload) {
     } catch (...) {}
 }
 void startWsFanoutOnce() {
+    if (!wsFanoutEnabled()) return;
     static std::once_flag flag;
     std::call_once(flag, [] {
         try {

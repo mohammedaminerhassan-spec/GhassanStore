@@ -6,11 +6,13 @@
 #include "../utils/JwtUtil.h"
 #include "../utils/RequestOffload.h"
 #include "../utils/WorkerPools.h"
+#include "../utils/ModerationRunner.h"
 #include <drogon/utils/Utilities.h>
 #include <json/json.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <sstream>
 #include <vector>
@@ -429,9 +431,17 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 if (g_groq && !text.empty()) {
                     services::ModerationResult mod;
                     try {
-                        mod = g_groq->moderate("رسالة", "", text, "ar", 5);
+                        mod = ::utils::moderateOnPool("رسالة", "", text, "ar", 4, 5);
                     } catch (...) {}
-                    if (!mod.providerFailed && !mod.isSafe) {
+                    // Same semantics as the WebSocket send path: a provider outage
+                    // is a retryable infrastructure failure, not a policy verdict.
+                    if (mod.providerFailed) {
+                        const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
+                        if (!permissive || std::string(permissive) != "1") {
+                            done(errorResp(k503ServiceUnavailable, "moderation_unavailable"));
+                            return;
+                        }
+                    } else if (!mod.isSafe) {
                         done(errorResp(k422UnprocessableEntity, "content_policy_violation"));
                         return;
                     }
@@ -520,6 +530,24 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 out["message"]["id"] = msgId;
                 out["message"]["sender_id"] = uid;
                 out["message"]["senderId"] = uid;
+                // The WebSocket send path includes these; without them the REST
+                // broadcast (the only path the Android client actually uses)
+                // left every live message with a blank sender name/avatar.
+                {
+                    std::string sname, savatar;
+                    try {
+                        auto sr = db->execSqlSync(
+                            "SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", uid);
+                        if (!sr.empty()) {
+                            sname = sr[0]["name"].as<std::string>();
+                            savatar = sr[0]["avatar_uri"].as<std::string>();
+                        }
+                    } catch (...) {}
+                    out["message"]["sender_name"] = sname;
+                    out["message"]["senderName"] = sname;
+                    out["message"]["sender_avatar"] = savatar;
+                    out["message"]["senderAvatar"] = savatar;
+                }
                 out["message"]["text"] = text;
                 out["message"]["message_type"] = type;
                 out["message"]["messageType"] = type;
@@ -543,9 +571,21 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 if (replyLoop) replyLoop->queueInLoop(std::move(fanout));
                 else fanout();
                 if (!duplicate) {
-                    pushChatNotification(uid, target, id,
-                                         text.empty() ? std::string("\xF0\x9F\x93\x8E مرفق") : text,
-                                         peerName, peerAvatar);
+                    // The WebSocket path already skips the push for a live recipient.
+                    // The REST path did not, so every message cost a DB insert plus
+                    // up to 10 sequential FCM HTTPS calls even when the peer was online.
+                    if (!ChatWsController::isUserConnected(target)) {
+                        // conversations.other_user_name is a single stored column describing
+                        // the peer of whoever created the conversation - not the sender of
+                        // this message. Passing it through made the push title show the
+                        // recipient's own name whenever the recipient sent the message.
+                        // Leave it empty so pushChatNotification resolves the real sender
+                        // from merchants (one PK lookup, already offloaded).
+                        pushChatNotification(uid, target, id,
+                                             text.empty() ? std::string("\xF0\x9F\x93\x8E مرفق") : text,
+                                             std::string(), std::string());
+                    }
+                    (void)peerName; (void)peerAvatar;
                 }
                 Json::Value ack;
                 ack["id"] = msgId;

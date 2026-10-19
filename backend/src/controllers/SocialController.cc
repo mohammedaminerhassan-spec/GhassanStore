@@ -6,6 +6,7 @@
 #include "../utils/WorkerPools.h"
 #include "../utils/Cache.h"
 #include "../utils/MediaCleanup.h"
+#include "../utils/ModerationRunner.h"
 #include "../services/FcmService.h"
 #include <json/json.h>
 #include <algorithm>
@@ -385,11 +386,13 @@ void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::funct
     try {
         auto db = g_db; if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         long long total = 0;
-        for (int batch = 0; batch < 40; ++batch) {
-            auto done = db->execSqlSync("UPDATE notifications SET is_read=TRUE WHERE id IN (SELECT id FROM notifications WHERE user_id=$1 AND is_read=false LIMIT 5000)", me);
-            total += static_cast<long long>(done.size());
-            if (done.size() < 5000) break;
-        }
+        // One set-based UPDATE instead of up to 40 batched round-trips of 5000
+        // rows each (up to 200k row locks while holding a critical-pool thread).
+        // RETURNING keeps the exact affected-row count without a second query.
+        auto done = db->execSqlSync(
+            "WITH upd AS (UPDATE notifications SET is_read=TRUE "
+            "WHERE user_id=$1 AND is_read=false RETURNING 1) SELECT COUNT(*) FROM upd", me);
+        if (!done.empty() && !done[0][0].isNull()) total = done[0][0].as<long long>();
         Json::Value out; out["ok"]=true; out["marked"]=static_cast<Json::Int64>(total);
         cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
@@ -485,7 +488,7 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     }
     if (g_groq && !text.empty()) {
         try {
-            services::ModerationResult mod = g_groq->moderate("تعليق", "", text, "ar");
+            services::ModerationResult mod = ::utils::moderateOnPool("تعليق", "", text, "ar", 5, 7);
             if (!mod.providerFailed && !mod.isSafe) {
                 Json::Value e; e["error"]="content_policy_violation";
                 e["reason"] = mod.reason.empty() ? "comment violated community safety guidelines" : mod.reason;
