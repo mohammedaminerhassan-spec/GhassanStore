@@ -268,6 +268,19 @@ class ChatViewModel @Inject constructor(
             }
         }
     }
+    private val pendingIdempotencyKeys = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /**
+     * Mint ONE idempotency key per logical send and reuse it across retries.
+     * MessagingStore previously generated a fresh UUID per attempt, so the
+     * server's ON CONFLICT (conversation_id, sender_id, idempotency_key) dedupe
+     * could never fire: a response lost to a network switch or process death
+     * produced a duplicate message in the database on retry.
+     */
+    private fun idempotencyKeyFor(conversationId: String, tempId: String): String =
+        pendingIdempotencyKeys.getOrPut("$conversationId:$tempId") { java.util.UUID.randomUUID().toString() }
+    private fun clearIdempotencyKey(conversationId: String, tempId: String) {
+        pendingIdempotencyKeys.remove("$conversationId:$tempId")
+    }
     fun sendTextMessage(conversationId: String, text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -297,12 +310,15 @@ class ChatViewModel @Inject constructor(
             if (conv.id == conversationId) conv.copy(lastMessage = clean, time = nowTime) else conv
         }
         viewModelScope.launch {
-            val result = messageRepository.sendMessage(conversationId, clean)
+            val idem = idempotencyKeyFor(conversationId, tempId)
+            val result = messageRepository.sendMessage(conversationId, clean, idem)
             if (result !is Result.Success) {
                 _messages.value = _messages.value.filterNot { it.id == tempId }
+                // Keep the key: a retry of this same send must still de-dupe.
                 _error.value = "تعذر إرسال الرسالة حالياً"
                 return@launch
             }
+            clearIdempotencyKey(conversationId, tempId)
             try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
     }
@@ -335,7 +351,7 @@ class ChatViewModel @Inject constructor(
                 _error.value = "فشل رفع الرسالة الصوتية"
                 return@launch
             }
-            val sent = messageRepository.sendVoiceMessage(conversationId, uploaded, durationSeconds)
+            val sent = messageRepository.sendVoiceMessage(conversationId, uploaded, durationSeconds, idempotencyKeyFor(conversationId, optimisticMsg.id))
             if (sent !is Result.Success) {
                 _messages.value = _messages.value.filterNot { it.id == optimisticMsg.id }
                 _error.value = "تعذر إرسال الرسالة حالياً"
@@ -373,7 +389,7 @@ class ChatViewModel @Inject constructor(
                 _error.value = "فشل رفع الملف"
                 return@launch
             }
-            val sent = messageRepository.sendFileMessage(conversationId, uploaded, fileName, fileSize, mimeType)
+            val sent = messageRepository.sendFileMessage(conversationId, uploaded, fileName, fileSize, mimeType, idempotencyKeyFor(conversationId, optimisticMsg.id))
             if (sent !is Result.Success) {
                 _messages.value = _messages.value.filterNot { it.id == optimisticMsg.id }
                 _error.value = "تعذر إرسال الملف حالياً"
@@ -428,7 +444,8 @@ class ChatViewModel @Inject constructor(
                     currency = product.currency,
                     imageUri = product.image,
                     merchantId = ""
-                )
+                ),
+                idempotencyKeyFor(conversationId, tempId)
             )
             if (result !is Result.Success) {
                 _messages.value = _messages.value.filterNot { it.id == tempId }
@@ -466,7 +483,7 @@ class ChatViewModel @Inject constructor(
             if (conv.id == conversationId) conv.copy(lastMessage = previewText, time = nowTime) else conv
         }
         viewModelScope.launch {
-            val result = messageRepository.sendLocationMessage(conversationId, lat, lng, address, name)
+            val result = messageRepository.sendLocationMessage(conversationId, lat, lng, address, name, idempotencyKeyFor(conversationId, tempId))
             if (result !is Result.Success) {
                 _messages.value = _messages.value.filterNot { it.id == tempId }
                 _error.value = "تعذر إرسال الموقع حالياً"
