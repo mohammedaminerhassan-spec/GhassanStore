@@ -30,30 +30,39 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_buyer_status
 DO $$
 DECLARE
     bad_row RECORD;
+    v_bad_count BIGINT;
 BEGIN
-    FOR bad_row IN
-        SELECT ctid::text AS rid, metadata_json
-        FROM notifications
-        WHERE metadata_json IS NOT NULL
-          AND metadata_json <> ''
-        LIMIT 1
-    LOOP
-        BEGIN
-            PERFORM bad_row.metadata_json::jsonb;
-        EXCEPTION WHEN others THEN
-            RAISE EXCEPTION
-                'notifications.metadata_json contains invalid JSON (row %); clean it before migrating', bad_row.rid;
-        END;
-    END LOOP;
+    -- Must scan every row, not LIMIT 1. Sampling one row let a table with any
+    -- number of malformed values pass the pre-flight and then fail hard inside
+    -- the ALTER below, aborting the whole migration run before 25's quarantine
+    -- step could clean them up.
+    SELECT count(*) INTO v_bad_count
+    FROM notifications
+    WHERE metadata_json IS NOT NULL
+      AND metadata_json <> ''
+      AND NOT (metadata_json ~ '^\s*[\[{]');
+    IF v_bad_count > 0 THEN
+        RAISE EXCEPTION
+            'notifications.metadata_json has % non-object row(s); run 25_notifications_jsonb_safety.sql first to quarantine them', v_bad_count;
+    END IF;
 END $$;
 DO $$
 DECLARE
     current_type TEXT;
+    v_bad BIGINT;
 BEGIN
+    SELECT count(*) INTO v_bad
+    FROM notifications
+    WHERE metadata_json IS NOT NULL
+      AND metadata_json <> ''
+      AND NOT (metadata_json ~ '^\s*[\[{]');
     SELECT data_type INTO current_type
     FROM information_schema.columns
     WHERE table_name = 'notifications' AND column_name = 'metadata_json';
-    IF current_type IS DISTINCT FROM 'jsonb' THEN
+    -- Only convert when the table is actually clean. If it is not, leave the
+    -- column as TEXT and let 25_notifications_jsonb_safety.sql quarantine the
+    -- bad rows and perform the cast.
+    IF v_bad = 0 AND current_type IS DISTINCT FROM 'jsonb' THEN
         ALTER TABLE notifications ALTER COLUMN metadata_json DROP DEFAULT;
         ALTER TABLE notifications ALTER COLUMN metadata_json TYPE jsonb
             USING COALESCE(NULLIF(metadata_json, ''), '{}')::jsonb;

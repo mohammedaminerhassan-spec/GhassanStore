@@ -20,30 +20,40 @@ DECLARE
     v_next TEXT;
     v_rows integer;
 BEGIN
-    LOOP
-        WITH picked AS (
-            SELECT p.id
+        CREATE TEMP TABLE IF NOT EXISTS gs_merchant_name_batch (
+            id TEXT PRIMARY KEY,
+            merchant_id TEXT NOT NULL
+        ) ON COMMIT DROP;
+        LOOP
+            -- Cursor must advance by the batch just processed. max(id) over the
+            -- remaining table jumped to the global maximum on the first pass.
+            TRUNCATE gs_merchant_name_batch;
+            INSERT INTO gs_merchant_name_batch (id, merchant_id)
+            SELECT p.id, p.merchant_id
               FROM products p
               JOIN merchants m ON m.id = p.merchant_id
              WHERE p.id > v_cursor
                AND (p.merchant_name IS NULL OR p.merchant_name = '' OR p.merchant_name <> m.name)
              ORDER BY p.id
-             LIMIT v_batch
-        ), upd AS (
-            UPDATE products p
-               SET merchant_name = m.name
-              FROM picked k
-              JOIN merchants m ON m.id = p.merchant_id
-             WHERE p.id = k.id
-            RETURNING 1
-        )
-        SELECT count(*) INTO v_rows FROM upd;
-        SELECT COALESCE(max(p.id), '') INTO v_next FROM products p WHERE p.id > v_cursor;
-        v_cursor := v_next;
-        EXIT WHEN v_next = '';
-    END LOOP;
+             LIMIT v_batch;
+            GET DIAGNOSTICS v_rows = ROW_COUNT;
+            EXIT WHEN v_rows = 0;
+            SELECT max(b.id) INTO v_next FROM gs_merchant_name_batch b;
+            WITH picked AS (
+                SELECT b.id, b.merchant_id FROM gs_merchant_name_batch b
+            ), upd AS (
+                UPDATE products p
+                   SET merchant_name = m.name
+                  FROM picked k
+                  JOIN merchants m ON m.id = k.merchant_id
+                 WHERE p.id = k.id
+                RETURNING 1
+            )
+            SELECT count(*) INTO v_rows FROM upd;
+            v_cursor := v_next;
+        END LOOP;
     RAISE NOTICE '10_architecture_fixes: merchant_name backfill completed';
-END $$;
+    END $$;
 CREATE OR REPLACE FUNCTION sync_product_merchant_name() RETURNS trigger AS $$
 BEGIN
   IF NEW.name IS DISTINCT FROM OLD.name THEN

@@ -84,14 +84,25 @@ DECLARE
     v_rows bigint := 0;
     v_cursor TEXT := '';
     v_next TEXT;
+    v_picked integer;
 BEGIN
+    -- Batch into a temp table so the cursor advances by the batch that was just
+    -- processed. Computing max(id) over the whole remaining table jumped the
+    -- cursor to the global maximum on the first pass, so the loop exited after
+    -- exactly one batch and every counter past it stayed drifted forever.
+    CREATE TEMP TABLE IF NOT EXISTS gs_reconcile_batch (id TEXT PRIMARY KEY) ON COMMIT DROP;
     LOOP
+        TRUNCATE gs_reconcile_batch;
+        INSERT INTO gs_reconcile_batch (id)
+        SELECT m.id FROM merchants m
+         WHERE m.id > v_cursor
+         ORDER BY m.id
+         LIMIT v_batch;
+        GET DIAGNOSTICS v_picked = ROW_COUNT;
+        EXIT WHEN v_picked = 0;
+        SELECT max(b.id) INTO v_next FROM gs_reconcile_batch b;
         WITH picked AS (
-            SELECT m.id
-              FROM merchants m
-             WHERE m.id > v_cursor
-             ORDER BY m.id
-             LIMIT v_batch
+            SELECT b.id FROM gs_reconcile_batch b
         ), upd AS (
             UPDATE merchants m
                SET products_count = COALESCE(pc.n, 0),
@@ -108,19 +119,22 @@ BEGIN
             RETURNING 1
         )
         SELECT count(*) INTO v_rows FROM upd;
-        SELECT COALESCE(max(m.id), '') INTO v_next FROM merchants m WHERE m.id > v_cursor;
         v_cursor := v_next;
         v_total := v_total + v_rows;
-        EXIT WHEN v_next = '';
     END LOOP;
     v_cursor := '';
     LOOP
+        TRUNCATE gs_reconcile_batch;
+        INSERT INTO gs_reconcile_batch (id)
+        SELECT r.id FROM reels r
+         WHERE r.id > v_cursor
+         ORDER BY r.id
+         LIMIT v_batch;
+        GET DIAGNOSTICS v_picked = ROW_COUNT;
+        EXIT WHEN v_picked = 0;
+        SELECT max(b.id) INTO v_next FROM gs_reconcile_batch b;
         WITH picked AS (
-            SELECT r.id
-              FROM reels r
-             WHERE r.id > v_cursor
-             ORDER BY r.id
-             LIMIT v_batch
+            SELECT b.id FROM gs_reconcile_batch b
         ), upd AS (
             UPDATE reels r
                SET comments_count = COALESCE(cc.n, 0)
@@ -131,10 +145,8 @@ BEGIN
             RETURNING 1
         )
         SELECT count(*) INTO v_rows FROM upd;
-        SELECT COALESCE(max(r.id), '') INTO v_next FROM reels r WHERE r.id > v_cursor;
         v_cursor := v_next;
         v_total := v_total + v_rows;
-        EXIT WHEN v_next = '';
     END LOOP;
     RAISE NOTICE 'reconcile_denormalized_counters: rows corrected=%', v_total;
     RETURN v_total;
