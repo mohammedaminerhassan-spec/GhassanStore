@@ -84,7 +84,13 @@ void WorkerPools::startAll() {
     }
     if (effCores > 16) effCores = 16;
     const int poolCeiling = std::max(2, static_cast<int>(effCores) * 4);
-    const int totalBudget = std::max(24, static_cast<int>(effCores) * 12);
+    // Worker pools are I/O-bound (DB, Redis, HTTPS), not CPU-bound: threads spend
+    // their time parked, so thread count is bounded by connection pools and fds,
+    // not by cores. Sizing the budget off cores starves every pool to a single
+    // thread on a small box, which turns one slow provider call into a full stall
+    // of that endpoint category. The budget exists only as a guard rail against
+    // absurd misconfiguration, so keep it well above the shipped profile.
+    const int totalBudget = std::max(48, static_cast<int>(effCores) * 24);
     int t[15] = {
         envThreads("CPU_THREADS", 2, poolCeiling),
         envThreads("CRITICAL_THREADS", 3, poolCeiling),
@@ -107,9 +113,14 @@ void WorkerPools::startAll() {
     if (total > totalBudget) {
         LOG_WARN << "[WorkerPools] worker thread total " << total << " exceeds budget "
                   << totalBudget << " for " << hw << " cores - scaling all pools down proportionally";
+        // Never crush a pool to a single thread: a 1-thread pool means one slow
+        // blocking call (LLM, Redis, HTTP) stalls that whole endpoint category.
+        constexpr int kMinPool = 2;
         int scaled = 0;
-        for (int& v : t) { v = std::max(1, (v * totalBudget) / total); scaled += v; }
+        for (int& v : t) { v = std::max(kMinPool, (v * totalBudget) / total); scaled += v; }
         total = scaled;
+        LOG_WARN << "[WorkerPools] after downscale total = " << total
+                 << " (floor " << kMinPool << " thread/pool)";
     }
     LOG_INFO << "[WorkerPools] total worker threads = " << total << " (hw_cores=" << hw
              << ", cgroup_quota=" << quota << ", effective_cores=" << effCores
