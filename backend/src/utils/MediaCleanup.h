@@ -2,6 +2,9 @@
 #include <drogon/orm/DbClient.h>
 #include <cstddef>
 #include <string>
+#include <vector>
+#include <json/json.h>
+#include "JsonWrite.h"
 namespace utils {
 enum class AssetKind { Product, Reel, Private, Comment, Avatar, Chat };
 enum class StorageKind { Local, Cloudinary };
@@ -67,6 +70,85 @@ public:
                 "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id",
                 storage, local, publicId, ownerId, kindName,
                 refTable, refId, std::to_string(size), mime);
+        } catch (...) {}
+    }
+
+    // Batched variant of attachUrl().
+    //
+    // attachUrl() issues two statements per media URL. A product with twelve
+    // images therefore performed up to thirty round-trips to PostgreSQL while
+    // holding a transaction (and therefore a pooled connection) open. This
+    // version performs the same work in exactly two statements, whatever the
+    // number of URLs, by passing the whole batch as one JSONB array and
+    // expanding it with jsonb_to_recordset().
+    template <typename Exec>
+    static void attachUrls(const Exec& exec,
+                           AssetKind kind,
+                           const std::string& ownerId,
+                           const std::string& refTable,
+                           const std::string& refId,
+                           const std::vector<std::string>& urls) {
+        if (!exec) return;
+        if (refTable.empty() || refId.empty() || refId.size() > 128 || refTable.size() > 64) return;
+        if (ownerId.empty() || ownerId.size() > 128) return;
+        if (urls.empty()) return;
+
+        // Build one JSONB array describing every asset of this batch.
+        std::string batch;
+        batch.reserve(urls.size() * 160 + 2);
+        batch.push_back('[');
+        bool first = true;
+        for (const auto& url : urls) {
+            if (url.empty() || url.size() > 2048) continue;
+            const std::string local = localRelativePath(url);
+            const bool localHit = !local.empty();
+            const std::string publicId = localHit ? std::string() : cloudinaryPublicId(url);
+            if (!localHit && publicId.empty()) continue;
+            const std::string storage = storageKindName(localHit ? StorageKind::Local : StorageKind::Cloudinary);
+            const long long size = fileSizeOf(url);
+            const std::string mime = mimeForExtension(extensionOf(url));
+            if (!first) batch.push_back(',');
+            first = false;
+            batch += "{\"storage_kind\":";
+            batch += ::utils::jsonString(Json::Value(storage));
+            batch += ",\"local_path\":";
+            batch += ::utils::jsonString(Json::Value(local));
+            batch += ",\"remote_public_id\":";
+            batch += ::utils::jsonString(Json::Value(publicId));
+            batch += ",\"byte_size\":";
+            batch += std::to_string(size < 0 ? 0 : size);
+            batch += ",\"mime_type\":";
+            batch += ::utils::jsonString(Json::Value(mime));
+            batch += "}";
+        }
+        batch.push_back(']');
+        if (first) return;  // nothing usable in the batch
+
+        const std::string kindName = assetKindName(kind);
+        // 1) Bind assets that were uploaded before their owner existed
+        //    (orphans) to the new reference.
+        try {
+            exec->execSqlSync(
+                "UPDATE media_assets m SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
+                "deleted_at=NULL, purged_at=NULL, byte_size=v.byte_size, mime_type=v.mime_type "
+                "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
+                "remote_public_id text, byte_size bigint, mime_type text) "
+                "WHERE m.storage_kind=v.storage_kind AND m.local_path=v.local_path "
+                "AND m.remote_public_id=v.remote_public_id "
+                "AND m.ref_table='' AND m.ref_id='' AND m.deleted_at IS NOT NULL",
+                refTable, refId, kindName, ownerId, batch);
+        } catch (...) {}
+        // 2) Register the assets that are still unknown.
+        try {
+            exec->execSqlSync(
+                "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
+                "SELECT v.storage_kind, v.local_path, v.remote_public_id, $1, $2, $3, $4, v.byte_size, v.mime_type "
+                "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
+                "remote_public_id text, byte_size bigint, mime_type text) "
+                "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id) DO UPDATE SET "
+                "deleted_at=NULL, purged_at=NULL, byte_size=EXCLUDED.byte_size, "
+                "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id",
+                ownerId, kindName, refTable, refId, batch);
         } catch (...) {}
     }
     static void markDeletedByRef(const drogon::orm::DbClientPtr& db,

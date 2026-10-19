@@ -8,11 +8,13 @@
 #include "../utils/WorkerPools.h"
 #include "../utils/ModerationRunner.h"
 #include <drogon/utils/Utilities.h>
+#include <drogon/orm/Transaction.h>
 #include <json/json.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <sstream>
 #include <vector>
@@ -285,7 +287,10 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
         "COALESCE(m.media_url,'') AS media_url,m.is_read,m.timestamp,m.conversation_seq,"
         "COALESCE(m.duration_seconds,0) AS duration_seconds,COALESCE(m.file_name,'') AS file_name,"
         "COALESCE(m.file_size,0) AS file_size,COALESCE(m.mime_type,'') AS mime_type,"
-        "COALESCE(m.thumbnail_url,'') AS thumbnail_url,COALESCE(m.product_json,'') AS product_json";
+        "COALESCE(m.thumbnail_url,'') AS thumbnail_url,"
+        // left(..., 8192) bounds the payload of a page: a legacy row that
+        // still carries a large blob cannot blow the response up to megabytes.
+        "left(COALESCE(m.product_json,''),8192) AS product_json";
     const std::string base =
         "SELECT " + messageCols +
         " FROM messages m JOIN merchants u ON u.id=m.sender_id WHERE m.conversation_id=$1";
@@ -415,7 +420,11 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     }
     if (text.size() > 2000 || media.size() > 4096 || idem.size() > 128 ||
         fileName.size() > 255 || mimeType.size() > 128 || thumbnailUrl.size() > 4096 ||
-        productJson.size() > 65536 || !validMessageType(type)) {
+        productJson.size() > 8192 || !validMessageType(type)) {
+        // A shared product is a small object (id, title, price, currency,
+        // image). The old 64 KB ceiling meant a single message could carry a
+        // 64 KB blob, and a page of 100 such messages produced a 6.4 MB
+        // response that had to be parsed and re-serialised on both sides.
         cb(errorResp(k400BadRequest, "invalid_message"));
         return;
     }
@@ -425,6 +434,12 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
         [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
          thumbnailUrl, blobJson, replyLoop](auto&& done) {
+            // The transaction handle is declared outside the try block so that
+            // the catch clauses can roll it back explicitly. Drogon COMMITS a
+            // transaction whose destructor runs without an explicit commit or
+            // rollback, which used to commit the conversation sequence bump
+            // even though the message row had never been inserted.
+            std::shared_ptr<drogon::orm::Transaction> trx;
             try {
                 auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
@@ -446,7 +461,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                         return;
                     }
                 }
-                auto trx = db->newTransaction();
+                trx = db->newTransaction();
                 if (!trx) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
                 try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
                 auto memberRows = trx->execSqlSync(
@@ -594,9 +609,11 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 ack["conversation_seq"] = Json::Int64(seq);
                 done(::utils::jsonResponse(ack));
             } catch (const std::exception& ex) {
+                if (trx) { try { trx->rollback(); } catch (...) {} }
                 LOG_ERROR << "send message failed: " << ex.what();
                 done(errorResp(k503ServiceUnavailable, "message_send_failed"));
             } catch (...) {
+                if (trx) { try { trx->rollback(); } catch (...) {} }
                 LOG_ERROR << "send message failed: unknown exception";
                 done(errorResp(k503ServiceUnavailable, "message_send_failed"));
             }

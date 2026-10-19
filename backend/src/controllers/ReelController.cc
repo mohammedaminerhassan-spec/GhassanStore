@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <optional>
 #include "../services/GroqService.h"
 #include "../utils/Globals.h"
 #include "../utils/AuthGuard.h"
@@ -143,76 +144,146 @@ int readBoundedInt(const Json::Value& j, const char* key, int lo, int hi, int de
     if (asInt < lo || asInt > hi) return -1;
     return static_cast<int>(asInt);
 }
+
+// ---------------------------------------------------------------------------
+// Reel feed query parsing / caching
+// ---------------------------------------------------------------------------
+struct ReelListQuery {
+    int limit = 50;
+    std::string merchantId;
+    std::string cursor;
+    bool hasCursor = false;
+    long long cursorDate = 0;
+    std::string cursorId;
+    const char* errorCode = nullptr;  // set when the request is malformed
+};
+
+bool parseReelListQuery(const drogon::HttpRequestPtr& req, ReelListQuery& q) {
+    int limit = 50;
+    try { if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit")); } catch (...) {}
+    q.limit = std::clamp(limit, 1, 100);
+
+    q.merchantId = req->getParameter("merchant_id");
+    if (q.merchantId.empty()) q.merchantId = req->getParameter("merchantId");
+    if (q.merchantId.empty()) q.merchantId = req->getParameter("user_id");
+    if (q.merchantId.size() > 128) q.merchantId.resize(128);
+
+    q.cursor = req->getParameter("cursor");
+    if (q.cursor.size() > 512) { q.errorCode = "invalid_cursor"; return false; }
+    if (!q.cursor.empty()) {
+        const std::string decoded = ::utils::JwtUtil::base64UrlDecode(q.cursor);
+        const auto sep = decoded.find(':');
+        if (sep == std::string::npos) { q.errorCode = "invalid_cursor"; return false; }
+        try {
+            q.cursorDate = std::stoll(decoded.substr(0, sep));
+            q.cursorId = decoded.substr(sep + 1);
+            if (q.cursorId.size() > 128) { q.errorCode = "invalid_cursor"; return false; }
+            q.hasCursor = !q.cursorId.empty();
+        } catch (...) {
+            q.errorCode = "invalid_cursor";
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string reelListCacheKey(const ReelListQuery& q) {
+    const std::string rawKey = q.merchantId + ":" + q.cursor + ":" + std::to_string(q.limit);
+    return ::utils::LruCache::versionedKey("reels", rawKey);
+}
+
+std::string packReelListCache(const std::string& nextCursor, bool hasMore, std::size_t count,
+                               const std::string& body) {
+    std::string out;
+    out.reserve(body.size() + 64);
+    out += nextCursor;
+    out.push_back('\n');
+    out += hasMore ? "1" : "0";
+    out.push_back('\n');
+    out += std::to_string(count);
+    out.push_back('\n');
+    out += body;
+    return out;
+}
+
+HttpResponsePtr reelListResponseFromCache(const std::string& cached, const char* hitVal) {
+    std::string cursorOut, bodyOut, hasMoreOut = "false", totalOut;
+    if (!cached.empty() && cached[0] != '[') {
+        const size_t p1 = cached.find('\n');
+        const size_t p2 = p1 == std::string::npos ? std::string::npos : cached.find('\n', p1 + 1);
+        const size_t p3 = p2 == std::string::npos ? std::string::npos : cached.find('\n', p2 + 1);
+        if (p1 != std::string::npos && p2 != std::string::npos && p3 != std::string::npos) {
+            cursorOut = cached.substr(0, p1);
+            hasMoreOut = cached.substr(p1 + 1, p2 - p1 - 1) == "1" ? "true" : "false";
+            totalOut = cached.substr(p2 + 1, p3 - p2 - 1);
+            bodyOut = cached.substr(p3 + 1);
+        } else {
+            bodyOut = cached;
+        }
+    } else {
+        bodyOut = cached;
+    }
+    auto r = HttpResponse::newHttpResponse();
+    r->setBody(bodyOut);
+    ::utils::markJson(r);
+    r->addHeader("X-Cache", hitVal);
+    r->addHeader("Cache-Control", "public, max-age=10, stale-while-revalidate=30");
+    r->addHeader("X-Has-More", hasMoreOut);
+    if (!cursorOut.empty()) {
+        r->addHeader("X-Next-Cursor", cursorOut);
+        r->addHeader("X-Prefetch-Next", cursorOut);
+    }
+    if (!totalOut.empty()) r->addHeader("X-Total-Count", totalOut);
+    return r;
+}
+
+// Event-loop fast path: answer from the in-process L1 map without occupying a
+// worker thread.
+std::optional<HttpResponsePtr> fastReelListResponse(const drogon::HttpRequestPtr& req) {
+    ReelListQuery q;
+    if (!parseReelListQuery(req, q)) return std::nullopt;
+    const std::string cacheKey = reelListCacheKey(q);
+    auto cached = ::utils::LruCache::instance().getShared(cacheKey);
+    if (!cached) return std::nullopt;
+    return reelListResponseFromCache(*cached, "HIT");
+}
 }
 void ReelController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
-        [this, req](auto&& workerCb) {
-            this->listBlocking(req, std::move(workerCb));
+    // Fast path: a feed page that is already in the in-process L1 map is
+    // answered straight from the I/O thread.
+    ::utils::serveFastOrOffload(
+        [req]() -> std::optional<HttpResponsePtr> { return fastReelListResponse(req); },
+        [this, req](std::function<void(const HttpResponsePtr&)>&& inner) {
+            ::utils::offloadCallback(::utils::WorkerPools::readPool(),
+                [this, req](auto&& workerCb) {
+                    this->listBlocking(req, std::move(workerCb));
+                },
+                std::move(inner));
         },
         std::move(cb));
 }
 void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    int limit = 50;
-    try { if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit")); } catch (...) {}
-    limit = std::clamp(limit, 1, 100);
-    std::string merchantId = req->getParameter("merchant_id");
-    if (merchantId.empty()) merchantId = req->getParameter("merchantId");
-    if (merchantId.empty()) merchantId = req->getParameter("user_id");
-    if (merchantId.size() > 128) merchantId.resize(128);
-    const std::string cursor = req->getParameter("cursor");
-    bool hasCursor = false;
-    long long cursorDate = 0;
-    std::string cursorId;
-    if (cursor.size() > 512) {
-        Json::Value e; e["error"] = "invalid_cursor";
+    ReelListQuery q;
+    if (!parseReelListQuery(req, q)) {
+        Json::Value e; e["error"] = q.errorCode ? q.errorCode : "invalid_request";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    if (!cursor.empty()) {
-        const std::string decoded = ::utils::JwtUtil::base64UrlDecode(cursor);
-        const auto sep = decoded.find(':');
-        if (sep == std::string::npos) {
-            Json::Value e; e["error"] = "invalid_cursor";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
-        }
-        try { cursorDate = std::stoll(decoded.substr(0, sep)); cursorId = decoded.substr(sep + 1); hasCursor = !cursorId.empty(); }
-        catch (...) { Json::Value e; e["error"] = "invalid_cursor"; auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-        if (cursorId.size() > 128) {
-            Json::Value e; e["error"] = "invalid_cursor";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
-        }
-    }
+    const int limit = q.limit;
+    const std::string& merchantId = q.merchantId;
+    const bool hasCursor = q.hasCursor;
+    const long long cursorDate = q.cursorDate;
+    const std::string& cursorId = q.cursorId;
     const int fetchLimit = std::min(limit + 1, 101);
-    const std::string rawKey = merchantId + ":" + cursor + ":" + std::to_string(limit);
-    const std::string cacheKey = ::utils::LruCache::versionedKey("reels", rawKey);
-    auto serveCached = [&](const std::string& cached, const char* hitVal) {
-        std::string cursorOut, bodyOut, hasMoreOut = "false", totalOut;
-        if (!cached.empty() && cached[0] != '[') {
-            size_t p1 = cached.find('\n');
-            size_t p2 = p1 == std::string::npos ? std::string::npos : cached.find('\n', p1 + 1);
-            size_t p3 = p2 == std::string::npos ? std::string::npos : cached.find('\n', p2 + 1);
-            if (p1 != std::string::npos && p2 != std::string::npos && p3 != std::string::npos) {
-                cursorOut = cached.substr(0, p1);
-                hasMoreOut = cached.substr(p1 + 1, p2 - p1 - 1) == "1" ? "true" : "false";
-                totalOut = cached.substr(p2 + 1, p3 - p2 - 1);
-                bodyOut = cached.substr(p3 + 1);
-            } else { bodyOut = cached; }
-        } else { bodyOut = cached; }
-        auto r = HttpResponse::newHttpResponse(); r->setBody(bodyOut); ::utils::markJson(r); r->addHeader("X-Cache", hitVal);
-        r->addHeader("Cache-Control", "public, max-age=10, stale-while-revalidate=30");
-        r->addHeader("X-Has-More", hasMoreOut);
-        if (!cursorOut.empty()) {
-            r->addHeader("X-Next-Cursor", cursorOut);
-            r->addHeader("X-Prefetch-Next", cursorOut);
-        }
-        if (!totalOut.empty()) r->addHeader("X-Total-Count", totalOut);
-        cb(r);
-    };
+    const std::string cacheKey = reelListCacheKey(q);
     if (auto c = ::utils::LruCache::instance().getShared(cacheKey)) {
-        serveCached(*c, "HIT"); return;
+        cb(reelListResponseFromCache(*c, "HIT"));
+        return;
     }
     std::string rv;
     if (::utils::RedisCache::instance().get(cacheKey, rv)) {
-        ::utils::LruCache::instance().put(cacheKey, rv, 10); serveCached(rv, "HIT-REDIS"); return;
+        ::utils::LruCache::instance().put(cacheKey, rv, 10);
+        cb(reelListResponseFromCache(rv, "HIT-REDIS"));
+        return;
     }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -252,21 +323,13 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         thread_local Json::StreamWriterBuilder wb;
         wb["indentation"] = ""; wb["emitUTF8"] = true;
         const std::string body = Json::writeString(wb, arr);
-        auto resp = HttpResponse::newHttpResponse();
-        resp->setBody(body);
-        ::utils::markJson(resp);
-        resp->addHeader("Cache-Control", "public, max-age=10, stale-while-revalidate=30");
-        resp->addHeader("X-Total-Count", std::to_string(arr.size()));
-        resp->addHeader("X-Cache", "MISS");
-        resp->addHeader("X-Has-More", hasMore ? "true" : "false");
+        std::string cacheVal = packReelListCache(nextCursor, hasMore, arr.size(), body);
+        auto resp = reelListResponseFromCache(cacheVal, "MISS");
         if (!nextCursor.empty()) {
-            resp->addHeader("X-Next-Cursor", nextCursor);
-            resp->addHeader("X-Prefetch-Next", nextCursor);
             resp->addHeader("Link", "</api/v1/reels?limit=" + std::to_string(limit) + "&cursor=" + nextCursor + ">; rel=\"next\"");
         }
-        const std::string cacheVal = nextCursor + "\n" + (hasMore ? "1" : "0") + "\n" + std::to_string(arr.size()) + "\n" + body;
-        ::utils::LruCache::instance().put(cacheKey, cacheVal, 10);
         ::utils::RedisCache::instance().set(cacheKey, cacheVal, 10);
+        ::utils::LruCache::instance().put(cacheKey, std::move(cacheVal), 10);
         cb(resp);
     } catch (const std::exception& e) {
         LOG_ERROR << "reel list failed: " << e.what();
@@ -413,9 +476,15 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         }
         if (ins.empty()) { trx->rollback(); Json::Value e; e["error"]="reel not created"; auto r=::utils::jsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return; }
         const std::string kindRef = "reels";
-        ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Reel, uid, kindRef, id, video_uri);
-        ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Reel, uid, kindRef, id, thumb);
-        ::utils::MediaCleanup::attachUrl(trx, ::utils::AssetKind::Reel, uid, kindRef, id, audio);
+        {
+            // One batched statement pair instead of two per media URL.
+            std::vector<std::string> mediaUrls;
+            mediaUrls.reserve(3);
+            if (!video_uri.empty()) mediaUrls.push_back(video_uri);
+            if (!thumb.empty()) mediaUrls.push_back(thumb);
+            if (!audio.empty()) mediaUrls.push_back(audio);
+            ::utils::MediaCleanup::attachUrls(trx, ::utils::AssetKind::Reel, uid, kindRef, id, mediaUrls);
+        }
         trx.reset();
         ::utils::LruCache::incrementReelVersion();
         Json::Value out;

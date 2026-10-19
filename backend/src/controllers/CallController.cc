@@ -98,7 +98,11 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
         Json::Value err; err["error"]="unauthorized";
         auto r=::utils::jsonResponse(err); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-    expireStaleRingingCalls();
+    // NOTE: the stale-call sweep is NOT run here. It is an UPDATE ...
+    // RETURNING over the whole `calls` table and it is already scheduled
+    // every 30 seconds (see main.cc). Running it on every call-initiate
+    // request doubled the write load on `calls` and added a full UPDATE
+    // round-trip to the critical path of every single call.
     if (!callInitiateLimiter.allow(callerId)) {
         Json::Value err; err["error"]="too_many_calls";
         auto r=::utils::jsonResponse(err); r->setStatusCode(k429TooManyRequests); cb(r); return;
@@ -147,23 +151,23 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
             for (const auto& tok : tokens) {
                 const auto sendTask = [tok, cid, ch, ct, cn, av, crid] {
                     bool sent = false;
-                    for (int attempt = 0; attempt < 3 && !sent; ++attempt) {
-                        try {
-                            sent = g_fcm->sendCallIncoming(tok, cid, ch, ct, crid, cn, av);
-                        } catch (...) {}
-                        if (!sent && attempt < 2) {
-                            std::this_thread::sleep_for(std::chrono::milliseconds(150 * (attempt + 1)));
-                        }
-                    }
+                    // A single attempt: the push is a best-effort notification
+                    // and the callee is also reached over the WebSocket. The
+                    // previous 3-attempt loop slept up to 450 ms per token
+                    // (4.5 s for ten tokens) inside a worker thread.
+                    try {
+                        sent = g_fcm->sendCallIncoming(tok, cid, ch, ct, crid, cn, av);
+                    } catch (...) {}
                     if (!sent) {
-                        LOG_WARN << "call_push: failed to deliver push notification after retries for callId=" << cid;
+                        LOG_WARN << "call_push: failed to deliver push notification for callId=" << cid;
                     }
                 };
                 if (!::utils::WorkerPools::notificationPool().enqueue(sendTask)) {
-                    LOG_WARN << "call_push: notificationPool full, offloading to criticalPool for callId=" << cid;
-                    if (!::utils::WorkerPools::criticalPool().enqueue(sendTask)) {
-                        LOG_ERROR << "call_push: all worker pools full, dropping push notification for callId=" << cid;
-                    }
+                    // Never fall back to the critical pool: that pool serves
+                    // order creation, payments and product writes, and
+                    // starving it because the notification pool is saturated
+                    // turns a push backlog into a transaction outage.
+                    LOG_WARN << "call_push: notificationPool full, dropping push notification for callId=" << cid;
                 }
             }
         }

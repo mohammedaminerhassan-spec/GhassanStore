@@ -8,6 +8,7 @@
 #include "../utils/Cache.h"
 #include "../utils/ClientIp.h"
 #include "../utils/ApiUtil.h"
+#include "../utils/AuthGuard.h"
 #include "../services/AgoraService.h"
 #include "../services/EmailService.h"
 #include "../services/PasswordService.h"
@@ -85,6 +86,15 @@ AuthRateLimiter loginLimiter("rl:login", 10, 300);
 AuthRateLimiter providerLimiter("rl:provider", 12, 300);
 AuthRateLimiter refreshLimiter("rl:refresh", 30, 300);
 AuthRateLimiter checkEmailLimiter("rl:checkemail", 20, 300);
+// Account-enumeration hardening for /auth/check-email.
+//
+// The per-IP limit alone does not bound a botnet: 1000 source addresses
+// multiplied by 20 probes per 5 minutes is 66 lookups per second. Two extra
+// buckets bound the aggregate throughput and the per-address throughput, so a
+// leaked address list cannot be harvested quickly even from a distributed
+// scan. The budgets stay comfortably above a realistic sign-up rate.
+AuthRateLimiter checkEmailGlobalLimiter("rl:checkemail:all", 3000, 60);
+AuthRateLimiter checkEmailTargetLimiter("rl:checkemail:target", 5, 300);
 AuthRateLimiter verifyEmailLimiter("rl:verifyemail", 12, 300);
 AuthRateLimiter resetRequestLimiter("rl:resetreq", 6, 300);
 AuthRateLimiter resetVerifyLimiter("rl:resetver", 12, 300);
@@ -95,7 +105,8 @@ AuthRateLimiter agoraLimiter("rl:agora", 30, 60);
 AuthRateLimiter identifierLimiter("rl:ident", 10, 300);
 std::vector<AuthRateLimiter*> allLimiters() {
     return {&registerLimiter, &loginLimiter, &providerLimiter, &refreshLimiter,
-            &checkEmailLimiter, &verifyEmailLimiter, &resetRequestLimiter,
+            &checkEmailLimiter, &checkEmailGlobalLimiter, &checkEmailTargetLimiter,
+            &verifyEmailLimiter, &resetRequestLimiter,
             &resetVerifyLimiter, &resetApplyLimiter, &accountLimiter,
             &pushLimiter, &agoraLimiter, &identifierLimiter};
 }
@@ -421,8 +432,7 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
         Json::Value out; out["error"] = "unauthorized";
         auto r = ::utils::jsonResponse(out); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-    std::string tokenStr = auth.substr(7);
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId, tokenStr]() {
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId]() {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
             Json::Value e; e["error"] = "database_unavailable";
@@ -455,10 +465,12 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
                 return r;
             }
             Json::Value out;
-            // Return both "token" and "access_token" for Android Kotlin compatibility
-            out["token"] = tokenStr;
-            out["access_token"] = tokenStr;
-            // Do NOT return refresh_token from /me — client should use /auth/refresh instead
+            // The bearer token is deliberately NOT echoed back. The client
+            // already holds it and only consumes `user` from this response;
+            // returning the token would push a live credential into access
+            // logs, APM traces and any telemetry that records bodies.
+            // Do NOT return refresh_token from /me either — the client should
+            // use /auth/refresh instead.
             out["user"] = u;
             return ::utils::jsonResponse(out);
         } catch (const std::exception& e) {
@@ -500,7 +512,10 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
             trx.reset();
             ::utils::LruCache::incrementProductVersion();
             ::utils::LruCache::incrementReelVersion();
-            try { ::utils::LruCache::instance().del("ban:" + userId); } catch (...) {}
+            // Invalidate the ban cache under the shared key so that both the
+            // HTTP guard and the WebSocket guard observe the deletion.
+            try { ::utils::LruCache::instance().del(::utils::banCacheKey(userId)); } catch (...) {}
+            try { ::utils::RedisCache::instance().del(::utils::banCacheKey(userId)); } catch (...) {}
             Json::Value out; out["message"] = "deleted";
             return ::utils::jsonResponse(out);
         } catch (const std::exception& e) {
@@ -518,6 +533,10 @@ void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(co
     }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [ip, email]() {
         if (rateLimitedIp(ip, checkEmailLimiter)) return tooManyRequests();
+        // Bound the aggregate and the per-address probing rate as well: the
+        // per-IP bucket alone can be multiplied away by a botnet.
+        if (rateLimitedIp("__global__", checkEmailGlobalLimiter)) return tooManyRequests();
+        if (rateLimitedIp("target:" + email, checkEmailTargetLimiter)) return tooManyRequests();
         bool exists = false;
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -578,7 +597,18 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
                 ") RETURNING user_id",
                 email, hash);
             if (rows.empty()) {
-                try { trx->execSqlSync("UPDATE email_verification_tokens SET attempts=attempts+1 WHERE lower(email)=$1 AND used_at IS NULL AND expires_at>NOW()", email); } catch (...) {}
+                // The counter must be clamped. The column has a
+                // CHECK (attempts >= 0 AND attempts <= 5) constraint, so an
+                // unbounded `attempts = attempts + 1` raises a constraint
+                // violation once the counter is already at 5. The statement
+                // then failed inside a swallowed catch block, the counter
+                // never advanced and the OTP could be guessed indefinitely.
+                try {
+                    trx->execSqlSync(
+                        "UPDATE email_verification_tokens SET attempts=LEAST(attempts+1,5) "
+                        "WHERE lower(email)=$1 AND used_at IS NULL AND expires_at>NOW() AND attempts<5",
+                        email);
+                } catch (...) {}
                 out["error"]="invalid_code"; auto r=::utils::jsonResponse(out); r->setStatusCode(k400BadRequest); return r;
             }
             const std::string userId = rows[0]["user_id"].as<std::string>();

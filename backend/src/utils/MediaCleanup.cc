@@ -1,5 +1,6 @@
 #include "MediaCleanup.h"
 #include "Globals.h"
+#include "JsonWrite.h"
 #include <drogon/drogon.h>
 #include <trantor/utils/Logger.h>
 #include <algorithm>

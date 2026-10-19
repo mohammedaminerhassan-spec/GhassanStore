@@ -72,6 +72,16 @@ double cgroupCpuQuota() {
     }
     return 0.0;
 }
+int dbConnSlots() {
+    const char* e = std::getenv("DB_CONNS");
+    if (!e) return 8;
+    try {
+        int v = std::stoi(e);
+        return std::clamp(v, 1, 32);
+    } catch (...) {
+        return 8;
+    }
+}
 }
 void WorkerPools::startAll() {
     unsigned hw = std::thread::hardware_concurrency();
@@ -91,12 +101,19 @@ void WorkerPools::startAll() {
     // of that endpoint category. The budget exists only as a guard rail against
     // absurd misconfiguration, so keep it well above the shipped profile.
     const int totalBudget = std::max(48, static_cast<int>(effCores) * 24);
+    // The read pool is the only pool whose throughput is bounded by the
+    // DATABASE connection pool: every cache miss performs a blocking
+    // execSqlSync, so a read thread can only ever have one query in flight.
+    // Sizing it below the number of database connections leaves connections
+    // idle and the read path artificially serialised.
+    const int dbSlots = dbConnSlots();
+    const int readDefault = std::max(2, std::min(dbSlots, 8));
     int t[15] = {
         envThreads("CPU_THREADS", 2, poolCeiling),
         envThreads("CRITICAL_THREADS", 3, poolCeiling),        envThreads("CALL_THREADS", 1, poolCeiling),
         envThreads("ADMIN_THREADS", 1, poolCeiling),
         envThreads("HEALTH_THREADS", 1, poolCeiling),
-        envThreads("READ_THREADS", 2, poolCeiling),
+        envThreads("READ_THREADS", readDefault, poolCeiling),
         envThreads("CHAT_THREADS", 2, poolCeiling),
         envThreads("NOTIF_THREADS", 2, poolCeiling),
         envThreads("MEDIA_THREADS", 1, poolCeiling),

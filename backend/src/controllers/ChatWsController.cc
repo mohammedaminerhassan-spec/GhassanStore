@@ -1,7 +1,9 @@
 #include "ChatWsController.h"
 #include <drogon/drogon.h>
+#include <drogon/orm/Transaction.h>
 #include "../utils/Globals.h"
 #include "../utils/WorkerPools.h"
+#include "../utils/AuthGuard.h"
 #include "../utils/Cache.h"
 #include "../utils/TextUtil.h"
 #include "../services/FcmService.h"
@@ -21,6 +23,8 @@
 #include <vector>
 #include <queue>
 #include <memory>
+#include <unordered_set>
+#include <unordered_map>
 using namespace drogon;
 std::array<ChatWsController::Shard, ChatWsController::kShards> ChatWsController::shards_;
 static std::atomic<std::size_t> g_liveConns{0};
@@ -82,8 +86,13 @@ public:
     void submit(std::vector<WsSnapshot> toPing, std::vector<WsSnapshot> toClose, std::string pingStr) {
         {
             std::lock_guard<std::mutex> lk(mtx_);
-            if (queue_.size() >= 4) return;
-            queue_.push(Task{std::move(toPing), std::move(toClose), std::move(pingStr)});
+            // "Latest snapshot wins". The previous implementation kept a
+            // bounded queue and silently dropped the task when it was full.
+            // A dropped heartbeat means no pings are sent and idle
+            // connections are never reaped, which leaks connection objects,
+            // lastSeen entries and file descriptors under load.
+            pending_ = Task{std::move(toPing), std::move(toClose), std::move(pingStr)};
+            hasPending_ = true;
         }
         cv_.notify_one();
     }
@@ -94,10 +103,11 @@ private:
             Task t;
             {
                 std::unique_lock<std::mutex> lk(mtx_);
-                cv_.wait(lk, [this] { return !queue_.empty() || !running_.load(); });
-                if (!running_.load() && queue_.empty()) return;
-                t = std::move(queue_.front());
-                queue_.pop();
+                cv_.wait(lk, [this] { return hasPending_ || !running_.load(); });
+                if (!running_.load() && !hasPending_) return;
+                t = std::move(pending_);
+                pending_ = Task{};
+                hasPending_ = false;
             }
             for (auto& s : t.toPing) {
                 try { if (s.conn && s.conn->connected()) s.conn->send(t.pingStr); } catch (...) {}
@@ -111,18 +121,36 @@ private:
     std::atomic<bool> running_{false};
     std::mutex mtx_;
     std::condition_variable cv_;
-    std::queue<Task> queue_;
+    bool hasPending_ = false;
+    Task pending_;
     std::thread worker_;
 };
 bool isWsBannedCached(const std::string& userId, bool& known) {
     known = false;
     if (userId.empty()) { known = true; return false; }
-    const std::string key = "ban:" + userId;
+    // Same cache key as the HTTP path (utils::AuthGuard.h) so that a ban is
+    // only looked up once and invalidated by a single delete.
+    const std::string key = ::utils::banCacheKey(userId);
     if (auto c = ::utils::LruCache::instance().get(key)) { known = true; return *c == "1"; }
     return false;
 }
 void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnectionPtr& wsConn) {
+    // Only one ban lookup per user may be in flight. Without this guard every
+    // frame sent while the 60 s cache entry was expired enqueued its own
+    // database lookup, so a chatty user turned into a database query storm.
+    {
+        static std::mutex banMx;
+        static std::unordered_set<std::string> inFlight;
+        std::lock_guard<std::mutex> lk(banMx);
+        if (!inFlight.insert(userId).second) return;
+    }
     const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId, wsConn]() {
+        {
+            static std::mutex banMx;
+            static std::unordered_set<std::string> inFlight;
+            std::lock_guard<std::mutex> lk(banMx);
+            inFlight.erase(userId);
+        }
         bool banned = true;
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -162,7 +190,7 @@ void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnecti
             try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
             return;
         }
-        try { ::utils::LruCache::instance().put("ban:" + userId, banned ? "1" : "0", 60); } catch (...) {}
+        try { ::utils::LruCache::instance().put(::utils::banCacheKey(userId), banned ? "1" : "0", 60); } catch (...) {}
         if (banned) {
             LOG_WARN << "WS async-rejected banned user " << userId;
             try {
@@ -179,6 +207,12 @@ void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnecti
         }
     });
     if (!accepted) {
+        {
+            static std::mutex banMx;
+            static std::unordered_set<std::string> inFlight;
+            std::lock_guard<std::mutex> lk(banMx);
+            inFlight.erase(userId);
+        }
         LOG_WARN << "WS async ban check rejected: queue full, shutting down connection for user " << userId;
         try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
     }
@@ -355,7 +389,7 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
             try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
             return;
         }
-        try { ::utils::LruCache::instance().put("ban:" + userId, banned ? "1" : "0", 60); } catch (...) {}
+        try { ::utils::LruCache::instance().put(::utils::banCacheKey(userId), banned ? "1" : "0", 60); } catch (...) {}
         if (banned) {
             LOG_WARN << "WS rejected banned user " << userId;
             try {
@@ -398,14 +432,25 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     }
     Json::Value j;
     std::string errs;
-    std::istringstream iss(message);
+    // The frame is parsed on the WebSocket's event-loop thread. Copying it
+    // into an istringstream and rebuilding a CharReaderBuilder for every
+    // message cost hundreds of microseconds of pure CPU on the I/O thread per
+    // frame; a shared reader and a direct parse over the buffer do not.
+    static thread_local const Json::CharReaderBuilder kWsReader = [] {
+        Json::CharReaderBuilder b;
+        b["collectComments"] = false;
+        b["allowComments"] = false;
+        b["failIfExtra"] = false;
+        return b;
+    }();
+    std::unique_ptr<Json::CharReader> wsReader(kWsReader.newCharReader());
     auto sendWsError = [&wsConn](const std::string& code) {
         try {
             Json::Value e; e["type"] = "error"; e["error"] = code;
             if (wsConn && wsConn->connected()) wsConn->send(jsonCompact(e));
         } catch (...) {}
     };
-    if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) { sendWsError("invalid_json"); return; }
+    if (!wsReader->parse(message.data(), message.data() + message.size(), &j, &errs)) { sendWsError("invalid_json"); return; }
     const auto ctx = wsConn->getContext<WsCtx>();
     const std::string senderId = ctx ? ctx->userId : std::string{};
     if (senderId.empty()) { wsConn->shutdown(); return; }
@@ -591,7 +636,10 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
     const std::string mimeType = j.get("mimeType", j.get("mime_type", "")).asString();
     const std::string thumbnailUrl = j.get("thumbnailUrl", j.get("thumbnail_url", "")).asString();
     const std::string productJson = j.isMember("product") && j["product"].isObject() ? jsonCompact(j["product"]) : std::string{};
-    if (fileName.size() > 255 || mimeType.size() > 128 || thumbnailUrl.size() > 4096 || productJson.size() > 65536) { sendWsError("attachment_too_large"); return; }
+    // A shared product is a small object (id, title, price, currency, image).
+    // The old 64 KB ceiling allowed a single frame to carry a 64 KB blob,
+    // which was then stored, broadcast and parsed on every reader.
+    if (fileName.size() > 255 || mimeType.size() > 128 || thumbnailUrl.size() > 4096 || productJson.size() > 8192) { sendWsError("attachment_too_large"); return; }
     std::string mType = j.get("message_type", "text").asString();
     if (mType == "text" && j.isMember("messageType")) mType = j["messageType"].asString();
     if (msgType == "voice") mType = "voice";
@@ -643,6 +691,12 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 int64_t sequence{0};
                 int64_t timestamp{0};
             } result;
+            // Kept outside the try block so that the catch clauses can roll the
+            // transaction back explicitly. Drogon COMMITS a transaction whose
+            // destructor runs without an explicit commit or rollback, so a
+            // non-SQL exception used to commit the conversation sequence bump
+            // while the message row was never inserted.
+            std::shared_ptr<drogon::orm::Transaction> trx;
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) return;
@@ -694,7 +748,7 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                         }
                     }
                 }
-                auto trx = db->newTransaction();
+                trx = db->newTransaction();
                 if (!trx) return;
                 try { trx->execSqlSync("SET LOCAL statement_timeout='8s'"); } catch (...) {}
                 auto existing = trx->execSqlSync(
@@ -772,9 +826,25 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     }
                 }
             } catch (const std::exception& e) {
+                if (trx) { try { trx->rollback(); } catch (...) {} }
                 LOG_ERROR << "Chat persistence transaction failed: " << e.what();
+                try {
+                    Json::Value err;
+                    err["type"] = "error";
+                    err["code"] = "PERSIST_FAILED";
+                    err["reason"] = "message could not be stored, please retry";
+                    ChatWsController::sendToUser(senderId, err);
+                } catch (...) {}
                 return;
             } catch (...) {
+                if (trx) { try { trx->rollback(); } catch (...) {} }
+                try {
+                    Json::Value err;
+                    err["type"] = "error";
+                    err["code"] = "PERSIST_FAILED";
+                    err["reason"] = "message could not be stored, please retry";
+                    ChatWsController::sendToUser(senderId, err);
+                } catch (...) {}
                 return;
             }
             std::string senderName = senderId;
@@ -821,8 +891,35 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                 out["message"]["mimeType"] = mimeType;
                 out["message"]["thumbnailUrl"] = thumbnailUrl;
                 const std::string blob = locationJson.empty() ? productJson : locationJson;
-    if (!blob.empty()) { auto pv = Json::Value(); std::istringstream pis(blob); std::string perr; if (Json::parseFromStream(Json::CharReaderBuilder(), pis, &pv, &perr) && pv.isObject()) out["message"]["product"] = pv; }
-    if (mType == "location" && !locationJson.empty()) { auto lv = Json::Value(); std::istringstream lis(locationJson); std::string lerr; if (Json::parseFromStream(Json::CharReaderBuilder(), lis, &lv, &lerr) && lv.isObject()) out["message"]["location"] = lv; }
+    // The broadcast frame is built on the event-loop thread, so the two
+    // embedded blobs are parsed with a shared reader and without copying them
+    // through an istringstream first.
+    if (!blob.empty()) {
+        auto pv = Json::Value();
+        std::string perr;
+        static thread_local const Json::CharReaderBuilder kBlobReader = [] {
+            Json::CharReaderBuilder b;
+            b["collectComments"] = false;
+            b["allowComments"] = false;
+            return b;
+        }();
+        std::unique_ptr<Json::CharReader> blobReader(kBlobReader.newCharReader());
+        if (blobReader->parse(blob.data(), blob.data() + blob.size(), &pv, &perr) && pv.isObject())
+            out["message"]["product"] = pv;
+    }
+    if (mType == "location" && !locationJson.empty()) {
+        auto lv = Json::Value();
+        std::string lerr;
+        static thread_local const Json::CharReaderBuilder kLocReader = [] {
+            Json::CharReaderBuilder b;
+            b["collectComments"] = false;
+            b["allowComments"] = false;
+            return b;
+        }();
+        std::unique_ptr<Json::CharReader> locReader(kLocReader.newCharReader());
+        if (locReader->parse(locationJson.data(), locationJson.data() + locationJson.size(), &lv, &lerr) && lv.isObject())
+            out["message"]["location"] = lv;
+    }
                 out["message"]["conversation_seq"] = Json::Int64(result.sequence);
                 out["message"]["created_at"] = Json::Int64(result.timestamp);
                 out["message"]["createdAt"] = Json::Int64(result.timestamp);
@@ -835,12 +932,14 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                     if (!ChatWsController::isUserConnected(result.targetId)) {
                         const std::string tid = result.targetId;
                         const std::string sid = senderId;
+                        const std::string resolvedName = senderName;
+                        const std::string resolvedAvatar = senderAvatar;
                         const std::string preview = text.size() > 60
                             ? text.substr(0, ::utils::utf8SafeCut(text, 60)) + "\xe2\x80\xa6"
                             : text;
                         const std::string cid = convId;
                         ::utils::WorkerPools::notificationPool().enqueue(
-                            [tid, sid, preview, cid]() {
+                            [tid, sid, preview, cid, resolvedName, resolvedAvatar]() {
                                 try {
                                     if (!g_fcm) return;
                                     auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -860,18 +959,22 @@ void ChatWsController::handleNewMessage(const WebSocketConnectionPtr& wsConn,
                                         if (!tok.empty()) toks.push_back(tok);
                                     }
                                     if (toks.empty()) return;
-                                    // Resolve the real sender name: passing the raw
-                                    // UUID made the notification title a UUID, and the
-                                    // client then fell back to a generic string.
-                                    std::string sname, savatar;
-                                    try {
-                                        auto sr = db->execSqlSync(
-                                            "SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", sid);
-                                        if (!sr.empty()) {
-                                            sname = sr[0]["name"].as<std::string>();
-                                            savatar = sr[0]["avatar_uri"].as<std::string>();
-                                        }
-                                    } catch (...) {}
+                                    // The sender identity was already resolved
+                                    // once for the broadcast frame; reusing it
+                                    // removes a second merchants lookup per
+                                    // offline message.
+                                    std::string sname = resolvedName;
+                                    std::string savatar = resolvedAvatar;
+                                    if (sname.empty() || sname == sid) {
+                                        try {
+                                            auto sr = db->execSqlSync(
+                                                "SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", sid);
+                                            if (!sr.empty()) {
+                                                sname = sr[0]["name"].as<std::string>();
+                                                savatar = sr[0]["avatar_uri"].as<std::string>();
+                                            }
+                                        } catch (...) {}
+                                    }
                                     if (sname.empty()) sname = "Ghassanstore";
                                     extra["sender_name"] = sname;
                                     extra["sender_avatar"] = savatar;

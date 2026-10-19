@@ -279,8 +279,10 @@ void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std:
 }
 void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
-    if (!aiQuotaAllow(req, cb, 60, "analyze_images")) return;
+    // The quota probe is a blocking Redis round-trip, so it must run on the
+    // worker thread and never on a Drogon I/O thread.
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [req](auto&& done) {
+        if (!aiQuotaAllow(req, done, 60, "analyze_images")) return;
         auto j = req->getJsonObject();
         Json::Value urls(Json::arrayValue);
         int count = 0;

@@ -80,36 +80,54 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
     }
     const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now() - kStartTime).count();
-    std::ostringstream out;
-    out << "# HELP ghassanstore_uptime_seconds Seconds since process start.\n"
-        << "# TYPE ghassanstore_uptime_seconds counter\n"
-        << "ghassanstore_uptime_seconds " << uptime << "\n"
-        << "# HELP ghassanstore_worker_queue_depth Queued tasks per worker pool.\n"
-        << "# TYPE ghassanstore_worker_queue_depth gauge\n"
-        << "ghassanstore_worker_queue_depth{pool=\"cpu\"} " << ::utils::WorkerPools::cpuPool().queueSize() << "\n"
-        << "ghassanstore_worker_queue_depth{pool=\"critical\"} " << ::utils::WorkerPools::criticalPool().queueSize() << "\n"
-        << "ghassanstore_worker_queue_depth{pool=\"notification\"} " << ::utils::WorkerPools::notificationPool().queueSize() << "\n"
-        << "ghassanstore_worker_queue_depth{pool=\"read\"} " << ::utils::WorkerPools::readPool().queueSize() << "\n"
-        << "ghassanstore_worker_queue_depth{pool=\"chat\"} " << ::utils::WorkerPools::chatPool().queueSize() << "\n"
-        << "ghassanstore_worker_queue_depth{pool=\"media\"} " << ::utils::WorkerPools::mediaPool().queueSize() << "\n"
-        << "ghassanstore_worker_queue_depth{pool=\"webhook\"} " << ::utils::WorkerPools::webhookPool().queueSize() << "\n"
-        << "ghassanstore_worker_queue_depth{pool=\"ai\"} " << ::utils::WorkerPools::aiPool().queueSize() << "\n"
-        << "ghassanstore_worker_queue_depth{pool=\"auth\"} " << ::utils::WorkerPools::authPool().queueSize() << "\n"
-        << "ghassanstore_worker_queue_depth{pool=\"analytics\"} " << ::utils::WorkerPools::analyticsPool().queueSize() << "\n"
-        << "# HELP ghassanstore_redis_available 1 when the Redis L2 pool has live connections.\n"
-        << "# TYPE ghassanstore_redis_available gauge\n"
-        << "ghassanstore_redis_available " << (::utils::RedisCache::instance().isAvailable() ? 1 : 0) << "\n"
-        << "# HELP ghassanstore_db_configured 1 when a DB client exists (liveness, not a ping).\n"
-        << "# TYPE ghassanstore_db_configured gauge\n"
-        << "ghassanstore_db_configured " << (g_db ? 1 : 0) << "\n";
+    // A plain string builder instead of std::ostringstream: the metrics
+    // endpoint is scraped every few seconds and ostringstream allocates a
+    // locale-facet-heavy stream object on every call. The emitted text is
+    // byte-for-byte the same as before, so existing dashboards and alert
+    // rules keep working.
+    std::string out;
+    out.reserve(3072);
+    auto line = [&out](const std::string& text) {
+        out += text;
+        out += '\n';
+    };
+    line("# HELP ghassanstore_uptime_seconds Seconds since process start.");
+    line("# TYPE ghassanstore_uptime_seconds counter");
+    line("ghassanstore_uptime_seconds " + std::to_string(uptime));
+    line("# HELP ghassanstore_worker_queue_depth Queued tasks per worker pool.");
+    line("# TYPE ghassanstore_worker_queue_depth gauge");
+    auto queue = [&out](const char* pool, std::size_t depth) {
+        out += "ghassanstore_worker_queue_depth{pool=\"";
+        out += pool;
+        out += "\"} ";
+        out += std::to_string(static_cast<long long>(depth));
+        out += '\n';
+    };
+    queue("cpu", ::utils::WorkerPools::cpuPool().queueSize());
+    queue("critical", ::utils::WorkerPools::criticalPool().queueSize());
+    queue("notification", ::utils::WorkerPools::notificationPool().queueSize());
+    queue("read", ::utils::WorkerPools::readPool().queueSize());
+    queue("chat", ::utils::WorkerPools::chatPool().queueSize());
+    queue("media", ::utils::WorkerPools::mediaPool().queueSize());
+    queue("webhook", ::utils::WorkerPools::webhookPool().queueSize());
+    queue("ai", ::utils::WorkerPools::aiPool().queueSize());
+    queue("auth", ::utils::WorkerPools::authPool().queueSize());
+    queue("analytics", ::utils::WorkerPools::analyticsPool().queueSize());
+    line("# HELP ghassanstore_redis_available 1 when the Redis L2 pool has live connections.");
+    line("# TYPE ghassanstore_redis_available gauge");
+    line(std::string("ghassanstore_redis_available ") +
+         (::utils::RedisCache::instance().isAvailable() ? "1" : "0"));
+    line("# HELP ghassanstore_db_configured 1 when a DB client exists (liveness, not a ping).");
+    line("# TYPE ghassanstore_db_configured gauge");
+    line(std::string("ghassanstore_db_configured ") + (g_db ? "1" : "0"));
     const long rss = g_maxRssKb.load(std::memory_order_relaxed);
     if (rss >= 0) {
-        out << "# HELP ghassanstore_max_rss_kb Peak resident set size in KiB (Linux only).\n"
-            << "# TYPE ghassanstore_max_rss_kb gauge\n"
-            << "ghassanstore_max_rss_kb " << rss << "\n";
+        line("# HELP ghassanstore_max_rss_kb Peak resident set size in KiB (Linux only).");
+        line("# TYPE ghassanstore_max_rss_kb gauge");
+        line("ghassanstore_max_rss_kb " + std::to_string(rss));
     }
     auto resp = HttpResponse::newHttpResponse();
-    resp->setBody(out.str());
+    resp->setBody(std::move(out));
     ::utils::setContentType(resp, "text/plain; version=0.0.4");
     resp->addHeader("Cache-Control", "no-store");
     cb(resp);

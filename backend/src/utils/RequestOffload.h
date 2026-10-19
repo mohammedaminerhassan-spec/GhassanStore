@@ -4,6 +4,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 #include "../utils/JsonWrite.h"
 namespace utils {
@@ -87,6 +88,35 @@ inline void offloadResponse(Worker& worker,
         auto once = std::make_shared<OnceResponder>();
         once->send(responseCb, response);
     }
+}
+// Serves a response produced by `fastFn` without ever occupying a worker-pool
+// thread, and falls back to `slowFn` when the fast path cannot answer.
+//
+// Why this exists: every read endpoint used to be routed through a worker pool
+// *before* the cache was consulted. A request that is answered entirely from
+// the in-process L1 map therefore still had to acquire one of the (very few)
+// pool threads, which capped the whole read path at READ_THREADS concurrent
+// requests regardless of how cheap the work actually was. The L1 lookup is a
+// hash lookup behind a sharded mutex, so it is safe and cheap to perform
+// directly on the Drogon I/O thread.
+//
+// `fastFn` must return std::nullopt when it cannot answer. It must not perform
+// any blocking I/O (no Redis round-trip, no database call).
+template <typename FastFn, typename SlowFn>
+inline void serveFastOrOffload(FastFn&& fastFn,
+                               SlowFn&& slowFn,
+                               std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    std::optional<drogon::HttpResponsePtr> fast;
+    try {
+        fast = fastFn();
+    } catch (...) {
+        fast.reset();
+    }
+    if (fast.has_value() && fast.value()) {
+        cb(*fast);
+        return;
+    }
+    slowFn(std::move(cb));
 }
 template <typename Worker, typename Fn>
 inline void offloadCallback(Worker& worker,

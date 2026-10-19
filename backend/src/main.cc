@@ -26,6 +26,7 @@
 #include <iterator>
 #include <string>
 #include <cstdio>
+#include <cstring>
 static bool envFlag(const char* name) {
     const char* v = std::getenv(name);
     return v != nullptr && *v != '\0';
@@ -93,6 +94,43 @@ static std::string urlDecodeUserinfo(const std::string& v) {
     }
     return o;
 }
+namespace {
+// Buffered stdout writer.
+//
+// The previous implementation issued one write(2) plus one flush per log
+// line. Under load that turns the logging path into the dominant syscall
+// source (a busy feed produces several lines per request) and every one of
+// those syscalls also crosses the Docker json-file log driver. Lines are now
+// accumulated in a bounded buffer and written out in 32 KB chunks; a periodic
+// flush bounds how much a crash can lose.
+class LogSink {
+public:
+    void write(const char* data, std::size_t len) {
+        if (len == 0) return;
+        std::lock_guard<std::mutex> lk(mtx_);
+        buf_.append(data, len);
+        if (buf_.size() >= kFlushThreshold) flushLocked();
+    }
+    void flush() {
+        std::lock_guard<std::mutex> lk(mtx_);
+        flushLocked();
+    }
+private:
+    void flushLocked() {
+        if (buf_.empty()) return;
+        std::fwrite(buf_.data(), 1, buf_.size(), stdout);
+        buf_.clear();
+        std::fflush(stdout);
+    }
+    static constexpr std::size_t kFlushThreshold = 32 * 1024;
+    std::mutex mtx_;
+    std::string buf_;
+};
+LogSink& logSink() {
+    static LogSink sink;
+    return sink;
+}
+}
 int main() {
     setvbuf(stdout, nullptr, _IOLBF, 0);
     setvbuf(stderr, nullptr, _IOLBF, 0);
@@ -117,8 +155,7 @@ int main() {
                     std::snprintf(buf, sizeof(buf),
                                   "%.120s... [flood-guard] %llu identical lines suppressed\n",
                                   lastLine.c_str(), dupes);
-                    std::fputs(buf, stdout);
-                    std::fflush(stdout);
+                    logSink().write(buf, std::strlen(buf));
                     dupes = 0;
                     lastAt = now;
                     return;
@@ -128,16 +165,15 @@ int main() {
                     std::snprintf(buf, sizeof(buf),
                                   "%.120s... [flood-guard] %llu identical lines suppressed\n",
                                   lastLine.c_str(), dupes);
-                    std::fputs(buf, stdout);
+                    logSink().write(buf, std::strlen(buf));
                     dupes = 0;
                 }
                 // Assign BEFORE writing so lastLine is always consistent (no std::move before write).
                 lastLine = line;
                 lastAt = now;
-                std::fwrite(msg, 1, static_cast<size_t>(len), stdout);
-                std::fflush(stdout);
+                logSink().write(msg, static_cast<std::size_t>(len));
             },
-            []() { std::fflush(stdout); });
+            []() { logSink().flush(); });
     }
     const char* jwtEnv = std::getenv("JWT_SECRET");
     std::string jwtSecret;
@@ -361,6 +397,8 @@ int main() {
     ::utils::WorkerPools::startAll();
     drogon::app().registerBeginningAdvice([]() {
         try {
+            // Bound how much buffered log output a crash can lose.
+            drogon::app().getLoop()->runEvery(1, [] { logSink().flush(); });
             drogon::app().getLoop()->runEvery(300, [] {
                 if (!::utils::WorkerPools::analyticsPool().enqueue([] {
                         try { ChatWsController::periodicCleanup(); } catch (...) {}
@@ -425,11 +463,13 @@ int main() {
     }();
     drogon::app().setTermSignalHandler([]{
         LOG_INFO << "SIGTERM received — stopping worker pools";
+        logSink().flush();
         ::utils::WorkerPools::stopAll();
         drogon::app().quit();
     });
     drogon::app().setIntSignalHandler([]{
         LOG_INFO << "SIGINT received — stopping worker pools";
+        logSink().flush();
         ::utils::WorkerPools::stopAll();
         drogon::app().quit();
     });

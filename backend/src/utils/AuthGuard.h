@@ -4,10 +4,17 @@
 #include <trantor/utils/Logger.h>
 #include <string>
 namespace utils {
+// Single source of truth for the ban-cache key.
+//
+// The HTTP path and the WebSocket path used two different keys ("gs_ban:" and
+// "ban:"). That meant every account was ban-checked against the database
+// twice, and a ban (or an account deletion) only invalidated one of the two
+// entries, so a banned user could still pass the check for up to 60 seconds.
+inline std::string banCacheKey(const std::string& uid) { return "gs_ban:" + uid; }
 inline bool callerBannedState(const std::string& uid, bool& known) {
     known = false;
     if (uid.empty()) return false;
-    const std::string key = "gs_ban:" + uid;
+    const std::string key = banCacheKey(uid);
     try {
         if (auto cached = LruCache::instance().get(key)) {
             known = true;

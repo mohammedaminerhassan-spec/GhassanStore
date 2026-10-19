@@ -56,6 +56,7 @@ services:
       - ./database/34_drop_duplicate_indexes.sql:/docker-entrypoint-initdb.d/34-drop-duplicate-indexes.sql:ro
       - ./database/35_denormalized_counters.sql:/docker-entrypoint-initdb.d/35-denormalized-counters.sql:ro
       - ./database/36_constraints_hardening.sql:/docker-entrypoint-initdb.d/36-constraints-hardening.sql:ro
+      - ./database/37_query_shaping_indexes.sql:/docker-entrypoint-initdb.d/37-query-shaping-indexes.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
@@ -184,8 +185,12 @@ services:
       STORAGE_MODE: "${STORAGE_MODE:-local}"
       STORAGE_PUBLIC_HOSTS: "${STORAGE_PUBLIC_HOSTS:-}"
       WS_MAX_CONNECTIONS: "${WS_MAX_CONNECTIONS:-8000}"
+      # Cross-replica WebSocket fan-out. Leave off for a single backend replica:
+      # every publish costs a blocking Redis round-trip and is then discarded by
+      # the self-filter, so it is pure latency on the chat pool.
+      WS_MULTI_INSTANCE: "${WS_MULTI_INSTANCE:-0}"
       SHUTDOWN_DRAIN_SECONDS: "${SHUTDOWN_DRAIN_SECONDS:-5}"
-      REDIS_POOL_SIZE: "${REDIS_POOL_SIZE:-8}"
+      REDIS_POOL_SIZE: "${REDIS_POOL_SIZE:-16}"
       LRU_CACHE_MB: "${LRU_CACHE_MB:-40}"
       DROGON_THREADS: "${DROGON_THREADS:-2}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
@@ -194,7 +199,7 @@ services:
       CALL_THREADS: "${CALL_THREADS:-2}"
       ADMIN_THREADS: "${ADMIN_THREADS:-1}"
       HEALTH_THREADS: "${HEALTH_THREADS:-1}"
-      READ_THREADS: "${READ_THREADS:-2}"
+      READ_THREADS: "${READ_THREADS:-5}"
       CHAT_THREADS: "${CHAT_THREADS:-2}"
       NOTIF_THREADS: "${NOTIF_THREADS:-2}"
       MEDIA_THREADS: "${MEDIA_THREADS:-2}"
@@ -204,8 +209,10 @@ services:
       AUTH_THREADS: "${AUTH_THREADS:-2}"
       ANALYTICS_THREADS: "${ANALYTICS_THREADS:-1}"
       METRICS_THREADS: "${METRICS_THREADS:-1}"
-      DB_CONNS: "${DB_CONNS:-8}"
+      DB_CONNS: "${DB_CONNS:-10}"
       UPLOAD_DAILY_QUOTA_MB: "${UPLOAD_DAILY_QUOTA_MB:-512}"
+      MEDIA_PURGE_RETAIN_DAYS: "${MEDIA_PURGE_RETAIN_DAYS:-7}"
+      MEDIA_ORPHAN_GRACE_DAYS: "${MEDIA_ORPHAN_GRACE_DAYS:-1}"
       GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.8-flash}"
       GROQ_CHAT_MODEL: "${GROQ_CHAT_MODEL:-qwen/qwen3.8-27b}"
       GROQ_MODERATION_MODEL: "${GROQ_MODERATION_MODEL:-openai/gpt-oss-20b}"
@@ -221,6 +228,10 @@ services:
       AUTH_QUEUE_CAPACITY: "${AUTH_QUEUE_CAPACITY:-256}"
       ANALYTICS_QUEUE_CAPACITY: "${ANALYTICS_QUEUE_CAPACITY:-1000}"
       METRICS_QUEUE_CAPACITY: "${METRICS_QUEUE_CAPACITY:-2048}"
+      MODERATION_QUEUE_CAPACITY: "${MODERATION_QUEUE_CAPACITY:-256}"
+      ADMIN_QUEUE_CAPACITY: "${ADMIN_QUEUE_CAPACITY:-64}"
+      CALL_QUEUE_CAPACITY: "${CALL_QUEUE_CAPACITY:-128}"
+      HEALTH_QUEUE_CAPACITY: "${HEALTH_QUEUE_CAPACITY:-32}"
       MIMALLOC_ARENA_LIMIT: "${MIMALLOC_ARENA_LIMIT:-8}"
       MIMALLOC_LARGE_OS_PAGES: "${MIMALLOC_LARGE_OS_PAGES:-0}"
     expose:

@@ -244,12 +244,15 @@ void SocialController::following(const HttpRequestPtr& req, std::function<void(c
 void SocialController::followingBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
-    int limit = 5000, offset = 0;
+    int limit = 100, offset = 0;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
         if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
     } catch (...) {}
-    limit = std::clamp(limit, 1, 5000);
+    // A single request used to be able to pull 5000 rows and materialise them
+    // as a JSON array. The client renders a following list incrementally, so a
+    // bounded page is both sufficient and far cheaper on memory and latency.
+    limit = std::clamp(limit, 1, 200);
     offset = std::clamp(offset, 0, 100000);
     try {
         auto db = resolveDb();
@@ -696,7 +699,11 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
     } catch (...) {}
     if (page < 1) page = 1;
-    if (page > 10000) page = 10000;
+    // A deep OFFSET makes PostgreSQL walk and discard every skipped index
+    // entry: page 10000 with limit 100 meant a million discarded rows per
+    // request. The client only ever renders the first few pages, so the
+    // depth is bounded well below that.
+    if (page > 200) page = 200;
     if (limit < 1) limit = 10;
     if (limit > 100) limit = 100;
     long long offset = (static_cast<long long>(page) - 1) * limit;

@@ -104,21 +104,23 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             "ORDER BY b.bucket";
         auto rows = db->execSqlSync(seriesSql, uid);
         const std::string prevSql =
-            std::string("WITH bounds AS (SELECT (" + since + ") AS s) "
-            "SELECT "
-            "(SELECT count(*) FROM analytics_events e JOIN products p ON p.id = e.product_id "
-              "WHERE p.merchant_id=$1 AND lower(e.event_type)='view' "
-              "AND e.event_at >= (SELECT s FROM bounds) - interval '" + span + "' AND e.event_at < (SELECT s FROM bounds)) AS views, "
-            "(SELECT count(*) FROM analytics_events e JOIN products p ON p.id = e.product_id "
-              "WHERE p.merchant_id=$1 AND lower(e.event_type)='click' "
-              "AND e.event_at >= (SELECT s FROM bounds) - interval '" + span + "' AND e.event_at < (SELECT s FROM bounds)) AS clicks, "
-            "(SELECT count(*) FROM analytics_events e JOIN products p ON p.id = e.product_id "
-              "WHERE p.merchant_id=$1 AND lower(e.event_type) IN ('favorite','like') "
-              "AND e.event_at >= (SELECT s FROM bounds) - interval '" + span + "' AND e.event_at < (SELECT s FROM bounds)) AS favs, "
+            std::string("WITH bounds AS (SELECT (" + since + ") AS s), "
+            "ev AS (SELECT count(*) FILTER (WHERE lower(e.event_type)='view') AS views, "
+                   "count(*) FILTER (WHERE lower(e.event_type)='click') AS clicks, "
+                   "count(*) FILTER (WHERE lower(e.event_type) IN ('favorite','like')) AS favs "
+                "FROM analytics_events e JOIN products p ON p.id = e.product_id "
+                "WHERE p.merchant_id=$1 "
+                "AND e.event_at >= (SELECT s FROM bounds) - interval '" + span + "' "
+                "AND e.event_at < (SELECT s FROM bounds)) "
+            "SELECT ev.views, ev.clicks, ev.favs, "
             "(SELECT count(*) FROM orders o WHERE o.merchant_id=$1 "
               "AND o.created_at >= (SELECT s FROM bounds) - interval '" + span + "' AND o.created_at < (SELECT s FROM bounds)) AS orders, "
             "(SELECT COALESCE(sum(o.total_price) FILTER (WHERE o.status <> 'cancelled'), 0) FROM orders o WHERE o.merchant_id=$1 "
-              "AND o.created_at >= (SELECT s FROM bounds) - interval '" + span + "' AND o.created_at < (SELECT s FROM bounds)) AS revenue");
+              "AND o.created_at >= (SELECT s FROM bounds) - interval '" + span + "' AND o.created_at < (SELECT s FROM bounds)) AS revenue "
+            "FROM ev");
+        // The previous version ran three independent scans of the very same
+        // `analytics_events ⋈ products` range (one per event type) plus two
+        // more over `orders`. This is a single aggregate pass instead.
         auto prev = db->execSqlSync(prevSql, uid);
         const std::string topSql =
             std::string("SELECT p.id AS id, p.title AS title, COALESCE(p.logo_uri, '') AS logo_uri, "
@@ -220,8 +222,14 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
         thread_local Json::StreamWriterBuilder wb;
         wb["indentation"] = "";
         std::string body = Json::writeString(wb, out);
-        ::utils::LruCache::instance().put(cacheKey, body, 60);
-        ::utils::RedisCache::instance().set(cacheKey, body, 300);
+        // Both tiers use the SAME TTL. The L1 entry used to expire after 60 s
+        // while the shared entry lived for 300 s, so once L1 expired the
+        // handler was served a five-minute-old payload and re-armed it for
+        // another 60 s - the effective TTL was 300 s and the dashboard could
+        // show revenue that was five minutes stale.
+        constexpr int kAnalyticsCacheTtlSec = 60;
+        ::utils::RedisCache::instance().set(cacheKey, body, kAnalyticsCacheTtlSec);
+        ::utils::LruCache::instance().put(cacheKey, body, kAnalyticsCacheTtlSec);
         cb(resp);
     } catch (const std::exception&) {
         cb(err(k503ServiceUnavailable, "analytics_failed"));

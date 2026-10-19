@@ -165,6 +165,12 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         if (!validOrderId(orderId)) return err(k400BadRequest, "invalid_id");
         auto db = dbClient();
         if (!db) return err(k503ServiceUnavailable, "database_unavailable");
+        // The transaction handle is declared OUTSIDE the try block so that
+        // every error path can roll it back explicitly. Drogon COMMITS a
+        // transaction whose destructor runs without an explicit commit or
+        // rollback, so an exception escaping this block used to commit the
+        // stock decrement even though the order row was never inserted.
+        std::shared_ptr<drogon::orm::Transaction> trx;
         try {
             auto existing = db->execSqlSync(
                 std::string("SELECT ") + kOrderColumns +
@@ -177,7 +183,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 out["duplicate"] = true;
                 return ::utils::jsonResponse(out);
             }
-            auto trx = db->newTransaction();
+            trx = db->newTransaction();
             if (!trx) return err(k503ServiceUnavailable, "database_unavailable");
             try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
             auto prow = trx->execSqlSync(
@@ -257,6 +263,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             notifyStatusChange(db, merchantId, finalId, "pending");
             return created;
         } catch (const drogon::orm::DrogonDbException& e) {
+            if (trx) { try { trx->rollback(); } catch (...) {} }
             std::string what;
             try { what = e.base().what(); } catch (...) {}
             try { LOG_ERROR << "orders/create DB error: " << what; } catch (...) {}
@@ -267,11 +274,13 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 return err(k409Conflict, "order_conflict");
             return err(k500InternalServerError, "internal");
         } catch (const std::exception& e) {
+            if (trx) { try { trx->rollback(); } catch (...) {} }
             std::string what;
             try { what = e.what(); } catch (...) {}
             if (what.find("insufficient") != std::string::npos) return err(k409Conflict, "insufficient_stock");
             return err(k500InternalServerError, "internal");
         } catch (...) {
+            if (trx) { try { trx->rollback(); } catch (...) {} }
             return err(k500InternalServerError, "internal");
         }
     }, std::move(cb));

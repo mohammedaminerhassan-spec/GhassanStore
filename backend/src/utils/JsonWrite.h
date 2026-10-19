@@ -201,10 +201,26 @@ inline void appendJson(std::string &out, const Json::Value &v)
 {
     detail::appendAny(out, v);
 }
+// Rough size estimate for a JSON value, used to size the output buffer up
+// front. Reserving 512 bytes for an object or an array forced the buffer to
+// be reallocated and copied a dozen times for a 50-item product page.
+inline std::size_t jsonSizeHint(const Json::Value &v)
+{
+    if (!v.isObject() && !v.isArray())
+        return 64;
+    const auto n = v.size();
+    if (n == 0)
+        return 256;
+    // ~128 bytes per element covers a typical product/reel/card object.
+    std::size_t hint = 256 + static_cast<std::size_t>(n) * 128;
+    if (hint > (4u * 1024u * 1024u))
+        hint = 4u * 1024u * 1024u;
+    return hint;
+}
 inline std::string jsonString(const Json::Value &v)
 {
     std::string out;
-    out.reserve(v.isObject() || v.isArray() ? 512 : 64);
+    out.reserve(jsonSizeHint(v));
     detail::appendAny(out, v);
     return out;
 }
@@ -334,7 +350,7 @@ inline void markJson(const drogon::HttpResponsePtr &resp)
 inline drogon::HttpResponsePtr jsonResponse(const Json::Value &v)
 {
     std::string body;
-    body.reserve(v.isObject() || v.isArray() ? 512 : 64);
+    body.reserve(jsonSizeHint(v));
     detail::appendAny(body, v);
     auto resp = drogon::HttpResponse::newHttpResponse();
     resp->setBody(std::move(body));

@@ -130,14 +130,18 @@ void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
         }
         return;
     }
+    // Allocate the shared buffer BEFORE taking the shard lock. Feed payloads
+    // are tens of kilobytes, and copying them while the shard mutex is held
+    // serialised every reader of that shard (including the event-loop fast
+    // path) behind the copy.
+    const size_t entryBytes = value.size() + key.size();
+    auto shared = std::make_shared<const std::string>(std::move(value));
     size_t idx = shardFor(key);
     auto &s = shards_[idx];
     std::lock_guard<std::mutex> lk(s.mtx);
     auto it = s.map.find(key);
     if (it!=s.map.end()) { s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
     s.lru.push_front(key);
-    size_t entryBytes = value.size() + key.size();
-    auto shared = std::make_shared<const std::string>(std::move(value));
     Entry e; e.value = std::move(shared); e.expiry = std::chrono::steady_clock::now()+std::chrono::seconds(ttlSec); e.lruIt = s.lru.begin();
     s.bytes += entryBytes;
     s.map.emplace(key, std::move(e));
