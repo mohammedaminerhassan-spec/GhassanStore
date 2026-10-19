@@ -12,6 +12,7 @@
 #include "../utils/AuthGuard.h"
 #include "../utils/Cache.h"
 #include "../utils/MediaCleanup.h"
+#include "../utils/ModerationRunner.h"
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
 #include "../services/GroqService.h"
@@ -413,7 +414,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         std::string moderationStatus = "approved";
         if (g_groq) {
             try {
-                services::ModerationResult mod = g_groq->moderate(title, category, description, "ar");
+                services::ModerationResult mod = ::utils::moderateOnPool(title, category, description, "ar", 6, 8);
                 if (mod.providerFailed) {
                     isVisible = false;
                     moderationStatus = "pending";
@@ -721,7 +722,7 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
         bool modApproved = false;
         if (contentChanged && g_groq) {
             try {
-                services::ModerationResult mod = g_groq->moderate(modTitle, modCategory, modDesc, "ar");
+                services::ModerationResult mod = ::utils::moderateOnPool(modTitle, modCategory, modDesc, "ar", 6, 8);
                 if (mod.providerFailed) {
                     modPending = true;
                     LOG_WARN << "product-moderation: provider unavailable, pending id=" << id;

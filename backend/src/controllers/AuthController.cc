@@ -26,16 +26,26 @@ public:
         : ns_(ns), maxAttempts_(maxAttempts), window_(std::chrono::seconds(windowSec)) {}
     bool allow(const std::string& key) {
         if (key.empty() || key.size() > 256) return false;
-        if (key.find_first_of("\r\n \t") == std::string::npos) {
-            std::string k(ns_);
-            k += ":";
-            k += key;
-            long long n = 0;
-            if (::utils::RedisCache::instance().incrWithTtl(k, static_cast<int>(window_.count()), n)) {
-                return n <= maxAttempts_;
-            }
+        // Sanitise rather than trust the input shape: a key containing whitespace
+        // used to silently skip the shared Redis bucket and fall through to the
+        // per-process map, which let a caller ("victim @gmail.com") bypass the
+        // distributed limit on login / password-reset entirely.
+        std::string clean;
+        clean.reserve(key.size());
+        for (unsigned char ch : key) {
+            if (ch <= 0x20 || ch == 0x7F) continue;  // drop spaces + control chars
+            clean.push_back(static_cast<char>(ch));
         }
-        return allowLocal(key);
+        if (clean.empty()) clean = "_";
+        const std::string& k = clean;
+        std::string nsKey(ns_);
+        nsKey += ":";
+        nsKey += k;
+        long long n = 0;
+        if (::utils::RedisCache::instance().incrWithTtl(nsKey, static_cast<int>(window_.count()), n)) {
+            return n <= maxAttempts_;
+        }
+        return allowLocal(k);
     }
     void cleanup() {
         const auto now = std::chrono::steady_clock::now();
@@ -432,7 +442,6 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
 }
 void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    if (rateLimitedIp(ip, accountLimiter)) { cb(tooManyRequests()); return; }
     std::string auth = req->getHeader("Authorization");
     std::string userId;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
@@ -440,7 +449,9 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
         Json::Value out; out["error"] = "unauthorized";
         auto r = ::utils::jsonResponse(out); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId]() {
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId, ip]() {
+        // Blocking Redis round-trip - must stay off the Drogon I/O thread.
+        if (rateLimitedIp(ip, accountLimiter)) return tooManyRequests();
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
             Json::Value e; e["error"] = "database_unavailable";
@@ -732,7 +743,6 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
 }
 void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    if (rateLimitedIp(ip, pushLimiter)) { cb(tooManyRequests()); return; }
     const auto json = req->getJsonObject();
     const std::string token = [&]() {
         if (!json) return std::string{};
@@ -748,7 +758,11 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
     }
     std::string platform = json ? (*json).get("platform", "android").asString() : "android";
     if (platform.size() > 32) platform = "android";
-    ::utils::offloadResponse(::utils::WorkerPools::notificationPool(), [userId, token, platform]() {
+    ::utils::offloadResponse(::utils::WorkerPools::notificationPool(), [userId, token, platform, ip]() {
+        // Rate limiting hits Redis, which is a blocking network round-trip.
+        // It must never run on a Drogon I/O thread, so it lives here and not
+        // before offloadResponse.
+        if (rateLimitedIp(ip, pushLimiter)) return tooManyRequests();
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
             Json::Value e; e["error"]="database_unavailable";

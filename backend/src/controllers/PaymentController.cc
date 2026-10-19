@@ -420,7 +420,13 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             out["success"] = false;
             out["message"] = "capture_verification_failed";
             out["authoritative"] = true;
-            return ::utils::jsonResponse(out);
+            {
+                // A rejected capture must not be a 200: clients that only inspect
+                // the status code would otherwise treat it as a successful purchase.
+                auto r = ::utils::jsonResponse(out);
+                r->setStatusCode(k402PaymentRequired);
+                return r;
+            }
         }
         try {
             auto trx = db->newTransaction();
@@ -451,11 +457,11 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             try { LOG_ERROR << "PayPal capture activation failed: " << e.what(); } catch (...) {}
             out["success"] = false;
             out["message"] = "activation_failed";
-            return ::utils::jsonResponse(out);
+            { auto r = ::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
         } catch (...) {
             out["success"] = false;
             out["message"] = "activation_failed";
-            return ::utils::jsonResponse(out);
+            { auto r = ::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
         }
         out["message"] = "payment_completed";
         out["plan_id"] = planId;

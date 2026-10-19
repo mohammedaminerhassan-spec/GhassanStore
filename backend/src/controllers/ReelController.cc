@@ -11,6 +11,7 @@
 #include "../utils/Cache.h"
 #include "../utils/AsyncWorker.h"
 #include "../utils/MediaCleanup.h"
+#include "../utils/ModerationRunner.h"
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
 #include "../utils/JsonWrite.h"
@@ -354,7 +355,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         std::string finalDesc = desc;
         if (g_groq) {
             try {
-                services::ModerationResult mod = g_groq->moderate(title, cat, desc, lang);
+                services::ModerationResult mod = ::utils::moderateOnPool(title, cat, desc, lang, 6, 8);
                 if (mod.providerFailed) {
                     isVisible = false;
                     publishStatus = "pending_moderation";

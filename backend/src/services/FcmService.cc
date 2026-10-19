@@ -24,6 +24,19 @@ const char* channelIdFor(const std::string& type) {
     if (type == "follow") return "follows";
     return "social";
 }
+// Without a click_action the SDK renders the notification itself when the app
+// is backgrounded and onMessageReceived never runs, so the client's
+// contentIntent (conversation_id / reel_id / peer_id) was built but discarded
+// and every tap just opened MainActivity on Home. Routing the tap back through
+// the messaging service carries the data payload as intent extras, which
+// MainActivity.handleNotificationDeepLink already understands.
+const char* clickActionFor(const std::string& type) {
+    if (type == "message" || type == "new_message" || type == "chat") return "OPEN_CHAT";
+    if (type == "follow") return "OPEN_FOLLOW";
+    if (type == "reel") return "OPEN_REEL";
+    if (type == "product") return "OPEN_PRODUCT";
+    return "";
+}
 void flattenExtraData(const std::string& extraJson, Json::Value& data) {
     if (extraJson.empty() || extraJson.size() > 4096) return;
     Json::Value extra;
@@ -57,6 +70,10 @@ Json::Value buildMessage(const std::string& token, const std::string& title,
     flattenExtraData(extraJson, msg["message"]["data"]);
     msg["message"]["android"]["priority"] = "HIGH";
     msg["message"]["android"]["notification"]["channel_id"] = channelIdFor(type);
+    const char* clickAction = clickActionFor(type);
+    if (clickAction && *clickAction) {
+        msg["message"]["android"]["notification"]["click_action"] = clickAction;
+    }
     return msg;
 }
 Json::Value buildCallDataOnlyMessage(const std::string& token,
@@ -72,7 +89,8 @@ Json::Value buildCallDataOnlyMessage(const std::string& token,
     return msg;
 }
 void pruneStaleToken(const std::string& token) {
-    LOG_WARN << "FCM stale token detected, scheduling removal: " << token;
+    // Never log the full device token - it is a push credential.
+    LOG_WARN << "FCM stale token detected, scheduling removal: " << token.substr(0, 12) << "...(" << token.size() << " chars)";
     ::utils::WorkerPools::metricsPool().enqueue([token] {
         try {
             auto db = g_db;

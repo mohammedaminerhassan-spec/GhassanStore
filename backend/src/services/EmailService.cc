@@ -6,13 +6,43 @@
 #include <trantor/utils/Logger.h>
 #include <cstdlib>
 #include <chrono>
+#include <mutex>
+#include <unordered_map>
+#include <iterator>
 #include <sstream>
 namespace services {
 namespace {
+// In-process fallback so the send limits never fail open. When Redis is
+// unreachable bumpCounter returns -1, which previously skipped both checks
+// entirely and turned a Redis outage into an unlimited outbound email blast.
+struct LocalCounter {
+    long long count{0};
+    std::chrono::steady_clock::time_point expires{};
+};
+std::mutex g_localMtx;
+std::unordered_map<std::string, LocalCounter> g_local;
+
+long long bumpLocal(const std::string& key, int windowSec) {
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lk(g_localMtx);
+    if (g_local.size() > 20000) {
+        for (auto it = g_local.begin(); it != g_local.end();) {
+            it = (now > it->second.expires) ? g_local.erase(it) : std::next(it);
+        }
+    }
+    auto& e = g_local[key];
+    if (now > e.expires) {
+        e.count = 1;
+        e.expires = now + std::chrono::seconds(windowSec);
+    } else {
+        ++e.count;
+    }
+    return e.count;
+}
 long long bumpCounter(const std::string& key, int windowSec) {
     long long n = 0;
     if (::utils::RedisCache::instance().incrWithTtl(key, windowSec, n)) return n;
-    return -1;
+    return bumpLocal(key, windowSec);
 }
 std::string providerReason(const std::string& body) {
     if (body.empty() || body.size() > 4096) return {};
