@@ -45,7 +45,7 @@ RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || apt-get
     for i in 1 2 3; do \
       apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
       libcurl4 libjsoncpp25 libfmt9 libpq5 libhiredis1.1.0 libssl3 libuuid1 \
-      libxxhash0 libsimdjson19 python3 curl ca-certificates \
+      libxxhash0 libsimdjson19 curl ca-certificates \
       && { apt-get install -y --no-install-recommends libmimalloc2.0 || apt-get install -y --no-install-recommends libmimalloc-dev; } \
       && break; \
       apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || true; \

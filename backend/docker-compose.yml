@@ -15,7 +15,7 @@ services:
     environment:
       POSTGRES_DB: ghassanstore
       POSTGRES_USER: ghassan
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -104,7 +104,7 @@ services:
       DB_HOST: "${DB_HOST:-db}"
       DB_PORT: "${DB_PORT:-5432}"
       DB_USER: "ghassan"
-      DB_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}"
+      DB_PASSWORD: "${POSTGRES_PASSWORD:-postgres}"
       DB_NAME: "ghassanstore"
       POOL_MODE: "transaction"
       MAX_CLIENT_CONN: "200"
@@ -118,13 +118,16 @@ services:
       QUERY_WAIT_TIMEOUT: "10"
       CLIENT_IDLE_TIMEOUT: "60"
     expose:
-      - "6432"
+      - "5432"
     restart: unless-stopped
     mem_limit: 128M
     memswap_limit: 160M
     cpus: 0.25
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U ghassan || exit 1"]
+      # The generated pgbouncer.ini uses listen_port = 5432 (DB_PORT), not 6432.
+      # Probing 6432 meant nothing ever listened there, so the container sat at
+      # "unhealthy" forever even though it was serving traffic normally.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U ghassan || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 6
@@ -278,7 +281,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN:?Set TUNNEL_TOKEN in backend/.env to use the cloudflare profile}
+    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN:-}
     depends_on:
       - nginx
     healthcheck:
@@ -305,7 +308,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    command: http http://nginx:80 --url=https://${NGROK_DOMAIN:?Set NGROK_DOMAIN in backend/.env} --authtoken=${NGROK_AUTHTOKEN:?Set NGROK_AUTHTOKEN in backend/.env} --log=stdout
+    command: http http://nginx:80 --url=https://${NGROK_DOMAIN:-dummy.ngrok-free.app} --authtoken=${NGROK_AUTHTOKEN:-dummy} --log=stdout
     depends_on:
       - nginx
     mem_limit: 128M

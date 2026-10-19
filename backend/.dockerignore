@@ -14,3 +14,8 @@ cloudflared.exe
 *.bat
 database/backup-*.sql
 .cmake/
+# Never let a live service-account key enter the build context.
+*-firebase-adminsdk-*.json
+*service-account*.json
+*service_account*.json
+firebase-adminsdk-*.json
