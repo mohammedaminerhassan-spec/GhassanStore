@@ -157,16 +157,25 @@ data class ContentModerationResponseDto(
     val violations: List<String> = emptyList(),
     val generated_description: String = "",
     val confidence_score: Float = 0.5f,
+    // evaluated=false + verdict="unavailable" is how the backend signals that the
+    // moderation provider itself failed (not that the content was rejected).
     val evaluated: Boolean = true,
     val verdict: String = ""
-)
+) {
+    /** True when the provider was unreachable, i.e. a retry may succeed. */
+    val providerUnavailable: Boolean get() = !evaluated || verdict == "unavailable"
+}
 @JsonClass(generateAdapter = true)
 data class ImageAnalysisResponseDto(
     val is_safe: Boolean = true,
     val reason: String = "",
     val violations: List<String> = emptyList(),
     val generated_description: String = "",
-    val confidence_score: Float = 0.5f
+    val confidence_score: Float = 0.5f,
+    // Reported by POST /api/v1/ai/analyze-images. Without them the repository
+    // could not tell "the provider analysed nothing" apart from "safe".
+    @Json(name = "images_analyzed") val imagesAnalyzed: Boolean = true,
+    @Json(name = "image_count") val imageCount: Int = 0
 )
 @JsonClass(generateAdapter = true)
 data class NotificationResponseDto(

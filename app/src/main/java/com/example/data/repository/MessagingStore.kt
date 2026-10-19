@@ -99,9 +99,9 @@ class MessagingStore(
             false
         }
     }
-    suspend fun sendProductMessage(conversationId: String, product: com.example.domain.repository.ProductShare): Boolean {
+    suspend fun sendProductMessage(conversationId: String, product: com.example.domain.repository.ProductShare, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || product.productId.isBlank()) return false
-        val idem = java.util.UUID.randomUUID().toString()
+        val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         return try {
             val response = aiApiService.sendConversationMessage(
                 conversationId,
@@ -120,10 +120,10 @@ class MessagingStore(
             false
         }
     }
-    suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String): Boolean {
+    suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank()) return false
         if (lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) return false
-        val idem = java.util.UUID.randomUUID().toString()
+        val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         return try {
             val response = aiApiService.sendConversationMessage(
                 conversationId,
@@ -144,13 +144,14 @@ class MessagingStore(
             false
         }
     }
-    suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int): Boolean {
+    suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || mediaUrl.isBlank()) return false
+        val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         return try {
             val response = aiApiService.sendConversationMessage(
                 conversationId,
                 com.example.data.ai.dto.SendMessageRequestDto(
-                    idempotencyKey = java.util.UUID.randomUUID().toString(),
+                    idempotencyKey = idem,
                     text = "🎤 رسالة صوتية",
                     messageType = "voice",
                     mediaUrl = mediaUrl,
@@ -168,15 +169,17 @@ class MessagingStore(
         mediaUrl: String,
         fileName: String,
         fileSize: Long,
-        mimeType: String
+        mimeType: String,
+        idempotencyKey: String? = null
     ): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || mediaUrl.isBlank()) return false
         val isImage = mimeType.startsWith("image/")
+        val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         return try {
             val response = aiApiService.sendConversationMessage(
                 conversationId,
                 com.example.data.ai.dto.SendMessageRequestDto(
-                    idempotencyKey = java.util.UUID.randomUUID().toString(),
+                    idempotencyKey = idem,
                     text = if (isImage) "📷 صورة" else "📎 $fileName",
                     messageType = if (isImage) "image" else "file",
                     mediaUrl = mediaUrl,

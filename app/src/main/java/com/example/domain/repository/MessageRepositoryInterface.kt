@@ -12,11 +12,11 @@ data class ProductShare(
 )
 interface MessageRepositoryInterface {
     suspend fun getConversations(): Result<List<MessageConversationDto>>
-    suspend fun sendMessage(conversationId: String, message: String): Result<Unit>
-    suspend fun sendProductMessage(conversationId: String, product: ProductShare): Result<Unit>
-    suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int): Result<Unit>
-suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String): Result<Unit>
-    suspend fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String): Result<Unit>
+    suspend fun sendMessage(conversationId: String, message: String, idempotencyKey: String? = null): Result<Unit>
+    suspend fun sendProductMessage(conversationId: String, product: ProductShare, idempotencyKey: String? = null): Result<Unit>
+    suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int, idempotencyKey: String? = null): Result<Unit>
+suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String, idempotencyKey: String? = null): Result<Unit>
+    suspend fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String, idempotencyKey: String? = null): Result<Unit>
     suspend fun markAsRead(conversationId: String): Result<Unit>
     suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto): Result<Unit>
     fun getConversation(conversationId: String): Flow<MessageConversationDto?>

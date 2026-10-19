@@ -91,6 +91,34 @@ fun GsOutlinedButton(
         }
     }
 }
+/**
+ * Shared text-field colour scheme, extracted from GsTextField so raw
+ * OutlinedTextField usages (AddProductScreen, ContentManagementScreen) match the
+ * rest of the design system instead of falling back to the Material defaults.
+ * Referenced at 5 call sites but previously never declared, which broke the
+ * build.
+ */
+@Composable
+fun gsTextFieldColors(isError: Boolean = false): TextFieldColors =
+    OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = if (isError) Error else Brand,
+        unfocusedBorderColor = if (isError) Error else LocalAppColors.current.border,
+        errorBorderColor = Error,
+        focusedLabelColor = if (isError) Error else Brand,
+        unfocusedLabelColor = if (isError) Error else LocalAppColors.current.onSurfaceMuted,
+        errorLabelColor = Error,
+        focusedTextColor = LocalAppColors.current.onBackground,
+        unfocusedTextColor = LocalAppColors.current.onBackground,
+        errorTextColor = Error,
+        cursorColor = Brand,
+        focusedContainerColor = LocalAppColors.current.surface,
+        unfocusedContainerColor = LocalAppColors.current.surface,
+        errorContainerColor = LocalAppColors.current.surface,
+        focusedLeadingIconColor = Brand,
+        unfocusedLeadingIconColor = LocalAppColors.current.onSurfaceMuted,
+        focusedTrailingIconColor = LocalAppColors.current.onSurfaceMuted,
+        unfocusedTrailingIconColor = LocalAppColors.current.onSurfaceMuted
+    )
 @Composable
 fun GsTextField(
     value: String,
@@ -122,17 +150,7 @@ fun GsTextField(
         singleLine = singleLine,
         visualTransformation = if (isPassword) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         keyboardOptions = keyboardOptions,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = if (isError) Error else Brand,
-            unfocusedBorderColor = if (isError) Error else LocalAppColors.current.border,
-            focusedLabelColor = if (isError) Error else Brand,
-            unfocusedLabelColor = if (isError) Error else LocalAppColors.current.onSurfaceMuted,
-            focusedTextColor = LocalAppColors.current.onBackground,
-            unfocusedTextColor = LocalAppColors.current.onBackground,
-            cursorColor = Brand,
-            focusedContainerColor = LocalAppColors.current.surface,
-            unfocusedContainerColor = LocalAppColors.current.surface
-        ),
+        colors = gsTextFieldColors(isError),
         shape = RoundedCornerShape(AppRadius.md)
     )
 }

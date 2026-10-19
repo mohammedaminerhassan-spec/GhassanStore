@@ -148,19 +148,20 @@ class ShopRepository @Inject constructor(
         messaging.getConversations()
     suspend fun sendMessage(conversationId: String, message: String, idempotencyKey: String? = null): Boolean =
         messaging.sendMessage(conversationId, message, idempotencyKey)
-    suspend fun sendProductMessage(conversationId: String, product: com.example.domain.repository.ProductShare): Boolean =
-        messaging.sendProductMessage(conversationId, product)
-    suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int): Boolean =
-        messaging.sendVoiceMessage(conversationId, mediaUrl, durationSeconds)
-    suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String): Boolean =
-        messaging.sendLocationMessage(conversationId, lat, lng, address, name)
+    suspend fun sendProductMessage(conversationId: String, product: com.example.domain.repository.ProductShare, idempotencyKey: String? = null): Boolean =
+        messaging.sendProductMessage(conversationId, product, idempotencyKey)
+    suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int, idempotencyKey: String? = null): Boolean =
+        messaging.sendVoiceMessage(conversationId, mediaUrl, durationSeconds, idempotencyKey)
+    suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String, idempotencyKey: String? = null): Boolean =
+        messaging.sendLocationMessage(conversationId, lat, lng, address, name, idempotencyKey)
     suspend fun sendFileMessage(
         conversationId: String,
         mediaUrl: String,
         fileName: String,
         fileSize: Long,
-        mimeType: String
-    ): Boolean = messaging.sendFileMessage(conversationId, mediaUrl, fileName, fileSize, mimeType)
+        mimeType: String,
+        idempotencyKey: String? = null
+    ): Boolean = messaging.sendFileMessage(conversationId, mediaUrl, fileName, fileSize, mimeType, idempotencyKey)
     suspend fun markConversationAsRead(conversationId: String) =
         messaging.markConversationAsRead(conversationId)
     fun getConversation(conversationId: String): kotlinx.coroutines.flow.Flow<com.example.data.ai.dto.MessageConversationDto?> =

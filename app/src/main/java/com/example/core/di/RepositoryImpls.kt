@@ -64,20 +64,20 @@ class MessageRepositoryImpl(
     private val shopRepository: ShopRepository
 ) : MessageRepositoryInterface {
     override suspend fun getConversations() = shopRepository.getConversations()
-    override suspend fun sendMessage(conversationId: String, message: String): Result<Unit> =
-        if (shopRepository.sendMessage(conversationId, message)) Result.Success(Unit)
+    override suspend fun sendMessage(conversationId: String, message: String, idempotencyKey: String?): Result<Unit> =
+        if (shopRepository.sendMessage(conversationId, message, idempotencyKey)) Result.Success(Unit)
         else Result.Error(com.example.core.domain.AppError.Unknown(Exception("Message send failed")))
-    override suspend fun sendProductMessage(conversationId: String, product: com.example.domain.repository.ProductShare): Result<Unit> =
-        if (shopRepository.sendProductMessage(conversationId, product)) Result.Success(Unit)
+    override suspend fun sendProductMessage(conversationId: String, product: com.example.domain.repository.ProductShare, idempotencyKey: String?): Result<Unit> =
+        if (shopRepository.sendProductMessage(conversationId, product, idempotencyKey)) Result.Success(Unit)
         else Result.Error(com.example.core.domain.AppError.Unknown(Exception("Product message send failed")))
-    override suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int): Result<Unit> =
-        if (shopRepository.sendVoiceMessage(conversationId, mediaUrl, durationSeconds)) Result.Success(Unit)
+    override suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int, idempotencyKey: String?): Result<Unit> =
+        if (shopRepository.sendVoiceMessage(conversationId, mediaUrl, durationSeconds, idempotencyKey)) Result.Success(Unit)
         else Result.Error(com.example.core.domain.AppError.Unknown(Exception("Voice message send failed")))
-    override suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String): Result<Unit> =
-        if (shopRepository.sendLocationMessage(conversationId, lat, lng, address, name)) Result.Success(Unit)
+    override suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String, idempotencyKey: String?): Result<Unit> =
+        if (shopRepository.sendLocationMessage(conversationId, lat, lng, address, name, idempotencyKey)) Result.Success(Unit)
         else Result.Error(com.example.core.domain.AppError.Unknown(Exception("Location message send failed")))
-    override suspend fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String): Result<Unit> =
-        if (shopRepository.sendFileMessage(conversationId, mediaUrl, fileName, fileSize, mimeType)) Result.Success(Unit)
+    override suspend fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String, idempotencyKey: String?): Result<Unit> =
+        if (shopRepository.sendFileMessage(conversationId, mediaUrl, fileName, fileSize, mimeType, idempotencyKey)) Result.Success(Unit)
         else Result.Error(com.example.core.domain.AppError.Unknown(Exception("File message send failed")))
     override suspend fun markAsRead(conversationId: String): Result<Unit> {
         shopRepository.markConversationAsRead(conversationId)
