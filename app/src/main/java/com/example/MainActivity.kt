@@ -1,9 +1,13 @@
 package com.example
 import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -55,6 +59,7 @@ class MainActivity : ComponentActivity() {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+        promptForFullScreenIntentIfNeeded()
         CallSignaling.init(secureStorage, wsClient, appScope)
         MyFirebaseMessagingService.ensureChannels(this)
         callIntentState.value = intent
@@ -142,6 +147,32 @@ class MainActivity : ComponentActivity() {
             )
         )
     }
+    /**
+     * On Android 14+ (API 34) USE_FULL_SCREEN_INTENT is no longer granted by
+     * default for apps targeting SDK 34+. Without it setFullScreenIntent() is
+     * silently dropped and an incoming call only produces a heads-up
+     * notification instead of the ringing call screen. The user has to grant it
+     * manually, so send them to the right settings screen once.
+     */
+    private fun promptForFullScreenIntentIfNeeded() {
+        if (Build.VERSION.SDK_INT < 34) return
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (nm.canUseFullScreenIntent()) return
+            val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                data = Uri.fromParts("package", packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+            } catch (_: Throwable) { }
+        }
+    }
+
     private fun handleNotificationDeepLink(intent: Intent) {
         val action = intent.action ?: ""
         val notifType = intent.getStringExtra("notif_type") ?: ""

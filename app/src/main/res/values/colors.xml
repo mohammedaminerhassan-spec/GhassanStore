@@ -2,6 +2,7 @@
 <resources>
 
     <color name="brand_primary">#7C3AED</color>
+<color name="notification_accent">#7C3AED</color>
     <color name="brand_primary_variant">#8B5CF6</color>
     <color name="brand_secondary">#06B6D4</color>
     <color name="brand_secondary_variant">#0891B2</color>

@@ -3,6 +3,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.view.SurfaceView
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -89,6 +90,12 @@ fun VideoCallScreen(
         CallSessionManager.clear()
         dismissCallNotification(context, callId)
         onEndCall()
+    }
+    // Without this, system back popped the destination and left the Agora
+    // channel, the foreground service and the ringing timeout running.
+    BackHandler(enabled = true) {
+        endCallLocally(true)
+        onBack()
     }
     fun startJoin() {
         val s = session ?: return
@@ -209,6 +216,11 @@ fun VideoCallScreen(
                 }
                 is CallSignalEvent.CallFailed -> {
                     endCallLocally(true, "فشلت المكالمة")
+                }
+                is CallSignalEvent.PeerMissed -> {
+                    if (event.callId == CallSessionManager.session.value?.callId) {
+                        endCallLocally(false, "مكالمة فائتة")
+                    }
                 }
                 else -> {}
             }
@@ -542,8 +554,6 @@ fun VideoCallScreen(
                             onClick = {
                                 isCameraOn = !isCameraOn
                                 agoraManager?.setCameraEnabled(isCameraOn)
-                                if (!isCameraOn && onSwitchToVoice != null) {
-                                }
                             }
                         )
                         VideoCallControlButton(

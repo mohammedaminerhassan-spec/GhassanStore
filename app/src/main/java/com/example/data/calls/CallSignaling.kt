@@ -139,6 +139,22 @@ object CallSignaling {
                     CallSessionManager.CallSignalEvent.PeerEnded(event.optLong("call_id", 0))
                 )
             }
+            // The backend sweeper emits call_missed when the 60s ring expires.
+            // This was unhandled, so an expired call only ended via the local
+            // timer and was never surfaced as a missed call.
+            "call_missed" -> {
+                CallSessionManager.postEvent(
+                    CallSessionManager.CallSignalEvent.PeerMissed(event.optLong("call_id", 0))
+                )
+            }
+            "call_failed" -> {
+                CallSessionManager.postEvent(
+                    CallSessionManager.CallSignalEvent.CallFailed(
+                        event.optLong("call_id", 0),
+                        event.optString("reason", "")
+                    )
+                )
+            }
         }
     }
 }

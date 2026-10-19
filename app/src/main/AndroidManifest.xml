@@ -133,6 +133,20 @@
             </intent-filter>
         </service>
 
+        <!-- Without these, every notification rendered while the app is in the
+             background used the coloured adaptive launcher icon (and its
+             tinted background) instead of the monochrome status-bar glyph, and
+             notifications always posted to the "Miscellaneous" channel. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_notification" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/notification_accent" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="social" />
+
         <service
             android:name=".data.calls.CallForegroundService"
             android:foregroundServiceType="microphone|camera"

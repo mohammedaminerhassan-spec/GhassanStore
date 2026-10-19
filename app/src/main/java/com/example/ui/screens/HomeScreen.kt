@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -68,6 +69,7 @@ fun HomeScreen(
     val searchHistory by productViewModel.searchHistory.collectAsStateWithLifecycle()
     val showOnlyFavorites by productViewModel.showOnlyFavorites.collectAsStateWithLifecycle()
     val isLoading by productViewModel.isLoading.collectAsStateWithLifecycle()
+    val isRefreshing by productViewModel.isRefreshing.collectAsStateWithLifecycle()
     val ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = androidx.hilt.navigation.compose.hiltViewModel()
     val orders by ordersViewModel.orders.collectAsStateWithLifecycle()
     val ordersCount = orders.size
@@ -125,10 +127,13 @@ fun HomeScreen(
             isOffline = isOffline,
             onRetry = { productViewModel.refreshProducts() }
         )
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = { productViewModel.refreshProducts() },
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        ) {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
+            modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(bottom = 96.dp)
         ) {
             item {
@@ -314,6 +319,7 @@ fun HomeScreen(
                     }
                 }
             }
+        }
         }
     }
 }

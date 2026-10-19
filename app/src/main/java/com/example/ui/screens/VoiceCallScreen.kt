@@ -2,6 +2,7 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -83,6 +84,13 @@ fun VoiceCallScreen(
         CallSessionManager.clear()
         dismissCallNotification(context, callId)
         onEndCall()
+    }
+    // System back used to pop the destination without touching the Agora
+    // channel, the foreground service or the ringing timeout - the call stayed
+    // alive with no UI. Tear it down properly instead.
+    BackHandler(enabled = true) {
+        endCallLocally(true)
+        onBack()
     }
     fun startJoin() {
         val s = session ?: return
@@ -198,6 +206,11 @@ fun VoiceCallScreen(
                 }
                 is CallSignalEvent.CallFailed -> {
                     endCallLocally(true, "فشلت المكالمة")
+                }
+                is CallSignalEvent.PeerMissed -> {
+                    if (event.callId == CallSessionManager.session.value?.callId) {
+                        endCallLocally(false, "مكالمة فائتة")
+                    }
                 }
                 else -> {}
             }

@@ -29,6 +29,7 @@ object CallSessionManager {
         data class PeerAccepted(val callId: Long, val channel: String) : CallSignalEvent
         data class PeerDeclined(val callId: Long) : CallSignalEvent
         data class PeerEnded(val callId: Long) : CallSignalEvent
+        data class PeerMissed(val callId: Long) : CallSignalEvent
         data class CallFailed(val callId: Long, val reason: String) : CallSignalEvent
         object AuthExpired : CallSignalEvent
     }
