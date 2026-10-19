@@ -44,7 +44,7 @@ import com.example.ui.components.PrimaryButton
 import com.example.ui.components.SecondaryButton
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.ProductViewModel
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import org.osmdroid.util.GeoPoint
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.asImageBitmap

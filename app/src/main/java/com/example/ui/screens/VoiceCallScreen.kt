@@ -348,7 +348,7 @@ fun VoiceCallScreen(
                         .scale(if (isCallActive) pulse else 1f)
                         .size(140.dp)
                         .clip(CircleShape)
-                        .background(Brush.linearGradient(GradientBrandExtended)),
+                        .background(Brush.linearGradient(GradientBrandSoft)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(

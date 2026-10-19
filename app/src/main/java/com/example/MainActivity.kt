@@ -16,7 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.example.core.security.SecureStorage
 import com.example.data.calls.CallRepository
 import com.example.data.calls.CallSessionManager

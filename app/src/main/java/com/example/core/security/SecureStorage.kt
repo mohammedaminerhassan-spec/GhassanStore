@@ -217,11 +217,15 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getStringSet(key, defaultValue) ?: defaultValue } catch (_: Exception) { defaultValue }
         }
+        fun fromMemory(): Set<String>? {
+            @Suppress("UNCHECKED_CAST")
+            return memFallback[key] as? Set<String>
+        }
         return try {
             if (securePrefsOrThrow(key).contains(key)) securePrefsOrThrow(key).getStringSet(key, defaultValue) ?: defaultValue
-            else (memFallback[key] as? Set<String>) ?: try { uiPrefs.getStringSet(key, defaultValue) ?: defaultValue } catch (_: Exception) { defaultValue }
+            else fromMemory() ?: try { uiPrefs.getStringSet(key, defaultValue) ?: defaultValue } catch (_: Exception) { defaultValue }
         } catch (e: Exception) {
-            (memFallback[key] as? Set<String>) ?: try { uiPrefs.getStringSet(key, defaultValue) ?: defaultValue } catch (_: Exception) { defaultValue }
+            fromMemory() ?: try { uiPrefs.getStringSet(key, defaultValue) ?: defaultValue } catch (_: Exception) { defaultValue }
         }
     }
     fun remove(key: String) {

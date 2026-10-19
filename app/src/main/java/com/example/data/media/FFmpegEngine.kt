@@ -1,4 +1,8 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+// media3's UnstableApi is an AndroidX @Experimental marker, not a Kotlin
+// @RequiresOptIn annotation, so @OptIn has no effect on it and the compiler
+// warns about it. Annotating the file with the marker itself is the form
+// media3 documents.
+@file:androidx.media3.common.util.UnstableApi
 package com.example.data.media
 import android.content.Context
 import android.graphics.Bitmap

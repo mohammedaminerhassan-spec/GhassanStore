@@ -48,7 +48,7 @@ import com.example.ui.viewmodel.DashboardViewModel
 import com.example.ui.viewmodel.LiveAnalyticsViewModel
 import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.ReelViewModel
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.abs

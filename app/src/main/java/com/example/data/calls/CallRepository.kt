@@ -10,12 +10,19 @@ import javax.inject.Inject
 import javax.inject.Singleton
 @Singleton
 class CallRepository @Inject constructor(
-    private val authApiService: AuthApiService
+    private val authApiService: AuthApiService,
+    private val secureStorage: com.example.core.security.SecureStorage
 ) {
     init {
         bind(this)
     }
     suspend fun registerPushToken(fcmToken: String) {
+        // Remember the token that is currently registered with the backend so
+        // logout can unregister this device instead of leaving it subscribed
+        // to push notifications for the next user of the device.
+        try {
+            secureStorage.putString(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN, fcmToken)
+        } catch (_: Exception) {}
         try {
             authApiService.registerPush(PushRegisterRequestDto(fcmToken, "android"))
         } catch (_: Exception) {}

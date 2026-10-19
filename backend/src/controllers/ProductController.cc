@@ -714,9 +714,29 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 for (const auto& u : imageList) mediaToAttach.push_back(u);
             }
             contentChanged = !title.empty() || hasDesc || !category.empty() || hasLogo || hasBarcodeImg || hasReels || hasImg;
-            modTitle = title;
-            modDesc = description;
-            modCategory = category;
+            // Moderation must judge the FINAL merged product, not the subset
+            // present in the request. A title-only edit used to be moderated
+            // with an empty description and category, and an image-only edit
+            // was checked with empty text - so the content that was approved
+            // was not the content that ended up stored.
+            {
+                auto cur = db->execSqlSync(
+                    "SELECT title,COALESCE(description,'') AS description,COALESCE(category,'') AS category "
+                    "FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false",
+                    id, uid);
+                if (cur.empty()) {
+                    auto exists = db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND is_deleted=false", id);
+                    Json::Value e;
+                    e["error"] = exists.empty() ? "not found" : "forbidden";
+                    auto r = ::utils::jsonResponse(e);
+                    r->setStatusCode(exists.empty() ? k404NotFound : k403Forbidden);
+                    cb(r);
+                    return;
+                }
+                modTitle = !title.empty() ? title : cur[0]["title"].as<std::string>();
+                modDesc = hasDesc ? description : cur[0]["description"].as<std::string>();
+                modCategory = !category.empty() ? category : cur[0]["category"].as<std::string>();
+            }
         }
         bool modPending = false;
         bool modApproved = false;

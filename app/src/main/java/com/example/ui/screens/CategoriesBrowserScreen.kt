@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -31,7 +31,7 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.core.localization.AppLanguage
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 data class CategoryNode(
     val name: String,
     val icon: ImageVector,

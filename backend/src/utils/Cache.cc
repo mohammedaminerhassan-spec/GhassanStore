@@ -77,7 +77,11 @@ bool LruCache::Shard::isExpired(const Entry& e) const {
 void LruCache::Shard::evictIfNeeded() {
     const size_t perShardMax = 10000 / kShards + 50;
     static const size_t PER_SHARD_BYTES = []() {
-        size_t totalMb = 20;
+        // 40 MB total was the original budget. A silent drop to 20 MB halved
+        // the hot working set (the byte limit binds before the entry-count
+        // limit for the ~20-50 KB product-feed JSON entries) and started
+        // evicting entries that were still going to be hits.
+        size_t totalMb = 40;
         if (const char* env = std::getenv("LRU_CACHE_MB")) {
             try {
                 int v = std::stoi(env);

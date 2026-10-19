@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Message
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -101,7 +102,7 @@ fun DrawerContent(
         )
         DrawerNavItem(
             label = Localization.getString("nav_orders", lang),
-            icon = Icons.Default.ReceiptLong,
+            icon = Icons.AutoMirrored.Filled.ReceiptLong,
             isSelected = currentRoute == Screen.Orders.route,
             onClick = {
                 navController.navigate(Screen.Orders.route) { launchSingleTop = true }

@@ -7,20 +7,38 @@ ARG DROGON_VERSION
 ARG USE_MIMALLOC
 ARG BUILD_JOBS
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || apt-get update --fix-missing; \
+# Ubuntu's g++ package ships a broken man-page alternative, so dpkg prints
+# "update-alternatives: warning: skip creation of .../c++.1.gz" on every
+# install. It is an Ubuntu packaging defect, not a problem with this image, but
+# it pollutes the build log. Filter exactly that one line and nothing else:
+# apt's own exit code still decides success, and the unfiltered log is printed
+# if it fails.
+RUN set -eu; \
+    apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || apt-get update --fix-missing; \
     for i in 1 2 3; do \
-      apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
-      git g++ cmake make pkg-config libjsoncpp-dev libcurl4-openssl-dev libssl-dev \
-      libpq-dev uuid-dev libhiredis-dev zlib1g-dev ca-certificates \
-      libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev && break; \
-      apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || true; \
+      if apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
+         git g++ cmake make pkg-config libjsoncpp-dev libcurl4-openssl-dev libssl-dev \
+         libpq-dev uuid-dev libhiredis-dev zlib1g-dev ca-certificates \
+         libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev > /tmp/apt.log 2>&1; then \
+        grep -v -F 'update-alternatives: warning: skip creation of' /tmp/apt.log || true; \
+        rm -f /tmp/apt.log; \
+        break; \
+      else \
+        cat /tmp/apt.log; \
+        rm -f /tmp/apt.log; \
+        apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || true; \
+      fi; \
     done; \
     command -v git; \
     command -v cmake; \
     rm -rf /var/lib/apt/lists/*
+# Drogon v1.9.13 still uses the deprecated CT_APPLICATION_X_JAVASCRIPT constant
+# in its own sources. Silence the deprecation for the upstream build only -
+# this project code is still compiled with -Wall -Wextra and every warning it
+# produces stays visible.
 RUN git clone --depth 1 --branch ${DROGON_VERSION} https://github.com/drogonframework/drogon.git /tmp/drogon \
  && cd /tmp/drogon && git submodule update --init \
- && mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release \
+ && mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Wno-deprecated-declarations" \
  && make -j"${BUILD_JOBS:-2}" && make install && ldconfig
 FROM drogon-builder AS app-builder
 WORKDIR /app

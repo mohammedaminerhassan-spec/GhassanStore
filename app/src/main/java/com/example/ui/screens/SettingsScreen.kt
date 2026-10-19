@@ -37,7 +37,7 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.ShopViewModel
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch

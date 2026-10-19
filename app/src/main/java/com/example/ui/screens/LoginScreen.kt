@@ -51,7 +51,7 @@ import com.example.ui.theme.BrandLight
 import com.example.ui.theme.Error
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.viewmodel.AuthViewModel
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.example.data.repository.LoginResult
 import com.example.data.repository.SignupResult
 import com.example.R

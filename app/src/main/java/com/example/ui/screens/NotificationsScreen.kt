@@ -34,7 +34,7 @@ import com.example.ui.viewmodel.InAppNotification
 import com.example.ui.viewmodel.ShopViewModel
 import java.text.SimpleDateFormat
 import java.util.*
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.example.ui.viewmodel.NotificationIntelligenceViewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

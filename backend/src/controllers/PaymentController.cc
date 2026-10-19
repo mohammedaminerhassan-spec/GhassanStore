@@ -603,13 +603,16 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
             const auto already = trx->execSqlSync("SELECT id FROM payments WHERE paypal_event_id=$1", eventId);
             if (!already.empty()) { try { trx->rollback(); } catch (...) {} return drogon::HttpResponse::newHttpResponse(); }
             std::string userId, planId;
+            long long orderSubCreatedMs = 0;
             if (!orderId.empty()) {
                 auto pending = trx->execSqlSync(
-                    "SELECT user_id,plan_id FROM subscriptions WHERE paypal_order_id=$1 ORDER BY created_at DESC LIMIT 1",
+                    "SELECT user_id,plan_id,(EXTRACT(EPOCH FROM created_at)*1000)::bigint AS created_ms "
+                    "FROM subscriptions WHERE paypal_order_id=$1 ORDER BY created_at DESC LIMIT 1",
                     orderId);
                 if (!pending.empty()) {
                     userId = pending[0]["user_id"].as<std::string>();
                     planId = pending[0]["plan_id"].as<std::string>();
+                    orderSubCreatedMs = pending[0]["created_ms"].as<long long>();
                 }
             }
             if (userId.empty() || orderId.empty()) {
@@ -620,13 +623,41 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
             }
             if (eventType == "PAYMENT.CAPTURE.REFUNDED" || eventType == "PAYMENT.CAPTURE.REVERSED" ||
                 eventType == "PAYMENT.CAPTURE.DENIED" || eventType == "CHECKOUT.ORDER.CANCELLED") {
-                trx->execSqlSync("DELETE FROM subscriptions WHERE user_id=$1 AND status IN ('active','pending')", userId);
+                // Revoke ONLY the subscription this order granted. Deleting by
+                // user_id removed a newer, still-valid subscription whenever a
+                // late or replayed event for an older order arrived: an old
+                // order's refund wiped the subscription the user had just
+                // bought with a second order.
                 trx->execSqlSync(
-                    "UPDATE merchants SET has_subscription=false, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", userId);
-                trx->execSqlSync(
-                    "INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_event_id,paypal_order_id) "
-                    "VALUES ($1,$2,'0.00',$3,'paypal','refunded',$4,$5) ON CONFLICT DO NOTHING",
-                    drogon::utils::getUuid(), userId, env("PAYPAL_CURRENCY", "USD"), eventId, orderId);
+                    "DELETE FROM subscriptions WHERE user_id=$1 AND paypal_order_id=$2 "
+                    "AND status IN ('active','pending')",
+                    userId, orderId);
+                // has_subscription may only go false when nothing else still
+                // grants the user access.
+                auto stillActive = trx->execSqlSync(
+                    "SELECT 1 FROM subscriptions WHERE user_id=$1 AND status IN ('active','pending') LIMIT 1",
+                    userId);
+                if (stillActive.empty()) {
+                    trx->execSqlSync(
+                        "UPDATE merchants SET has_subscription=false, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", userId);
+                }
+                // A denied capture and a cancelled order are not refunds.
+                const std::string payStatus =
+                    (eventType == "PAYMENT.CAPTURE.REFUNDED" || eventType == "PAYMENT.CAPTURE.REVERSED")
+                        ? "refunded"
+                        : (eventType == "PAYMENT.CAPTURE.DENIED") ? "failed" : "cancelled";
+                // ux_payments_order allows one row per order, so update the
+                // existing row instead of inserting a second one (ON CONFLICT
+                // DO NOTHING would have silently discarded the refund record).
+                auto updatedPay = trx->execSqlSync(
+                    "UPDATE payments SET status=$1 WHERE paypal_order_id=$2 AND status<>'refunded'",
+                    payStatus, orderId);
+                if (updatedPay.empty()) {
+                    trx->execSqlSync(
+                        "INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_event_id,paypal_order_id) "
+                        "VALUES ($1,$2,'0.00',$3,'paypal',$4,$5,$6) ON CONFLICT DO NOTHING",
+                        drogon::utils::getUuid(), userId, env("PAYPAL_CURRENCY", "USD"), payStatus, eventId, orderId);
+                }
                 trx.reset();
                 Json::Value ack; ack["ok"] = true;
                 return ::utils::jsonResponse(ack);
@@ -674,13 +705,30 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                 "INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_event_id,paypal_order_id) "
                 "VALUES ($1,$2,$3,$4,'paypal','completed',$5,$6) ON CONFLICT DO NOTHING",
                 drogon::utils::getUuid(), userId, centsToStr(amountCents), currencyVal, eventId, orderId);
-            trx->execSqlSync("DELETE FROM subscriptions WHERE user_id=$1 AND status IN ('active','pending')", userId);
+            // Supersede only the subscriptions that are not newer than this
+            // order. ux_one_active_subscription_per_user allows a single active
+            // row per user, so something has to give way - but a late
+            // COMPLETED event for an older order must not cancel the plan the
+            // user already bought with a newer order.
             trx->execSqlSync(
-                "INSERT INTO subscriptions (id,user_id,plan_id,paypal_order_id,status,started_at,expires_at) "
-                "VALUES ($1,$2,$3,$4,'active',NOW(),NOW()+make_interval(days=>$5))",
-                drogon::utils::getUuid(), userId, planId, orderId, planDays(planId));
-            trx->execSqlSync(
-                "UPDATE merchants SET has_subscription=true, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", userId);
+                "DELETE FROM subscriptions WHERE user_id=$1 AND status IN ('active','pending') "
+                "AND created_at <= to_timestamp($2/1000.0)",
+                userId, orderSubCreatedMs);
+            // If a newer subscription survived, it stays in force and this
+            // order must not create a second active row (partial unique index).
+            auto newerActive = trx->execSqlSync(
+                "SELECT 1 FROM subscriptions WHERE user_id=$1 AND status='active' LIMIT 1", userId);
+            if (newerActive.empty()) {
+                trx->execSqlSync(
+                    "INSERT INTO subscriptions (id,user_id,plan_id,paypal_order_id,status,started_at,expires_at) "
+                    "VALUES ($1,$2,$3,$4,'active',NOW(),NOW()+make_interval(days=>$5))",
+                    drogon::utils::getUuid(), userId, planId, orderId, planDays(planId));
+                trx->execSqlSync(
+                    "UPDATE merchants SET has_subscription=true, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", userId);
+            } else {
+                try { LOG_WARN << "PayPal webhook: order " << orderId << " completed but a newer active subscription exists; "
+                                << "payment recorded, access left to the newer plan (reconcile for possible double charge)"; } catch (...) {}
+            }
             trx.reset();
         } catch (const std::exception& e) {
             try { LOG_ERROR << "PayPal webhook transaction failed: " << e.what(); } catch (...) {}

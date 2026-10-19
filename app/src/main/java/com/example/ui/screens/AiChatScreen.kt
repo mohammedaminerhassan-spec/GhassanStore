@@ -40,7 +40,7 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.AIViewModel
 import com.example.ui.viewmodel.AuthViewModel
 import kotlinx.coroutines.launch
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.compose.foundation.text.selection.SelectionContainer
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor

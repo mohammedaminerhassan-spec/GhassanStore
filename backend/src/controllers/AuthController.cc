@@ -99,9 +99,6 @@ std::vector<AuthRateLimiter*> allLimiters() {
             &resetVerifyLimiter, &resetApplyLimiter, &accountLimiter,
             &pushLimiter, &agoraLimiter, &identifierLimiter};
 }
-std::string clientIp(const HttpRequestPtr& req) {
-    return ::utils::clientAddress(req);
-}
 inline std::string requestIp(const HttpRequestPtr& req) {
     return ::utils::clientAddress(req);
 }
@@ -362,12 +359,21 @@ void AuthController::logout(const HttpRequestPtr& req, std::function<void(const 
         else if ((*json).isMember("token") && (*json)["token"].isString()) pushToken = (*json)["token"].asString();
         else if ((*json).isMember("fcm_token") && (*json)["fcm_token"].isString()) pushToken = (*json)["fcm_token"].asString();
     }
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [refresh, pushToken]() {
+    // The caller identity comes from the access token, never from the body.
+    // push_tokens.token is UNIQUE across all users, so deleting by token
+    // alone let an unauthenticated request remove another user's device
+    // registration and silently stop their notifications (including calls).
+    std::string callerId;
+    {
+        const std::string auth = req->getHeader("Authorization");
+        if (auth.rfind("Bearer ", 0) == 0 && g_jwt) callerId = g_jwt->verifyAccessToken(auth.substr(7));
+    }
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [refresh, pushToken, callerId]() {
         if (!refresh.empty() && g_authService) g_authService->revokeRefreshToken(refresh);
-        if (!pushToken.empty()) {
+        if (!pushToken.empty() && !callerId.empty()) {
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
-                if (db) db->execSqlSync("DELETE FROM push_tokens WHERE token=$1", pushToken);
+                if (db) db->execSqlSync("DELETE FROM push_tokens WHERE token=$1 AND user_id=$2", pushToken, callerId);
             } catch (...) {}
         }
         Json::Value out; out["message"] = "logged out";

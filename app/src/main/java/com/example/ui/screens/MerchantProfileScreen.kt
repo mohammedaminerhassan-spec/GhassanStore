@@ -46,7 +46,7 @@ import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
 import com.example.ui.theme.*
 import com.example.ui.components.*
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 fun MerchantProfileScreen(

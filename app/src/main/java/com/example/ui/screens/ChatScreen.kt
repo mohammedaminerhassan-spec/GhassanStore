@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -1129,7 +1130,7 @@ private fun WaFileBubble(
                                 android.widget.Toast.makeText(context, "تعذر فتح الملف", android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }) {
-                            Icon(Icons.Default.OpenInNew, contentDescription = "فتح", tint = WaActionGreen, modifier = Modifier.size(22.dp))
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "فتح", tint = WaActionGreen, modifier = Modifier.size(22.dp))
                         }
                     }
                 }

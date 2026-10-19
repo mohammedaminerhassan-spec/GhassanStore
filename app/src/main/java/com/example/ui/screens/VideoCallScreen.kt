@@ -369,7 +369,7 @@ fun VideoCallScreen(
                             .scale(pulse)
                             .size(130.dp)
                             .clip(CircleShape)
-                            .background(Brush.linearGradient(GradientBrandExtended)),
+                            .background(Brush.linearGradient(GradientBrandSoft)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(

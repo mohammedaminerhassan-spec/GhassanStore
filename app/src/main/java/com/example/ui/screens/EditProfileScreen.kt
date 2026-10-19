@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.net.Uri
 import android.widget.Toast
@@ -34,7 +34,7 @@ import com.example.ui.viewmodel.ProfileViewModel
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditProfileScreen(

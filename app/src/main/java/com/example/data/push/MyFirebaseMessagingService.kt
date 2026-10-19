@@ -103,6 +103,9 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         super.onNewToken(token)
         try {
             SecureStorage(applicationContext).putString(StorageKeys.PENDING_FCM_TOKEN, token)
+            // Keep the currently registered token so logout can unregister this
+            // device server-side instead of leaving it subscribed to push.
+            SecureStorage(applicationContext).putString(StorageKeys.ACTIVE_FCM_TOKEN, token)
         } catch (_: Exception) {}
         serviceScope.launch {
             try { CallRepository.registerPushToken(token) } catch (_: Exception) {}

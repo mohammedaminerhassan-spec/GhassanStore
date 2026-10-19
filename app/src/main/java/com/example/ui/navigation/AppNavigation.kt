@@ -46,7 +46,7 @@ import com.example.core.localization.Localization
 import com.example.ui.navigation.components.DrawerContent
 import com.example.ui.navigation.components.AddProductBottomSheet
 import kotlinx.coroutines.launch
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

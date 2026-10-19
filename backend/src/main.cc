@@ -10,6 +10,7 @@
 #include "utils/WorkerPools.h"
 #include "utils/Cache.h"
 #include "utils/MediaCleanup.h"
+#include "utils/FastJson.h"
 #include "controllers/AuthController.h"
 #include "controllers/ChatWsController.h"
 #include "controllers/MediaController.h"
@@ -21,6 +22,8 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <cstdio>
 static bool envFlag(const char* name) {
@@ -186,23 +189,44 @@ int main() {
     if (fcmProject.empty()) {
         LOG_WARN << "FCM_PROJECT_ID not set — push notifications and Firebase login will be disabled";
     } else if (!fcmJson.empty()) {
-        const std::string svcProjectField = "\"project_id\":\"";
-        const size_t at = fcmJson.find(svcProjectField);
-        if (at == std::string::npos) {
-            const std::string spaced = "\"project_id\": \"";
-            const size_t at2 = fcmJson.find(spaced);
-            if (at2 != std::string::npos) {
-                const std::string svcProject = fcmJson.substr(
-                    at2 + spaced.size(),
-                    fcmJson.find('"', at2 + spaced.size()) - (at2 + spaced.size()));
-                if (!svcProject.empty() && svcProject != fcmProject) {
-                    LOG_FATAL << "FCM_PROJECT_ID (" << fcmProject << ") does not match FCM_SERVICE_ACCOUNT_JSON project_id ("
-                              << svcProject << ") — push and Firebase login would target the wrong project. Fix backend/.env.";
-                    return 1;
+        // Parse the service account instead of searching for a literal
+        // "project_id":" substring. Firebase's own service-account files are
+        // written in the compact form, so a literal search for the spaced form
+        // was the only one that ever matched - meaning the mismatch check was
+        // skipped for exactly the files it was meant to protect.
+        // The variable may hold either the JSON itself or a path to it.
+        Json::Value svc;
+        bool haveServiceAccount = false;
+        if (::utils::parseFast(fcmJson, svc) && svc.isObject()) {
+            haveServiceAccount = true;
+        } else {
+            std::ifstream f(fcmJson);
+            if (f) {
+                std::string fileText((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                Json::Value fromFile;
+                if (::utils::parseFast(fileText, fromFile) && fromFile.isObject()) {
+                    svc = fromFile;
+                    haveServiceAccount = true;
                 }
-                LOG_INFO << "FCM project verified: " << fcmProject;
             }
         }
+        if (!haveServiceAccount) {
+            LOG_FATAL << "FCM_SERVICE_ACCOUNT_JSON is neither valid JSON nor a readable file - "
+                      << "cannot verify it belongs to FCM_PROJECT_ID " << fcmProject;
+            return 1;
+        }
+        const std::string svcProject = svc.get("project_id", "").asString();
+        if (svcProject.empty()) {
+            LOG_FATAL << "FCM_SERVICE_ACCOUNT_JSON has no project_id — cannot verify it against FCM_PROJECT_ID "
+                      << fcmProject;
+            return 1;
+        }
+        if (svcProject != fcmProject) {
+            LOG_FATAL << "FCM_PROJECT_ID (" << fcmProject << ") does not match FCM_SERVICE_ACCOUNT_JSON project_id ("
+                      << svcProject << ") — push and Firebase login would target the wrong project. Fix backend/.env.";
+            return 1;
+        }
+        LOG_INFO << "FCM project verified: " << fcmProject;
     }
     const char* ePayId = std::getenv("PAYPAL_CLIENT_ID"); std::string paypalId = ePayId ? ePayId : "";
     const char* ePaySecret = std::getenv("PAYPAL_SECRET"); std::string paypalSecret = ePaySecret ? ePaySecret : "";

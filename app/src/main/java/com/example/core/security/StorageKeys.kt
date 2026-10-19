@@ -30,6 +30,7 @@ object StorageKeys {
     const val SUBSCRIPTION_PLAN = "subscription_plan"
     const val PREMIUM_SINCE = "premium_since"
     const val PENDING_FCM_TOKEN = "pending_fcm_token"
+    const val ACTIVE_FCM_TOKEN = "active_fcm_token"
     const val PENDING_PAYPAL_ORDER_ID = "pending_paypal_order_id"
     const val PENDING_PAYPAL_PLAN_ID = "pending_paypal_plan_id"
 }

@@ -93,8 +93,7 @@ void WorkerPools::startAll() {
     const int totalBudget = std::max(48, static_cast<int>(effCores) * 24);
     int t[15] = {
         envThreads("CPU_THREADS", 2, poolCeiling),
-        envThreads("CRITICAL_THREADS", 3, poolCeiling),
-        envThreads("CALL_THREADS", 1, poolCeiling),
+        envThreads("CRITICAL_THREADS", 3, poolCeiling),        envThreads("CALL_THREADS", 1, poolCeiling),
         envThreads("ADMIN_THREADS", 1, poolCeiling),
         envThreads("HEALTH_THREADS", 1, poolCeiling),
         envThreads("READ_THREADS", 2, poolCeiling),
@@ -108,6 +107,24 @@ void WorkerPools::startAll() {
         envThreads("ANALYTICS_THREADS", 1, poolCeiling),
         envThreads("METRICS_THREADS", 1, poolCeiling),
     };
+    // Pools whose tasks can block on an external provider (Groq moderation,
+    // FCM fan-out, Agora, PayPal) must never run with a single thread: one slow
+    // provider call would then stall that entire endpoint category, because the
+    // caller waits on the provider result. This floor is enforced in code so a
+    // too-small environment variable cannot reintroduce that failure mode.
+    {
+        constexpr int kProviderFloor = 2;
+        // indices: 1 critical, 2 call, 6 chat, 8 media, 9 webhook, 10 moderation, 11 ai
+        constexpr int kProviderPools[] = {1, 2, 6, 8, 9, 10, 11};
+        for (const int idx : kProviderPools) {
+            if (t[idx] < kProviderFloor) {
+                LOG_WARN << "[WorkerPools] pool #" << idx << " configured with " << t[idx]
+                         << " thread(s); raising to " << kProviderFloor
+                         << " because its tasks block on external providers";
+                t[idx] = kProviderFloor;
+            }
+        }
+    }
     int total = 0;
     for (const int v : t) total += v;
     if (total > totalBudget) {

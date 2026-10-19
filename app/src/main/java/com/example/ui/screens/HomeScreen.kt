@@ -70,7 +70,7 @@ fun HomeScreen(
     val showOnlyFavorites by productViewModel.showOnlyFavorites.collectAsStateWithLifecycle()
     val isLoading by productViewModel.isLoading.collectAsStateWithLifecycle()
     val isRefreshing by productViewModel.isRefreshing.collectAsStateWithLifecycle()
-    val ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+    val ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
     val orders by ordersViewModel.orders.collectAsStateWithLifecycle()
     val ordersCount = orders.size
     val serverSearchQuery by productViewModel.searchQuery.collectAsStateWithLifecycle()

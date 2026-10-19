@@ -218,18 +218,24 @@ class AuthStore(
     fun logout() {
         val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
         val refresh = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
+        val fcmToken = try {
+            secureStorage.getString(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN, null)
+        } catch (_: Exception) { null }
         if (!token.isNullOrBlank()) {
             appScope.launch {
                 try {
                     authApiService.logout(
                         "Bearer $token",
                         com.example.data.ai.remote.LogoutRequestDto(
-                            refresh_token = refresh ?: ""
+                            refresh_token = refresh ?: "",
+                            push_token = fcmToken ?: ""
                         )
                     )
                 } catch (_: Exception) {}
             }
         }
+        // The device is no longer registered for this account.
+        try { secureStorage.remove(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN) } catch (_: Exception) {}
         session.clearSessionLocal()
     }
     private fun persistUserSession(merchant: MerchantEntity) {
