@@ -184,6 +184,19 @@ services:
       CDN_BASE_URL: "${CDN_BASE_URL:-}"
       STORAGE_MODE: "${STORAGE_MODE:-local}"
       STORAGE_PUBLIC_HOSTS: "${STORAGE_PUBLIC_HOSTS:-}"
+      # Direct to object storage uploads. When these are set the device
+      # uploads the media straight to the bucket and the backend only signs
+      # the URL and keeps the metadata. When they are empty the backend
+      # answers 501 and the device keeps uploading through the backend.
+      STORAGE_UPLOAD_ENDPOINT: "${STORAGE_UPLOAD_ENDPOINT:-}"
+      STORAGE_UPLOAD_BUCKET: "${STORAGE_UPLOAD_BUCKET:-}"
+      STORAGE_UPLOAD_REGION: "${STORAGE_UPLOAD_REGION:-auto}"
+      STORAGE_UPLOAD_SERVICE: "${STORAGE_UPLOAD_SERVICE:-s3}"
+      STORAGE_UPLOAD_ACCESS_KEY_ID: "${STORAGE_UPLOAD_ACCESS_KEY_ID:-}"
+      STORAGE_UPLOAD_SECRET_ACCESS_KEY: "${STORAGE_UPLOAD_SECRET_ACCESS_KEY:-}"
+      STORAGE_UPLOAD_PUBLIC_BASE: "${STORAGE_UPLOAD_PUBLIC_BASE:-}"
+      STORAGE_UPLOAD_MAX_BYTES: "${STORAGE_UPLOAD_MAX_BYTES:-67108864}"
+      STORAGE_UPLOAD_EXPIRES: "${STORAGE_UPLOAD_EXPIRES:-900}"
       WS_MAX_CONNECTIONS: "${WS_MAX_CONNECTIONS:-8000}"
       # Cross-replica WebSocket fan-out. Leave off for a single backend replica:
       # every publish costs a blocking Redis round-trip and is then discarded by

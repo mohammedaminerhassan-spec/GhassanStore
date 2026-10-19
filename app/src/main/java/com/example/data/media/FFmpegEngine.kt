@@ -42,6 +42,11 @@ object FFmpegEngine {
     const val REEL_MAX_LONG_EDGE = 854
     const val REEL_MAX_FPS = 30
     private const val REEL_UPLOAD_SOFT_CEILING = 6L * 1024L * 1024L
+    // The ceiling of the direct upload path. The backend signs the upload
+    // with the same limit, so a reel that passes here is accepted by the
+    // object store. The fallback path (the bytes through the backend) is
+    // still limited to 16 MB by the server.
+    const val REEL_UPLOAD_MAX_BYTES = 64L * 1024L * 1024L
     data class ReelPrepareResult(
         val outputUri: Uri,
         val wasReencoded: Boolean,
@@ -302,9 +307,11 @@ object FFmpegEngine {
                 return@withContext Result.failure(transformResult.exceptionOrNull() ?: Exception("Transform failed"))
             }
             val sizeAfter = outputFile.length()
-            if (sizeAfter > 16L * 1024 * 1024) {
+            if (sizeAfter > REEL_UPLOAD_MAX_BYTES) {
                 outputFile.let { if (it.exists()) it.delete() }
-                return@withContext Result.failure(Exception("Transcoded video exceeds maximum server limit (16MB max)"))
+                return@withContext Result.failure(
+                    Exception("Transcoded video exceeds the upload limit (${REEL_UPLOAD_MAX_BYTES / (1024 * 1024)}MB max)")
+                )
             }
             Log.i(TAG, "Reel transcoded successfully (${formatSize(srcFile)} → ${formatSize(sizeAfter)})")
             if (onProgress != null) onProgress(1f)

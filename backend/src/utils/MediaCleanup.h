@@ -5,9 +5,12 @@
 #include <vector>
 #include <json/json.h>
 #include "JsonWrite.h"
+#include "Presign.h"
 namespace utils {
 enum class AssetKind { Product, Reel, Private, Comment, Avatar, Chat };
-enum class StorageKind { Local, Cloudinary };
+// The object store is a third kind of storage: the bytes live in an S3
+// compatible bucket and the backend only keeps the coordinates.
+enum class StorageKind { Local, Cloudinary, Object };
 class MediaCleanup {
 public:
     static std::string storageMode();
@@ -22,6 +25,9 @@ public:
     static bool deleteLocalFile(const std::string& urlOrPath);
     static long long fileSizeOf(const std::string& url);
     static std::string cloudinaryPublicId(const std::string& url);
+    // The object key of a URL that belongs to the configured object store.
+    // Empty for every other URL.
+    static std::string objectKeyOf(const std::string& url);
     static bool isAllowedMediaUrl(const std::string& u, bool allowEmpty);
     static bool validateFileSignature(const std::string& path, const std::string& ext, long long fileSize);
     static std::string extensionOf(const std::string& url);
@@ -46,29 +52,32 @@ public:
         const std::string local = localRelativePath(url);
         const bool localHit = !local.empty();
         const std::string publicId = localHit ? std::string() : cloudinaryPublicId(url);
-        if (!localHit && publicId.empty()) return;
-        const std::string storage = storageKindName(localHit ? StorageKind::Local : StorageKind::Cloudinary);
+        const std::string objectKey = (localHit || !publicId.empty()) ? std::string() : objectKeyOf(url);
+        if (!localHit && publicId.empty() && objectKey.empty()) return;
+        const std::string storage = storageKindName(
+            localHit ? StorageKind::Local
+                     : (publicId.empty() ? StorageKind::Object : StorageKind::Cloudinary));
         const long long size = fileSizeOf(url);
         const std::string mime = mimeForExtension(extensionOf(url));
         const std::string kindName = assetKindName(kind);
         try {
             auto bound = exec->execSqlSync(
                 "UPDATE media_assets SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
-                "deleted_at=NULL, purged_at=NULL, byte_size=$5::bigint, mime_type=$6 "
-                "WHERE storage_kind=$7 AND local_path=$8 AND remote_public_id=$9 "
+                "deleted_at=NULL, purged_at=NULL, byte_size=$5::bigint, mime_type=$6, public_url=$10 "
+                "WHERE storage_kind=$7 AND local_path=$8 AND remote_public_id=$9 AND object_key=$11 "
                 "AND ref_table='' AND ref_id='' AND deleted_at IS NOT NULL",
                 refTable, refId, kindName, ownerId, std::to_string(size), mime,
-                storage, local, publicId);
+                storage, local, publicId, url, objectKey);
             if (!bound.empty()) return;
         } catch (...) {}
         try {
             exec->execSqlSync(
-                "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
-                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8::bigint,$9) "
-                "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id) DO UPDATE SET "
+                "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
+                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::bigint,$11) "
+                "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
                 "deleted_at=NULL, purged_at=NULL, byte_size=EXCLUDED.byte_size, "
-                "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id",
-                storage, local, publicId, ownerId, kindName,
+                "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
+                storage, local, publicId, objectKey, url, ownerId, kindName,
                 refTable, refId, std::to_string(size), mime);
         } catch (...) {}
     }
@@ -103,8 +112,11 @@ public:
             const std::string local = localRelativePath(url);
             const bool localHit = !local.empty();
             const std::string publicId = localHit ? std::string() : cloudinaryPublicId(url);
-            if (!localHit && publicId.empty()) continue;
-            const std::string storage = storageKindName(localHit ? StorageKind::Local : StorageKind::Cloudinary);
+            const std::string objectKey = (localHit || !publicId.empty()) ? std::string() : objectKeyOf(url);
+            if (!localHit && publicId.empty() && objectKey.empty()) continue;
+            const std::string storage = storageKindName(
+                localHit ? StorageKind::Local
+                         : (publicId.empty() ? StorageKind::Object : StorageKind::Cloudinary));
             const long long size = fileSizeOf(url);
             const std::string mime = mimeForExtension(extensionOf(url));
             if (!first) batch.push_back(',');
@@ -115,6 +127,10 @@ public:
             batch += ::utils::jsonString(Json::Value(local));
             batch += ",\"remote_public_id\":";
             batch += ::utils::jsonString(Json::Value(publicId));
+            batch += ",\"object_key\":";
+            batch += ::utils::jsonString(Json::Value(objectKey));
+            batch += ",\"public_url\":";
+            batch += ::utils::jsonString(Json::Value(url));
             batch += ",\"byte_size\":";
             batch += std::to_string(size < 0 ? 0 : size);
             batch += ",\"mime_type\":";
@@ -130,24 +146,25 @@ public:
         try {
             exec->execSqlSync(
                 "UPDATE media_assets m SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
-                "deleted_at=NULL, purged_at=NULL, byte_size=v.byte_size, mime_type=v.mime_type "
+                "deleted_at=NULL, purged_at=NULL, byte_size=v.byte_size, mime_type=v.mime_type, "
+                "public_url=v.public_url "
                 "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
-                "remote_public_id text, byte_size bigint, mime_type text) "
+                "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
                 "WHERE m.storage_kind=v.storage_kind AND m.local_path=v.local_path "
-                "AND m.remote_public_id=v.remote_public_id "
+                "AND m.remote_public_id=v.remote_public_id AND m.object_key=v.object_key "
                 "AND m.ref_table='' AND m.ref_id='' AND m.deleted_at IS NOT NULL",
                 refTable, refId, kindName, ownerId, batch);
         } catch (...) {}
         // 2) Register the assets that are still unknown.
         try {
             exec->execSqlSync(
-                "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
-                "SELECT v.storage_kind, v.local_path, v.remote_public_id, $1, $2, $3, $4, v.byte_size, v.mime_type "
+                "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
+                "SELECT v.storage_kind, v.local_path, v.remote_public_id, v.object_key, v.public_url, $1, $2, $3, $4, v.byte_size, v.mime_type "
                 "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
-                "remote_public_id text, byte_size bigint, mime_type text) "
-                "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id) DO UPDATE SET "
+                "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
+                "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
                 "deleted_at=NULL, purged_at=NULL, byte_size=EXCLUDED.byte_size, "
-                "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id",
+                "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
                 ownerId, kindName, refTable, refId, batch);
         } catch (...) {}
     }

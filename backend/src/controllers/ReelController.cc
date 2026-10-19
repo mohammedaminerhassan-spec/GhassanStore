@@ -14,9 +14,11 @@
 #include "../utils/MediaCleanup.h"
 #include "../utils/ModerationRunner.h"
 #include <drogon/utils/Utilities.h>
+#include <atomic>
 #include "../utils/JwtUtil.h"
 #include "../utils/JsonWrite.h"
 #include "../utils/RowJson.h"
+#include "../utils/Coalescer.h"
 using namespace drogon;
 namespace {
 const char* const kReelSelect =
@@ -324,9 +326,44 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         cb(resp);
         return;
     }
+    // Coalesce identical concurrent work: one query serves every request
+    // that asked for the same reel page while it was running.
+    auto cbHolder = std::make_shared<std::function<void(const HttpResponsePtr&)>>(std::move(cb));
+    auto isLeader = std::make_shared<std::atomic<bool>>(false);
+    auto sink = [cbHolder, isLeader](const std::string& payload, bool ok) {
+        if (isLeader->load(std::memory_order_acquire))
+            return;  // the leader answers by itself
+        HttpResponsePtr resp;
+        if (ok && !payload.empty()) {
+            resp = reelListResponseFromCache(payload, "HIT-COALESCED");
+        } else {
+            Json::Value err;
+            err["error"] = "internal";
+            resp = ::utils::jsonResponse(err);
+            resp->setStatusCode(k500InternalServerError);
+        }
+        (*cbHolder)(resp);
+    };
+    const auto joined = ::utils::Coalescer::join(cacheKey, sink);
+    if (joined.role == ::utils::Coalescer::Role::Ready) {
+        auto resp = reelListResponseFromCache(joined.payload, "HIT-COALESCED");
+        (*cbHolder)(resp);
+        return;
+    }
+    if (joined.role == ::utils::Coalescer::Role::Rejected) {
+        auto resp = makeError("overloaded", k503ServiceUnavailable);
+        resp->addHeader("Retry-After", "2");
+        (*cbHolder)(resp);
+        return;
+    }
+    if (joined.role == ::utils::Coalescer::Role::Follower) {
+        return;  // the leader publishes the result through the sink
+    }
+    isLeader->store(true, std::memory_order_release);
+    ::utils::FlightGuard flight(cacheKey, true);
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return; }
         const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND ($1::boolean = false OR r.date_added < $2 OR (r.date_added = $2 AND r.id < $3))";
         drogon::orm::Result res{nullptr};
         if (!merchantId.empty()) {
@@ -374,13 +411,17 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
             resp->addHeader("Link", "</api/v1/reels?limit=" + std::to_string(limit) + "&cursor=" + nextCursor + ">; rel=\"next\"");
         }
         resp->addHeader("X-Total-Count", std::to_string(emitted));
+        // Wake up the followers that parked on this flight with the very
+        // same payload.
+        flight.publish(cacheVal);
         ::utils::RedisCache::instance().set(cacheKey, cacheVal, 10);
         ::utils::LruCache::instance().put(cacheKey, std::move(cacheVal), 10);
-        cb(resp);
+        (*cbHolder)(resp);
     } catch (const std::exception& e) {
         LOG_ERROR << "reel list failed: " << e.what();
         Json::Value err; err["error"] = "internal";
-        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError);
+        (*cbHolder)(r);
     }
 }
 void ReelController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {

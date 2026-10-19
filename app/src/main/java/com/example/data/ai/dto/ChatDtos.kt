@@ -172,3 +172,38 @@ data class EndCallRequestDto(
 data class MediaUploadResponseDto(
     val cdn_url: String = ""
 )
+// Direct to object storage.
+//
+// The backend signs a URL, the device uploads the bytes straight to the
+// object store and the backend never sees them. That is the difference
+// between a reel upload that costs the server 16 MB of memory and one that
+// costs it a single JSON document.
+@JsonClass(generateAdapter = true)
+data class PresignMediaRequestDto(
+    val type: String = "product",
+    val kind: String = "product",
+    @Json(name = "content_type") val contentType: String = "",
+    @Json(name = "size_bytes") val sizeBytes: Long = 0L
+)
+@JsonClass(generateAdapter = true)
+data class PresignMediaResponseDto(
+    @Json(name = "upload_url") val uploadUrl: String = "",
+    @Json(name = "object_key") val objectKey: String = "",
+    @Json(name = "public_url") val publicUrl: String = "",
+    @Json(name = "content_type") val contentType: String = "",
+    val method: String = "PUT",
+    @Json(name = "expires_in") val expiresIn: Int = 0,
+    @Json(name = "max_bytes") val maxBytes: Long = 0L
+)
+@JsonClass(generateAdapter = true)
+data class CompleteMediaRequestDto(
+    @Json(name = "object_key") val objectKey: String = "",
+    @Json(name = "size_bytes") val sizeBytes: Long = 0L
+)
+@JsonClass(generateAdapter = true)
+data class CompleteMediaResponseDto(
+    @Json(name = "cdn_url") val cdnUrl: String = "",
+    val url: String = "",
+    @Json(name = "object_key") val objectKey: String = "",
+    @Json(name = "byte_size") val byteSize: Long = 0L
+)

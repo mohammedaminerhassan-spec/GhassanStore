@@ -15,12 +15,14 @@
 #include "../utils/MediaCleanup.h"
 #include "../utils/ModerationRunner.h"
 #include <drogon/utils/Utilities.h>
+#include <atomic>
 #include "../utils/JwtUtil.h"
 #include "../utils/TextUtil.h"
 #include "../services/GroqService.h"
 #include <fmt/format.h>
 #include "../utils/JsonWrite.h"
 #include "../utils/RowJson.h"
+#include "../utils/Coalescer.h"
 using namespace drogon;
 namespace {
 std::string escapeLike(const std::string& s) {
@@ -327,9 +329,50 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         cb(resp);
         return;
     }
+    // Coalesce identical concurrent work. Two hundred users opening the app
+    // at the same time all ask for the same feed page; without this the
+    // backend runs two hundred identical queries and holds two hundred
+    // identical payloads in memory at the same time. With it, one query
+    // runs and the other 199 requests are answered from that single result.
+    auto cbHolder = std::make_shared<std::function<void(const HttpResponsePtr&)>>(std::move(cb));
+    auto isLeader = std::make_shared<std::atomic<bool>>(false);
+    auto sink = [cbHolder, ownView, isLeader](const std::string& payload, bool ok) {
+        if (isLeader->load(std::memory_order_acquire))
+            return;  // the leader answers by itself
+        HttpResponsePtr resp;
+        if (ok && !payload.empty()) {
+            resp = listResponseFromCache(payload, "HIT-COALESCED", ownView);
+        } else {
+            Json::Value err;
+            err["error"] = "internal";
+            resp = ::utils::jsonResponse(err);
+            resp->setStatusCode(k500InternalServerError);
+        }
+        (*cbHolder)(resp);
+    };
+    const auto joined = ::utils::Coalescer::join(cacheKey, sink);
+    if (joined.role == ::utils::Coalescer::Role::Ready) {
+        // The flight had already finished: serve its result instead of
+        // starting a second query.
+        auto resp = listResponseFromCache(joined.payload, "HIT-COALESCED", ownView);
+        (*cbHolder)(resp);
+        return;
+    }
+    if (joined.role == ::utils::Coalescer::Role::Rejected) {
+        auto resp = makeError("overloaded", k503ServiceUnavailable);
+        resp->addHeader("Retry-After", "2");
+        (*cbHolder)(resp);
+        return;
+    }
+    if (joined.role == ::utils::Coalescer::Role::Follower) {
+        // The leader publishes the result through the sink.
+        return;
+    }
+    isLeader->store(true, std::memory_order_release);
+    ::utils::FlightGuard flight(cacheKey, true);
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return; }
         const std::string boundary = " AND ($1::boolean = false OR date_added < $2 OR (date_added = $2 AND id < $3))";
         drogon::orm::Result res{nullptr};
         std::string cond = "FROM products WHERE is_deleted=false" + visibilityCond;
@@ -470,16 +513,20 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         ::utils::markJson(resp);
         applyListHeaders(resp, nextCursor, hasMore ? "true" : "false", std::to_string(emitted),
                           "MISS", ownView);
+        // Wake up the followers that parked on this flight with the very
+        // same payload.
+        flight.publish(cacheVal);
         // Publish to the shared tier first (it needs an intact copy), then move
         // the payload into the in-process tier so the feed body - by far the
         // largest object the process handles - is not copied a second time.
         ::utils::RedisCache::instance().set(cacheKey, cacheVal, 10);
         ::utils::LruCache::instance().put(cacheKey, std::move(cacheVal), 10);
-        cb(resp);
+        (*cbHolder)(resp);
     } catch (const std::exception& e) {
         LOG_ERROR << "Product list error: " << e.what();
         Json::Value err; err["error"] = "internal";
-        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError);
+        (*cbHolder)(r);
     }
 }
 void ProductController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {

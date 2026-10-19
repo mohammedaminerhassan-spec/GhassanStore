@@ -126,6 +126,7 @@ const char* MediaCleanup::storageKindName(StorageKind k) {
     switch (k) {
         case StorageKind::Local: return "local";
         case StorageKind::Cloudinary: return "cloudinary";
+        case StorageKind::Object: return "object";
     }
     return "local";
 }
@@ -180,6 +181,12 @@ long long MediaCleanup::fileSizeOf(const std::string& url) {
     if (fileSizeOfPath(base + "/products/" + leaf, sz)) return sz;
     if (fileSizeOfPath(base + "/private/" + leaf, sz)) return sz;
     return 0;
+}
+std::string MediaCleanup::objectKeyOf(const std::string& url) {
+    if (url.empty()) return {};
+    // Only the URL prefix of the configured object store is accepted, so a
+    // URL that merely looks like a storage URL is never mistaken for one.
+    return ::utils::Presigner::instance().keyFromPublicUrl(url);
 }
 bool MediaCleanup::deleteLocalFile(const std::string& urlOrPath) {
     if (urlOrPath.empty() || urlOrPath.size() > 2048) return false;
@@ -277,9 +284,8 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     if (endsWith("r2.cloudflarestorage.com")) return true;
     if (endsWith("cloudinary.com")) return true;
     if (host == "res.cloudinary.com") return true;
-    const std::string base = publicBaseUrl();
-    if (!base.empty()) {
-        std::string hh = base;
+    auto hostOfBase = [](const std::string& raw) {
+        std::string hh = raw;
         const auto p = hh.find("://");
         hh = (p == std::string::npos) ? hh : hh.substr(p + 3);
         const auto s2 = hh.find('/');
@@ -287,6 +293,24 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
         const auto cp = hh.find(':');
         if (cp != std::string::npos) hh = hh.substr(0, cp);
         for (auto& c : hh) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return hh;
+    };
+    const std::string base = publicBaseUrl();
+    if (!base.empty()) {
+        const std::string hh = hostOfBase(base);
+        if (!hh.empty() && (host == hh || endsWith("." + hh))) return true;
+    }
+    // The object store serves the public media from its own domain or from
+    // a CDN in front of it. Both have to be accepted, otherwise a product
+    // created with a direct upload would be rejected by its own URL check.
+    const std::string uploadPublicBase = ::utils::Presigner::instance().config().publicBase;
+    if (!uploadPublicBase.empty()) {
+        const std::string hh = hostOfBase(uploadPublicBase);
+        if (!hh.empty() && (host == hh || endsWith("." + hh))) return true;
+    }
+    const std::string uploadEndpoint = ::utils::Presigner::instance().config().endpoint;
+    if (!uploadEndpoint.empty()) {
+        const std::string hh = hostOfBase(uploadEndpoint);
         if (!hh.empty() && (host == hh || endsWith("." + hh))) return true;
     }
     if (const char* extra = std::getenv("STORAGE_PUBLIC_HOSTS")) {

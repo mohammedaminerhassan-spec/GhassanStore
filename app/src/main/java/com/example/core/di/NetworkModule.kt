@@ -11,6 +11,7 @@ import com.example.BuildConfig
 import org.json.JSONObject
 import dagger.Module
 import dagger.Provides
+import javax.inject.Qualifier
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
@@ -47,7 +48,19 @@ internal object RefreshFailFast {
         state.set(null)
     }
 }
-internal object CertPinning {
+internal /**
+ * Qualifies the OkHttp client that talks to the object store.
+ *
+ * It is a separate client because a direct upload is a long running PUT of
+ * a whole video to a host that is not the API host: the API client would
+ * apply the API timeouts to it, and it would attach the bearer token to a
+ * third party host.
+ */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class StorageClient
+
+object CertPinning {
     private val configuredPins: List<String> by lazy {
         BuildConfig.CERT_PINS.split(',').map { it.trim() }.filter { it.isNotEmpty() }
     }
@@ -289,6 +302,31 @@ object NetworkModule {
             }
             .authenticator(authenticator)
             .apply { CertPinning.build()?.let { certificatePinner(it) } }
+            .build()
+    }
+    /**
+     * The client used for the direct upload to the object store.
+     *
+     * No auth interceptor: the presigned URL carries its own signature and
+     * the bearer token must never leave the API host. The timeouts are
+     * generous because a reel can be tens of megabytes on a slow
+     * connection.
+     */
+    @Provides
+    @Singleton
+    @StorageClient
+    fun provideStorageOkHttpClient(): OkHttpClient {
+        return OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(300, TimeUnit.SECONDS)
+            .writeTimeout(300, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 12
+                maxRequestsPerHost = 6
+            })
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .build()
     }
     private fun isFirstPartyHost(host: String): Boolean {

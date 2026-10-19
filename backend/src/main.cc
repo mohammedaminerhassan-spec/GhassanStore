@@ -11,6 +11,7 @@
 #include "utils/WorkerPools.h"
 #include "utils/Cache.h"
 #include "utils/MediaCleanup.h"
+#include "utils/Presign.h"
 #include "utils/FastJson.h"
 #include "controllers/AuthController.h"
 #include "controllers/ChatWsController.h"
@@ -243,8 +244,23 @@ int main() {
         return 1;
     }
     const char* eGroq = std::getenv("GROQ_API_KEY"); std::string groqKey = eGroq ? eGroq : "";
+    // The direct upload path is optional. When it is configured the device
+    // uploads the bytes straight to the object store and the backend only
+    // handles the metadata.
+    ::utils::Presigner::instance().configureFromEnv();
+    if (::utils::Presigner::instance().enabled()) {
+        LOG_INFO << "Direct object storage uploads enabled: endpoint="
+                  << ::utils::Presigner::instance().config().endpoint
+                  << " bucket=" << ::utils::Presigner::instance().config().bucket
+                  << " max=" << ::utils::Presigner::instance().config().maxBytes << "B"
+                  << " (the backend never receives the media bytes)";
+    } else {
+        LOG_INFO << "Direct object storage uploads disabled (set STORAGE_UPLOAD_ENDPOINT,"
+                    " STORAGE_UPLOAD_BUCKET, STORAGE_UPLOAD_ACCESS_KEY_ID and"
+                    " STORAGE_UPLOAD_SECRET_ACCESS_KEY to enable them)";
+    }
     const std::string storageMode = ::utils::MediaCleanup::storageMode();
-    if (storageMode != "local") {
+    if (storageMode != "local" && storageMode != "object" && storageMode != "s3") {
         LOG_FATAL << "STORAGE_MODE=" << storageMode
                   << " is not supported by this build (only 'local' writes bytes); refusing to start"
                   << " so CDN_BASE_URL cannot advertise unreachable URLs";

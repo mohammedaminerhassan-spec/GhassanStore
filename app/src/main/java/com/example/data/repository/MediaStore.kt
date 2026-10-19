@@ -1,19 +1,37 @@
 package com.example.data.repository
 import android.content.Context
 import android.net.Uri
+import com.example.data.ai.dto.CompleteMediaRequestDto
+import com.example.data.ai.dto.PresignMediaRequestDto
 import com.example.data.ai.remote.AiApiService
 import com.example.data.media.MediaStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 class MediaStore(
     private val context: Context,
     private val aiApiService: AiApiService,
-    private val session: SessionState
+    private val session: SessionState,
+    private val storageClient: okhttp3.OkHttpClient
 ) {
     private companion object {
         const val TAG = "MediaStore"
+    }
+    /**
+     * The outcome of a direct upload.
+     *
+     * NotAvailable means the backend does not have the object store
+     * configured, and the caller has to fall back to the upload endpoint.
+     * Failed means the direct path was available and did not work, and the
+     * caller has to report the error instead of silently trying the other
+     * path.
+     */
+    private sealed interface DirectOutcome {
+        data object NotAvailable : DirectOutcome
+        data class Done(val url: String) : DirectOutcome
+        data class Failed(val reason: String) : DirectOutcome
     }
     suspend fun uploadMedia(
         fileUri: String,
@@ -23,6 +41,24 @@ class MediaStore(
     ): String? = withContext(Dispatchers.IO) {
         var tempPath: String? = null
         try {
+            // The direct path: the backend signs a URL and the bytes go
+            // straight to the object store. The server never receives them,
+            // which is what keeps a reel from costing the backend 16 MB of
+            // memory and 32 MB of disk.
+            if (!privateMedia) {
+                when (val direct = uploadDirect(fileUri, mimeType, onProgress)) {
+                    is DirectOutcome.Done -> return@withContext direct.url
+                    is DirectOutcome.Failed -> {
+                        android.util.Log.w(TAG, "direct upload failed: ${direct.reason}")
+                        return@withContext null
+                    }
+                    is DirectOutcome.NotAvailable -> {
+                        android.util.Log.i(TAG, "direct upload not available, using the backend")
+                    }
+                }
+            }
+
+            // Fallback: the bytes go through the backend.
             var localPath = fileUri
             if (fileUri.startsWith("content://")) {
                 localPath = MediaStorage.copyUriToPersistent(context, Uri.parse(fileUri), "upload_tmp")
@@ -33,6 +69,7 @@ class MediaStore(
             }
             val file = java.io.File(localPath)
             if (!file.exists() || !file.isFile) return@withContext null
+            if (file.length() <= 0L) return@withContext null
             val baseBody = file.asRequestBody(mimeType.toMediaTypeOrNull())
             val requestFile: okhttp3.RequestBody =
                 if (onProgress != null) CountingRequestBody(baseBody, onProgress) else baseBody
@@ -47,6 +84,112 @@ class MediaStore(
             tempPath?.let { runCatching { java.io.File(it).delete() } }
         }
     }
+    private suspend fun uploadDirect(
+        sourceUri: String,
+        mimeType: String,
+        onProgress: ((Float) -> Unit)?
+    ): DirectOutcome {
+        // The size is needed for the signature. A content:// URI that the
+        // resolver can measure is streamed straight from the provider,
+        // without the temporary copy the old path made.
+        var size = remoteSizeOf(sourceUri)
+        var streamUri: Uri? = null
+        var tempPath: String? = null
+        if (size == null && sourceUri.startsWith("content://")) {
+            val copied = MediaStorage.copyUriToPersistent(context, Uri.parse(sourceUri), "upload_tmp")
+            if (copied != sourceUri && java.io.File(copied).exists()) {
+                tempPath = copied
+                size = java.io.File(copied).length().takeIf { it > 0L }
+            }
+        } else if (size == null && sourceUri.startsWith("file://")) {
+            size = Uri.parse(sourceUri).path?.let { java.io.File(it).length() }?.takeIf { it > 0L }
+        }
+        if (size == null || size <= 0L) {
+            tempPath?.let { runCatching { java.io.File(it).delete() } }
+            return DirectOutcome.NotAvailable
+        }
+        if (sourceUri.startsWith("content://") && tempPath == null) streamUri = Uri.parse(sourceUri)
+        val presign = try {
+            aiApiService.presignMedia(
+                PresignMediaRequestDto(
+                    type = "product",
+                    kind = "product",
+                    contentType = mimeType,
+                    sizeBytes = size
+                )
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            return DirectOutcome.NotAvailable
+        }
+        // 501 is the explicit "not configured" answer. Any other failure is
+        // a real problem with the request, not a reason to fall back.
+        if (presign.code() == 501) return DirectOutcome.NotAvailable
+        if (!presign.isSuccessful) return DirectOutcome.Failed("presign ${presign.code()}")
+        val signed = presign.body() ?: return DirectOutcome.Failed("presign returned no body")
+        if (signed.uploadUrl.isBlank() || signed.objectKey.isBlank()) {
+            return DirectOutcome.Failed("presign returned an incomplete url")
+        }
+        if (size > signed.maxBytes && signed.maxBytes > 0L) {
+            return DirectOutcome.Failed("file is larger than the signed limit (${signed.maxBytes})")
+        }
+        val contentType = signed.contentType.ifBlank { mimeType }
+        val baseBody: okhttp3.RequestBody = if (streamUri != null) {
+            StreamingUriRequestBody(context, streamUri, contentType, size)
+        } else {
+            val path = tempPath ?: sourceUri.removePrefix("file://")
+            java.io.File(path).asRequestBody(contentType.toMediaTypeOrNull())
+        }
+        val requestBody: okhttp3.RequestBody =
+            if (onProgress != null) CountingRequestBody(baseBody, onProgress) else baseBody
+        val request = Request.Builder()
+            .url(signed.uploadUrl)
+            .put(requestBody)
+            .header("Content-Type", contentType)
+            .build()
+        try {
+            storageClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    tempPath?.let { runCatching { java.io.File(it).delete() } }
+                    return DirectOutcome.Failed("put ${response.code}")
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            tempPath?.let { runCatching { java.io.File(it).delete() } }
+            return DirectOutcome.Failed("put ${t.javaClass.simpleName}: ${t.message}")
+        }
+        tempPath?.let { runCatching { java.io.File(it).delete() } }
+        val completed = try {
+            aiApiService.completeMedia(
+                CompleteMediaRequestDto(objectKey = signed.objectKey, sizeBytes = size)
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            return DirectOutcome.Failed("complete ${t.javaClass.simpleName}: ${t.message}")
+        }
+        if (!completed.isSuccessful) return DirectOutcome.Failed("complete ${completed.code()}")
+        val url = completed.body()?.cdnUrl?.takeIf { it.isNotBlank() } ?: signed.publicUrl
+        if (url.isBlank()) return DirectOutcome.Failed("complete returned no url")
+        return DirectOutcome.Done(url)
+    }
+    /**
+     * The size of a media source, measured without copying it.
+     */
+    private fun remoteSizeOf(uri: String): Long? = try {
+        val parsed = Uri.parse(uri)
+        when (parsed.scheme) {
+            "content" -> context.contentResolver.openFileDescriptor(parsed, "r")
+                ?.use { it.statSize }?.takeIf { it > 0L }
+            "file" -> parsed.path?.let { java.io.File(it).length() }?.takeIf { it > 0L }
+            else -> null
+        }
+    } catch (t: Throwable) {
+        null
+    }
     suspend fun uploadToCdn(localUri: String, onProgress: ((Float) -> Unit)? = null): String {
         if (localUri.isBlank()) return ""
         if (isRemoteUri(localUri)) return localUri
@@ -58,6 +201,38 @@ class MediaStore(
         return uploadMedia(localUri, mime, privateMedia = false, onProgress = onProgress)
             ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("/uploads/") }
             ?: ""
+    }
+    /**
+     * Streams a content:// URI straight into the request.
+     *
+     * The old path copied every picked image to a temporary file before
+     * uploading it, which is a full extra write and read of the file on the
+     * device, for every image of every product.
+     */
+    private class StreamingUriRequestBody(
+        private val context: Context,
+        private val uri: Uri,
+        private val mimeType: String,
+        private val length: Long
+    ) : okhttp3.RequestBody() {
+        override fun contentType(): okhttp3.MediaType? = mimeType.toMediaTypeOrNull()
+        override fun contentLength(): Long = length
+        override fun writeTo(sink: okhttp3.BufferedSink) {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw java.io.IOException("cannot open $uri")
+            input.use { stream ->
+                val buffer = ByteArray(64 * 1024)
+                var remaining = length
+                while (true) {
+                    val wanted =
+                        if (remaining > 0) minOf(buffer.size.toLong(), remaining).toInt() else buffer.size
+                    val read = stream.read(buffer, 0, wanted)
+                    if (read <= 0) break
+                    sink.write(buffer, 0, read)
+                    if (remaining > 0) remaining -= read
+                }
+            }
+        }
     }
     private fun detectMimeType(uri: String): String {
         val lower = uri.lowercase()

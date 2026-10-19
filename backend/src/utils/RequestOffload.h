@@ -1,5 +1,6 @@
 #pragma once
 #include "WorkerPools.h"
+#include "Governor.h"
 #include <drogon/drogon.h>
 #include <atomic>
 #include <chrono>
@@ -117,28 +118,41 @@ inline drogon::HttpResponsePtr makeError(const char* code, drogon::HttpStatusCod
 template <typename Worker, typename Fn>
 inline void offloadResponse(Worker& worker,
                             Fn&& operation,
-                            std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
-    const auto startedAt = nowMicros();
+                            std::function<void(const drogon::HttpResponsePtr&)>&& cb,
+                            Governor::Class cls = Governor::Class::Normal) {
     auto responseCb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(cb));
-    const bool accepted = worker.enqueue([op = std::forward<Fn>(operation), responseCb, startedAt]() mutable {
-        auto once = std::make_shared<OnceResponder>();
-        drogon::HttpResponsePtr response;
-        try {
-            response = op();
-        } catch (const std::exception& e) {
-            LOG_ERROR << "offload task failed: " << e.what();
-            response = makeError("internal_error", drogon::k500InternalServerError);
-        } catch (...) {
-            LOG_ERROR << "offload task failed: unknown exception";
-            response = makeError("internal_error", drogon::k500InternalServerError);
-        }
+    auto once = std::make_shared<OnceResponder>();
+    // Admission happens before the task is queued. A queued task holds its
+    // request, its captured state and - for an upload - up to a megabyte of
+    // body buffer in memory, so refusing now is what keeps the resident set
+    // flat when the load is above what this machine can serve.
+    auto ticket = std::make_shared<Governor::Ticket>(cls);
+    if (!ticket->admitted()) {
+        auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
+        response->addHeader("Retry-After", "2");
         once->send(responseCb, response);
-        RequestStats::recordOffloaded(nowMicros() - startedAt);
-    });
+        RequestStats::recordRejected();
+        return;
+    }
+    const auto startedAt = nowMicros();
+    const bool accepted = worker.enqueue(
+        [op = std::forward<Fn>(operation), responseCb, once, startedAt, ticket]() mutable {
+            drogon::HttpResponsePtr response;
+            try {
+                response = op();
+            } catch (const std::exception& e) {
+                LOG_ERROR << "offload task failed: " << e.what();
+                response = makeError("internal_error", drogon::k500InternalServerError);
+            } catch (...) {
+                LOG_ERROR << "offload task failed: unknown exception";
+                response = makeError("internal_error", drogon::k500InternalServerError);
+            }
+            once->send(responseCb, response);
+            RequestStats::recordOffloaded(nowMicros() - startedAt);
+        });
     if (!accepted) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
         response->addHeader("Retry-After", "2");
-        auto once = std::make_shared<OnceResponder>();
         once->send(responseCb, response);
         RequestStats::recordRejected();
     }
@@ -178,12 +192,21 @@ inline void serveFastOrOffload(FastFn&& fastFn,
 template <typename Worker, typename Fn>
 inline void offloadCallback(Worker& worker,
                             Fn&& operation,
-                            std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
-    const auto startedAt = nowMicros();
+                            std::function<void(const drogon::HttpResponsePtr&)>&& cb,
+                            Governor::Class cls = Governor::Class::Normal) {
     auto responseCb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(cb));
     auto once = std::make_shared<OnceResponder>();
+    auto ticket = std::make_shared<Governor::Ticket>(cls);
+    if (!ticket->admitted()) {
+        auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
+        response->addHeader("Retry-After", "2");
+        once->send(responseCb, response);
+        RequestStats::recordRejected();
+        return;
+    }
+    const auto startedAt = nowMicros();
     const bool accepted = worker.enqueue([
-        op = std::forward<Fn>(operation), responseCb, once, startedAt]() mutable {
+        op = std::forward<Fn>(operation), responseCb, once, startedAt, ticket]() mutable {
         auto safeCb = [responseCb, once](const drogon::HttpResponsePtr& response) {
             once->send(responseCb, response);
         };

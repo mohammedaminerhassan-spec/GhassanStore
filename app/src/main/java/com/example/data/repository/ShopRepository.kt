@@ -21,6 +21,7 @@ class ShopRepository @Inject constructor(
     private val secureStorage: SecureStorage,
     @ApplicationScope private val appScope: CoroutineScope,
     private val aiApiService: com.example.data.ai.remote.AiApiService,
+    @com.example.core.di.StorageClient private val storageClient: okhttp3.OkHttpClient,
     private val authApiService: com.example.data.ai.remote.AuthApiService,
     private val moderationService: com.example.data.ai.remote.AiContentModerationService,
     private val payPalService: com.example.data.ai.remote.PayPalApiService,
@@ -33,7 +34,7 @@ class ShopRepository @Inject constructor(
         context, shopDao, secureStorage, appScope,
         draftRepository, engagementRepository, ordersRepository, chatWsClient
     )
-    private val media = MediaStore(context, aiApiService, session)
+    private val media = MediaStore(context, aiApiService, session, storageClient)
     private val auth = AuthStore(context, shopDao, secureStorage, appScope, authApiService, session)
     private val products = ProductStore(shopDao, context, secureStorage, appScope, aiApiService, session, media, ordersRepository)
     private val merchants = MerchantStore(shopDao, context, aiApiService)

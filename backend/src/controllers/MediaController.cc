@@ -10,6 +10,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <mutex>
 #include <unordered_map>
 #include <drogon/utils/Utilities.h>
@@ -20,6 +21,8 @@
 #include "../utils/MediaCleanup.h"
 #include "../utils/Cache.h"
 #include "../utils/JsonWrite.h"
+#include "../utils/Presign.h"
+#include "../utils/Governor.h"
 using namespace drogon;
 namespace {
 struct Bucket {
@@ -75,6 +78,42 @@ std::string safeExtFrom(const std::string& originalName) {
                                      ".m4a", ".ogg", ".oga", ".opus", ".3gp", ".3g2", ".wav", ".pdf"};
     for (const char* a : kAllowed) if (ext == a) return ext;
     return "";
+}
+// The extension that goes with a content type. The client sends the content
+// type of the bytes it is about to upload and the backend derives the
+// extension from it, so a client cannot claim a video and store a script.
+std::string extForContentType(const std::string& contentType) {
+    std::string ct = contentType;
+    const auto semi = ct.find(';');
+    if (semi != std::string::npos) ct = ct.substr(0, semi);
+    while (!ct.empty() && (ct.back() == ' ' || ct.back() == '\t')) ct.pop_back();
+    for (auto& c : ct) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    static const char* kMap[][2] = {
+        {"image/jpeg", ".jpg"}, {"image/jpg", ".jpg"}, {"image/png", ".png"},
+        {"image/webp", ".webp"}, {"image/gif", ".gif"},
+        {"video/mp4", ".mp4"}, {"video/quicktime", ".mov"}, {"video/webm", ".webm"},
+        {"video/x-matroska", ".mkv"}, {"video/3gpp", ".3gp"},
+        {"audio/mpeg", ".mp3"}, {"audio/aac", ".aac"}, {"audio/mp4", ".m4a"},
+        {"audio/ogg", ".ogg"}, {"audio/opus", ".opus"}, {"audio/wav", ".wav"},
+        {"application/pdf", ".pdf"},
+    };
+    for (const auto& row : kMap) if (ct == row[0]) return row[1];
+    return "";
+}
+// The kind of asset, validated against the column check constraint.
+bool assetKindOk(const std::string& kind) {
+    return kind == "product" || kind == "reel" || kind == "private" ||
+           kind == "comment" || kind == "avatar" || kind == "chat";
+}
+// The object key of a public media object. The date keeps the bucket
+// browsable and the uuid makes the key unguessable.
+std::string publicObjectKey(const std::string& ext) {
+    const std::time_t now = std::time(nullptr);
+    std::tm tmUtc{};
+    gmtime_r(&now, &tmUtc);
+    char buf[16];
+    std::strftime(buf, sizeof(buf), "%Y/%m", &tmUtc);
+    return std::string("media/public/") + buf + "/" + drogon::utils::getUuid() + ext;
 }
 }
 void MediaController::periodicCleanup() {
@@ -270,6 +309,303 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     out["mime_type"] = mimeType;
     out["is_private"] = isPrivate;
     cb(::utils::jsonResponse(out));
+}
+void MediaController::presign(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::offloadCallback(::utils::WorkerPools::mediaPool(),
+        [req](auto&& workerCb) { presignBlocking(req, std::move(workerCb)); },
+        std::move(cb),
+        ::utils::Governor::Class::Normal);
+}
+void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    std::string auth = req->getHeader("Authorization");
+    std::string uid;
+    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    if (uid.empty()) {
+        Json::Value e;
+        e["error"] = "unauthorized";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k401Unauthorized);
+        cb(r);
+        return;
+    }
+    auto& presigner = ::utils::Presigner::instance();
+    if (!presigner.enabled()) {
+        // The direct path is optional. The device falls back to the upload
+        // endpoint, which still works.
+        Json::Value e;
+        e["error"] = "direct_upload_not_available";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k501NotImplemented);
+        cb(r);
+        return;
+    }
+    if (!redisUploadBurst(uid, kMaxBurst, kBurstWindowSec)) {
+        Json::Value e;
+        e["error"] = "too_many_uploads";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k429TooManyRequests);
+        r->addHeader("Retry-After", std::to_string(kBurstWindowSec));
+        cb(r);
+        return;
+    }
+    auto j = req->getJsonObject();
+    if (!j) {
+        Json::Value e;
+        e["error"] = "invalid json";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k400BadRequest);
+        cb(r);
+        return;
+    }
+    const std::string type = (*j).get("type", "product").asString();
+    if (type != "product") {
+        // Private media keeps going through the backend: it needs the per
+        // conversation access check, and the object store would have to
+        // serve it through a signed GET.
+        Json::Value e;
+        e["error"] = "unsupported_type";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k400BadRequest);
+        cb(r);
+        return;
+    }
+    std::string kind = (*j).get("kind", "product").asString();
+    if (!assetKindOk(kind)) kind = "product";
+    const std::string contentType = (*j).get("content_type", "").asString();
+    const std::string ext = extForContentType(contentType);
+    if (ext.empty()) {
+        Json::Value e;
+        e["error"] = "unsupported_content_type";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k400BadRequest);
+        cb(r);
+        return;
+    }
+    long long size = 0;
+    try {
+        size = (*j).get("size_bytes", 0).asInt64();
+    } catch (...) {
+        size = 0;
+    }
+    const auto& pconf = presigner.config();
+    if (size <= 0) {
+        Json::Value e;
+        e["error"] = "invalid_size";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k400BadRequest);
+        cb(r);
+        return;
+    }
+    if (size > pconf.maxBytes) {
+        Json::Value e;
+        e["error"] = "file_too_large";
+        e["max_bytes"] = static_cast<Json::Int64>(pconf.maxBytes);
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k413RequestEntityTooLarge);
+        cb(r);
+        return;
+    }
+    auto quotaDb = g_db ? g_db : drogon::app().getDbClient();
+    if (!quotaDb) {
+        Json::Value e;
+        e["error"] = "storage_unavailable";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k503ServiceUnavailable);
+        cb(r);
+        return;
+    }
+    // The quota is reserved here, before the bytes are uploaded: the
+    // reservation is what stops a client from signing a thousand uploads it
+    // never intends to send.
+    const long long quotaMb = envQuotaMb();
+    try {
+        auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint) AS total", uid,
+                                       std::to_string(size));
+        if (qr.empty() || qr[0]["total"].isNull()) {
+            Json::Value e;
+            e["error"] = "storage_unavailable";
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(k503ServiceUnavailable);
+            cb(r);
+            return;
+        }
+        const long long total = qr[0]["total"].as<long long>();
+        if (total > quotaMb * 1024 * 1024) {
+            try {
+                quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size));
+            } catch (...) {}
+            Json::Value e;
+            e["error"] = "quota_exceeded";
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(k429TooManyRequests);
+            cb(r);
+            return;
+        }
+    } catch (...) {
+        Json::Value e;
+        e["error"] = "storage_unavailable";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k503ServiceUnavailable);
+        cb(r);
+        return;
+    }
+    const std::string objectKey = publicObjectKey(ext);
+    ::utils::PresignedUpload upload;
+    std::string error;
+    if (!presigner.presignPut(objectKey, contentType, size, upload, error)) {
+        try {
+            quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size));
+        } catch (...) {}
+        Json::Value e;
+        e["error"] = error.empty() ? "presign_failed" : error;
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k400BadRequest);
+        cb(r);
+        return;
+    }
+    // The asset is registered before the bytes are sent, so a completed
+    // upload is already tracked and the purge job can clean up an upload
+    // that was signed and never finished.
+    try {
+        quotaDb->execSqlSync(
+            "INSERT INTO media_assets (storage_kind,bucket,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
+            "VALUES ('object',$1,$2,$3,$4,$5,'','',$6::bigint,$7) "
+            "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
+            "public_url=EXCLUDED.public_url, byte_size=EXCLUDED.byte_size, mime_type=EXCLUDED.mime_type",
+            pconf.bucket, objectKey, upload.publicUrl, uid, kind, std::to_string(size),
+            ::utils::MediaCleanup::mimeForExtension(ext));
+    } catch (const std::exception& e) {
+        LOG_ERROR << "presign: could not register the asset: " << e.what();
+    }
+    Json::Value out;
+    out["upload_url"] = upload.uploadUrl;
+    out["object_key"] = upload.objectKey;
+    out["public_url"] = upload.publicUrl;
+    out["content_type"] = contentType;
+    out["method"] = "PUT";
+    out["expires_in"] = upload.expiresIn;
+    out["max_bytes"] = static_cast<Json::Int64>(upload.maxBytes);
+    Json::Value headers;
+    headers["Content-Type"] = contentType;
+    out["headers"] = headers;
+    auto r = ::utils::jsonResponse(out);
+    r->addHeader("Cache-Control", "no-store");
+    cb(r);
+}
+void MediaController::completeUpload(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::offloadCallback(::utils::WorkerPools::mediaPool(),
+        [req](auto&& workerCb) { completeBlocking(req, std::move(workerCb)); },
+        std::move(cb),
+        ::utils::Governor::Class::Normal);
+}
+void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    std::string auth = req->getHeader("Authorization");
+    std::string uid;
+    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    if (uid.empty()) {
+        Json::Value e;
+        e["error"] = "unauthorized";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k401Unauthorized);
+        cb(r);
+        return;
+    }
+    auto j = req->getJsonObject();
+    if (!j) {
+        Json::Value e;
+        e["error"] = "invalid json";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k400BadRequest);
+        cb(r);
+        return;
+    }
+    const std::string objectKey = (*j).get("object_key", "").asString();
+    if (objectKey.empty() || objectKey.size() > 512) {
+        Json::Value e;
+        e["error"] = "invalid_object_key";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k400BadRequest);
+        cb(r);
+        return;
+    }
+    auto& presigner = ::utils::Presigner::instance();
+    if (!presigner.enabled()) {
+        Json::Value e;
+        e["error"] = "direct_upload_not_available";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k501NotImplemented);
+        cb(r);
+        return;
+    }
+    // The key has to be one this backend signed, and it has to belong to
+    // the caller.
+    if (presigner.keyFromPublicUrl(presigner.publicUrl(objectKey)) != objectKey) {
+        Json::Value e;
+        e["error"] = "invalid_object_key";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k400BadRequest);
+        cb(r);
+        return;
+    }
+    auto db = g_db ? g_db : drogon::app().getDbClient();
+    if (!db) {
+        Json::Value e;
+        e["error"] = "storage_unavailable";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k503ServiceUnavailable);
+        cb(r);
+        return;
+    }
+    long long size = 0;
+    try {
+        size = (*j).get("size_bytes", 0).asInt64();
+    } catch (...) {
+        size = 0;
+    }
+    if (size < 0) size = 0;
+    const std::string publicUrl = presigner.publicUrl(objectKey);
+    try {
+        // The lookup is what enforces the ownership: an object key that
+        // this backend did not sign, or that belongs to another merchant,
+        // simply does not resolve.
+        auto res = db->execSqlSync(
+            "SELECT id FROM media_assets WHERE storage_kind='object' AND object_key=$1 AND owner_id=$2",
+            objectKey, uid);
+        if (res.empty()) {
+            Json::Value e;
+            e["error"] = "unknown_upload";
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(k404NotFound);
+            cb(r);
+            return;
+        }
+        // The byte size is what the client declared. The object store is
+        // the authority on the real size, and the device is the one that
+        // measured it before it signed the upload.
+        try {
+            db->execSqlSync(
+                "UPDATE media_assets SET byte_size=$1::bigint, deleted_at=NULL, purged_at=NULL "
+                "WHERE storage_kind='object' AND object_key=$2 AND owner_id=$3",
+                std::to_string(size), objectKey, uid);
+        } catch (const std::exception& e) {
+            LOG_WARN << "media complete: could not update the asset: " << e.what();
+        }
+        Json::Value out;
+        out["cdn_url"] = publicUrl;
+        out["url"] = publicUrl;
+        out["object_key"] = objectKey;
+        out["byte_size"] = static_cast<Json::Int64>(size);
+        auto r = ::utils::jsonResponse(out);
+        r->addHeader("Cache-Control", "no-store");
+        cb(r);
+    } catch (const std::exception& e) {
+        LOG_ERROR << "media complete failed: " << e.what();
+        Json::Value e;
+        e["error"] = "storage_unavailable";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k503ServiceUnavailable);
+        cb(r);
+    }
 }
 void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string filename) {
     std::string auth = req->getHeader("Authorization");

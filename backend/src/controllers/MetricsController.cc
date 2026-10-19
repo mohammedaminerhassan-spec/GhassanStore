@@ -5,6 +5,9 @@
 #include "../utils/WorkerPools.h"
 #include "../utils/JsonWrite.h"
 #include "../utils/RequestOffload.h"
+#include "../utils/Governor.h"
+#include "../utils/Coalescer.h"
+#include "../utils/Presign.h"
 #include <chrono>
 #include <atomic>
 #include <cstdio>
@@ -176,6 +179,42 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
         line("# HELP ghassanstore_request_duration_micros_max Longest request observed since start.");
         line("# TYPE ghassanstore_request_duration_micros_max gauge");
         line("ghassanstore_request_duration_micros_max " + std::to_string(maxMicros));
+    }
+    // Admission control. The rejected counter is the number of requests
+    // that were refused instead of being queued, which is what keeps the
+    // resident set flat when the load is above what the machine can serve.
+    {
+        const auto g = ::utils::Governor::instance().stats();
+        line("# HELP ghassanstore_governor_admitted_total Requests that were admitted.");
+        line("# TYPE ghassanstore_governor_admitted_total counter");
+        line("ghassanstore_governor_admitted_total " + std::to_string(g.admitted));
+        line("# HELP ghassanstore_governor_rejected_total Requests refused because their budget was full.");
+        line("# TYPE ghassanstore_governor_rejected_total counter");
+        line("ghassanstore_governor_rejected_total " + std::to_string(g.rejected));
+        static const char* kClassNames[] = {"light", "normal", "heavy", "bulk"};
+        for (int i = 0; i < 4; ++i) {
+            line("# HELP ghassanstore_governor_in_flight Requests currently running, per class.");
+            line("# TYPE ghassanstore_governor_in_flight gauge");
+            line("ghassanstore_governor_in_flight{class=\"" + std::string(kClassNames[i]) + "\"} " +
+                 std::to_string(g.inFlight[i]));
+        }
+    }
+    // Request coalescing: how many identical concurrent requests were
+    // collapsed into a single execution.
+    {
+        line("# HELP ghassanstore_coalescer_in_flight Identical requests currently being collapsed.");
+        line("# TYPE ghassanstore_coalescer_in_flight gauge");
+        line("ghassanstore_coalescer_in_flight " + std::to_string(::utils::Coalescer::inFlight()));
+        line("# HELP ghassanstore_coalescer_waiters Requests parked on a running flight.");
+        line("# TYPE ghassanstore_coalescer_waiters gauge");
+        line("ghassanstore_coalescer_waiters " + std::to_string(::utils::Coalescer::waiters()));
+    }
+    // Direct object storage uploads.
+    {
+        line("# HELP ghassanstore_direct_upload_enabled 1 when the backend signs uploads to an object store.");
+        line("# TYPE ghassanstore_direct_upload_enabled gauge");
+        line("ghassanstore_direct_upload_enabled " +
+             std::to_string(::utils::Presigner::instance().enabled() ? 1 : 0));
     }
     const long rss = g_maxRssKb.load(std::memory_order_relaxed);
     if (rss >= 0) {

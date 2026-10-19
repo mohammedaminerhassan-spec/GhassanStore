@@ -86,6 +86,18 @@ interface AiApiService {
         @Query("type") type: String = "product",
         @Part file: okhttp3.MultipartBody.Part
     ): Response<MediaUploadResponseDto>
+    // Signs a direct upload to the object store. The backend answers 501
+    // when the feature is not configured, and the device then keeps using
+    // the upload endpoint above.
+    @POST("api/v1/media/presign")
+    suspend fun presignMedia(
+        @Body request: PresignMediaRequestDto
+    ): Response<PresignMediaResponseDto>
+    // Confirms that the bytes reached the store and returns the public URL.
+    @POST("api/v1/media/complete")
+    suspend fun completeMedia(
+        @Body request: CompleteMediaRequestDto
+    ): Response<CompleteMediaResponseDto>
     @POST("api/v1/conversations/{conversationId}/messages")
     suspend fun sendConversationMessage(
         @Path("conversationId") conversationId: String,

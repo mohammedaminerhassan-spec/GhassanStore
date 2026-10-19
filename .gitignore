@@ -75,6 +75,9 @@ backend/logs/
 *.log
 *.exe
 *.md
+# The engineering documents are part of the deliverable and are tracked.
+!ARCHITECTURE_REVIEW.md
+!PERFORMANCE_AND_SCALING.md
 audit/
 .opencode/
 opencode.json
