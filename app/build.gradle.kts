@@ -45,7 +45,7 @@ android {
     val computedVersionCode = ciBuildNumber?.let { fileVersionCode + it } ?: fileVersionCode
     val computedVersionName = if (ciBuildNumber != null) "$fileVersionName.$ciBuildNumber" else fileVersionName
     defaultConfig {
-        applicationId = "ma.ghassanstore.app"
+        applicationId = "com.example.ghassanstore"
         minSdk = 24
         targetSdk = 36
         versionCode = computedVersionCode
