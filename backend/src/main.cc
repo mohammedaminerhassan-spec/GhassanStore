@@ -1,6 +1,7 @@
 #include <drogon/drogon.h>
 #include <drogon/utils/Utilities.h>
 #include "services/AuthService.h"
+#include "services/PasswordService.h"
 #include "services/FcmService.h"
 #include "services/GroqService.h"
 #include "services/AgoraService.h"
@@ -129,6 +130,39 @@ private:
 LogSink& logSink() {
     static LogSink sink;
     return sink;
+}
+
+// Removes expired rows in small batches.
+//
+// A single `DELETE FROM t WHERE ts < ...` over a large table holds one long
+// transaction open, writes every dead tuple to the WAL and leaves the table
+// bloated until autovacuum manages to catch up. On a small instance that is
+// exactly the kind of thing that shows up as a CPU and memory spike while
+// the API is serving traffic. The rows are removed in batches of a few
+// thousand with a short pause in between, so the database can keep breathing.
+void batchedPrune(const drogon::orm::DbClientPtr& db, const char* table, const char* tsCol,
+                  const char* interval, int batchSize, int maxBatches) {
+    if (!db) return;
+    const std::string sql =
+        std::string("DELETE FROM ") + table + " WHERE ctid IN (SELECT ctid FROM " + table +
+        " WHERE " + tsCol + " < NOW() - INTERVAL '" + interval + "' LIMIT " +
+        std::to_string(batchSize) + ")";
+    long long removed = 0;
+    for (int i = 0; i < maxBatches; ++i) {
+        long long affected = 0;
+        try {
+            auto res = db->execSqlSync(sql);
+            affected = static_cast<long long>(res.affectedRows());
+        } catch (const std::exception& e) {
+            LOG_WARN << "batched prune of " << table << " failed: " << e.what();
+            break;
+        }
+        removed += affected;
+        if (affected < batchSize) break;
+        // Give the database room to vacuum between batches.
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    if (removed > 0) LOG_INFO << "pruned " << removed << " expired rows from " << table;
 }
 }
 int main() {
@@ -409,10 +443,7 @@ int main() {
                     }))
                     LOG_WARN << "main: auth periodic cleanup skipped (auth queue full)";
                 if (!::utils::WorkerPools::metricsPool().enqueue([] {
-                        try {
-                            if (g_db) g_db->execSqlSync(
-                                "DELETE FROM push_tokens WHERE last_seen_at < NOW() - INTERVAL '90 days'");
-                        } catch (...) {}
+                        batchedPrune(g_db, "push_tokens", "last_seen_at", "90 days", 5000, 20);
                     }))
                     LOG_WARN << "main: push_tokens prune skipped (metrics queue full)";
             });
@@ -428,17 +459,10 @@ int main() {
             });
             drogon::app().getLoop()->runEvery(21600, [] {
                 if (!::utils::WorkerPools::analyticsPool().enqueue([] {
-                        if (!g_db) return;
-                        try {
-                            g_db->execSqlSync("DELETE FROM analytics_events WHERE event_at < NOW() - INTERVAL '18 months'");
-                        } catch (const std::exception& e) {
-                            LOG_WARN << "main: analytics_events prune failed: " << e.what();
-                        }
-                        try {
-                            g_db->execSqlSync("DELETE FROM calls WHERE created_at < NOW() - INTERVAL '180 days'");
-                        } catch (const std::exception& e) {
-                            LOG_WARN << "main: calls prune failed: " << e.what();
-                        }
+                        // Batched: a single statement over a multi million row
+                        // table blocks vacuum and floods the WAL.
+                        batchedPrune(g_db, "analytics_events", "event_at", "18 months", 10000, 60);
+                        batchedPrune(g_db, "calls", "created_at", "180 days", 5000, 20);
                         // analytics_events_daily was dropped in migration 31_drop_dead_objects.sql
                     }))
                     LOG_WARN << "main: 6h retention job skipped (analytics queue full)";
@@ -457,6 +481,19 @@ int main() {
              << " analytics=" << ::utils::WorkerPools::analyticsPool().capacity();
     LOG_INFO << "WorkerPools started (cpu/critical/read/chat/notif/media/webhook/ai/auth/analytics) + LRU ready "
                << (::utils::RedisCache::instance().isAvailable() ? " + Redis L2" : " (in-memory only)");
+    {
+        const int pbkdf2Iters = services::PasswordService::configuredIterations();
+        if (pbkdf2Iters < 600000) {
+            LOG_WARN << "PBKDF2_ITERATIONS=" << pbkdf2Iters
+                     << " is below the OWASP recommendation of 600000 for PBKDF2-HMAC-SHA256."
+                     << " Password hashing is the most expensive operation the backend performs and it"
+                     << " dominates CPU usage on a small instance, so the value is lowered on purpose."
+                     << " Accounts hashed with fewer iterations are upgraded automatically on their"
+                     << " next successful login, so the setting can be raised again at any time.";
+        } else {
+            LOG_INFO << "PBKDF2 iterations: " << pbkdf2Iters;
+        }
+    }
     static const bool g_isDev = []{
         const char* v = std::getenv("ENV");
         return v && std::string(v) == "dev";

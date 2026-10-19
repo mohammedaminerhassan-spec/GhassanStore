@@ -58,6 +58,10 @@ static bool redisAuthIfNeeded(redisContext* c) {
 }
 std::atomic<int> LruCache::productVersion_{1};
 std::atomic<int> LruCache::reelVersion_{1};
+std::atomic<unsigned long long> LruCache::hits_{0};
+std::atomic<unsigned long long> LruCache::misses_{0};
+std::atomic<unsigned long long> RedisCache::hits_{0};
+std::atomic<unsigned long long> RedisCache::misses_{0};
 LruCache& LruCache::instance() { static LruCache c; return c; }
 LruCache& LruCache::viewInstance() { static LruCache v; return v; }
 LruCache::LruCache() : shards_(kShards) {}
@@ -102,12 +106,24 @@ std::shared_ptr<const std::string> LruCache::getShared(const std::string& key) {
     auto &s = shards_[idx];
     std::lock_guard<std::mutex> lk(s.mtx);
     auto it = s.map.find(key);
-    if (it==s.map.end()) return nullptr;
-    if (s.isExpired(it->second)) { s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); return nullptr; }
+    if (it==s.map.end()) { misses_.fetch_add(1, std::memory_order_relaxed); return nullptr; }
+    if (s.isExpired(it->second)) { s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); misses_.fetch_add(1, std::memory_order_relaxed); return nullptr; }
     s.lru.erase(it->second.lruIt);
     s.lru.push_front(key);
     it->second.lruIt = s.lru.begin();
+    hits_.fetch_add(1, std::memory_order_relaxed);
     return it->second.value;
+}
+LruCache::Stats LruCache::stats() {
+    Stats st;
+    st.hits = hits_.load(std::memory_order_relaxed);
+    st.misses = misses_.load(std::memory_order_relaxed);
+    for (auto &s : shards_) {
+        std::lock_guard<std::mutex> lk(s.mtx);
+        st.bytes += s.bytes;
+        st.entries += s.map.size();
+    }
+    return st;
 }
 std::optional<std::string> LruCache::get(const std::string& key) {
     auto shared = getShared(key);
@@ -323,9 +339,11 @@ bool RedisCache::get(const std::string& key, std::string& out){
         if (reply && reply->type == REDIS_REPLY_STRING) {
             out.assign(reply->str, reply->len);
             recordSuccess();
+            hits_.fetch_add(1, std::memory_order_relaxed);
             return true;
         }
         recordSuccess();
+        misses_.fetch_add(1, std::memory_order_relaxed);
         return false;
     } catch (...) {
         if (borrowed) recordFailure();
@@ -334,6 +352,10 @@ bool RedisCache::get(const std::string& key, std::string& out){
 #else
     return false;
 #endif
+}
+void RedisCache::stats(unsigned long long& hits, unsigned long long& misses) {
+    hits = hits_.load(std::memory_order_relaxed);
+    misses = misses_.load(std::memory_order_relaxed);
 }
 bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec){
 #ifdef HAVE_HIREDIS

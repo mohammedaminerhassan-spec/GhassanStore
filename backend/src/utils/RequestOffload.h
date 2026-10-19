@@ -2,12 +2,63 @@
 #include "WorkerPools.h"
 #include <drogon/drogon.h>
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <utility>
 #include "../utils/JsonWrite.h"
 namespace utils {
+// Request counters, exposed through /metrics.
+//
+// "The backend is slow" is not actionable on its own. These numbers answer
+// the two questions that actually matter: how much traffic the process is
+// serving, and how much of it is being served without touching a worker
+// thread, a Redis round trip or the database.
+struct RequestStats {
+    std::atomic<unsigned long long> total{0};
+    std::atomic<unsigned long long> fastPath{0};
+    std::atomic<unsigned long long> offloaded{0};
+    std::atomic<unsigned long long> rejected{0};
+    std::atomic<unsigned long long> totalMicros{0};
+    std::atomic<unsigned long long> maxMicros{0};
+    static RequestStats& instance() {
+        static RequestStats stats;
+        return stats;
+    }
+    static void recordFast(unsigned long long micros) {
+        auto& s = instance();
+        s.total.fetch_add(1, std::memory_order_relaxed);
+        s.fastPath.fetch_add(1, std::memory_order_relaxed);
+        s.totalMicros.fetch_add(micros, std::memory_order_relaxed);
+        bumpMax(s.maxMicros, micros);
+    }
+    static void recordOffloaded(unsigned long long micros) {
+        auto& s = instance();
+        s.total.fetch_add(1, std::memory_order_relaxed);
+        s.offloaded.fetch_add(1, std::memory_order_relaxed);
+        s.totalMicros.fetch_add(micros, std::memory_order_relaxed);
+        bumpMax(s.maxMicros, micros);
+    }
+    static void recordRejected() {
+        auto& s = instance();
+        s.total.fetch_add(1, std::memory_order_relaxed);
+        s.rejected.fetch_add(1, std::memory_order_relaxed);
+    }
+  private:
+    static void bumpMax(std::atomic<unsigned long long>& slot, unsigned long long v) {
+        auto prev = slot.load(std::memory_order_relaxed);
+        while (v > prev &&
+               !slot.compare_exchange_weak(prev, v, std::memory_order_relaxed, std::memory_order_relaxed)) {
+        }
+    }
+};
+inline unsigned long long nowMicros() {
+    return static_cast<unsigned long long>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
 inline trantor::EventLoop* reactorLoop() {
     trantor::EventLoop* loop = nullptr;
     try {
@@ -67,8 +118,9 @@ template <typename Worker, typename Fn>
 inline void offloadResponse(Worker& worker,
                             Fn&& operation,
                             std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    const auto startedAt = nowMicros();
     auto responseCb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(cb));
-    const bool accepted = worker.enqueue([op = std::forward<Fn>(operation), responseCb]() mutable {
+    const bool accepted = worker.enqueue([op = std::forward<Fn>(operation), responseCb, startedAt]() mutable {
         auto once = std::make_shared<OnceResponder>();
         drogon::HttpResponsePtr response;
         try {
@@ -81,12 +133,14 @@ inline void offloadResponse(Worker& worker,
             response = makeError("internal_error", drogon::k500InternalServerError);
         }
         once->send(responseCb, response);
+        RequestStats::recordOffloaded(nowMicros() - startedAt);
     });
     if (!accepted) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
         response->addHeader("Retry-After", "2");
         auto once = std::make_shared<OnceResponder>();
         once->send(responseCb, response);
+        RequestStats::recordRejected();
     }
 }
 // Serves a response produced by `fastFn` without ever occupying a worker-pool
@@ -106,6 +160,7 @@ template <typename FastFn, typename SlowFn>
 inline void serveFastOrOffload(FastFn&& fastFn,
                                SlowFn&& slowFn,
                                std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    const auto startedAt = nowMicros();
     std::optional<drogon::HttpResponsePtr> fast;
     try {
         fast = fastFn();
@@ -114,18 +169,21 @@ inline void serveFastOrOffload(FastFn&& fastFn,
     }
     if (fast.has_value() && fast.value()) {
         cb(*fast);
+        RequestStats::recordFast(nowMicros() - startedAt);
         return;
     }
+    // The slow path is counted by the offload helper it ends up in.
     slowFn(std::move(cb));
 }
 template <typename Worker, typename Fn>
 inline void offloadCallback(Worker& worker,
                             Fn&& operation,
                             std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    const auto startedAt = nowMicros();
     auto responseCb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(cb));
     auto once = std::make_shared<OnceResponder>();
     const bool accepted = worker.enqueue([
-        op = std::forward<Fn>(operation), responseCb, once]() mutable {
+        op = std::forward<Fn>(operation), responseCb, once, startedAt]() mutable {
         auto safeCb = [responseCb, once](const drogon::HttpResponsePtr& response) {
             once->send(responseCb, response);
         };
@@ -141,11 +199,13 @@ inline void offloadCallback(Worker& worker,
             LOG_ERROR << "offload task failed: unknown exception";
             once->send(responseCb, makeError("internal_error", drogon::k500InternalServerError));
         }
+        RequestStats::recordOffloaded(nowMicros() - startedAt);
     });
     if (!accepted) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
         response->addHeader("Retry-After", "2");
         once->send(responseCb, response);
+        RequestStats::recordRejected();
     }
 }
 }

@@ -16,6 +16,7 @@
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
 #include "../utils/JsonWrite.h"
+#include "../utils/RowJson.h"
 using namespace drogon;
 namespace {
 const char* const kReelSelect =
@@ -67,6 +68,41 @@ void buildReelJson(const drogon::orm::Row& r, Json::Value& j) {
     try { j["likes_count"] = r["likes_count"].as<int>(); } catch (...) { j["likes_count"] = 0; }
     try { j["comments_count"] = r["comments_count"].as<int>(); } catch (...) { j["comments_count"] = 0; }
     try { j["date_added"] = Json::Int64(r["date_added"].as<long long>()); } catch (...) {}
+}
+// Direct row -> JSON writer for the reel feed. The detail endpoint keeps
+// using the jsoncpp tree (it serves a single object), but a feed page used to
+// build a tree of thousands of nodes and then serialise it a second time.
+// Writing straight from the row removes the tree and most of the CPU cost of
+// a reel page.
+void appendReelJson(std::string& out, const drogon::orm::Row& r) {
+    ::utils::RowJson j(out);
+    j.beginObject();
+    j.strField("id", r, "id");
+    j.strField("video_uri", r, "video_uri");
+    j.strField("thumbnail_uri", r, "thumbnail_uri");
+    j.strField("audio_uri", r, "audio_uri");
+    j.strField("description", r, "description");
+    j.strField("product_id", r, "product_id");
+    j.optStrField("title", r, "title");
+    j.optStrField("category", r, "category");
+    j.optStrField("language", r, "language");
+    j.strField("media_type", r, "media_type");
+    j.strField("mime_type", r, "mime_type");
+    j.i64Field("file_size", r, "file_size", 0);
+    j.intField("duration_seconds", r, "duration_seconds", 0);
+    j.intField("width", r, "width", 0);
+    j.intField("height", r, "height", 0);
+    j.boolField("is_visible", true);
+    j.strField("moderation_status", r, "moderation_status", "approved");
+    j.strField("created_at", r, "created_at");
+    j.optStrField("merchant_id", r, "merchant_id");
+    j.optStrField("merchant_name", r, "merchant_name");
+    j.strField("merchant_avatar", r, "merchant_avatar");
+    j.intField("views_count", r, "views_count", 0);
+    j.intField("likes_count", r, "likes_count", 0);
+    j.intField("comments_count", r, "comments_count", 0);
+    j.optI64Field("date_added", r, "date_added");
+    j.endObject();
 }
 bool hostAllowed(const std::string& host) {
     if (host.empty() || host.size() > 253) return false;
@@ -224,7 +260,8 @@ HttpResponsePtr reelListResponseFromCache(const std::string& cached, const char*
         bodyOut = cached;
     }
     auto r = HttpResponse::newHttpResponse();
-    r->setBody(bodyOut);
+    // Move instead of copy: the reel feed payload is tens of kilobytes.
+    r->setBody(std::move(bodyOut));
     ::utils::markJson(r);
     r->addHeader("X-Cache", hitVal);
     r->addHeader("Cache-Control", "public, max-age=10, stale-while-revalidate=30");
@@ -281,25 +318,15 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
     }
     std::string rv;
     if (::utils::RedisCache::instance().get(cacheKey, rv)) {
-        ::utils::LruCache::instance().put(cacheKey, rv, 10);
-        cb(reelListResponseFromCache(rv, "HIT-REDIS"));
+        // Build the response first, then move the value into the L1 map.
+        auto resp = reelListResponseFromCache(rv, "HIT-REDIS");
+        ::utils::LruCache::instance().put(cacheKey, std::move(rv), 10);
+        cb(resp);
         return;
     }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        auto buildReels = [&](const drogon::orm::Result &res) {
-            Json::Value arr(Json::arrayValue);
-            const std::size_t count = std::min<std::size_t>(res.size(), static_cast<std::size_t>(limit));
-            for (std::size_t i = 0; i < count; ++i) {
-                auto r = res[i];
-                if (r["id"].isNull()) continue;
-                Json::Value j;
-                buildReelJson(r, j);
-                arr.append(std::move(j));
-            }
-            return arr;
-        };
         const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND ($1::boolean = false OR r.date_added < $2 OR (r.date_added = $2 AND r.id < $3))";
         drogon::orm::Result res{nullptr};
         if (!merchantId.empty()) {
@@ -314,20 +341,39 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
                 hasCursor, cursorDate, cursorId);
         }
         const bool hasMore = res.size() > static_cast<std::size_t>(limit);
-        Json::Value arr = buildReels(res);
+        // The page is written straight into the output buffer: no jsoncpp
+        // tree, no second serialisation pass.
+        const std::size_t rowCount = std::min<std::size_t>(res.size(), static_cast<std::size_t>(limit));
+        std::string body;
+        body.reserve(rowCount * 700 + 64);
+        std::size_t emitted = 0;
+        body.push_back('[');
+        for (std::size_t i = 0; i < rowCount; ++i) {
+            const auto &r = res[i];
+            if (r["id"].isNull()) continue;
+            if (emitted) body.push_back(',');
+            appendReelJson(body, r);
+            ++emitted;
+        }
+        body.push_back(']');
         std::string nextCursor;
-        if (hasMore && !arr.empty()) {
-            auto last = res[static_cast<std::size_t>(limit - 1)];
+        if (hasMore && emitted > 0) {
+            const auto &last = res[static_cast<std::size_t>(limit - 1)];
             nextCursor = ::utils::JwtUtil::base64UrlEncode(std::to_string(last["date_added"].as<long long>()) + ":" + last["id"].as<std::string>());
         }
-        thread_local Json::StreamWriterBuilder wb;
-        wb["indentation"] = ""; wb["emitUTF8"] = true;
-        const std::string body = Json::writeString(wb, arr);
-        std::string cacheVal = packReelListCache(nextCursor, hasMore, arr.size(), body);
-        auto resp = reelListResponseFromCache(cacheVal, "MISS");
+        std::string cacheVal = packReelListCache(nextCursor, hasMore, emitted, body);
+        auto resp = HttpResponse::newHttpResponse();
+        resp->setBody(std::move(body));
+        ::utils::markJson(resp);
+        resp->addHeader("X-Cache", "MISS");
+        resp->addHeader("Cache-Control", "public, max-age=10, stale-while-revalidate=30");
+        resp->addHeader("X-Has-More", hasMore ? "true" : "false");
         if (!nextCursor.empty()) {
+            resp->addHeader("X-Next-Cursor", nextCursor);
+            resp->addHeader("X-Prefetch-Next", nextCursor);
             resp->addHeader("Link", "</api/v1/reels?limit=" + std::to_string(limit) + "&cursor=" + nextCursor + ">; rel=\"next\"");
         }
+        resp->addHeader("X-Total-Count", std::to_string(emitted));
         ::utils::RedisCache::instance().set(cacheKey, cacheVal, 10);
         ::utils::LruCache::instance().put(cacheKey, std::move(cacheVal), 10);
         cb(resp);
@@ -586,9 +632,9 @@ void ReelController::getOneBlocking(const HttpRequestPtr&, std::function<void(co
         }
         Json::Value j;
         buildReelJson(res[0], j);
-        thread_local Json::StreamWriterBuilder wbOnce;
-        wbOnce["indentation"] = "";
-        const std::string body = Json::writeString(wbOnce, j);
+        // utils::jsonString is the same writer the rest of the backend uses;
+        // it is several times faster than jsoncpp's own serialiser.
+        const std::string body = ::utils::jsonString(j);
         auto resp = HttpResponse::newHttpResponse();
         resp->setBody(body);
         ::utils::markJson(resp);

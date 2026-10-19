@@ -31,6 +31,17 @@ public:
     static int getReelVersion();
     static void incrementReelVersion();
     static std::string versionedKey(const std::string& ns, const std::string& key);
+    // Hit ratio and occupancy of the in-process cache. Exposed through
+    // /metrics: a low ratio means the working set does not fit in the cache
+    // and every request is paying for a Redis round trip and a database
+    // query.
+    struct Stats {
+        unsigned long long hits{0};
+        unsigned long long misses{0};
+        unsigned long long bytes{0};
+        unsigned long long entries{0};
+    };
+    Stats stats();
 private:
     LruCache();
     struct Entry {
@@ -57,6 +68,8 @@ private:
     }
     static std::atomic<int> productVersion_;
     static std::atomic<int> reelVersion_;
+    static std::atomic<unsigned long long> hits_;
+    static std::atomic<unsigned long long> misses_;
 };
 class RedisCache {
 public:
@@ -68,6 +81,8 @@ public:
     bool isAvailable() const { return available_.load(); }
     bool probe();
     bool publish(const std::string& channel, const std::string& msg);
+    // Hit ratio of the shared Redis tier.
+    static void stats(unsigned long long& hits, unsigned long long& misses);
     using SubCallback = std::function<void(const std::string& channel, const std::string& msg)>;
     void subscribeLoop(const std::string& channel, SubCallback cb);
     size_t poolSize() const { return static_cast<size_t>(poolSize_); }
@@ -80,6 +95,8 @@ private:
     std::atomic<bool> available_{false};
     std::atomic<int> consecFails_{0};
     std::atomic<long long> lastProbeSec_{0};
+    static std::atomic<unsigned long long> hits_;
+    static std::atomic<unsigned long long> misses_;
     void recordSuccess();
     void recordFailure();
     std::string host_ = "127.0.0.1";

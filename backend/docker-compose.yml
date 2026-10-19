@@ -194,6 +194,12 @@ services:
       LRU_CACHE_MB: "${LRU_CACHE_MB:-40}"
       DROGON_THREADS: "${DROGON_THREADS:-2}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      # PBKDF2-HMAC-SHA256 iterations for password hashing. 600000 is the
+      # OWASP recommendation and the default. It is also the single most
+      # expensive operation the backend performs, so it can be lowered on a
+      # small instance; accounts hashed with fewer iterations are upgraded
+      # automatically on their next successful login.
+      PBKDF2_ITERATIONS: "${PBKDF2_ITERATIONS:-600000}"
       CPU_THREADS: "${CPU_THREADS:-2}"
       CRITICAL_THREADS: "${CRITICAL_THREADS:-2}"
       CALL_THREADS: "${CALL_THREADS:-2}"
@@ -232,7 +238,11 @@ services:
       ADMIN_QUEUE_CAPACITY: "${ADMIN_QUEUE_CAPACITY:-64}"
       CALL_QUEUE_CAPACITY: "${CALL_QUEUE_CAPACITY:-128}"
       HEALTH_QUEUE_CAPACITY: "${HEALTH_QUEUE_CAPACITY:-32}"
-      MIMALLOC_ARENA_LIMIT: "${MIMALLOC_ARENA_LIMIT:-8}"
+      # One mimalloc arena per vCPU. The container is limited to 1.5 CPUs, so
+      # the mimalloc default of 8 arenas meant eight independent heaps
+      # fighting over the same two cores: more RSS, more page faults and
+      # worse cache locality. Raise this only if you also raise `cpus`.
+      MIMALLOC_ARENA_LIMIT: "${MIMALLOC_ARENA_LIMIT:-2}"
       MIMALLOC_LARGE_OS_PAGES: "${MIMALLOC_LARGE_OS_PAGES:-0}"
     expose:
       - "8080"

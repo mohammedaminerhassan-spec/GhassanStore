@@ -20,6 +20,7 @@
 #include "../services/GroqService.h"
 #include <fmt/format.h>
 #include "../utils/JsonWrite.h"
+#include "../utils/RowJson.h"
 using namespace drogon;
 namespace {
 std::string escapeLike(const std::string& s) {
@@ -199,6 +200,23 @@ std::string packListCache(const std::string& nextCursor, bool hasMore, std::size
     return out;
 }
 
+// Pagination and cache headers shared by the cache-hit and cache-miss paths.
+void applyListHeaders(const HttpResponsePtr& resp, const std::string& cursorOut,
+                      const std::string& hasMoreOut, const std::string& totalOut,
+                      const char* hitVal, bool isPrivate) {
+    // The owner view can contain products that are not yet approved, so it
+    // must never be stored in a shared cache (nginx, CDN or the browser).
+    resp->addHeader("Cache-Control", isPrivate ? "private, no-store" : "public, max-age=10, stale-while-revalidate=30");
+    resp->addHeader("X-Cache", hitVal);
+    resp->addHeader("X-Has-More", hasMoreOut);
+    if (!cursorOut.empty()) {
+        resp->addHeader("X-Next-Cursor", cursorOut);
+        resp->addHeader("X-Prefetch-Next", cursorOut);
+    }
+    if (!totalOut.empty()) resp->addHeader("X-Total-Count", totalOut);
+    if (isPrivate) resp->addHeader("X-Cache-Private", "1");
+}
+
 HttpResponsePtr listResponseFromCache(const std::string& cached, const char* hitVal, bool isPrivate) {
     std::string cursorOut, bodyOut, hasMoreOut = "false", totalOut;
     if (!cached.empty() && cached[0] != '[') {
@@ -217,19 +235,11 @@ HttpResponsePtr listResponseFromCache(const std::string& cached, const char* hit
         bodyOut = cached;
     }
     auto resp = HttpResponse::newHttpResponse();
-    resp->setBody(bodyOut);
+    // Move the body instead of copying it: the feed payload is tens of
+    // kilobytes and this is the hottest response in the product.
+    resp->setBody(std::move(bodyOut));
     ::utils::markJson(resp);
-    // The owner view can contain products that are not yet approved, so it
-    // must never be stored in a shared cache (nginx, CDN or the browser).
-    resp->addHeader("Cache-Control", isPrivate ? "private, no-store" : "public, max-age=10, stale-while-revalidate=30");
-    resp->addHeader("X-Cache", hitVal);
-    resp->addHeader("X-Has-More", hasMoreOut);
-    if (!cursorOut.empty()) {
-        resp->addHeader("X-Next-Cursor", cursorOut);
-        resp->addHeader("X-Prefetch-Next", cursorOut);
-    }
-    if (!totalOut.empty()) resp->addHeader("X-Total-Count", totalOut);
-    if (isPrivate) resp->addHeader("X-Cache-Private", "1");
+    applyListHeaders(resp, cursorOut, hasMoreOut, totalOut, hitVal, isPrivate);
     return resp;
 }
 
@@ -309,62 +319,17 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     }
     std::string redisVal;
     if (::utils::RedisCache::instance().get(cacheKey, redisVal)) {
-        ::utils::LruCache::instance().put(cacheKey, redisVal, 10);
-        cb(listResponseFromCache(redisVal, "HIT-REDIS", ownView));
+        // Build the response before moving the value into the L1 map: the
+        // value is tens of kilobytes and the const-ref overload of put()
+        // copies it.
+        auto resp = listResponseFromCache(redisVal, "HIT-REDIS", ownView);
+        ::utils::LruCache::instance().put(cacheKey, std::move(redisVal), 10);
+        cb(resp);
         return;
     }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        auto buildArr = [&](const drogon::orm::Result &res) {
-            Json::Value arr(Json::arrayValue);
-            const std::size_t count = std::min<std::size_t>(res.size(), static_cast<std::size_t>(limit));
-            for (std::size_t i = 0; i < count; ++i) {
-                auto row = res[i];
-                if (row["id"].isNull()) continue;
-                Json::Value pp;
-                pp["id"] = row["id"].as<std::string>();
-                pp["title"] = row["title"].isNull() ? "" : row["title"].as<std::string>();
-                // The feed is a card grid: the full marketing description is not
-                // rendered there, and shipping up to 5 KB of text per product
-                // turned a 50-item page into a ~250 KB response that had to be
-                // buffered by nginx on disk, JSON-parsed on the device and
-                // re-serialised here. The detail endpoint still returns the
-                // complete text.
-                pp["description"] = row["description"].isNull()
-                                        ? ""
-                                        : ::utils::truncateUtf8(row["description"].as<std::string>(), kFeedDescriptionBytes);
-                pp["description_truncated"] =
-                    !row["description"].isNull() &&
-                    row["description"].as<std::string>().size() > kFeedDescriptionBytes;
-                pp["price"] = row["price"].isNull() ? 0 : row["price"].as<double>();
-                pp["currency"] = row["currency"].isNull() ? "MAD" : row["currency"].as<std::string>();
-                pp["category"] = row["category"].isNull() ? "" : row["category"].as<std::string>();
-                pp["quantity"] = row["quantity"].isNull() ? 0 : row["quantity"].as<int>();
-                pp["logo_uri"] = row["logo_uri"].isNull() ? "" : row["logo_uri"].as<std::string>();
-                pp["images_uris"] = row["images_uris"].isNull() ? "" : row["images_uris"].as<std::string>();
-                pp["reels_uri"] = row["reels_uri"].isNull() ? "" : row["reels_uri"].as<std::string>();
-                pp["merchant_id"] = row["merchant_id"].isNull() ? "" : row["merchant_id"].as<std::string>();
-                pp["merchant_name"] = row["merchant_name"].isNull() ? "" : row["merchant_name"].as<std::string>();
-                pp["merchant_phone"] = row["merchant_phone"].isNull() ? "" : row["merchant_phone"].as<std::string>();
-                pp["likes"] = row["likes"].isNull() ? 0 : row["likes"].as<int>();
-                pp["rating"] = row["rating"].isNull() ? 4.8 : row["rating"].as<double>();
-                pp["latitude"] = row["latitude"].isNull() ? 0.0 : row["latitude"].as<double>();
-                pp["longitude"] = row["longitude"].isNull() ? 0.0 : row["longitude"].as<double>();
-                pp["address"] = row["address"].isNull() ? "" : row["address"].as<std::string>();
-                pp["commercial_zone"] = row["commercial_zone"].isNull() ? "" : row["commercial_zone"].as<std::string>();
-                pp["facebook_link"] = row["facebook_link"].isNull() ? "" : row["facebook_link"].as<std::string>();
-                pp["instagram_link"] = row["instagram_link"].isNull() ? "" : row["instagram_link"].as<std::string>();
-                pp["whatsapp_number"] = row["whatsapp_number"].isNull() ? "" : row["whatsapp_number"].as<std::string>();
-                pp["barcode_value"] = row["barcode_value"].isNull() ? "" : row["barcode_value"].as<std::string>();
-                pp["barcode_image_uri"] = row["barcode_image_uri"].isNull() ? "" : row["barcode_image_uri"].as<std::string>();
-                pp["barcode_type"] = row["barcode_type"].isNull() ? "" : row["barcode_type"].as<std::string>();
-                if (!row["date_added"].isNull()) pp["date_added"] = Json::Int64(row["date_added"].as<long long>());
-                if (!row["created_at"].isNull()) pp["created_at"] = row["created_at"].as<std::string>();
-                arr.append(std::move(pp));
-            }
-            return arr;
-        };
         const std::string boundary = " AND ($1::boolean = false OR date_added < $2 OR (date_added = $2 AND id < $3))";
         drogon::orm::Result res{nullptr};
         std::string cond = "FROM products WHERE is_deleted=false" + visibilityCond;
@@ -425,20 +390,86 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 }
             } catch (...) {}
         }
+        // The page is written straight into the output buffer. The old code
+        // copied every column of every row into a jsoncpp tree (about 4500
+        // nodes for a 50 item page, each with its own string copy) and then
+        // serialised that tree a second time with Json::writeString. Writing
+        // from the row directly removes the tree and roughly an order of
+        // magnitude of CPU per feed page.
+        const std::size_t rowCount = std::min<std::size_t>(res.size(), static_cast<std::size_t>(limit));
+        std::string body;
+        body.reserve(rowCount * 900 + 64);
+        std::size_t emitted = 0;
+        {
+            ::utils::RowJson j(body);
+            j.beginArray();
+            for (std::size_t i = 0; i < rowCount; ++i) {
+                const auto &row = res[i];
+                if (row["id"].isNull()) continue;
+                j.nextItem();
+                j.beginObject();
+                j.strField("id", row, "id");
+                j.strField("title", row, "title");
+                {
+                    // The feed is a card grid: the full marketing description
+                    // is not rendered there, and shipping up to 5 KB of text
+                    // per product turned a 50-item page into a ~250 KB
+                    // response that had to be buffered by nginx on disk,
+                    // JSON-parsed on the device and re-serialised here. The
+                    // detail endpoint still returns the complete text.
+                    const auto &f = row["description"];
+                    const std::string desc = f.isNull() ? std::string() : f.as<std::string>();
+                    j.key("description");
+                    j.value(::utils::truncateUtf8(desc, kFeedDescriptionBytes));
+                    j.boolField("description_truncated", desc.size() > kFeedDescriptionBytes);
+                }
+                j.numField("price", row, "price", 0);
+                j.strField("currency", row, "currency", "MAD");
+                j.strField("category", row, "category");
+                j.intField("quantity", row, "quantity", 0);
+                j.strField("logo_uri", row, "logo_uri");
+                j.strField("images_uris", row, "images_uris");
+                j.strField("reels_uri", row, "reels_uri");
+                j.strField("merchant_id", row, "merchant_id");
+                j.strField("merchant_name", row, "merchant_name");
+                j.strField("merchant_phone", row, "merchant_phone");
+                j.intField("likes", row, "likes", 0);
+                j.numField("rating", row, "rating", 4.8);
+                j.numField("latitude", row, "latitude", 0.0);
+                j.numField("longitude", row, "longitude", 0.0);
+                j.strField("address", row, "address");
+                j.strField("commercial_zone", row, "commercial_zone");
+                j.strField("facebook_link", row, "facebook_link");
+                j.strField("instagram_link", row, "instagram_link");
+                j.strField("whatsapp_number", row, "whatsapp_number");
+                j.strField("barcode_value", row, "barcode_value");
+                j.strField("barcode_image_uri", row, "barcode_image_uri");
+                j.strField("barcode_type", row, "barcode_type");
+                j.optI64Field("date_added", row, "date_added");
+                j.optStrField("created_at", row, "created_at");
+                j.endObject();
+                ++emitted;
+            }
+            j.endArray();
+        }
         const bool hasMore = res.size() > static_cast<std::size_t>(limit);
-        Json::Value arr = buildArr(res);
         std::string nextCursor;
-        if (hasMore && !arr.empty()) {
-            auto last = res[static_cast<std::size_t>(limit - 1)];
+        if (hasMore && emitted > 0) {
+            const auto &last = res[static_cast<std::size_t>(limit - 1)];
             const auto lastDate = last["date_added"].as<long long>();
             const auto lastId = last["id"].as<std::string>();
             nextCursor = ::utils::JwtUtil::base64UrlEncode(fmt::format("{}:{}", lastDate, lastId));
         }
-        thread_local Json::StreamWriterBuilder wb;
-        wb["indentation"] = ""; wb["emitUTF8"] = true;
-        const std::string body = Json::writeString(wb, arr);
-        std::string cacheVal = packListCache(nextCursor, hasMore, arr.size(), body);
-        auto resp = listResponseFromCache(cacheVal, "MISS", ownView);
+        // The response body is the page itself, so it is moved into the
+        // response instead of being copied out of the cache value. The cache
+        // value keeps its own copy for the shared tier and the in-process
+        // tier, so the body is copied exactly once here.
+        std::string cacheVal = packListCache(nextCursor, hasMore, emitted, body);
+        auto resp = HttpResponse::newHttpResponse();
+        resp->setBody(std::move(body));
+        ::utils::markJson(resp);
+        applyListHeaders(resp, nextCursor, hasMore ? "true" : "false", std::to_string(emitted),
+                          "MISS", ownView);
         // Publish to the shared tier first (it needs an intact copy), then move
         // the payload into the in-process tier so the feed body - by far the
         // largest object the process handles - is not copied a second time.
@@ -746,9 +777,9 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
             p["moderation_status"]=rowStatus;
             p["is_visible"]=rowVisible;
         }
-        thread_local Json::StreamWriterBuilder wbOnce;
-        wbOnce["indentation"] = "";
-        const std::string body = Json::writeString(wbOnce, p);
+        // utils::jsonString is the same writer the rest of the backend uses;
+        // it is several times faster than jsoncpp's own serialiser.
+        const std::string body = ::utils::jsonString(p);
         auto resp = HttpResponse::newHttpResponse();
         resp->setBody(body);
         ::utils::markJson(resp);

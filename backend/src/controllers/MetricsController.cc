@@ -3,6 +3,8 @@
 #include "../utils/Globals.h"
 #include "../utils/Cache.h"
 #include "../utils/WorkerPools.h"
+#include "../utils/JsonWrite.h"
+#include "../utils/RequestOffload.h"
 #include <chrono>
 #include <atomic>
 #include <cstdio>
@@ -12,7 +14,6 @@
 #include <thread>
 #if defined(__linux__)
 #include <sys/resource.h>
-#include "../utils/JsonWrite.h"
 #endif
 using namespace drogon;
 namespace {
@@ -120,6 +121,62 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
     line("# HELP ghassanstore_db_configured 1 when a DB client exists (liveness, not a ping).");
     line("# TYPE ghassanstore_db_configured gauge");
     line(std::string("ghassanstore_db_configured ") + (g_db ? "1" : "0"));
+    // Cache occupancy and hit ratio. A low L1 hit ratio means the working
+    // set does not fit in the in-process cache and every request pays for a
+    // Redis round trip plus a database query.
+    {
+        const auto l1 = ::utils::LruCache::instance().stats();
+        line("# HELP ghassanstore_l1_hits_total In-process cache hits.");
+        line("# TYPE ghassanstore_l1_hits_total counter");
+        line("ghassanstore_l1_hits_total " + std::to_string(l1.hits));
+        line("# HELP ghassanstore_l1_misses_total In-process cache misses.");
+        line("# TYPE ghassanstore_l1_misses_total counter");
+        line("ghassanstore_l1_misses_total " + std::to_string(l1.misses));
+        line("# HELP ghassanstore_l1_entries Entries currently held in the in-process cache.");
+        line("# TYPE ghassanstore_l1_entries gauge");
+        line("ghassanstore_l1_entries " + std::to_string(l1.entries));
+        line("# HELP ghassanstore_l1_bytes Bytes currently held in the in-process cache.");
+        line("# TYPE ghassanstore_l1_bytes gauge");
+        line("ghassanstore_l1_bytes " + std::to_string(l1.bytes));
+        unsigned long long rHits = 0, rMisses = 0;
+        ::utils::RedisCache::stats(rHits, rMisses);
+        line("# HELP ghassanstore_redis_hits_total Shared cache hits.");
+        line("# TYPE ghassanstore_redis_hits_total counter");
+        line("ghassanstore_redis_hits_total " + std::to_string(rHits));
+        line("# HELP ghassanstore_redis_misses_total Shared cache misses.");
+        line("# TYPE ghassanstore_redis_misses_total counter");
+        line("ghassanstore_redis_misses_total " + std::to_string(rMisses));
+    }
+    // Request counters. "fast" is a request that never occupied a worker
+    // thread; "offloaded" is a request that did; "rejected" is a request that
+    // hit a full worker queue and was answered with 503.
+    {
+        const auto& st = ::utils::RequestStats::instance();
+        const auto total = st.total.load(std::memory_order_relaxed);
+        const auto fast = st.fastPath.load(std::memory_order_relaxed);
+        const auto offloaded = st.offloaded.load(std::memory_order_relaxed);
+        const auto rejected = st.rejected.load(std::memory_order_relaxed);
+        const auto micros = st.totalMicros.load(std::memory_order_relaxed);
+        const auto maxMicros = st.maxMicros.load(std::memory_order_relaxed);
+        line("# HELP ghassanstore_requests_total Requests handled.");
+        line("# TYPE ghassanstore_requests_total counter");
+        line("ghassanstore_requests_total " + std::to_string(total));
+        line("# HELP ghassanstore_requests_fast_total Requests answered without a worker thread.");
+        line("# TYPE ghassanstore_requests_fast_total counter");
+        line("ghassanstore_requests_fast_total " + std::to_string(fast));
+        line("# HELP ghassanstore_requests_offloaded_total Requests that used a worker thread.");
+        line("# TYPE ghassanstore_requests_offloaded_total counter");
+        line("ghassanstore_requests_offloaded_total " + std::to_string(offloaded));
+        line("# HELP ghassanstore_requests_rejected_total Requests refused because a worker queue was full.");
+        line("# TYPE ghassanstore_requests_rejected_total counter");
+        line("ghassanstore_requests_rejected_total " + std::to_string(rejected));
+        line("# HELP ghassanstore_request_duration_micros_total Sum of the request durations.");
+        line("# TYPE ghassanstore_request_duration_micros_total counter");
+        line("ghassanstore_request_duration_micros_total " + std::to_string(micros));
+        line("# HELP ghassanstore_request_duration_micros_max Longest request observed since start.");
+        line("# TYPE ghassanstore_request_duration_micros_max gauge");
+        line("ghassanstore_request_duration_micros_max " + std::to_string(maxMicros));
+    }
     const long rss = g_maxRssKb.load(std::memory_order_relaxed);
     if (rss >= 0) {
         line("# HELP ghassanstore_max_rss_kb Peak resident set size in KiB (Linux only).");

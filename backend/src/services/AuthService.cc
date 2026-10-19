@@ -73,7 +73,11 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
             "ORDER BY (phone=NULLIF($2,'')) DESC, (lower(email)=$1) DESC, (phone=NULLIF($3,'')) DESC, id LIMIT 1",
             normEmail, normPhone, login);
         if (res.empty()) {
-            try { services::PasswordService::verifyPbkdf2("dummy-timing-burn-0123456789", "PBKDF2$600000$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"); } catch (...) {}
+            // Burn the same amount of CPU as a real verification so that a
+            // missing account cannot be told apart from a wrong password by
+            // timing. The dummy hash used to be rejected by the verifier
+            // before deriving anything, which made this path instant.
+            try { services::PasswordService::verifyPbkdf2("dummy-timing-burn-0123456789", services::PasswordService::dummyHash()); } catch (...) {}
             return {false,"","","","Invalid credentials",{}};
         }
         auto row = res[0];
@@ -96,6 +100,19 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
         if (stored.empty()) return {false,"","","","Invalid credentials",{}};
         const bool ok = services::PasswordService::verifyPbkdf2(password, stored);
         if (!ok) return {false,"","","","Invalid credentials",{}};
+        // Upgrade a hash that was created with fewer iterations than the
+        // current policy. This is what makes it safe to lower
+        // PBKDF2_ITERATIONS on a small instance and raise it again later:
+        // nothing is lost while it is lowered, and every account is upgraded
+        // to the stronger setting on its next successful login.
+        if (services::PasswordService::needsRehash(stored)) {
+            try {
+                std::string upgraded;
+                if (services::PasswordService::hashPbkdf2(password, upgraded)) {
+                    db_->execSqlSync("UPDATE merchants SET password_hash=$1 WHERE id=$2", upgraded, uid);
+                }
+            } catch (...) {}
+        }
         Json::Value u;
         u["id"]=uid; u["email"]=row["email"].as<std::string>(); u["name"]=row["name"].as<std::string>();
         u["phone"]=row["phone"].as<std::string>(); u["avatar_uri"]=row["avatar_uri"].as<std::string>();
