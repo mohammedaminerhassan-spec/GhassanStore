@@ -102,10 +102,7 @@ fun MessagesScreen(
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(LocalAppColors.current.surfaceVariant)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onBack() }
+                    .clickable { onBack() }
                     .align(Alignment.CenterStart),
                 contentAlignment = Alignment.Center
             ) {
@@ -142,12 +139,7 @@ fun MessagesScreen(
                     .clip(CircleShape)
                     .background(BrandLight.copy(alpha = 0.15f))
                     .border(1.dp, BrandLight.copy(alpha = 0.3f), CircleShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        onNewChat()
-                    }
+                    .clickable { onNewChat() }
                     .align(Alignment.CenterEnd),
                 contentAlignment = Alignment.Center
             ) {
@@ -355,10 +347,7 @@ fun PremiumConversationItem(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(enterAnim.value)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() }
+            .clickable { onClick() }
             .background(
                 if (hasUnread) BrandLight.copy(alpha = 0.03f) else Color.Transparent
             )

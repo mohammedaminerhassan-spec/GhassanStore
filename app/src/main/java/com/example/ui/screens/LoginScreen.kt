@@ -386,10 +386,7 @@ fun LoginScreen(
                                                 color = PurpleLight,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.clickable(
-                                                    interactionSource = remember { MutableInteractionSource() },
-                                                    indication = null
-                                                ) { onNavigateToForgotPassword(email) }
+                                                modifier = Modifier.clickable { onNavigateToForgotPassword(email) }
                                             )
                                         }
                                         PrimaryButton(
@@ -496,10 +493,7 @@ private fun AuthSegmentedTabs(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onTabSelected(true) },
+                        .clickable { onTabSelected(true) },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -514,10 +508,7 @@ private fun AuthSegmentedTabs(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onTabSelected(false) },
+                        .clickable { onTabSelected(false) },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -653,10 +644,7 @@ private fun LanguageSelectorRow(
                         color = if (isSelected) PurpleLight else Color.White.copy(alpha = 0.18f),
                         shape = RoundedCornerShape(14.dp)
                     )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onSelectLanguage(appLang) }
+                    .clickable { onSelectLanguage(appLang) }
                     .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -682,10 +670,7 @@ private fun AgreementRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onAgreeChange(!agreed) }
+            .clickable { onAgreeChange(!agreed) }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -711,10 +696,7 @@ private fun AgreementRow(
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             lineHeight = 17.sp,
-            modifier = Modifier.clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onOpenPolicy() }
+            modifier = Modifier.clickable { onOpenPolicy() }
         )
     }
 }

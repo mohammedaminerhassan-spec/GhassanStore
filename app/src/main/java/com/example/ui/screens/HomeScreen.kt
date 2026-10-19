@@ -110,6 +110,9 @@ fun HomeScreen(
             }
         }
     }
+    val filteredProductPairs by remember(filteredProducts) {
+        derivedStateOf { filteredProducts.chunked(2) }
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -249,6 +252,10 @@ fun HomeScreen(
                 item {
                     ProductSkeletonList()
                 }
+                item {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    ProductGridShimmer(count = 6)
+                }
             } else if (filteredProducts.isEmpty()) {
                 item {
                     EmptyProductsState(showOnlyFavorites = showOnlyFavorites)
@@ -291,7 +298,7 @@ fun HomeScreen(
                     }
                 }
 
-                items(filteredProducts.chunked(2), key = { pair -> "grid_row_" + pair.first().id }) { pair ->
+                items(filteredProductPairs, key = { pair -> "grid_row_" + pair.first().id }) { pair ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -895,14 +902,17 @@ fun ProductItemCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier.width(168.dp)
 ) {
-    val rawDisplayImage = when {
-        product.logoUri.isNotBlank() && product.logoUri != "placeholder" && product.logoUri != "default_logo" -> product.logoUri
-        product.imagesUris.isNotBlank() -> product.imagesUris.split(",").firstOrNull()?.takeIf { it.isNotBlank() } ?: ""
-        product.barcodeImageUri.isNotBlank() -> product.barcodeImageUri
-        else -> ""
+    val (displayImage, isBarcode) = remember(product.logoUri, product.imagesUris, product.barcodeImageUri) {
+        val raw = when {
+            product.logoUri.isNotBlank() && product.logoUri != "placeholder" && product.logoUri != "default_logo" -> product.logoUri
+            product.imagesUris.isNotBlank() -> product.imagesUris.split(",").firstOrNull()?.takeIf { it.isNotBlank() } ?: ""
+            product.barcodeImageUri.isNotBlank() -> product.barcodeImageUri
+            else -> ""
+        }
+        val url = if (raw.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(raw)
+        val barcode = raw.isNotBlank() && raw == product.barcodeImageUri && product.logoUri.isBlank()
+        Pair(url, barcode)
     }
-    val displayImage = if (rawDisplayImage.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(rawDisplayImage)
-    val isBarcode = rawDisplayImage.isNotBlank() && rawDisplayImage == product.barcodeImageUri && product.logoUri.isBlank()
     GsCard(
         modifier = modifier
             .clickable { onClick() },

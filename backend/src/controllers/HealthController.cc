@@ -16,12 +16,17 @@ struct ReadinessProbe {
 };
 std::mutex g_probeMtx;
 ReadinessProbe g_probe;
+static const auto g_startTime = std::chrono::steady_clock::now();
 constexpr auto kProbeTtl = std::chrono::seconds(2);
 Json::Value runProbe() {
     Json::Value out;
     out["status"] = "ready";
     out["db"] = "down";
     out["redis"] = false;
+    const auto now = std::chrono::steady_clock::now();
+    out["uptime_sec"] = static_cast<Json::Int64>(
+        std::chrono::duration_cast<std::chrono::seconds>(now - g_startTime).count());
+    out["version"] = "1.0.0";
     try {
         out["redis"] = ::utils::RedisCache::instance().probe();
     } catch (...) {}

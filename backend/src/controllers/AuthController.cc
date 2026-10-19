@@ -356,8 +356,20 @@ void AuthController::firebaseLogin(const HttpRequestPtr& req, std::function<void
 void AuthController::logout(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const auto json = req->getJsonObject();
     const std::string refresh = json ? (*json).get("refresh_token", "").asString() : "";
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [refresh]() {
+    std::string pushToken;
+    if (json) {
+        if ((*json).isMember("push_token") && (*json)["push_token"].isString()) pushToken = (*json)["push_token"].asString();
+        else if ((*json).isMember("token") && (*json)["token"].isString()) pushToken = (*json)["token"].asString();
+        else if ((*json).isMember("fcm_token") && (*json)["fcm_token"].isString()) pushToken = (*json)["fcm_token"].asString();
+    }
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [refresh, pushToken]() {
         if (!refresh.empty() && g_authService) g_authService->revokeRefreshToken(refresh);
+        if (!pushToken.empty()) {
+            try {
+                auto db = g_db ? g_db : drogon::app().getDbClient();
+                if (db) db->execSqlSync("DELETE FROM push_tokens WHERE token=$1", pushToken);
+            } catch (...) {}
+        }
         Json::Value out; out["message"] = "logged out";
         return ::utils::jsonResponse(out);
     }, std::move(cb));
@@ -378,6 +390,15 @@ void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const
             out["token"] = res.accessToken;
             out["access_token"] = res.accessToken;
             out["refresh_token"] = res.refreshToken;
+            try {
+                if (g_jwt) {
+                    const std::string uid = g_jwt->verifyAccessToken(res.accessToken);
+                    auto db = g_db ? g_db : drogon::app().getDbClient();
+                    if (!uid.empty() && db) {
+                        db->execSqlSync("UPDATE push_tokens SET last_seen_at=NOW() WHERE user_id=$1", uid);
+                    }
+                }
+            } catch (...) {}
             return ::utils::jsonResponse(out);
         }
         out["error"] = "invalid_refresh";

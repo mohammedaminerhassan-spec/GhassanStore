@@ -138,6 +138,11 @@ void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnecti
                 } else {
                     banned = false;
                 }
+                if (!banned) {
+                    try {
+                        db->execSqlSync("UPDATE push_tokens SET last_seen_at=NOW() WHERE user_id=$1", userId);
+                    } catch (...) {}
+                }
             }
         } catch (const std::exception& e) {
             LOG_ERROR << "WS ban check failed for " << userId << ": " << e.what();

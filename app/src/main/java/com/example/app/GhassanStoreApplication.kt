@@ -73,12 +73,12 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.08)
+                    .maxSizePercent(context, 0.20)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
-                    .maxSizeBytes(80L * 1024 * 1024)
+                    .maxSizeBytes(150L * 1024 * 1024)
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)

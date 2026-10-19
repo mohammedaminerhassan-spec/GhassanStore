@@ -171,7 +171,8 @@ fun DrawerContent(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                    .clip(RoundedCornerShape(com.example.ui.components.AppRadius.md))
+                    .clickable {
                         authViewModel.logout()
                         onCloseDrawer()
                     }
@@ -200,7 +201,7 @@ private fun DrawerNavItem(
             .padding(horizontal = 12.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(com.example.ui.components.AppRadius.md))
             .background(if (isSelected) BrandLight.copy(alpha = 0.15f) else Color.Transparent)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {

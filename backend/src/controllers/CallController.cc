@@ -132,16 +132,16 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
                 if (!t.empty()) tokens.push_back(t);
             }
         } catch (...) {}
+        std::string callerName = "Caller";
+        std::string avatar = "";
+        try {
+            auto uRes = db->execSqlSync("SELECT name,avatar_uri FROM merchants WHERE id=$1", callerId);
+            if (!uRes.empty()) {
+                callerName = uRes[0]["name"].as<std::string>();
+                try { avatar = uRes[0]["avatar_uri"].as<std::string>(); } catch (...) {}
+            }
+        } catch (...) {}
         if (!tokens.empty() && g_fcm) {
-            std::string callerName = "Caller";
-            std::string avatar = "";
-            try {
-                auto uRes = db->execSqlSync("SELECT name,avatar_uri FROM merchants WHERE id=$1", callerId);
-                if (!uRes.empty()) {
-                    callerName = uRes[0]["name"].as<std::string>();
-                    try { avatar = uRes[0]["avatar_uri"].as<std::string>(); } catch (...) {}
-                }
-            } catch (...) {}
             long long cid = callId;
             std::string ch = channel, ct = callType, cn = callerName, av = avatar, crid = callerId;
             for (const auto& tok : tokens) {
@@ -162,7 +162,7 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
                 if (!::utils::WorkerPools::notificationPool().enqueue(sendTask)) {
                     LOG_WARN << "call_push: notificationPool full, offloading to criticalPool for callId=" << cid;
                     if (!::utils::WorkerPools::criticalPool().enqueue(sendTask)) {
-                        sendTask();
+                        LOG_ERROR << "call_push: all worker pools full, dropping push notification for callId=" << cid;
                     }
                 }
             }
@@ -174,13 +174,8 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
             ws["channel"]=channel;
             ws["call_type"]=callType;
             ws["actor_id"]=callerId;
-            try {
-                auto uRes = db->execSqlSync("SELECT name,avatar_uri FROM merchants WHERE id=$1", callerId);
-                if (!uRes.empty()) {
-                    ws["actor_name"]=uRes[0]["name"].as<std::string>();
-                    try{ws["actor_avatar"]=uRes[0]["avatar_uri"].as<std::string>();}catch(...){ws["actor_avatar"]="";}
-                }
-            } catch(...){}
+            ws["actor_name"]=callerName;
+            ws["actor_avatar"]=avatar;
             ChatWsController::sendToUser(calleeId, ws);
         }
         Json::Value out;

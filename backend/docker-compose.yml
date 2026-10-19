@@ -9,8 +9,8 @@ services:
         max-size: "10m"
         max-file: "3"
     restart: unless-stopped
-    mem_limit: 1G
-    memswap_limit: 1280M
+    mem_limit: 2G
+    memswap_limit: 2500M
     cpus: 1.0
     environment:
       POSTGRES_DB: ghassanstore
@@ -61,7 +61,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 15
-    command: ["postgres", "-c", "max_connections=60", "-c", "shared_buffers=256MB", "-c", "effective_cache_size=1GB", "-c", "work_mem=4MB", "-c", "maintenance_work_mem=128MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200", "-c", "checkpoint_completion_target=0.9", "-c", "autovacuum=on", "-c", "autovacuum_vacuum_scale_factor=0.05", "-c", "autovacuum_analyze_scale_factor=0.02", "-c", "log_min_duration_statement=500", "-c", "idle_in_transaction_session_timeout=30000", "-c", "statement_timeout=30000"]
+    command: ["postgres", "-c", "max_connections=40", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1536MB", "-c", "work_mem=4MB", "-c", "maintenance_work_mem=64MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200", "-c", "checkpoint_completion_target=0.9", "-c", "wal_buffers=16MB", "-c", "autovacuum=on", "-c", "autovacuum_vacuum_scale_factor=0.05", "-c", "autovacuum_analyze_scale_factor=0.02", "-c", "log_min_duration_statement=500", "-c", "idle_in_transaction_session_timeout=30000", "-c", "statement_timeout=30000"]
   redis:
     image: redis:7.2-alpine
     container_name: ghassanstore_redis
@@ -70,7 +70,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    command: ["redis-server", "--maxmemory", "448mb", "--maxmemory-policy", "volatile-lru", "--save", "", "--hz", "10", "--tcp-keepalive", "60", "--timeout", "0", "--maxmemory-samples", "8", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    command: ["redis-server", "--maxmemory", "384mb", "--maxmemory-policy", "volatile-lru", "--save", "", "--hz", "10", "--tcp-keepalive", "60", "--timeout", "0", "--maxmemory-samples", "8", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     ports:
       - "127.0.0.1:6379:6379"
     environment:
@@ -81,13 +81,13 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
-    mem_limit: 600M
-    memswap_limit: 700M
+    mem_limit: 512M
+    memswap_limit: 600M
     cpus: 0.5
     deploy:
       resources:
         limits:
-          memory: 600M
+          memory: 512M
           cpus: "0.5"
         reservations:
           memory: 128M
@@ -147,11 +147,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 6G
-          cpus: "1.8"
+          memory: 2G
+          cpus: "1.5"
         reservations:
-          memory: 512M
-          cpus: "1.0"
+          memory: 256M
+          cpus: "0.5"
     depends_on:
       redis:
         condition: service_healthy
@@ -185,25 +185,25 @@ services:
       STORAGE_PUBLIC_HOSTS: "${STORAGE_PUBLIC_HOSTS:-}"
       WS_MAX_CONNECTIONS: "${WS_MAX_CONNECTIONS:-8000}"
       SHUTDOWN_DRAIN_SECONDS: "${SHUTDOWN_DRAIN_SECONDS:-5}"
-      REDIS_POOL_SIZE: "${REDIS_POOL_SIZE:-16}"
-      DROGON_THREADS: "${DROGON_THREADS:-4}"
+      REDIS_POOL_SIZE: "${REDIS_POOL_SIZE:-6}"
+      DROGON_THREADS: "${DROGON_THREADS:-2}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
-      CPU_THREADS: "${CPU_THREADS:-2}"
-      CRITICAL_THREADS: "${CRITICAL_THREADS:-2}"
-      CALL_THREADS: "${CALL_THREADS:-2}"
+      CPU_THREADS: "${CPU_THREADS:-1}"
+      CRITICAL_THREADS: "${CRITICAL_THREADS:-1}"
+      CALL_THREADS: "${CALL_THREADS:-1}"
       ADMIN_THREADS: "${ADMIN_THREADS:-1}"
       HEALTH_THREADS: "${HEALTH_THREADS:-1}"
-      READ_THREADS: "${READ_THREADS:-3}"
-      CHAT_THREADS: "${CHAT_THREADS:-2}"
-      NOTIF_THREADS: "${NOTIF_THREADS:-4}"
-      MEDIA_THREADS: "${MEDIA_THREADS:-2}"
-      WEBHOOK_THREADS: "${WEBHOOK_THREADS:-2}"
-      AI_THREADS: "${AI_THREADS:-2}"
-      PROVIDER_THREADS: "${PROVIDER_THREADS:-2}"
-      AUTH_THREADS: "${AUTH_THREADS:-3}"
-      ANALYTICS_THREADS: "${ANALYTICS_THREADS:-2}"
+      READ_THREADS: "${READ_THREADS:-2}"
+      CHAT_THREADS: "${CHAT_THREADS:-1}"
+      NOTIF_THREADS: "${NOTIF_THREADS:-2}"
+      MEDIA_THREADS: "${MEDIA_THREADS:-1}"
+      WEBHOOK_THREADS: "${WEBHOOK_THREADS:-1}"
+      AI_THREADS: "${AI_THREADS:-1}"
+      PROVIDER_THREADS: "${PROVIDER_THREADS:-1}"
+      AUTH_THREADS: "${AUTH_THREADS:-2}"
+      ANALYTICS_THREADS: "${ANALYTICS_THREADS:-1}"
       METRICS_THREADS: "${METRICS_THREADS:-1}"
-      DB_CONNS: "${DB_CONNS:-10}"
+      DB_CONNS: "${DB_CONNS:-6}"
       UPLOAD_DAILY_QUOTA_MB: "${UPLOAD_DAILY_QUOTA_MB:-512}"
       GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.8-flash}"
       GROQ_CHAT_MODEL: "${GROQ_CHAT_MODEL:-qwen/qwen3.8-27b}"
@@ -229,9 +229,9 @@ services:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
     restart: unless-stopped
-    mem_limit: 6G
-    memswap_limit: 7G
-    cpus: 1.8
+    mem_limit: 2G
+    memswap_limit: 2500M
+    cpus: 1.5
     ulimits:
       nofile:
         soft: 65536
@@ -249,8 +249,8 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    mem_limit: 256M
-    memswap_limit: 320M
+    mem_limit: 128M
+    memswap_limit: 160M
     cpus: 0.5
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1/api/v1/health/live || exit 1"]

@@ -377,23 +377,9 @@ int main() {
                         } catch (const std::exception& e) {
                             LOG_WARN << "main: calls prune failed: " << e.what();
                         }
-                        try {
-                            g_db->execSqlSync(
-                                "INSERT INTO analytics_events_daily (day, merchant_id, event_type, n) "
-                                "SELECT (e.event_at AT TIME ZONE 'UTC')::date, p.merchant_id, e.event_type, "
-                                "       COUNT(*) "
-                                "FROM analytics_events e JOIN products p ON p.id = e.product_id "
-                                "WHERE e.product_id IS NOT NULL "
-                                "  AND e.event_at >= (NOW() AT TIME ZONE 'UTC')::date - INTERVAL '2 days' "
-                                "GROUP BY 1,2,3 "
-                                "ON CONFLICT (day, merchant_id, event_type) DO UPDATE "
-                                "SET n = EXCLUDED.n");
-                            g_db->execSqlSync("ANALYZE analytics_events_daily;");
-                        } catch (const std::exception& e) {
-                            LOG_WARN << "main: analytics_events_daily rollup failed: " << e.what();
-                        }
+                        // analytics_events_daily was dropped in migration 31_drop_dead_objects.sql
                     }))
-                    LOG_WARN << "main: 6h retention + analytics rollup job skipped (analytics queue full)";
+                    LOG_WARN << "main: 6h retention job skipped (analytics queue full)";
             });
         } catch (...) {}
     });

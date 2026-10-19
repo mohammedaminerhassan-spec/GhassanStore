@@ -76,7 +76,16 @@ bool LruCache::Shard::isExpired(const Entry& e) const {
 }
 void LruCache::Shard::evictIfNeeded() {
     const size_t perShardMax = 10000 / kShards + 50;
-    constexpr size_t PER_SHARD_BYTES = (40*1024*1024) / 16;
+    static const size_t PER_SHARD_BYTES = []() {
+        size_t totalMb = 20;
+        if (const char* env = std::getenv("LRU_CACHE_MB")) {
+            try {
+                int v = std::stoi(env);
+                if (v >= 5 && v <= 512) totalMb = static_cast<size_t>(v);
+            } catch (...) {}
+        }
+        return (totalMb * 1024 * 1024) / kShards;
+    }();
     while ((map.size() > perShardMax || bytes > PER_SHARD_BYTES) && !lru.empty()) {
         const std::string& key = lru.back();
         auto it = map.find(key);
