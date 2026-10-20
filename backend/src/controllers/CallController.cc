@@ -41,8 +41,11 @@ private:
     std::mutex mtx_;
     std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> calls_;
 } callInitiateLimiter;
+static std::atomic<int> s_activeRingingCalls{0};
 }
 void CallController::expireStaleRingingCalls() noexcept {
+    // If no ringing calls are active, skip hitting Neon Postgres to let serverless compute sleep
+    if (s_activeRingingCalls.load(std::memory_order_relaxed) <= 0) return;
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) return;
@@ -64,6 +67,14 @@ void CallController::expireStaleRingingCalls() noexcept {
             if (!calleeId.empty() && calleeId != callerId)
                 ChatWsController::sendToUser(calleeId, ws);
             LOG_INFO << "call_missed: expired call id=" << callId;
+        }
+        if (!stale.empty()) {
+            int prev = s_activeRingingCalls.fetch_sub(static_cast<int>(stale.size()), std::memory_order_relaxed);
+            if (prev < static_cast<int>(stale.size())) {
+                s_activeRingingCalls.store(0, std::memory_order_relaxed);
+            }
+        } else {
+            s_activeRingingCalls.store(0, std::memory_order_relaxed);
         }
     } catch (...) {}
 }
@@ -128,6 +139,7 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
             "VALUES ($1,$2,$3,$4,'ringing', NOW() + INTERVAL '60 seconds') RETURNING id",
             channel, callerId, calleeId, callType);
         long long callId = res[0]["id"].as<long long>();
+        s_activeRingingCalls.fetch_add(1, std::memory_order_relaxed);
         std::vector<std::string> tokens;
         try {
             auto tr = db->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 10", calleeId);
@@ -234,6 +246,7 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
             ? db->execSqlSync("UPDATE calls SET status='accepted', accepted_at=COALESCE(accepted_at,NOW()) WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' RETURNING id", std::to_string(callId), userId)
             : db->execSqlSync("UPDATE calls SET status='declined' WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' RETURNING id", std::to_string(callId), userId);
         if (changed.empty()) { Json::Value e; e["error"]="call_not_ringing"; auto r=::utils::jsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
+        if (s_activeRingingCalls.load(std::memory_order_relaxed) > 0) s_activeRingingCalls.fetch_sub(1, std::memory_order_relaxed);
         std::string callerId = chk[0]["caller_id"].as<std::string>();
         std::string ch = chk[0]["channel"].as<std::string>();
         Json::Value ws;
@@ -270,6 +283,7 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
         if (chk[0]["caller_id"].as<std::string>() != userId && chk[0]["callee_id"].as<std::string>() != userId) { Json::Value e; e["error"]="forbidden"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
         auto changed = db->execSqlSync("UPDATE calls SET status='ended', ended_at=NOW(), duration_seconds=CASE WHEN accepted_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW()-accepted_at))::INTEGER) ELSE NULL END WHERE id=$1::bigint AND status IN ('ringing','accepted') RETURNING id", std::to_string(cid));
         if (changed.empty()) { Json::Value e; e["error"]="call_already_ended"; auto r=::utils::jsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
+        if (s_activeRingingCalls.load(std::memory_order_relaxed) > 0) s_activeRingingCalls.fetch_sub(1, std::memory_order_relaxed);
         {
             std::string callerId = chk[0]["caller_id"].as<std::string>();
             std::string calleeId = chk[0]["callee_id"].as<std::string>();

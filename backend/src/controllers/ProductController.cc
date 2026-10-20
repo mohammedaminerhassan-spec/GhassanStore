@@ -373,12 +373,12 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return; }
-        const std::string boundary = " AND ($1::boolean = false OR date_added < $2 OR (date_added = $2 AND id < $3))";
         drogon::orm::Result res{nullptr};
         std::string cond = "FROM products WHERE is_deleted=false" + visibilityCond;
         std::vector<std::string> args;
-        if (!merchantId.empty()) { cond += " AND merchant_id=$" + std::to_string(args.size() + 4); args.push_back(merchantId); }
-        if (!category.empty()) { cond += " AND category=$" + std::to_string(args.size() + 4); args.push_back(category); }
+        const int argBase = hasCursor ? 3 : 1;
+        if (!merchantId.empty()) { cond += " AND merchant_id=$" + std::to_string(args.size() + argBase); args.push_back(merchantId); }
+        if (!category.empty()) { cond += " AND category=$" + std::to_string(args.size() + argBase); args.push_back(category); }
         bool useFts = false;
         if (!search.empty()) {
             std::string trimmed = search;
@@ -387,50 +387,45 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
             if (last != std::string::npos) trimmed.erase(last + 1);
             else trimmed.clear();
             if (trimmed.size() >= 2) {
-                const std::string ph = std::to_string(args.size() + 4);
+                const std::string ph = std::to_string(args.size() + argBase);
                 cond += " AND search_vector @@ plainto_tsquery('simple', $" + ph + ")";
                 args.push_back(trimmed);
                 useFts = true;
             } else {
                 std::string pat = "%" + escapeLike(search) + "%";
-                const std::string ph = std::to_string(args.size() + 4);
+                const std::string ph = std::to_string(args.size() + argBase);
                 cond += " AND (title ILIKE $" + ph + " ESCAPE '\\' OR description ILIKE $" + ph + " ESCAPE '\\')";
                 args.push_back(pat);
             }
         }
         const std::string cols = "SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,reels_uri,merchant_id,merchant_name,merchant_phone,likes,rating,date_added,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,created_at ";
+        const std::string boundary = hasCursor ? " AND (date_added < $1 OR (date_added = $1 AND id < $2))" : "";
         const std::string tail = boundary + " ORDER BY date_added DESC,id DESC LIMIT " + std::to_string(fetchLimit);
-        auto execWithArgs = [&](const std::string& fullCond) {
-            if (args.empty()) {
-                return db->execSqlSync(cols + fullCond + tail, hasCursor, cursorDate, cursorId);
+        auto execWithArgs = [&](const std::string& fullCond, const std::vector<std::string>& a) {
+            if (hasCursor) {
+                if (a.empty()) return db->execSqlSync(cols + fullCond + tail, cursorDate, cursorId);
+                if (a.size() == 1) return db->execSqlSync(cols + fullCond + tail, cursorDate, cursorId, a[0]);
+                if (a.size() == 2) return db->execSqlSync(cols + fullCond + tail, cursorDate, cursorId, a[0], a[1]);
+                return db->execSqlSync(cols + fullCond + tail, cursorDate, cursorId, a[0], a[1], a[2]);
+            } else {
+                if (a.empty()) return db->execSqlSync(cols + fullCond + tail);
+                if (a.size() == 1) return db->execSqlSync(cols + fullCond + tail, a[0]);
+                if (a.size() == 2) return db->execSqlSync(cols + fullCond + tail, a[0], a[1]);
+                return db->execSqlSync(cols + fullCond + tail, a[0], a[1], a[2]);
             }
-            if (args.size() == 1) {
-                return db->execSqlSync(cols + fullCond + tail, hasCursor, cursorDate, cursorId, args[0]);
-            }
-            if (args.size() == 2) {
-                return db->execSqlSync(cols + fullCond + tail, hasCursor, cursorDate, cursorId, args[0], args[1]);
-            }
-            return db->execSqlSync(cols + fullCond + tail, hasCursor, cursorDate, cursorId, args[0], args[1], args[2]);
         };
-        res = execWithArgs(cond);
+        res = execWithArgs(cond, args);
         if (useFts && res.empty() && !search.empty()) {
             try {
                 std::string likeCond = "FROM products WHERE is_deleted=false" + visibilityCond;
                 std::vector<std::string> likeArgs;
-                if (!merchantId.empty()) { likeCond += " AND merchant_id=$" + std::to_string(likeArgs.size() + 4); likeArgs.push_back(merchantId); }
-                if (!category.empty()) { likeCond += " AND category=$" + std::to_string(likeArgs.size() + 4); likeArgs.push_back(category); }
+                if (!merchantId.empty()) { likeCond += " AND merchant_id=$" + std::to_string(likeArgs.size() + argBase); likeArgs.push_back(merchantId); }
+                if (!category.empty()) { likeCond += " AND category=$" + std::to_string(likeArgs.size() + argBase); likeArgs.push_back(category); }
                 const std::string pat = "%" + escapeLike(search) + "%";
-                const std::string ph = std::to_string(likeArgs.size() + 4);
+                const std::string ph = std::to_string(likeArgs.size() + argBase);
                 likeCond += " AND (title ILIKE $" + ph + " ESCAPE '\\' OR description ILIKE $" + ph + " ESCAPE '\\')"; 
                 likeArgs.push_back(pat);
-                // likeArgs always has at least 1 element (pat), so the dispatch starts at size()>=1.
-                if (likeArgs.size() == 1) {
-                    res = db->execSqlSync(cols + likeCond + tail, hasCursor, cursorDate, cursorId, likeArgs[0]);
-                } else if (likeArgs.size() == 2) {
-                    res = db->execSqlSync(cols + likeCond + tail, hasCursor, cursorDate, cursorId, likeArgs[0], likeArgs[1]);
-                } else {
-                    res = db->execSqlSync(cols + likeCond + tail, hasCursor, cursorDate, cursorId, likeArgs[0], likeArgs[1], likeArgs[2]);
-                }
+                res = execWithArgs(likeCond, likeArgs);
             } catch (...) {}
         }
         // The page is written straight into the output buffer. The old code

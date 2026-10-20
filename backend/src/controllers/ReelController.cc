@@ -364,18 +364,32 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return; }
-        const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND ($1::boolean = false OR r.date_added < $2 OR (r.date_added = $2 AND r.id < $3))";
         drogon::orm::Result res{nullptr};
-        if (!merchantId.empty()) {
-            res = db->execSqlSync(
-                std::string(kReelSelect) + boundary + " AND r.merchant_id=$4" +
-                " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit),
-                hasCursor, cursorDate, cursorId, merchantId);
+        if (hasCursor) {
+            const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND (r.date_added < $1 OR (r.date_added = $1 AND r.id < $2))";
+            if (!merchantId.empty()) {
+                res = db->execSqlSync(
+                    std::string(kReelSelect) + boundary + " AND r.merchant_id=$3" +
+                    " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit),
+                    cursorDate, cursorId, merchantId);
+            } else {
+                res = db->execSqlSync(
+                    std::string(kReelSelect) + boundary +
+                    " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit),
+                    cursorDate, cursorId);
+            }
         } else {
-            res = db->execSqlSync(
-                std::string(kReelSelect) + boundary +
-                " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit),
-                hasCursor, cursorDate, cursorId);
+            const std::string baseWhere = " WHERE r.is_deleted=false AND r.is_visible=true";
+            if (!merchantId.empty()) {
+                res = db->execSqlSync(
+                    std::string(kReelSelect) + baseWhere + " AND r.merchant_id=$1" +
+                    " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit),
+                    merchantId);
+            } else {
+                res = db->execSqlSync(
+                    std::string(kReelSelect) + baseWhere +
+                    " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit));
+            }
         }
         const bool hasMore = res.size() > static_cast<std::size_t>(limit);
         // The page is written straight into the output buffer: no jsoncpp
@@ -895,10 +909,36 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
         if (!redisAvailable) deduped = ::utils::LruCache::viewInstance().get(debounceKey).has_value();
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        const std::string countKey = "reel:vc:" + id;
         if (deduped) {
+            std::string cachedVc;
+            if (redisAvailable && ::utils::RedisCache::instance().get(countKey, cachedVc)) {
+                try {
+                    int c = std::stoi(cachedVc);
+                    Json::Value out;
+                    out["views_count"] = c;
+                    out["deduped"] = true;
+                    cb(::utils::jsonResponse(out));
+                    return;
+                } catch (...) {}
+            }
+            auto optVc = ::utils::LruCache::viewInstance().get(countKey);
+            if (optVc.has_value()) {
+                try {
+                    int c = std::stoi(*optVc);
+                    Json::Value out;
+                    out["views_count"] = c;
+                    out["deduped"] = true;
+                    cb(::utils::jsonResponse(out));
+                    return;
+                } catch (...) {}
+            }
             auto cur = db->execSqlSync("SELECT views_count FROM reels WHERE id=$1 AND is_deleted=false", id);
+            int vc = cur.empty() ? 0 : cur[0]["views_count"].as<int>();
+            if (redisAvailable) ::utils::RedisCache::instance().set(countKey, std::to_string(vc), 300);
+            ::utils::LruCache::viewInstance().put(countKey, std::to_string(vc), 300);
             Json::Value out;
-            out["views_count"] = cur.empty() ? 0 : cur[0]["views_count"].as<int>();
+            out["views_count"] = vc;
             out["deduped"] = true;
             cb(::utils::jsonResponse(out));
             return;
@@ -910,11 +950,12 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             Json::Value e; e["error"] = "not_found";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
         }
+        int newVc = res[0]["views_count"].as<int>();
         ::utils::LruCache::viewInstance().put(debounceKey, "1", 86400);
-        ::utils::LruCache::instance().del("reel:" + id);
-        ::utils::RedisCache::instance().del("reel:" + id);
+        if (redisAvailable) ::utils::RedisCache::instance().set(countKey, std::to_string(newVc), 300);
+        ::utils::LruCache::viewInstance().put(countKey, std::to_string(newVc), 300);
         Json::Value out;
-        out["views_count"] = res[0]["views_count"].as<int>();
+        out["views_count"] = newVc;
         out["deduped"] = false;
         cb(::utils::jsonResponse(out));
     } catch (...) {

@@ -85,17 +85,10 @@ inline void queueToLoopSafe(std::shared_ptr<std::function<void(const drogon::Htt
         response->setStatusCode(drogon::k500InternalServerError);
     }
     try {
-        if (drogon::app().isRunning()) {
-            try {
-                auto* loop = drogon::app().getLoop();
-                if (loop) {
-                    loop->queueInLoop([responseCb, response]() { (*responseCb)(response); });
-                    return;
-                }
-            } catch (...) {}
+        if (responseCb && *responseCb) {
+            (*responseCb)(response);
         }
     } catch (...) {}
-    (*responseCb)(response);
 }
 class OnceResponder {
 public:
