@@ -630,7 +630,7 @@ private fun SingleChartWithRatio(
                         val ratio = if (axisMax > 0) (v / axisMax).coerceIn(0.0, 1.0) else 0.0
                         Offset(
                             x = i * stepX,
-                            y = plotHeight - (ratio * plotHeight * animProgress.value)
+                            y = plotHeight - (ratio * plotHeight * animProgress.value).toFloat()
                         )
                     }
 

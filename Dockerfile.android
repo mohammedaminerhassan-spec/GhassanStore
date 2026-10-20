@@ -1,0 +1,186 @@
+# syntax=docker/dockerfile:1.7
+# =============================================================================
+#  GhassanStore - Android (Kotlin / Jetpack Compose) build image
+#
+#  WHY THIS EXISTS
+#  ---------------
+#  The app is a Gradle 9.4.1 / AGP 8.13.2 / Kotlin 2.1.20 project.  It needs
+#  JDK 21 (gradle/gradle-daemon-jvm.properties pins toolchainVersion=21) and
+#  the Android SDK (compileSdk 36, build-tools 36).  This image provides both
+#  so an APK can be produced on a machine that has nothing but Docker.
+#
+#  STAGE LAYOUT
+#  ------------
+#    sdk      JDK 21 + cmdline-tools + platform-tools + platform 36
+#             + build-tools 36.0.0
+#
+#    deps     Runs a REAL :app:assembleDebug.  Every plugin, every dependency
+#             and every compiled class ends up baked into the image, so the
+#             image can afterwards rebuild the app without touching the
+#             network (and without re-downloading ~1 GB of artifacts).
+#
+#    builder  The runtime image used by `docker compose run`.  It re-runs
+#             whichever Gradle task is requested and exports the resulting
+#             APKs / AABs into /out.
+#
+#  USAGE
+#  -----
+#    docker compose build
+#    docker compose run --rm android-builder assembleDebug
+#    docker compose run --rm android-builder assembleRelease
+#
+#  The APK lands in ./artifacts on the host.
+# =============================================================================
+
+ARG JDK_IMAGE=eclipse-temurin:21-jdk-jammy
+ARG ANDROID_SDK_ROOT=/opt/android-sdk
+ARG CMDLINE_TOOLS_URL=https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+ARG ANDROID_PLATFORM=android-36
+# AGP 8.13.2 defaults to build-tools 35.0.0 ("Failed to find Build Tools
+# revision 35.0.0" if it is missing), while compileSdk 36 wants the 36.x
+# tooling.  Install both so neither side can complain.
+ARG BUILD_TOOLS_VERSIONS="35.0.0 36.0.0"
+
+
+# =============================================================================
+#  Stage 1 - Android SDK + JDK 21
+# =============================================================================
+FROM ${JDK_IMAGE} AS sdk
+ARG ANDROID_SDK_ROOT
+ARG CMDLINE_TOOLS_URL
+ARG ANDROID_PLATFORM
+ARG BUILD_TOOLS_VERSIONS
+
+ENV ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT} \
+    ANDROID_HOME=${ANDROID_SDK_ROOT} \
+    JAVA_HOME=/opt/java/openjdk \
+    DEBIAN_FRONTEND=noninteractive
+
+# git is required by Gradle for version-detection plugins, unzip/zip by the
+# SDK manager, and libstdc++6 by a couple of the native code generators.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        unzip \
+        zip \
+        git \
+        file \
+        libstdc++6 \
+    ; \
+    rm -rf /var/lib/apt/lists/*
+
+# cmdline-tools must live in <sdk>/cmdline-tools/<version>/ so that sdkmanager
+# infers the SDK root from its own location.
+RUN set -eux; \
+    mkdir -p "${ANDROID_SDK_ROOT}/cmdline-tools"; \
+    curl -fsSL --retry 5 --retry-delay 3 -o /tmp/cmdline-tools.zip "${CMDLINE_TOOLS_URL}"; \
+    unzip -q /tmp/cmdline-tools.zip -d "${ANDROID_SDK_ROOT}/cmdline-tools"; \
+    mv "${ANDROID_SDK_ROOT}/cmdline-tools/cmdline-tools" "${ANDROID_SDK_ROOT}/cmdline-tools/latest"; \
+    rm -f /tmp/cmdline-tools.zip
+
+ENV PATH="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin:${ANDROID_SDK_ROOT}/platform-tools:${PATH}"
+
+# Accept the SDK licences non-interactively, then install exactly the packages
+# this project needs (compileSdk 36 + the build-tools revisions AGP 8.13
+# expects).
+RUN set -eux; \
+    yes | sdkmanager --sdk_root="${ANDROID_SDK_ROOT}" --licenses > /dev/null 2>&1 || true; \
+    set -- ${BUILD_TOOLS_VERSIONS}; \
+    for v in "$@"; do \
+        sdkmanager --sdk_root="${ANDROID_SDK_ROOT}" --install "build-tools;${v}"; \
+    done; \
+    sdkmanager --sdk_root="${ANDROID_SDK_ROOT}" --install \
+        "platform-tools" \
+        "platforms;${ANDROID_PLATFORM}" \
+    ; \
+    rm -rf /root/.android/cache; \
+    test -d "${ANDROID_SDK_ROOT}/platforms/${ANDROID_PLATFORM}"; \
+    for v in ${BUILD_TOOLS_VERSIONS}; do \
+        test -x "${ANDROID_SDK_ROOT}/build-tools/${v}/aapt2"; \
+    done
+
+
+# =============================================================================
+#  Stage 2 - warm the Gradle dependency cache and compile the project once
+# =============================================================================
+FROM sdk AS deps
+ARG GRADLE_JVM_ARGS="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+ARG GRADLE_WORKERS=4
+
+ENV GRADLE_USER_HOME=/root/.gradle \
+    GRADLE_OPTS="-Dorg.gradle.daemon=false -Dfile.encoding=UTF-8"
+
+WORKDIR /workspace
+
+# Wrapper + build configuration first: this layer is only invalidated when the
+# build scripts change, so source-only edits keep the warm cache below.
+COPY gradle/ ./gradle/
+COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties version.properties ./
+COPY app/build.gradle.kts app/proguard-rules.pro ./app/
+# Structurally valid placeholders - the real files are bind-mounted over them
+# at run time by compose.yaml.
+#
+# NOTE on the secrets plugin: `secrets { propertiesFileName = "secrets.properties" }`
+# is resolved against the ROOT project directory (/workspace/secrets.properties),
+# NOT against app/.  It throws FileNotFoundException at configuration time if
+# the file is missing, so both locations are provided.
+COPY docker/fixtures/secrets.properties ./secrets.properties
+COPY docker/fixtures/secrets.properties ./app/secrets.properties
+COPY docker/fixtures/google-services.json ./app/google-services.json
+
+RUN chmod +x ./gradlew
+
+COPY app/src ./app/src
+
+# GRADLE_USER_HOME/gradle.properties takes precedence over the project's own
+# gradle.properties (Gradle precedence: -P  >  GRADLE_USER_HOME  >  project
+# root  >  GRADLE_HOME).  That lets us raise the heap from the 2 GB the
+# project configures for a 16 GB Windows workstation without touching the
+# repository.
+#
+# The Gradle home is a BuildKit cache mount: a FAILED build keeps everything it
+# downloaded, so the next `docker compose build` resumes instead of re-fetching
+# ~1 GB of artifacts.  On success the whole home is baked into the image, so
+# the container can rebuild the app afterwards with no network at all.
+RUN --mount=type=cache,id=ghassanstore-gradle-home,target=/root/.gradle,sharing=locked \
+    set -eux; \
+    mkdir -p /root/.gradle; \
+    { \
+        echo "org.gradle.jvmargs=${GRADLE_JVM_ARGS}"; \
+        echo "org.gradle.daemon=false"; \
+        echo "org.gradle.parallel=false"; \
+        echo "org.gradle.workers.max=${GRADLE_WORKERS}"; \
+        echo "org.gradle.caching=true"; \
+        echo "org.gradle.vfs.watch=false"; \
+        # The toolchain is already JDK 21 in this image - never try to
+        # download one from api.foojay.io.
+        echo "org.gradle.java.installations.auto-download=false"; \
+        # Fail loudly instead of silently downloading SDK packages.
+        echo "android.builder.sdkDownload=false"; \
+    } > /root/.gradle/gradle.properties; \
+    ./gradlew --no-daemon --stacktrace --console=plain :app:assembleDebug; \
+    rm -rf /root/.gradle/daemon /root/.gradle/native /root/.gradle/.tmp; \
+    mkdir -p /opt/gradle-home; \
+    cp -a /root/.gradle/. /opt/gradle-home/
+
+
+# =============================================================================
+#  Stage 3 - the image you actually run
+# =============================================================================
+FROM deps AS builder
+
+# The baked Gradle home (dependencies + build cache) so the container can
+# rebuild without touching the network.
+COPY --from=deps /opt/gradle-home/ /root/.gradle/
+
+COPY docker/android-build.sh /usr/local/bin/android-build.sh
+RUN chmod +x /usr/local/bin/android-build.sh
+
+WORKDIR /workspace
+
+# Default task; override on the command line, e.g.
+#   docker compose run --rm android-builder assembleRelease
+ENTRYPOINT ["/usr/local/bin/android-build.sh"]
+CMD ["assembleDebug"]

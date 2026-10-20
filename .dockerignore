@@ -1,0 +1,60 @@
+# =============================================================================
+#  Docker build context for the Android image (Dockerfile.android).
+#
+#  The context is the repository ROOT because the Gradle build (wrapper,
+#  settings.gradle.kts, gradle/, app/) lives at the root level.
+# =============================================================================
+
+# --- VCS / CI ---------------------------------------------------------------
+.git
+.gitignore
+.gitattributes
+.github
+.gitlab-ci.yml
+
+# --- IDE --------------------------------------------------------------------
+.idea
+.vscode
+*.iml
+.kotlin
+.cxx
+
+# --- Gradle / Android build outputs ----------------------------------------
+**/build
+**/.gradle
+**/.kotlin
+**/out
+gradle_out.txt
+
+# --- The C++ backend --------------------------------------------------------
+# It has its own Dockerfile and its own build context (backend/), and pulling
+# it in here would only ship native sources and a live .env to the Android
+# image.
+backend/
+
+# --- Secrets and machine-local configuration -------------------------------
+# The real google-services.json and app/secrets.properties are bind-mounted at
+# run time by compose.yaml; the signing material is mounted as a secret.
+local.properties
+secrets.properties
+app/secrets.properties
+app/google-services.json
+**/*service-account*.json
+**/*service_account*.json
+**/*firebase-adminsdk*.json
+docker/signing.properties
+*.jks
+*.keystore
+*.pem
+*.key
+# ...but the placeholders used to build the image itself must survive.
+!docker/fixtures/secrets.properties
+!docker/fixtures/google-services.json
+
+# --- Produced by this setup -------------------------------------------------
+artifacts/
+
+# --- OS noise ---------------------------------------------------------------
+.DS_Store
+Thumbs.db
+*.log

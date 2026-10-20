@@ -50,6 +50,7 @@ object RepositoryModule {
         secureStorage: SecureStorage,
         @ApplicationScope appScope: CoroutineScope,
         aiApiService: AiApiService,
+        @StorageClient storageClient: okhttp3.OkHttpClient,
         authApiService: AuthApiService,
         moderationService: AiContentModerationService,
         payPalService: PayPalApiService,
@@ -57,7 +58,7 @@ object RepositoryModule {
         draftRepository: com.example.data.repository.DraftRepository,
         engagementRepository: com.example.data.repository.EngagementRepository,
         ordersRepository: com.example.data.repository.OrdersRepository
-    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, appScope, aiApiService, authApiService, moderationService, payPalService, chatWsClient, draftRepository, engagementRepository, ordersRepository)
+    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, appScope, aiApiService, storageClient, authApiService, moderationService, payPalService, chatWsClient, draftRepository, engagementRepository, ordersRepository)
     @Provides
     @Singleton
     fun provideAuthRepository(

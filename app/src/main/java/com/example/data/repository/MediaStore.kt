@@ -217,7 +217,7 @@ class MediaStore(
     ) : okhttp3.RequestBody() {
         override fun contentType(): okhttp3.MediaType? = mimeType.toMediaTypeOrNull()
         override fun contentLength(): Long = length
-        override fun writeTo(sink: okhttp3.BufferedSink) {
+        override fun writeTo(sink: okio.BufferedSink) {
             val input = context.contentResolver.openInputStream(uri)
                 ?: throw java.io.IOException("cannot open $uri")
             input.use { stream ->

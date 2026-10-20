@@ -108,7 +108,7 @@ fun ReelViewScreen(
             )
         }
         if (showComments && reel != null) {
-            InstagramCommentsSheet(
+            ReelCommentsSheet(
                 reelId = reel.id,
                 viewModel = viewModel,
                 onDismiss = { showComments = false }
