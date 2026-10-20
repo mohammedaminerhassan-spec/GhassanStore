@@ -81,11 +81,3 @@ backend/logs/
 audit/
 .opencode/
 opencode.json
-
-# Docker-based Android build (Dockerfile.android / compose.yaml)
-artifacts/
-docker/signing.properties
-# The Docker build needs structurally valid placeholders in the image; the real
-# files are mounted at run time. These two are NOT secrets.
-!docker/fixtures/secrets.properties
-!docker/fixtures/google-services.json
