@@ -49,6 +49,11 @@ HttpClient::Response HttpClient::perform(CURL* curl, Response&& res) {
     CURLcode code = curl_easy_perform(curl);
     if (code == CURLE_OK) {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.code);
+        double length = -1.0;
+        if (curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD, &length) == CURLE_OK &&
+            length >= 0.0) {
+            res.contentLength = static_cast<long long>(length);
+        }
     } else {
         res.code = 0;
         res.error = curl_easy_strerror(code);
@@ -56,6 +61,29 @@ HttpClient::Response HttpClient::perform(CURL* curl, Response&& res) {
     }
     return std::move(res);
 }
+HttpClient::Response HttpClient::head(const std::string& url, long timeoutSec) {
+    Response res;
+    CURL* curl = getThreadCurl();
+    if (!curl) { res.error = "curl init failed"; return res; }
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+    applyCommon(curl, timeoutSec);
+    return perform(curl, std::move(res));
+}
+
+HttpClient::Response HttpClient::deleteObject(const std::string& url, long timeoutSec) {
+    Response res;
+    CURL* curl = getThreadCurl();
+    if (!curl) { res.error = "curl init failed"; return res; }
+    res.body.reserve(256);
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
+    applyCommon(curl, timeoutSec);
+    return perform(curl, std::move(res));
+}
+
 HttpClient::Response HttpClient::postJson(const std::string& url, const std::string& jsonBody,
                                            const std::string& bearerOrKey, bool isBearer, long timeoutSec) {
     Response res;
