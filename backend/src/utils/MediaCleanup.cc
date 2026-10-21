@@ -477,6 +477,12 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
     }
     if (rows.empty()) return;
     int localRemoved = 0, objectRemoved = 0, remotePending = 0, failed = 0, abandoned = 0;
+    // Object-store DELETEs are synchronous and this cleanup currently runs on
+    // a worker pool also used by media operations. Bound remote calls per run
+    // so a large backlog or a slow provider cannot occupy that worker for
+    // minutes; the next scheduled sweep continues with the remaining rows.
+    constexpr int kMaxObjectDeletesPerSweep = 4;
+    int objectDeleteAttempts = 0;
     for (const auto& row : rows) {
         const std::string id = row["id"].as<std::string>();
         const std::string storage = row["storage_kind"].isNull() ? "" : row["storage_kind"].as<std::string>();
@@ -494,12 +500,18 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
                          << " public_id=" << publicId;
             }
         } else if (storage == "object") {
+            if (objectDeleteAttempts >= kMaxObjectDeletesPerSweep) {
+                // Do not age out or increment the retry counter for rows that
+                // were simply deferred to the next sweep.
+                continue;
+            }
+            ++objectDeleteAttempts;
             std::string deleteUrl;
             std::string signError;
             if (!objectKey.empty() &&
                 ::utils::Presigner::instance().presignDelete(objectKey, deleteUrl, signError)) {
                 ::utils::HttpClient http;
-                const auto response = http.deleteObject(deleteUrl, 8);
+                const auto response = http.deleteObject(deleteUrl, 3);
                 // S3-compatible DeleteObject is idempotent; 404 means the
                 // object is already absent and the registry can be purged.
                 if ((response.code >= 200 && response.code < 300) || response.code == 404) {
