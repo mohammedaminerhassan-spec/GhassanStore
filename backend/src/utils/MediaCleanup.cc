@@ -485,22 +485,13 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
         const std::string objectKey = row["object_key"].isNull() ? "" : row["object_key"].as<std::string>();
         const int attempts = row["purge_attempts"].isNull() ? 0 : row["purge_attempts"].as<int>();
         bool done = false;
-        bool abandonedNow = false;
         if (storage == "cloudinary") {
             if (publicId.empty()) {
                 done = true;
-            } else if (attempts >= kMaxPurgeAttempts) {
-                ++abandoned;
-                abandonedNow = true;
-                LOG_ERROR << "MediaCleanup: giving up on remote asset after "
-                          << attempts << " attempts, id=" << id << " public_id=" << publicId;
             } else {
                 ++remotePending;
                 LOG_WARN << "MediaCleanup: remote asset cannot be purged (no provider credentials), id=" << id
                          << " public_id=" << publicId;
-                try {
-                    db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
-                } catch (...) {}
             }
         } else if (storage == "object") {
             std::string deleteUrl;
@@ -534,12 +525,12 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
             try {
                 db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
             } catch (...) {}
-            continue;
-        }
-        if (abandonedNow) {
-            try {
-                db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
-            } catch (...) { ++failed; }
+            if (attempts + 1 >= kMaxPurgeAttempts) {
+                ++abandoned;
+                LOG_ERROR << "MediaCleanup: giving up after " << kMaxPurgeAttempts
+                          << " failed purge attempts; row remains unpurged for manual review, id="
+                          << id << " storage=" << storage;
+            }
             continue;
         }
         try {
