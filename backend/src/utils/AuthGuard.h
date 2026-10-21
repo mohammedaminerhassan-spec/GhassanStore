@@ -58,7 +58,11 @@ inline bool callerBannedState(const std::string& uid, bool& known) {
 }
 inline bool callerActive(const std::string& uid) {
     bool known = false;
-    return !callerBannedState(uid, known);
+    const bool banned = callerBannedState(uid, known);
+    // Fail closed: a missing account row or a failed DB/cache lookup is not
+    // proof that the account is active. This keeps guarded mutations blocked
+    // during an auth-state outage instead of silently allowing them.
+    return known && !banned;
 }
 inline drogon::HttpResponsePtr accountSuspendedResponse() {
     return errorResponse(drogon::k403Forbidden, "account_suspended");
