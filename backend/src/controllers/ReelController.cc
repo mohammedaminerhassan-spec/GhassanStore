@@ -586,6 +586,11 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             if (!audio.empty()) mediaUrls.push_back(audio);
             ::utils::MediaCleanup::attachUrls(trx, ::utils::AssetKind::Reel, uid, kindRef, id, mediaUrls);
         }
+        trx->setCommitCallback([id](bool ok) {
+            if (!ok) {
+                LOG_ERROR << "reel create commit FAILED, reel " << id << " was NOT saved";
+            }
+        });
         trx.reset();
         ::utils::LruCache::incrementReelVersion();
         Json::Value out;

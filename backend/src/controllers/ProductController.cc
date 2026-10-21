@@ -649,6 +649,11 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
             for (const auto& u : imageList) mediaUrls.push_back(u);
             ::utils::MediaCleanup::attachUrls(trx, ::utils::AssetKind::Product, uid, "products", id, mediaUrls);
         }
+        trx->setCommitCallback([id](bool ok) {
+            if (!ok) {
+                LOG_ERROR << "product create commit FAILED, product " << id << " was NOT saved";
+            }
+        });
         trx.reset();
         ::utils::LruCache::instance().del("product:" + id);
         ::utils::RedisCache::instance().del("product:" + id);
@@ -1057,6 +1062,11 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 } else if (contentChanged && modApproved) {
                     trx->execSqlSync("UPDATE products SET is_visible=true, moderation_status='approved' WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", id, uid);
                 }
+                trx->setCommitCallback([id](bool ok) {
+                    if (!ok) {
+                        LOG_ERROR << "product update commit FAILED, product " << id << " was NOT saved";
+                    }
+                });
                 trx.reset();  // commit
             } catch (const std::exception& e) {
                 if (trx) { try { trx->rollback(); } catch (...) {} }

@@ -1,8 +1,10 @@
 #pragma once
 #include <drogon/orm/DbClient.h>
+#include <trantor/utils/Logger.h>
 #include <cstddef>
 #include <string>
 #include <vector>
+#include <unordered_set>
 #include <json/json.h>
 #include "JsonWrite.h"
 #include "Presign.h"
@@ -39,6 +41,61 @@ public:
                                const std::string& remotePublicId,
                                long long byteSize,
                                const std::string& mimeType);
+    // Runs a statement that is allowed to fail without breaking the
+    // surrounding transaction.
+    //
+    // In PostgreSQL a failed statement aborts the whole transaction, so the
+    // error cannot simply be swallowed: the transaction stays unusable and
+    // the COMMIT rolls everything back. The statement therefore runs inside
+    // a SAVEPOINT that is rolled back when it fails, and the transaction
+    // stays usable.
+    //
+    // This is what made a product disappear: one duplicate media URL made
+    // the ON CONFLICT DO UPDATE fail, the aborted transaction silently
+    // rolled the product back and the API still answered "created".
+    template <typename Exec, typename... Args>
+    static bool runOptional(const Exec& exec, const char* sql, Args&&... args) {
+        bool savepoint = false;
+        try {
+            exec->execSqlSync("SAVEPOINT media_assets_optional");
+            savepoint = true;
+        } catch (...) {}
+        try {
+            exec->execSqlSync(sql, args...);
+        } catch (const std::exception& e) {
+            LOG_WARN << "media_assets bookkeeping skipped: " << e.what();
+            if (savepoint) {
+                try { exec->execSqlSync("ROLLBACK TO SAVEPOINT media_assets_optional"); } catch (...) {}
+            }
+            return false;
+        }
+        if (savepoint) {
+            try { exec->execSqlSync("RELEASE SAVEPOINT media_assets_optional"); } catch (...) {}
+        }
+        return true;
+    }
+    // Same as runOptional(), but keeps the result of the statement.
+    template <typename Exec, typename Result, typename... Args>
+    static bool runOptionalInto(const Exec& exec, Result& out, const char* sql, Args&&... args) {
+        bool savepoint = false;
+        try {
+            exec->execSqlSync("SAVEPOINT media_assets_optional");
+            savepoint = true;
+        } catch (...) {}
+        try {
+            out = exec->execSqlSync(sql, args...);
+        } catch (const std::exception& e) {
+            LOG_WARN << "media_assets bookkeeping skipped: " << e.what();
+            if (savepoint) {
+                try { exec->execSqlSync("ROLLBACK TO SAVEPOINT media_assets_optional"); } catch (...) {}
+            }
+            return false;
+        }
+        if (savepoint) {
+            try { exec->execSqlSync("RELEASE SAVEPOINT media_assets_optional"); } catch (...) {}
+        }
+        return true;
+    }
     template <typename Exec>
     static void attachUrl(const Exec& exec,
                           AssetKind kind,
@@ -60,26 +117,26 @@ public:
         const long long size = fileSizeOf(url);
         const std::string mime = mimeForExtension(extensionOf(url));
         const std::string kindName = assetKindName(kind);
-        try {
-            auto bound = exec->execSqlSync(
+        {
+            drogon::orm::Result bound;
+            if (runOptionalInto(exec, bound,
                 "UPDATE media_assets SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
                 "deleted_at=NULL, purged_at=NULL, byte_size=$5::bigint, mime_type=$6, public_url=$10 "
                 "WHERE storage_kind=$7 AND local_path=$8 AND remote_public_id=$9 AND object_key=$11 "
                 "AND ref_table='' AND ref_id='' AND deleted_at IS NOT NULL",
                 refTable, refId, kindName, ownerId, std::to_string(size), mime,
-                storage, local, publicId, url, objectKey);
-            if (!bound.empty()) return;
-        } catch (...) {}
-        try {
-            exec->execSqlSync(
-                "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
-                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::bigint,$11) "
-                "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
-                "deleted_at=NULL, purged_at=NULL, byte_size=EXCLUDED.byte_size, "
-                "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
-                storage, local, publicId, objectKey, url, ownerId, kindName,
-                refTable, refId, std::to_string(size), mime);
-        } catch (...) {}
+                storage, local, publicId, url, objectKey)) {
+                if (!bound.empty()) return;
+            }
+        }
+        runOptional(exec,
+            "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::bigint,$11) "
+            "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
+            "deleted_at=NULL, purged_at=NULL, byte_size=EXCLUDED.byte_size, "
+            "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
+            storage, local, publicId, objectKey, url, ownerId, kindName,
+            refTable, refId, std::to_string(size), mime);
     }
 
     // Batched variant of attachUrl().
@@ -103,10 +160,23 @@ public:
         if (urls.empty()) return;
 
         // Build one JSONB array describing every asset of this batch.
+        //
+        // The same URL can appear more than once in one batch: a product
+        // that uses the same picture as its logo and as its first image
+        // sends it twice. Both entries map to the same
+        // (storage_kind, local_path, remote_public_id, ref_table, ref_id,
+        // object_key) key, and "ON CONFLICT DO UPDATE" refuses to touch the
+        // same row twice in one statement:
+        //
+        //   ERROR: ON CONFLICT DO UPDATE command cannot affect row a
+        //   second time
+        //
+        // So the batch is deduplicated on that key first.
         std::string batch;
         batch.reserve(urls.size() * 160 + 2);
         batch.push_back('[');
         bool first = true;
+        std::unordered_set<std::string> seenKeys;
         for (const auto& url : urls) {
             if (url.empty() || url.size() > 2048) continue;
             const std::string local = localRelativePath(url);
@@ -117,6 +187,8 @@ public:
             const std::string storage = storageKindName(
                 localHit ? StorageKind::Local
                          : (publicId.empty() ? StorageKind::Object : StorageKind::Cloudinary));
+            const std::string key = storage + "\x1f" + local + "\x1f" + publicId + "\x1f" + objectKey;
+            if (!seenKeys.insert(key).second) continue;  // already in this batch
             const long long size = fileSizeOf(url);
             const std::string mime = mimeForExtension(extensionOf(url));
             if (!first) batch.push_back(',');
@@ -141,32 +213,37 @@ public:
         if (first) return;  // nothing usable in the batch
 
         const std::string kindName = assetKindName(kind);
+        // The two bookkeeping statements below are optional: the media
+        // itself is already stored and the product row is already written.
+        //
+        // They run through runOptional(), which wraps them in a SAVEPOINT.
+        // A failed statement aborts the whole transaction in PostgreSQL, so
+        // swallowing the error left the transaction unusable: the COMMIT
+        // silently rolled the product back and the API still answered
+        // "created", so the product existed nowhere.
+        //
         // 1) Bind assets that were uploaded before their owner existed
         //    (orphans) to the new reference.
-        try {
-            exec->execSqlSync(
-                "UPDATE media_assets m SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
-                "deleted_at=NULL, purged_at=NULL, byte_size=v.byte_size, mime_type=v.mime_type, "
-                "public_url=v.public_url "
-                "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
-                "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
-                "WHERE m.storage_kind=v.storage_kind AND m.local_path=v.local_path "
-                "AND m.remote_public_id=v.remote_public_id AND m.object_key=v.object_key "
-                "AND m.ref_table='' AND m.ref_id='' AND m.deleted_at IS NOT NULL",
-                refTable, refId, kindName, ownerId, batch);
-        } catch (...) {}
+        runOptional(exec,
+            "UPDATE media_assets m SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
+            "deleted_at=NULL, purged_at=NULL, byte_size=v.byte_size, mime_type=v.mime_type, "
+            "public_url=v.public_url "
+            "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
+            "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
+            "WHERE m.storage_kind=v.storage_kind AND m.local_path=v.local_path "
+            "AND m.remote_public_id=v.remote_public_id AND m.object_key=v.object_key "
+            "AND m.ref_table='' AND m.ref_id='' AND m.deleted_at IS NOT NULL",
+            refTable, refId, kindName, ownerId, batch);
         // 2) Register the assets that are still unknown.
-        try {
-            exec->execSqlSync(
-                "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
-                "SELECT v.storage_kind, v.local_path, v.remote_public_id, v.object_key, v.public_url, $1, $2, $3, $4, v.byte_size, v.mime_type "
-                "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
-                "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
-                "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
-                "deleted_at=NULL, purged_at=NULL, byte_size=EXCLUDED.byte_size, "
-                "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
-                ownerId, kindName, refTable, refId, batch);
-        } catch (...) {}
+        runOptional(exec,
+            "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
+            "SELECT v.storage_kind, v.local_path, v.remote_public_id, v.object_key, v.public_url, $1, $2, $3, $4, v.byte_size, v.mime_type "
+            "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
+            "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
+            "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
+            "deleted_at=NULL, purged_at=NULL, byte_size=EXCLUDED.byte_size, "
+            "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
+            ownerId, kindName, refTable, refId, batch);
     }
     static void markDeletedByRef(const drogon::orm::DbClientPtr& db,
                                  const std::string& refTable,
