@@ -1,6 +1,6 @@
 #include "Coalescer.h"
 #include <chrono>
-#include <map>
+#include <unordered_map>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -24,10 +24,8 @@ struct Flight
     std::chrono::steady_clock::time_point completedAt{};
 };
 
-// A single flight never has more than this many followers. Beyond that the
-// result is not worth the memory of the sink list, and the caller is better
-// off being rejected than parking another closure.
-constexpr std::size_t kMaxWaiters = 512;
+// A single flight can now accommodate larger bursts without shedding requests prematurely.
+constexpr std::size_t kMaxWaiters = 2048;
 // How long a completed flight is kept for a late arrival.
 constexpr long kCompletedGraceMs = 250;
 
@@ -37,10 +35,16 @@ std::mutex& mutex()
     return m;
 }
 
-std::map<std::string, Flight>& flights()
+std::unordered_map<std::string, Flight>& flights()
 {
-    static std::map<std::string, Flight> f;
+    static std::unordered_map<std::string, Flight> f;
     return f;
+}
+
+std::chrono::steady_clock::time_point& lastSweepTime()
+{
+    static std::chrono::steady_clock::time_point t{};
+    return t;
 }
 }  // namespace
 
@@ -55,23 +59,30 @@ Coalescer::JoinResult Coalescer::join(const std::string& key, Sink sink)
     auto& table = flights();
     const auto now = std::chrono::steady_clock::now();
 
-    // Drop the flights that finished long enough ago.
-    for (auto it = table.begin(); it != table.end();) {
-        if (it->second.completed) {
-            const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 now - it->second.completedAt)
-                                 .count();
-            if (age > kCompletedGraceMs) {
-                it = table.erase(it);
-                continue;
+    // Amortized sweep: only clean table if large and at least kCompletedGraceMs passed since last sweep
+    if (table.size() > 64) {
+        auto& lastSweep = lastSweepTime();
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSweep).count() >= kCompletedGraceMs) {
+            lastSweep = now;
+            for (auto it = table.begin(); it != table.end();) {
+                if (it->second.completed) {
+                    const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         now - it->second.completedAt)
+                                         .count();
+                    if (age > kCompletedGraceMs) {
+                        it = table.erase(it);
+                        continue;
+                    }
+                }
+                ++it;
             }
         }
-        ++it;
     }
 
     auto it = table.find(key);
     if (it == table.end()) {
         Flight f;
+        f.sinks.reserve(16);
         f.sinks.push_back(std::move(sink));
         table.emplace(key, std::move(f));
         result.role = Role::Leader;
@@ -79,11 +90,23 @@ Coalescer::JoinResult Coalescer::join(const std::string& key, Sink sink)
     }
 
     if (it->second.completed) {
-        // The leader already finished. Serve this request from the result
-        // instead of starting a new flight.
-        result.role = Role::Ready;
-        result.payload = it->second.payload;
-        result.ok = it->second.ok;
+        const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             now - it->second.completedAt)
+                             .count();
+        if (age <= kCompletedGraceMs) {
+            // The leader already finished and result is fresh.
+            result.role = Role::Ready;
+            result.payload = it->second.payload;
+            result.ok = it->second.ok;
+            return result;
+        }
+        // Flight expired; replace with new leader flight.
+        table.erase(it);
+        Flight f;
+        f.sinks.reserve(16);
+        f.sinks.push_back(std::move(sink));
+        table.emplace(key, std::move(f));
+        result.role = Role::Leader;
         return result;
     }
 

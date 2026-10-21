@@ -61,10 +61,10 @@ class Governor
 
     struct Limits
     {
-        int light{48};
-        int normal{12};
-        int heavy{4};
-        int bulk{1};
+        int light{8192};
+        int normal{1024};
+        int heavy{64};
+        int bulk{16};
     };
 
     struct Stats
@@ -117,6 +117,9 @@ class Governor
                 return;
             }
         }
+        if (current < 0) {
+            inFlight_[idx].store(0, std::memory_order_relaxed);
+        }
     }
 
     // RAII helper: reserves a slot on construction and gives it back on
@@ -158,6 +161,25 @@ class Governor
         Class class_;
         bool held_;
     };
+
+    // Configures limits dynamically from environment variables
+    void configureFromEnv()
+    {
+        Limits l = limits_;
+        if (const char* e = std::getenv("GOVERNOR_LIGHT_LIMIT")) {
+            try { int v = std::stoi(e); if (v > 0) l.light = v; } catch (...) {}
+        }
+        if (const char* e = std::getenv("GOVERNOR_NORMAL_LIMIT")) {
+            try { int v = std::stoi(e); if (v > 0) l.normal = v; } catch (...) {}
+        }
+        if (const char* e = std::getenv("GOVERNOR_HEAVY_LIMIT")) {
+            try { int v = std::stoi(e); if (v > 0) l.heavy = v; } catch (...) {}
+        }
+        if (const char* e = std::getenv("GOVERNOR_BULK_LIMIT")) {
+            try { int v = std::stoi(e); if (v > 0) l.bulk = v; } catch (...) {}
+        }
+        limits_ = l;
+    }
 
     // Overrides the defaults. Called once at startup from the environment.
     void configure(const Limits& limits)

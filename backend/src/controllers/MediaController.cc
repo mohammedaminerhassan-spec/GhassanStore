@@ -181,11 +181,17 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         }
     }
     const std::string typeParam = req->getParameter("type");
-    if (typeParam != "product" && typeParam != "private") {
+    if (!assetKindOk(typeParam)) {
         Json::Value e; e["error"]="invalid media type"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     const bool isPrivate = (typeParam == "private");
-    const ::utils::AssetKind assetKind = isPrivate ? ::utils::AssetKind::Private : ::utils::AssetKind::Product;
+    ::utils::AssetKind assetKind = ::utils::AssetKind::Product;
+    if (typeParam == "reel") assetKind = ::utils::AssetKind::Reel;
+    else if (typeParam == "avatar") assetKind = ::utils::AssetKind::Avatar;
+    else if (typeParam == "comment") assetKind = ::utils::AssetKind::Comment;
+    else if (typeParam == "chat") assetKind = ::utils::AssetKind::Chat;
+    else if (typeParam == "private") assetKind = ::utils::AssetKind::Private;
+
     const std::string base = ::utils::MediaCleanup::uploadBase();
     std::string subDir = base + (isPrivate ? "/private" : "/products");
     try {

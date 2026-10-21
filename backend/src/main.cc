@@ -13,6 +13,7 @@
 #include "utils/MediaCleanup.h"
 #include "utils/Presign.h"
 #include "utils/FastJson.h"
+#include "utils/Governor.h"
 #include "controllers/AuthController.h"
 #include "controllers/ChatWsController.h"
 #include "controllers/MediaController.h"
@@ -444,6 +445,7 @@ int main() {
         drogon::app().setClientMaxBodySize(17u * 1024u * 1024u);
         drogon::app().setClientMaxMemoryBodySize(1u * 1024u * 1024u);
     } catch (...) {}
+    ::utils::Governor::instance().configureFromEnv();
     ::utils::WorkerPools::startAll();
     drogon::app().registerBeginningAdvice([]() {
         try {

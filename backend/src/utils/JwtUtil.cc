@@ -149,9 +149,7 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
         if (it != shard.map.end()) {
             const auto age = std::chrono::steady_clock::now() - it->second.cachedAt;
             if (age < std::chrono::seconds(kVerifyCacheTtlSec) && it->second.expSec > nowSec) {
-                shard.lru.erase(it->second.lruIt);
-                shard.lru.push_front(token);
-                it->second.lruIt = shard.lru.begin();
+                shard.lru.splice(shard.lru.begin(), shard.lru, it->second.lruIt);
                 return it->second.uid;
             }
             shard.lru.erase(it->second.lruIt);

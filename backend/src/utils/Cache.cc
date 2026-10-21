@@ -108,9 +108,7 @@ std::shared_ptr<const std::string> LruCache::getShared(const std::string& key) {
     auto it = s.map.find(key);
     if (it==s.map.end()) { misses_.fetch_add(1, std::memory_order_relaxed); return nullptr; }
     if (s.isExpired(it->second)) { s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); misses_.fetch_add(1, std::memory_order_relaxed); return nullptr; }
-    s.lru.erase(it->second.lruIt);
-    s.lru.push_front(key);
-    it->second.lruIt = s.lru.begin();
+    s.lru.splice(s.lru.begin(), s.lru, it->second.lruIt);
     hits_.fetch_add(1, std::memory_order_relaxed);
     return it->second.value;
 }
@@ -156,7 +154,15 @@ void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
     auto &s = shards_[idx];
     std::lock_guard<std::mutex> lk(s.mtx);
     auto it = s.map.find(key);
-    if (it!=s.map.end()) { s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
+    if (it != s.map.end()) {
+        s.bytes -= it->second.value->size();
+        it->second.value = std::move(shared);
+        it->second.expiry = std::chrono::steady_clock::now() + std::chrono::seconds(ttlSec);
+        s.bytes += it->second.value->size();
+        s.lru.splice(s.lru.begin(), s.lru, it->second.lruIt);
+        s.evictIfNeeded();
+        return;
+    }
     s.lru.push_front(key);
     Entry e; e.value = std::move(shared); e.expiry = std::chrono::steady_clock::now()+std::chrono::seconds(ttlSec); e.lruIt = s.lru.begin();
     s.bytes += entryBytes;
