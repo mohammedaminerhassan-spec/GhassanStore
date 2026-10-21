@@ -180,11 +180,15 @@ class ReelStore(
             if (!response.isSuccessful) return@withContext false
             val dtos = response.body() ?: return@withContext false
             val (nextCursor, more) = parseCursorHeaders(response.headers())
-            if (dtos.isEmpty() || !more || nextCursor.isNullOrBlank()) {
+            if (dtos.isEmpty()) {
                 session.storeCursor("reels", null)
                 return@withContext false
             }
             upsertReelPage(dtos)
+            if (!more || nextCursor.isNullOrBlank()) {
+                session.storeCursor("reels", null)
+                return@withContext false
+            }
             session.storeCursor("reels", nextCursor)
             true
         } catch (e: java.io.IOException) { false }

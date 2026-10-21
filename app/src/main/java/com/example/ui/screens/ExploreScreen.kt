@@ -482,7 +482,7 @@ fun ReelFullScreenItem(
         var holdsBudget = false
         if (hasValidVideo && !videoError) {
             holdsBudget = com.example.data.media.ReelPlayerBudget.tryAcquire()
-            waitingForBudget = !holdsBudget
+            waitingForBudget = !holdsBudget && isActive
         }
         if (hasValidVideo && !videoError && holdsBudget) {
             try {
@@ -540,7 +540,7 @@ fun ReelFullScreenItem(
         if (!waitingForBudget) return@LaunchedEffect
         var tries = 0
         while (tries < 30 && waitingForBudget) {
-            kotlinx.coroutines.delay(200)
+            kotlinx.coroutines.delay(80)
             if (com.example.data.media.ReelPlayerBudget.tryAcquire()) {
                 com.example.data.media.ReelPlayerBudget.release()
                 waitingForBudget = false
@@ -576,9 +576,14 @@ fun ReelFullScreenItem(
             } catch (_: Exception) {}
         } else {
             isLocalPlaying = true
-            try {
-                exoPlayer?.playWhenReady = true
-            } catch (_: Exception) {}
+            if (exoPlayer == null && hasValidVideo && !videoError) {
+                waitingForBudget = false
+                budgetRetry++
+            } else {
+                try {
+                    exoPlayer?.playWhenReady = true
+                } catch (_: Exception) {}
+            }
         }
     }
     LaunchedEffect(isPlaying, isPrepared, isMuted) {

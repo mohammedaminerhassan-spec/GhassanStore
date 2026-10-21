@@ -391,11 +391,15 @@ class ProductStore(
             if (!response.isSuccessful) return@withContext false
             val dtos = response.body() ?: return@withContext false
             val (nextCursor, more) = parseCursorHeaders(response.headers())
-            if (dtos.isEmpty() || !more || nextCursor.isNullOrBlank()) {
+            if (dtos.isEmpty()) {
                 session.storeCursor("products", null)
                 return@withContext false
             }
             upsertProductPage(dtos)
+            if (!more || nextCursor.isNullOrBlank()) {
+                session.storeCursor("products", null)
+                return@withContext false
+            }
             session.storeCursor("products", nextCursor)
             true
         } catch (e: java.io.IOException) { false }
