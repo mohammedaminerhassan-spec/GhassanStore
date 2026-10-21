@@ -1,6 +1,6 @@
 #include "ChatWsController.h"
 #include <drogon/drogon.h>
-#include <drogon/orm/Transaction.h>
+#include <drogon/orm/DbClient.h>
 #include "../utils/Globals.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/AuthGuard.h"

@@ -94,6 +94,13 @@ class Presigner
                     PresignedUpload& out,
                     std::string& error) const;
 
+    // Builds a presigned DELETE URL for the given object key. The object
+    // store needs a signed DELETE before it removes an object, so the
+    // device cannot delete an upload with a plain request.
+    bool presignDelete(const std::string& objectKey,
+                       std::string& url,
+                       std::string& error) const;
+
     // The public URL of an object, used to store in the database.
     std::string publicUrl(const std::string& objectKey) const;
 

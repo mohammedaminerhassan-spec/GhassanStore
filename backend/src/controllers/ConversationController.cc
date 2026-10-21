@@ -8,7 +8,7 @@
 #include "../utils/WorkerPools.h"
 #include "../utils/ModerationRunner.h"
 #include <drogon/utils/Utilities.h>
-#include <drogon/orm/Transaction.h>
+#include <drogon/orm/DbClient.h>
 #include <json/json.h>
 #include <algorithm>
 #include <chrono>

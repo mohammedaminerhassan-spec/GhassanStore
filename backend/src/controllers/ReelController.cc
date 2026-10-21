@@ -351,7 +351,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         return;
     }
     if (joined.role == ::utils::Coalescer::Role::Rejected) {
-        auto resp = makeError("overloaded", k503ServiceUnavailable);
+        auto resp = ::utils::makeError("overloaded", k503ServiceUnavailable);
         resp->addHeader("Retry-After", "2");
         (*cbHolder)(resp);
         return;

@@ -57,7 +57,11 @@ private:
     std::mutex mtx_;
     std::unordered_map<std::string, Entry> counts_;
 };
-bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>& cb,
+// The callback is taken by value on purpose: the quota check is also called
+// from inside an offload callback, where the argument is a temporary built
+// from the worker's lambda. A non-const lvalue reference cannot bind to
+// that temporary, which is what broke the build.
+bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)> cb,
                   int cap = 200, const std::string& endpoint = "chat") {
     static AiQuota quota;
     long long n = 0;

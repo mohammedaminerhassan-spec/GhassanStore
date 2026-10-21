@@ -600,9 +600,9 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         cb(r);
     } catch (const std::exception& e) {
         LOG_ERROR << "media complete failed: " << e.what();
-        Json::Value e;
-        e["error"] = "storage_unavailable";
-        auto r = ::utils::jsonResponse(e);
+        Json::Value err;
+        err["error"] = "storage_unavailable";
+        auto r = ::utils::jsonResponse(err);
         r->setStatusCode(k503ServiceUnavailable);
         cb(r);
     }

@@ -160,9 +160,11 @@ bool presignForMethod(const PresignConfig& config,
     const std::string credential = config.accessKeyId + "/" + scope;
 
     // Canonical query string: the X-Amz parameters, sorted by name.
+    // The first two parameters are one literal: "literal" + "literal" is
+    // not a valid expression, only "literal" + std::string is.
     const std::string canonicalQuery =
-        "X-Amz-Algorithm=AWS4-HMAC-SHA256&" +
-        "X-Amz-Credential=" + uriEncode(credential, false) + "&" +
+        std::string("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=") +
+        uriEncode(credential, false) + "&" +
         "X-Amz-Date=" + amzDate + "&" +
         "X-Amz-Expires=" + std::to_string(expiresSeconds) + "&" +
         "X-Amz-SignedHeaders=host";

@@ -306,12 +306,10 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     const std::string& merchantId = q.merchantId;
     const std::string& category = q.category;
     const std::string& search = q.search;
-    const std::string& cursor = q.cursor;
     const bool hasCursor = q.hasCursor;
     const long long cursorDate = q.cursorDate;
     const std::string& cursorId = q.cursorId;
     const int fetchLimit = std::min(limit + 1, 101);
-    const std::string& normSearch = q.normSearch;
     const std::string cacheKey = listCacheKey(q);
     // Re-check L1 inside the worker: another thread may have filled it while
     // this request was queued.
@@ -359,7 +357,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         return;
     }
     if (joined.role == ::utils::Coalescer::Role::Rejected) {
-        auto resp = makeError("overloaded", k503ServiceUnavailable);
+        auto resp = ::utils::makeError("overloaded", k503ServiceUnavailable);
         resp->addHeader("Retry-After", "2");
         (*cbHolder)(resp);
         return;

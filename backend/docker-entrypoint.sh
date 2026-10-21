@@ -59,6 +59,17 @@ fi
 # Helper to run command as user 'app' if started as root
 run_as_app() {
   if [ "$(id -u)" = "0" ]; then
+    # HOME has to follow the user, not the process that started it.
+    #
+    # libpq looks for the client certificate in $HOME/.postgresql/
+    # postgresql.crt. Started as root, HOME is /root, and the unprivileged
+    # "app" user cannot read it, so every database connection failed with
+    # "could not open certificate file /root/.postgresql/postgresql.crt:
+    # Permission denied" and the API answered every request with a
+    # timeout.
+    export HOME=/home/app
+    export USER=app
+    export LOGNAME=app
     if command -v setpriv >/dev/null 2>&1; then
       exec setpriv --reuid=app --regid=app --init-groups "$@"
     elif command -v su >/dev/null 2>&1; then
