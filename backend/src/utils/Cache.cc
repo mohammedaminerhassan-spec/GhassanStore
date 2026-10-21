@@ -211,12 +211,37 @@ struct RedisCache::Pool {
         connOpts.socket_timeout = std::chrono::milliseconds(600);
         conns = std::make_shared<sw::redis::ConnectionPool>(poolOpts, connOpts);
     }
+    // A borrowed connection that goes back to the pool when it goes out of
+    // scope.
+    //
+    // fetch() takes a connection OUT of the pool. Without a matching
+    // returnConnection() every single Redis operation permanently removed
+    // one connection: after REDIS_POOL_SIZE operations the pool was
+    // empty, every later call waited for the 500 ms wait_timeout and then
+    // threw, and the Redis L2 tier stayed dead for the rest of the
+    // process lifetime. The health probe then reported "degraded" while
+    // Redis was perfectly fine, and every request that touched the cache
+    // paid the timeout.
+    class Lease {
+    public:
+        explicit Lease(std::shared_ptr<sw::redis::ConnectionPool> pool)
+            : pool_(std::move(pool)), conn_(pool_->fetch()) {}
+        ~Lease() {
+            try { pool_->release(std::move(conn_)); } catch (...) {}
+        }
+        Lease(const Lease&) = delete;
+        Lease& operator=(const Lease&) = delete;
+        sw::redis::Connection& conn() { return conn_; }
+    private:
+        std::shared_ptr<sw::redis::ConnectionPool> pool_;
+        sw::redis::Connection conn_;
+    };
     bool alive() {
         if (!conns) return false;
         try {
-            auto c = conns->fetch();
-            sw::redis::cmd::ping(c);
-            auto reply = c.recv();
+            Lease lease(conns);
+            sw::redis::cmd::ping(lease.conn());
+            auto reply = lease.conn().recv();
             return reply && reply->type == REDIS_REPLY_STATUS;
         } catch (...) {
             return false;
@@ -332,7 +357,8 @@ bool RedisCache::get(const std::string& key, std::string& out){
     if (!livePool) return false;
     bool borrowed = false;
     try {
-        auto conn = livePool->conns->fetch();
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
         borrowed = true;
         sw::redis::cmd::get(conn, key);
         auto reply = conn.recv();
@@ -364,7 +390,8 @@ bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec)
     if (!livePool) return false;
     bool borrowed = false;
     try {
-        auto conn = livePool->conns->fetch();
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
         borrowed = true;
         if (ttlSec > 0) {
             sw::redis::cmd::setex(conn, key, ttlSec, val);
@@ -390,7 +417,8 @@ bool RedisCache::del(const std::string& key){
     if (!livePool) return false;
     bool borrowed = false;
     try {
-        auto conn = livePool->conns->fetch();
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
         borrowed = true;
         sw::redis::cmd::del(conn, key);
         auto reply = conn.recv();
@@ -421,7 +449,8 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
         keys.push_back(key);
         std::vector<std::string> args;
         args.push_back(std::to_string(ttlSec));
-        auto conn = livePool->conns->fetch();
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
         borrowed = true;
         sw::redis::cmd::eval(conn, kIncrExpireLua, keys.begin(), keys.end(), args.begin(), args.end());
         auto reply = conn.recv();
@@ -448,7 +477,8 @@ bool RedisCache::publish(const std::string& channel, const std::string& msg){
     if (!livePool) return false;
     bool borrowed = false;
     try {
-        auto conn = livePool->conns->fetch();
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
         borrowed = true;
         sw::redis::cmd::publish(conn, channel, msg);
         auto reply = conn.recv();
