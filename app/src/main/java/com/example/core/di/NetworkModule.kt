@@ -274,7 +274,16 @@ object NetworkModule {
      * variant can contain products that are still pending moderation and must
      * only be visible to their owner.
      */
-    private fun isViewerIndependentFeed(url: okhttp3.HttpUrl): Boolean {
+    private fun isViewerIndependentFeed(method: String, url: okhttp3.HttpUrl): Boolean {
+        // ONLY a read of the unscoped feed is viewer independent.
+        //
+        // POST /api/v1/products and POST /api/v1/reels share the same PATH,
+        // but they are writes: they need the bearer token, otherwise the
+        // backend answers 401 and the publish silently fails ("server
+        // rejected reel upload", product kept only on the phone).
+        // The OkHttp Authenticator could not recover either, because it only
+        // retries when a token was actually sent.
+        if (!method.equals("GET", ignoreCase = true)) return false
         val path = url.encodedPath.trimEnd('/')
         if (path != "/api/v1/products" && path != "/api/v1/reels") return false
         if (url.queryParameter("merchant_id") != null) return false
@@ -308,8 +317,9 @@ object NetworkModule {
                 val host = original.url.host.lowercase()
                 val firstParty = isFirstPartyHost(host)
                 val path = original.url.encodedPath
+                val method = original.method.uppercase()
                 val isPublic = isPublicPath(path)
-                val token = if (firstParty && !isPublic && !isViewerIndependentFeed(original.url)) {
+                val token = if (firstParty && !isPublic && !isViewerIndependentFeed(method, original.url)) {
                     secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                 } else null
                 val builder = original.newBuilder()
@@ -321,7 +331,6 @@ object NetworkModule {
                 if (!token.isNullOrBlank()) {
                     builder.header("Authorization", "Bearer $token")
                 }
-                val method = original.method.uppercase()
                 val isUpload = firstParty && method == "POST" &&
                     (path.contains("/media/upload") || path.contains("/reels"))
                 val activeChain = if (isUpload) {

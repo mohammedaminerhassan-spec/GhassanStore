@@ -13,31 +13,31 @@ data class ProductAnalysisRequestDto(
 )
 @JsonClass(generateAdapter = true)
 data class ProductAnalysisResponseDto(
-    val product_id: String,
-    val overall_score: Float,
-    val confidence_score: Float,
-    val completeness_score: Float,
-    val image_score: Float,
-    val title_score: Float,
-    val description_score: Float,
-    val category_accuracy: Float,
-    val is_blurry: Boolean,
-    val appears_fake: Boolean,
-    val is_duplicate: Boolean,
-    val price_is_realistic: Boolean,
-    val estimated_market_value: Double,
-    val suggestions: List<String>,
-    val warnings: List<String>,
-    val improvements: List<ImprovementDto>,
-    val ready_to_publish: Boolean,
-    val timestamp: Long
+    val product_id: String = "",
+    val overall_score: Float = 0f,
+    val confidence_score: Float = 0f,
+    val completeness_score: Float = 0f,
+    val image_score: Float = 0f,
+    val title_score: Float = 0f,
+    val description_score: Float = 0f,
+    val category_accuracy: Float = 0f,
+    val is_blurry: Boolean = false,
+    val appears_fake: Boolean = false,
+    val is_duplicate: Boolean = false,
+    val price_is_realistic: Boolean = false,
+    val estimated_market_value: Double = 0.0,
+    val suggestions: List<String> = emptyList(),
+    val warnings: List<String> = emptyList(),
+    val improvements: List<ImprovementDto> = emptyList(),
+    val ready_to_publish: Boolean = false,
+    val timestamp: Long = 0L
 )
 @JsonClass(generateAdapter = true)
 data class ImprovementDto(
-    val type: String,
-    val priority: String,
-    val description: String,
-    val action_label: String
+    val type: String = "",
+    val priority: String = "",
+    val description: String = "",
+    val action_label: String = ""
 )
 @JsonClass(generateAdapter = true)
 data class AnalyticsResponseDto(

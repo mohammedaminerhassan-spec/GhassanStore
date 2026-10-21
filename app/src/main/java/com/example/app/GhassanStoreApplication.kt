@@ -94,6 +94,7 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
     }
     override fun onCreate() {
         super.onCreate()
+        installCrashHandler()
         secureStorage.warmUpAsync()
         TokenStore.init(this)
         TokenStore.bind(secureStorage)
@@ -101,12 +102,60 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
         SyncManager(this)
         initCrashReporting()
     }
+
+    /**
+     * Last line of defence.
+     *
+     * Without this, any exception that escapes a composable or a main
+     * thread coroutine kills the process and Android shows
+     * "Ghassanstore s'arrete systematiquement" with NOTHING recorded
+     * anywhere: no logcat file, no Crashlytics report, no way to find out
+     * which screen died. The handler writes the stack trace to a file in
+     * the app's own storage so the next run can show it, and forwards it to
+     * Crashlytics when that is available.
+     */
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val dir = java.io.File(filesDir, "crashes").apply { mkdirs() }
+                val stamp = java.text.SimpleDateFormat(
+                    "yyyyMMdd-HHmmss-SSS", java.util.Locale.US
+                ).format(java.util.Date())
+                java.io.File(dir, "crash-$stamp.txt").writeText(
+                    buildString {
+                        append("thread: ").append(thread.name).append('\n')
+                        append("version: ").append(BuildConfig.VERSION_NAME).append('\n')
+                        append("base_url: ").append(BuildConfig.BASE_URL).append('\n')
+                        append("--- stack trace ---\n")
+                        append(android.util.Log.getStackTraceString(throwable))
+                    }
+                )
+                // Keep only the ten most recent reports.
+                dir.listFiles()
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.drop(10)
+                    ?.forEach { runCatching { it.delete() } }
+            } catch (_: Throwable) {
+            }
+            try {
+                com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+                    .recordException(throwable)
+            } catch (_: Throwable) {
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
     private fun initCrashReporting() {
         try {
+            // Crash reporting is ON by default: an app that "keeps stopping"
+            // is unusable and the owner has no way to see why. The setting
+            // can still be switched off from the settings screen.
             val enabled = try {
                 getSharedPreferences("ghassanstore_ui_prefs", MODE_PRIVATE)
-                    .getBoolean("crashlytics_enabled", false)
-            } catch (_: Exception) { false }
+                    .getBoolean("crashlytics_enabled", true)
+            } catch (_: Exception) { true }
             com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
                 .setCrashlyticsCollectionEnabled(enabled)
             if (enabled) {

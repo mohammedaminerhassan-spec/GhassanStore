@@ -80,23 +80,34 @@ class SyncWorker @AssistedInject constructor(
         } catch (_: Exception) { null }
     }
     private suspend fun syncProducts() {
+        // The catalogue is only pulled when there is a session. Before the
+        // user signs in the app must not ask the server for products, and
+        // the feed is paginated: ONE page per sync, the next page is
+        // requested by the UI when the user scrolls to the end of the list.
+        if (!isSignedIn()) return
         val ok = try {
-            shopRepository.syncProductsFromServer(maxPages = 50)
+            shopRepository.syncProductsFromServer(maxPages = 1)
         } catch (e: Exception) {
             Timber.e(e, "syncProducts failed")
             throw e
         }
         if (!ok) throw java.io.IOException("products sync transport failure")
-        Timber.i("SyncWorker: products synced via repository")
+        Timber.i("SyncWorker: products page synced via repository")
     }
     private suspend fun syncReels() {
+        if (!isSignedIn()) return
         val ok = try {
-            shopRepository.syncReelsFromServer(maxPages = 50)
+            shopRepository.syncReelsFromServer(maxPages = 1)
         } catch (e: Exception) {
             Timber.e(e, "syncReels failed")
             throw e
         }
         if (!ok) throw java.io.IOException("reels sync transport failure")
-        Timber.i("SyncWorker: reels synced via repository")
+        Timber.i("SyncWorker: reels page synced via repository")
+    }
+    private suspend fun isSignedIn(): Boolean = try {
+        !secureStorage.getString(com.example.core.security.StorageKeys.AUTH_TOKEN, null).isNullOrBlank()
+    } catch (_: Exception) {
+        false
     }
 }

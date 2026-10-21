@@ -15,6 +15,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+/**
+ * Number of products fetched per request.
+ *
+ * The feed is paginated: the app asks for one page at a time and only asks
+ * for the next one when the user reaches the end of the list. Nothing ever
+ * downloads the whole catalogue.
+ */
+private const val PRODUCT_PAGE_SIZE = 50
+
 class ProductStore(
     private val shopDao: ShopDao,
     private val context: Context,
@@ -334,15 +343,14 @@ class ProductStore(
             session.setCurrentUser(updated)
         }
     }
-    suspend fun syncProductsFromServer(maxPages: Int = 20 ): Boolean = withContext(Dispatchers.IO) {
+    suspend fun syncProductsFromServer(maxPages: Int = 1 ): Boolean = withContext(Dispatchers.IO) {
         try {
-            val localIds = shopDao.getProductsSync(limit = 1000, offset = 0).map { it.id }.toSet().toMutableSet()
             var cursor: String? = null
             var pageCount = 0
             var hasMore = true
             while (hasMore && pageCount++ < maxPages) {
                 val response = try {
-                    aiApiService.getProducts(page = null, limit = 50, cursor = cursor)
+                    aiApiService.getProducts(page = null, limit = PRODUCT_PAGE_SIZE, cursor = cursor)
                 } catch (e: java.io.IOException) {
                     return@withContext false
                 }
@@ -352,79 +360,7 @@ class ProductStore(
                 }
                 val serverProducts = response.body() ?: break
                 if (serverProducts.isEmpty()) break
-                val db = com.example.data.database.ShopDatabase.getDatabase(context)
-                db.withTransaction {
-                    val existingById = shopDao.getProductsByIds(serverProducts.map { it.id })
-                        .associateBy { it.id }
-                    for (dto in serverProducts) {
-                        if (dto.id !in localIds) {
-                            shopDao.insertProduct(
-                                com.example.data.database.ProductEntity(
-                                    id = dto.id,
-                                    title = dto.title,
-                                    description = dto.description,
-                                    price = dto.price,
-                                    currency = dto.currency,
-                                    category = dto.category,
-                                    quantity = dto.quantity,
-                                    logoUri = dto.logoUri,
-                                    imagesUris = dto.imagesUris,
-                                    reelsUri = dto.reelsUri,
-                                    merchantId = dto.merchantId,
-                                    merchantName = dto.merchantName,
-                                    merchantPhone = dto.merchantPhone,
-                                    likes = dto.likes,
-                                    rating = dto.rating,
-                                    dateAdded = if (dto.dateAdded != 0L) dto.dateAdded else System.currentTimeMillis(),
-                                    latitude = dto.latitude,
-                                    longitude = dto.longitude,
-                                    address = dto.address,
-                                    commercialZone = dto.commercialZone,
-                                    facebookLink = dto.facebookLink,
-                                    instagramLink = dto.instagramLink,
-                                    whatsappNumber = dto.whatsappNumber,
-                                    barcodeValue = dto.barcodeValue,
-                                    barcodeImageUri = dto.barcodeImageUri,
-                                    barcodeType = dto.barcodeType
-                                ).resolved()
-                            )
-                            localIds.add(dto.id)
-                        } else {
-                            val existing = existingById[dto.id]
-                            if (existing != null) {
-                                shopDao.insertProduct(existing.copy(
-                                    title = dto.title.ifBlank { existing.title },
-                                    // A truncated feed description must never
-                                    // overwrite the complete one that the
-                                    // detail endpoint already delivered.
-                                    description = if (
-                                        dto.descriptionTruncated && existing.description.isNotBlank()
-                                    ) existing.description else dto.description.ifBlank { existing.description },
-                                    price = dto.price,
-                                    currency = dto.currency.ifBlank { existing.currency },
-                                    category = dto.category.ifBlank { existing.category },
-                                    quantity = dto.quantity,
-                                    logoUri = dto.logoUri.ifBlank { existing.logoUri },
-                                    imagesUris = dto.imagesUris.ifBlank { existing.imagesUris },
-                                    reelsUri = dto.reelsUri.ifBlank { existing.reelsUri },
-                                    merchantName = dto.merchantName.ifBlank { existing.merchantName },
-                                    merchantPhone = dto.merchantPhone.ifBlank { existing.merchantPhone },
-                                    likes = dto.likes, rating = dto.rating,
-                                    latitude = dto.latitude.takeIf { it != 0.0 } ?: existing.latitude,
-                                    longitude = dto.longitude.takeIf { it != 0.0 } ?: existing.longitude,
-                                    address = dto.address.ifBlank { existing.address },
-                                    commercialZone = dto.commercialZone.ifBlank { existing.commercialZone },
-                                    facebookLink = dto.facebookLink.ifBlank { existing.facebookLink },
-                                    instagramLink = dto.instagramLink.ifBlank { existing.instagramLink },
-                                    whatsappNumber = dto.whatsappNumber.ifBlank { existing.whatsappNumber },
-                                    barcodeValue = dto.barcodeValue.ifBlank { existing.barcodeValue },
-                                    barcodeImageUri = dto.barcodeImageUri.ifBlank { existing.barcodeImageUri },
-                                    barcodeType = dto.barcodeType.ifBlank { existing.barcodeType }
-                                ).resolved())
-                            }
-                        }
-                    }
-                }
+                upsertProductPage(serverProducts)
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
                 cursor = nextCursor
                 hasMore = more && cursor != null && serverProducts.isNotEmpty()
@@ -436,5 +372,112 @@ class ProductStore(
         } catch (e: java.io.IOException) { false }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { false }
+    }
+
+    /**
+     * Requests the NEXT page of the feed and appends it to the local
+     * database.
+     *
+     * The catalogue is paginated on purpose. The app never downloads the
+     * whole catalogue: it asks for one more page when the user reaches the
+     * end of the list. That keeps the phone light and, more importantly,
+     * stops every user from pulling thousands of rows from the server at
+     * the same moment.
+     */
+    suspend fun loadMoreProducts(): Boolean = withContext(Dispatchers.IO) {
+        val cursor = session.getStoredCursor("products") ?: return@withContext false
+        try {
+            val response = aiApiService.getProducts(page = null, limit = PRODUCT_PAGE_SIZE, cursor = cursor)
+            if (!response.isSuccessful) return@withContext false
+            val dtos = response.body() ?: return@withContext false
+            val (nextCursor, more) = parseCursorHeaders(response.headers())
+            if (dtos.isEmpty() || !more || nextCursor.isNullOrBlank()) {
+                session.storeCursor("products", null)
+                return@withContext false
+            }
+            upsertProductPage(dtos)
+            session.storeCursor("products", nextCursor)
+            true
+        } catch (e: java.io.IOException) { false }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { false }
+    }
+
+    /**
+     * Stores one page of server products in the local database. Shared by
+     * the background sync and by the "load more" pagination.
+     */
+    private suspend fun upsertProductPage(serverProducts: List<com.example.data.ai.dto.ProductSyncDto>) {
+        if (serverProducts.isEmpty()) return
+        val db = com.example.data.database.ShopDatabase.getDatabase(context)
+        db.withTransaction {
+            val existingById = shopDao.getProductsByIds(serverProducts.map { it.id })
+                .associateBy { it.id }
+            for (dto in serverProducts) {
+                val existing = existingById[dto.id]
+                if (existing == null) {
+                    shopDao.insertProduct(
+                        com.example.data.database.ProductEntity(
+                            id = dto.id,
+                            title = dto.title,
+                            description = dto.description,
+                            price = dto.price,
+                            currency = dto.currency,
+                            category = dto.category,
+                            quantity = dto.quantity,
+                            logoUri = dto.logoUri,
+                            imagesUris = dto.imagesUris,
+                            reelsUri = dto.reelsUri,
+                            merchantId = dto.merchantId,
+                            merchantName = dto.merchantName,
+                            merchantPhone = dto.merchantPhone,
+                            likes = dto.likes,
+                            rating = dto.rating,
+                            dateAdded = if (dto.dateAdded != 0L) dto.dateAdded else System.currentTimeMillis(),
+                            latitude = dto.latitude,
+                            longitude = dto.longitude,
+                            address = dto.address,
+                            commercialZone = dto.commercialZone,
+                            facebookLink = dto.facebookLink,
+                            instagramLink = dto.instagramLink,
+                            whatsappNumber = dto.whatsappNumber,
+                            barcodeValue = dto.barcodeValue,
+                            barcodeImageUri = dto.barcodeImageUri,
+                            barcodeType = dto.barcodeType
+                        ).resolved()
+                    )
+                } else {
+                    shopDao.insertProduct(existing.copy(
+                        title = dto.title.ifBlank { existing.title },
+                        // A truncated feed description must never
+                        // overwrite the complete one that the
+                        // detail endpoint already delivered.
+                        description = if (
+                            dto.descriptionTruncated && existing.description.isNotBlank()
+                        ) existing.description else dto.description.ifBlank { existing.description },
+                        price = dto.price,
+                        currency = dto.currency.ifBlank { existing.currency },
+                        category = dto.category.ifBlank { existing.category },
+                        quantity = dto.quantity,
+                        logoUri = dto.logoUri.ifBlank { existing.logoUri },
+                        imagesUris = dto.imagesUris.ifBlank { existing.imagesUris },
+                        reelsUri = dto.reelsUri.ifBlank { existing.reelsUri },
+                        merchantName = dto.merchantName.ifBlank { existing.merchantName },
+                        merchantPhone = dto.merchantPhone.ifBlank { existing.merchantPhone },
+                        likes = dto.likes, rating = dto.rating,
+                        latitude = dto.latitude.takeIf { it != 0.0 } ?: existing.latitude,
+                        longitude = dto.longitude.takeIf { it != 0.0 } ?: existing.longitude,
+                        address = dto.address.ifBlank { existing.address },
+                        commercialZone = dto.commercialZone.ifBlank { existing.commercialZone },
+                        facebookLink = dto.facebookLink.ifBlank { existing.facebookLink },
+                        instagramLink = dto.instagramLink.ifBlank { existing.instagramLink },
+                        whatsappNumber = dto.whatsappNumber.ifBlank { existing.whatsappNumber },
+                        barcodeValue = dto.barcodeValue.ifBlank { existing.barcodeValue },
+                        barcodeImageUri = dto.barcodeImageUri.ifBlank { existing.barcodeImageUri },
+                        barcodeType = dto.barcodeType.ifBlank { existing.barcodeType }
+                    ).resolved())
+                }
+            }
+        }
     }
 }

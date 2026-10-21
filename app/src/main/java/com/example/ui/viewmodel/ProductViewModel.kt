@@ -140,12 +140,36 @@ class ProductViewModel @Inject constructor(
         repository.fetchProductById(productId)
     fun refreshProducts() {
         _isRefreshing.value = true
+        productsExhausted = false
         viewModelScope.launch {
             try {
-                try { repository.syncProductsFromServer() } catch (_: Exception) { }
+                // One page only: the rest of the feed is loaded when the
+                // user scrolls to the end of the list.
+                try { repository.syncProductsFromServer(maxPages = 1) } catch (_: Exception) { }
                 loadAllProducts()
             } catch (_: Exception) { }
             finally { _isRefreshing.value = false }
+        }
+    }
+
+    // ---- Lazy pagination -------------------------------------------------
+    // The product feed is NOT downloaded in one go. The next page is
+    // requested when the user reaches the end of the list, so the phone
+    // only holds what has been looked at and the server is not asked for
+    // thousands of rows by every user at the same time.
+    private var loadingMoreProducts = false
+    private var productsExhausted = false
+    fun loadMoreProducts() {
+        if (loadingMoreProducts || productsExhausted) return
+        loadingMoreProducts = true
+        viewModelScope.launch {
+            try {
+                val more = repository.loadMoreProducts()
+                if (!more) productsExhausted = true
+            } catch (_: Exception) {
+            } finally {
+                loadingMoreProducts = false
+            }
         }
     }
     fun addProduct(

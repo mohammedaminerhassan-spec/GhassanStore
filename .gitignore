@@ -78,6 +78,11 @@ backend/logs/
 # The engineering documents are part of the deliverable and are tracked.
 !ARCHITECTURE_REVIEW.md
 !PERFORMANCE_AND_SCALING.md
+# The forensic audit of the 2026-10-21 recordings stays on the disk only.
+audit-output/
+# The screen recordings are 30 MB of evidence: they stay on the disk and are
+# never committed.
+video application bugs/
 audit/
 .opencode/
 opencode.json

@@ -73,8 +73,10 @@ class ShopViewModel @Inject constructor(
         }
     }
     init {
-        viewModelScope.launch { repository.syncProductsFromServer() }
-        viewModelScope.launch { repository.syncReelsFromServer() }
+        // The catalogue is NOT fetched here. The feed is paginated and the
+        // server must not be asked for products before the user has signed
+        // in: the catalogue is pulled once per session, one page at a time,
+        // from onSessionChanged().
         viewModelScope.launch {
             repository.getFollowingIds().collect { ids ->
                 _followingIds.value = ids
@@ -86,14 +88,52 @@ class ShopViewModel @Inject constructor(
         val marker = userId?.takeIf { it.isNotBlank() } ?: return
         if (syncedUserId == marker) return
         syncedUserId = marker
+        productsExhausted = false
+        reelsExhausted = false
         viewModelScope.launch(Dispatchers.IO) {
-            try { repository.syncMerchantsFromServer() } catch (_: Exception) { }
-            try { repository.syncProductsFromServer() } catch (_: Exception) { }
-            try { repository.syncReelsFromServer() } catch (_: Exception) { }
+            try { repository.syncMerchantsFromServer(maxPages = 1) } catch (_: Exception) { }
+            try { repository.syncProductsFromServer(maxPages = 1) } catch (_: Exception) { }
+            try { repository.syncReelsFromServer(maxPages = 1) } catch (_: Exception) { }
         }
     }
     fun onSessionEnded() {
         syncedUserId = null
+    }
+
+    // ---- Lazy pagination -------------------------------------------------
+    // The feed is never downloaded in one go: the next page is requested
+    // when the user reaches the end of the list. Without this every phone
+    // pulled thousands of rows from the server at the same time, which is
+    // what made the server (and the app) fall over.
+    private var loadingMoreProducts = false
+    private var productsExhausted = false
+    fun loadMoreProducts() {
+        if (loadingMoreProducts || productsExhausted) return
+        loadingMoreProducts = true
+        viewModelScope.launch {
+            try {
+                val more = repository.loadMoreProducts()
+                if (!more) productsExhausted = true
+            } catch (_: Exception) {
+            } finally {
+                loadingMoreProducts = false
+            }
+        }
+    }
+    private var loadingMoreReels = false
+    private var reelsExhausted = false
+    fun loadMoreReels() {
+        if (loadingMoreReels || reelsExhausted) return
+        loadingMoreReels = true
+        viewModelScope.launch {
+            try {
+                val more = repository.loadMoreReels()
+                if (!more) reelsExhausted = true
+            } catch (_: Exception) {
+            } finally {
+                loadingMoreReels = false
+            }
+        }
     }
     private val _reelsLoading = MutableStateFlow(true)
     val reelsLoading: StateFlow<Boolean> = _reelsLoading.asStateFlow()
@@ -158,9 +198,10 @@ class ShopViewModel @Inject constructor(
     }
     fun refreshReels() {
         _reelsLoading.value = true
+        reelsExhausted = false
         viewModelScope.launch {
             try {
-                repository.syncReelsFromServer()
+                repository.syncReelsFromServer(maxPages = 1)
             } catch (_: Exception) {
             } finally {
                 _reelsLoading.value = false

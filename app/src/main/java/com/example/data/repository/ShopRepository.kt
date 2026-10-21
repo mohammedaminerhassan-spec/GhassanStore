@@ -104,8 +104,10 @@ class ShopRepository @Inject constructor(
     suspend fun fetchProductById(productId: String): com.example.data.database.ProductEntity? =
         products.fetchProductById(productId)
     suspend fun deleteProduct(id: String) = products.deleteProduct(id)
-    suspend fun syncProductsFromServer(maxPages: Int = 20): Boolean =
+    suspend fun syncProductsFromServer(maxPages: Int = 1): Boolean =
         products.syncProductsFromServer(maxPages)
+    /** Fetches the next page of the product feed (infinite scroll). */
+    suspend fun loadMoreProducts(): Boolean = products.loadMoreProducts()
     fun getAllMerchants(): Flow<List<MerchantEntity>> = merchants.getAllMerchants()
     suspend fun getMerchantProfile(id: String): MerchantEntity? = merchants.getMerchantProfile(id)
     fun getFollowerCount(userId: String): Flow<Int> = merchants.getFollowerCount(userId)
@@ -122,8 +124,10 @@ class ShopRepository @Inject constructor(
     suspend fun updateReelDescription(reelId: String, newDescription: String) = reels.updateReelDescription(reelId, newDescription)
     suspend fun retryReelUpload(reelId: String) = reels.retryReelUpload(reelId)
     suspend fun reportReelView(reelId: String): Boolean = reels.reportReelView(reelId)
-    suspend fun syncReelsFromServer(maxPages: Int = 20): Boolean =
+    suspend fun syncReelsFromServer(maxPages: Int = 1): Boolean =
         reels.syncReelsFromServer(maxPages)
+    /** Fetches the next page of the reels feed (infinite scroll). */
+    suspend fun loadMoreReels(): Boolean = reels.loadMoreReels()
     fun getCommentsForReel(reelId: String): Flow<List<com.example.data.database.CommentEntity>> =
         social.getCommentsForReel(reelId)
     suspend fun syncCommentsFromServer(reelId: String) = social.syncCommentsFromServer(reelId)

@@ -136,6 +136,14 @@ fun ExploreScreen(
         pageCount = { reelCount.coerceAtLeast(1) }
     )
     val activePage by remember(pagerState) { derivedStateOf { pagerState.currentPage } }
+    // Infinite scroll for the reels feed: the next page is requested only
+    // when the user gets close to the last reel. The app never downloads
+    // the whole reels feed at once.
+    LaunchedEffect(activePage, reelCount) {
+        if (reelCount > 0 && activePage >= reelCount - 3) {
+            viewModel.loadMoreReels()
+        }
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -169,7 +177,14 @@ fun ExploreScreen(
                     beyondViewportPageCount = 1,
                     pageSpacing = 0.dp
                 ) { pageIndex ->
-                    val reel = reels[pageIndex]
+                    // The reel list comes from Room and is rewritten by the
+                    // server sync (a reel can disappear, become invisible or
+                    // be soft deleted). The pager keeps its current page for
+                    // one more frame after the list shrank, so indexing
+                    // blindly threw IndexOutOfBoundsException and killed the
+                    // app - online only, because offline the table never
+                    // changes.
+                    val reel = reels.getOrNull(pageIndex) ?: return@VerticalPager
                     key(reel.id) {
                         ReelFullScreenItem(
                             reel = reel,

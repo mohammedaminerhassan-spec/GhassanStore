@@ -179,8 +179,13 @@ class ChatViewModel @Inject constructor(
                         )
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // A cancelled coroutine is not an error. Swallowing it here
+                // produced the raw coroutine label on screen ("c2 was
+                // cancelled") and broke structured concurrency.
+                throw e
             } catch (e: Exception) {
-                _error.value = e.message
+                _error.value = "تعذر تحميل المحادثات. تحقق من الاتصال وحاول من جديد."
             }
             _isLoading.value = false
         }
@@ -263,8 +268,13 @@ class ChatViewModel @Inject constructor(
                     }
                     _messages.value = pending + fresh
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _error.value = e.message
+                // Never surface the raw exception message: it can be an
+                // internal coroutine label ("<name> was cancelled") that
+                // means nothing to the user.
+                _error.value = "تعذر تحميل الرسائل. تحقق من الاتصال وحاول من جديد."
             }
         }
     }
@@ -285,7 +295,7 @@ class ChatViewModel @Inject constructor(
         val clean = text.trim()
         if (clean.isEmpty()) return
         val nowTime = formatTime(System.currentTimeMillis())
-        val tempId = "temp_${System.currentTimeMillis()}_${clean.hashCode()}"
+        val tempId = "temp_${java.util.UUID.randomUUID()}"
         val optimistic = ChatMessageDto(
             id = tempId,
             senderId = myId.ifBlank { "me" },

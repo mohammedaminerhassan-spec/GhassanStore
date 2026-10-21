@@ -22,6 +22,18 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
+
+/**
+ * User-Agent used for every OpenStreetMap tile request.
+ *
+ * The OSM tile usage policy requires an identifying User-Agent: the
+ * application name and a contact address. The previous value was only the
+ * package name, which the tile server answered with
+ * "403 Access blocked - App is not following the tile usage policy of
+ * OpenStreetMap's volunteer-run servers".
+ */
+private const val OSM_USER_AGENT = "Ghassanstore/1.0 (Android; contact: support@ghassanstore.ma)"
+
 fun buildPinIcon(context: Context): android.graphics.drawable.Drawable {
     val size = context.resources.displayMetrics.density * 42f
     val bitmap = android.graphics.Bitmap.createBitmap(size.toInt(), size.toInt(), android.graphics.Bitmap.Config.ARGB_8888)
@@ -86,8 +98,15 @@ fun OsmMapView(
     val updatedOnReady by rememberUpdatedState(onMapReady)
     val lifecycleOwner = LocalLifecycleOwner.current
     val mapView = remember(appContext) {
-        Configuration.getInstance().userAgentValue = appContext.packageName
+        // The OpenStreetMap tile policy requires an identifying User-Agent
+        // (an application name AND a contact) and it must be set BEFORE
+        // Configuration.load(), because load() restores the persisted value
+        // and overwrites whatever was assigned first. A bare package name
+        // (or the osmdroid default) made the tile server answer
+        // "403 Access blocked - App is not following the tile usage policy".
+        Configuration.getInstance().userAgentValue = OSM_USER_AGENT
         Configuration.getInstance().load(appContext, appContext.getSharedPreferences("osmdroid", Context.MODE_PRIVATE))
+        Configuration.getInstance().userAgentValue = OSM_USER_AGENT
         Configuration.getInstance().osmdroidBasePath = java.io.File(appContext.filesDir, "osmdroid")
         Configuration.getInstance().osmdroidTileCache = java.io.File(appContext.filesDir, "osmdroid/tiles")
         try { Configuration.getInstance().osmdroidBasePath.mkdirs(); Configuration.getInstance().osmdroidTileCache.mkdirs() } catch(_:Exception){}
@@ -104,6 +123,9 @@ fun OsmMapView(
             setMultiTouchControls(true)
             isTilesScaledToDpi = true
             setUseDataConnection(true)
+            // The attribution the tile policy requires. Without it the map
+            // is not a valid OSM client.
+            overlays.add(org.osmdroid.views.overlay.CopyrightOverlay(appContext))
         }
     }
     val pinIcon = remember(appContext) { buildPinIcon(appContext) }
@@ -122,7 +144,9 @@ fun OsmMapView(
             lifecycleOwner.lifecycle.removeObserver(observer)
             mapView.onPause()
             mapView.overlays.clear()
-            mapView.setTileSource(null as org.osmdroid.tileprovider.tilesource.ITileSource?)
+            // The tile source is NOT set to null here: a pending osmdroid
+            // draw pass would dereference it and throw a NullPointerException
+            // on the osmdroid worker thread. onDetach() releases everything.
             mapView.onDetach()
         }
     }
@@ -166,12 +190,10 @@ fun OsmMapView(
             mv.invalidate()
         },
         onRelease = { mv ->
-            runCatching {
-                mv.onPause()
-                mv.overlays.clear()
-                mv.setTileSource(null as org.osmdroid.tileprovider.tilesource.ITileSource?)
-                mv.onDetach()
-            }
+            // The map view is torn down exactly once, in the DisposableEffect
+            // above. Detaching it a second time here made osmdroid crash on
+            // the worker thread when the sheet was dismissed.
+            runCatching { mv.onPause() }
         },
         modifier = modifier
     )

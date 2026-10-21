@@ -32,8 +32,8 @@ fun ApiLocationShareDto.toLocationShareDto() = LocationShareDto(
 )
 @JsonClass(generateAdapter = true)
 data class ConversationResponseDto(
-    val id: String,
-    val name: String,
+    val id: String = "",
+    val name: String = "",
     val otherUserId: String = "",
     val otherUserAvatar: String = "",
     val otherUserOnline: Boolean = false,

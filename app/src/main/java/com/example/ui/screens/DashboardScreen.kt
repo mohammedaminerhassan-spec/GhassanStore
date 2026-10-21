@@ -789,7 +789,14 @@ private fun TopProductsSection(products: List<DashboardTopProduct>) {
         )
         Spacer(Modifier.height(10.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(products, key = { it.productId }) { product ->
+            // Compose throws "Key ... was already used" when two items share
+            // a key, which kills the app. The server can send the same
+            // product twice (or an empty product_id when a row cannot be
+            // converted), so the list is de-duplicated before it is keyed.
+            items(
+                products.distinctBy { it.productId }.filter { it.productId.isNotBlank() },
+                key = { it.productId }
+            ) { product ->
                 Column(
                     modifier = Modifier
                         .width(150.dp)

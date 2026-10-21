@@ -13,6 +13,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+/**
+ * Number of reels fetched per request. The reels feed is a vertical pager:
+ * one reel at a time is played, so a small page is enough and the next page
+ * is only requested when the user scrolls close to the end.
+ */
+private const val REEL_PAGE_SIZE = 20
+
 class ReelStore(
     private val shopDao: ShopDao,
     private val context: Context,
@@ -129,15 +136,14 @@ class ReelStore(
             throw e
         } catch (_: Exception) { false }
     }
-    suspend fun syncReelsFromServer(maxPages: Int = 20 ): Boolean = withContext(Dispatchers.IO) {
+    suspend fun syncReelsFromServer(maxPages: Int = 1 ): Boolean = withContext(Dispatchers.IO) {
         try {
-            val localIds = shopDao.getAllReelsSync(limit = 1000).map { it.id }.toSet().toMutableSet()
             var cursor: String? = null
             var pageCount = 0
             var hasMore = true
             while (hasMore && pageCount++ < maxPages) {
                 val response = try {
-                    aiApiService.getReels(page = null, limit = 100, cursor = cursor)
+                    aiApiService.getReels(page = null, limit = REEL_PAGE_SIZE, cursor = cursor)
                 } catch (e: java.io.IOException) {
                     return@withContext false
                 }
@@ -146,38 +152,7 @@ class ReelStore(
                 }
                 val serverReels = response.body() ?: break
                 if (serverReels.isEmpty()) break
-                val db = com.example.data.database.ShopDatabase.getDatabase(context)
-                db.withTransaction {
-                    for (dto in serverReels) {
-                        if (dto.id !in localIds) {
-                            shopDao.insertReel(
-                                com.example.data.database.ReelEntity(
-                                    id = dto.id,
-                                    productId = dto.productId,
-                                    videoUri = dto.videoUri,
-                                    thumbnailUri = dto.thumbnailUri,
-                                    audioUri = dto.audioUri,
-                                    description = dto.description,
-                                    viewsCount = dto.viewsCount,
-                                    likesCount = dto.likesCount,
-                                    merchantId = dto.merchantId,
-                                    merchantName = dto.merchantName,
-                                    merchantAvatar = dto.merchantAvatar,
-                                    isVisible = dto.isVisible,
-                                    dateAdded = if (dto.dateAdded != 0L) dto.dateAdded else System.currentTimeMillis()
-                                ).resolved()
-                            )
-                            localIds.add(dto.id)
-                        } else {
-                            val ex = shopDao.getReelById(dto.id)
-                            if (ex != null) shopDao.insertReel(ex.copy(
-                                videoUri = dto.videoUri, thumbnailUri = dto.thumbnailUri, audioUri = dto.audioUri,
-                                description = dto.description, viewsCount = dto.viewsCount, likesCount = dto.likesCount,
-                                isVisible = dto.isVisible
-                            ).resolved())
-                        }
-                    }
-                }
+                upsertReelPage(serverReels)
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
                 cursor = nextCursor
                 hasMore = more && cursor != null && serverReels.isNotEmpty()
@@ -189,5 +164,70 @@ class ReelStore(
         } catch (e: java.io.IOException) { false }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { false }
+    }
+
+    /**
+     * Requests the NEXT page of the reels feed.
+     *
+     * The reels are paginated: the app plays what it has and asks for one
+     * more page when the user scrolls close to the last reel, instead of
+     * downloading thousands of reels at once.
+     */
+    suspend fun loadMoreReels(): Boolean = withContext(Dispatchers.IO) {
+        val cursor = session.getStoredCursor("reels") ?: return@withContext false
+        try {
+            val response = aiApiService.getReels(page = null, limit = REEL_PAGE_SIZE, cursor = cursor)
+            if (!response.isSuccessful) return@withContext false
+            val dtos = response.body() ?: return@withContext false
+            val (nextCursor, more) = parseCursorHeaders(response.headers())
+            if (dtos.isEmpty() || !more || nextCursor.isNullOrBlank()) {
+                session.storeCursor("reels", null)
+                return@withContext false
+            }
+            upsertReelPage(dtos)
+            session.storeCursor("reels", nextCursor)
+            true
+        } catch (e: java.io.IOException) { false }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { false }
+    }
+
+    /**
+     * Stores one page of server reels in the local database. Shared by the
+     * background sync and by the "load more" pagination.
+     */
+    private suspend fun upsertReelPage(serverReels: List<com.example.data.ai.dto.ReelSyncDto>) {
+        if (serverReels.isEmpty()) return
+        val db = com.example.data.database.ShopDatabase.getDatabase(context)
+        db.withTransaction {
+            for (dto in serverReels) {
+                val ex = shopDao.getReelById(dto.id)
+                if (ex == null) {
+                    shopDao.insertReel(
+                        com.example.data.database.ReelEntity(
+                            id = dto.id,
+                            productId = dto.productId,
+                            videoUri = dto.videoUri,
+                            thumbnailUri = dto.thumbnailUri,
+                            audioUri = dto.audioUri,
+                            description = dto.description,
+                            viewsCount = dto.viewsCount,
+                            likesCount = dto.likesCount,
+                            merchantId = dto.merchantId,
+                            merchantName = dto.merchantName,
+                            merchantAvatar = dto.merchantAvatar,
+                            isVisible = dto.isVisible,
+                            dateAdded = if (dto.dateAdded != 0L) dto.dateAdded else System.currentTimeMillis()
+                        ).resolved()
+                    )
+                } else {
+                    shopDao.insertReel(ex.copy(
+                        videoUri = dto.videoUri, thumbnailUri = dto.thumbnailUri, audioUri = dto.audioUri,
+                        description = dto.description, viewsCount = dto.viewsCount, likesCount = dto.likesCount,
+                        isVisible = dto.isVisible
+                    ).resolved())
+                }
+            }
+        }
     }
 }

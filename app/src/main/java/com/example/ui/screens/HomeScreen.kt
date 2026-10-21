@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -113,6 +114,22 @@ fun HomeScreen(
     val filteredProductPairs by remember(filteredProducts) {
         derivedStateOf { filteredProducts.chunked(2) }
     }
+    // Infinite scroll: the next page of the feed is requested ONLY when the
+    // user scrolls to the end of the list. The catalogue is never pulled in
+    // one go.
+    val homeListState = rememberLazyListState()
+    val nearEndOfFeed by remember {
+        derivedStateOf {
+            val info = homeListState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 4
+        }
+    }
+    LaunchedEffect(nearEndOfFeed) {
+        if (nearEndOfFeed && filteredProductPairs.isNotEmpty()) {
+            productViewModel.loadMoreProducts()
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -136,6 +153,7 @@ fun HomeScreen(
             modifier = Modifier.fillMaxWidth().weight(1f)
         ) {
         LazyColumn(
+            state = homeListState,
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(bottom = 96.dp)
         ) {
