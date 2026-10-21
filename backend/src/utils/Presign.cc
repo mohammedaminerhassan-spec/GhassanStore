@@ -267,7 +267,29 @@ bool Presigner::presignDelete(const std::string& objectKey, std::string& url, st
         error = "invalid_object_key";
         return false;
     }
+    if (objectKey.find("..") != std::string::npos || objectKey.find("//") != std::string::npos ||
+        objectKey[0] == '/' || objectKey.find('\r') != std::string::npos ||
+        objectKey.find('\n') != std::string::npos) {
+        error = "invalid_object_key";
+        return false;
+    }
     return presignForMethod(config_, "DELETE", objectKey, config_.expiresSeconds, url, error);
+}
+
+bool Presigner::presignHead(const std::string& objectKey, std::string& url, std::string& error) const
+{
+    if (!config_.enabled) {
+        error = "presigner_not_configured";
+        return false;
+    }
+    if (objectKey.empty() || objectKey.size() > 512 ||
+        objectKey.find("..") != std::string::npos || objectKey.find("//") != std::string::npos ||
+        objectKey[0] == '/' || objectKey.find('\r') != std::string::npos ||
+        objectKey.find('\n') != std::string::npos) {
+        error = "invalid_object_key";
+        return false;
+    }
+    return presignForMethod(config_, "HEAD", objectKey, config_.expiresSeconds, url, error);
 }
 
 std::string Presigner::publicUrl(const std::string& objectKey) const
