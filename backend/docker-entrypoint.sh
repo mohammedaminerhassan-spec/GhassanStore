@@ -2,14 +2,39 @@
 # docker-entrypoint.sh — GhassanStore Backend
 set -e
 
-# 1. Ensure required runtime directories exist
-mkdir -p /app/logs /app/uploads /app/uploads/products /app/uploads/private /app/uploads/tmp /app/static ./logs ./uploads ./uploads/products ./uploads/private ./uploads/tmp 2>/dev/null || true
+# 1. Ensure required runtime directories exist.
+#
+# /app/uploads and /app/logs are bind mounts from the host, so the
+# directories baked into the image are NOT what the backend sees: Docker
+# creates the host side as root, and the container then sees an empty,
+# root owned directory. When the container started as the unprivileged
+# "app" user the mkdir below failed, the error was swallowed and every
+# media upload later died with "storage_unavailable" because
+# /app/uploads/products did not exist.
+#
+# The container therefore starts as root, fixes the ownership here and
+# drops to the unprivileged user before the server is executed.
+for d in /app/logs /app/uploads /app/uploads/products /app/uploads/private /app/uploads/tmp /app/static \
+         ./logs ./uploads ./uploads/products ./uploads/private ./uploads/tmp; do
+  mkdir -p "$d" || { echo "[entrypoint] FATAL: cannot create $d"; exit 1; }
+done
 
 # 2. Fix ownership/permissions if running as root
 if [ "$(id -u)" = "0" ]; then
   chown -R app:app /app/logs /app/uploads /app/static 2>/dev/null || true
   chmod -R a+rwX /app/logs /app/uploads /app/static 2>/dev/null || true
 fi
+
+# 2b. The backend writes every uploaded byte below /app/uploads and its
+# log files below /app/logs. A directory it cannot write to is a broken
+# deployment, not a warning: the API answers every upload with
+# "storage_unavailable" and the app silently loses product images.
+for d in /app/uploads /app/uploads/products /app/uploads/private /app/uploads/tmp /app/logs; do
+  if [ ! -w "$d" ]; then
+    echo "[entrypoint] FATAL: $d is not writable by $(id -un) - media uploads would fail with storage_unavailable"
+    exit 1
+  fi
+done
 
 # 3. Clean up stale upload fragments older than 24h
 for d in /app/uploads/tmp ./uploads/tmp; do

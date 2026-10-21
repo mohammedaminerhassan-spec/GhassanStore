@@ -87,8 +87,14 @@ COPY --from=app-builder /app/config.json ./config.json
 COPY config.json.template ./config.json.template
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
 RUN chmod +x ./ghassanstore_backend ./docker-entrypoint.sh
-RUN useradd -m -s /bin/bash app 2>/dev/null || useradd -m -s /usr/sbin/nologin app; chown -R app:app /app && mkdir -p /app/uploads /app/logs /app/static && chown app:app /app/uploads /app/logs /app/static
-USER app
+RUN useradd -m -s /bin/bash app 2>/dev/null || useradd -m -s /usr/sbin/nologin app; chown -R app:app /app && mkdir -p /app/uploads/products /app/uploads/private /app/uploads/tmp /app/logs /app/static && chown -R app:app /app/uploads /app/logs /app/static
+# The container starts as root on purpose: /app/uploads and /app/logs are
+# bind mounts from the host, so Docker creates them as root and the
+# unprivileged "app" user cannot create the sub directories inside them.
+# docker-entrypoint.sh creates them, fixes the ownership and then drops to
+# "app" before the server starts. Starting as "app" made the directory
+# creation fail silently and every media upload answered
+# "storage_unavailable" because /app/uploads/products did not exist.
 RUN if ldd ./ghassanstore_backend | grep -qi "not found"; then \
         echo "UNRESOLVED SHARED LIBRARIES:"; \
         ldd ./ghassanstore_backend | grep -i "not found"; \
