@@ -1,6 +1,7 @@
 #include "MediaCleanup.h"
 #include "Globals.h"
 #include "JsonWrite.h"
+#include "HttpClient.h"
 #include <drogon/drogon.h>
 #include <trantor/utils/Logger.h>
 #include <algorithm>
@@ -461,8 +462,9 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
     drogon::orm::Result rows{nullptr};
     try {
         rows = db->execSqlSync(
-            "SELECT id, storage_kind, local_path, remote_public_id, purge_attempts FROM media_assets "
+            "SELECT id, storage_kind, local_path, remote_public_id, object_key, purge_attempts FROM media_assets "
             "WHERE purged_at IS NULL AND deleted_at IS NOT NULL "
+            "AND purge_attempts < " + std::to_string(kMaxPurgeAttempts) + " "
             "AND ( (ref_table = '' AND ref_id = '' "
             "        AND created_at < NOW() - make_interval(days => $2::int) ) "
             "   OR ( (ref_table <> '' OR ref_id <> '') "
@@ -474,12 +476,13 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
         return;
     }
     if (rows.empty()) return;
-    int localRemoved = 0, remotePending = 0, failed = 0, abandoned = 0;
+    int localRemoved = 0, objectRemoved = 0, remotePending = 0, failed = 0, abandoned = 0;
     for (const auto& row : rows) {
         const std::string id = row["id"].as<std::string>();
         const std::string storage = row["storage_kind"].isNull() ? "" : row["storage_kind"].as<std::string>();
         const std::string localPath = row["local_path"].isNull() ? "" : row["local_path"].as<std::string>();
         const std::string publicId = row["remote_public_id"].isNull() ? "" : row["remote_public_id"].as<std::string>();
+        const std::string objectKey = row["object_key"].isNull() ? "" : row["object_key"].as<std::string>();
         const int attempts = row["purge_attempts"].isNull() ? 0 : row["purge_attempts"].as<int>();
         bool done = false;
         bool abandonedNow = false;
@@ -498,6 +501,27 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
                 try {
                     db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
                 } catch (...) {}
+            }
+        } else if (storage == "object") {
+            std::string deleteUrl;
+            std::string signError;
+            if (!objectKey.empty() &&
+                ::utils::Presigner::instance().presignDelete(objectKey, deleteUrl, signError)) {
+                ::utils::HttpClient http;
+                const auto response = http.deleteObject(deleteUrl, 8);
+                // S3-compatible DeleteObject is idempotent; 404 means the
+                // object is already absent and the registry can be purged.
+                if ((response.code >= 200 && response.code < 300) || response.code == 404) {
+                    done = true;
+                    ++objectRemoved;
+                } else {
+                    LOG_WARN << "MediaCleanup: object delete failed id=" << id
+                             << " key=" << objectKey << " HTTP=" << response.code
+                             << " err=" << response.error;
+                }
+            } else {
+                LOG_WARN << "MediaCleanup: object delete unavailable id=" << id
+                         << " key=" << objectKey << " err=" << signError;
             }
         } else if (!localPath.empty()) {
             done = deleteLocalFile(localPath);
@@ -522,8 +546,9 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
             db->execSqlSync("UPDATE media_assets SET purged_at = NOW(), purge_attempts = 0 WHERE id=$1", id);
         } catch (...) { ++failed; }
     }
-    if (localRemoved > 0 || remotePending > 0 || failed > 0 || abandoned > 0) {
+    if (localRemoved > 0 || objectRemoved > 0 || remotePending > 0 || failed > 0 || abandoned > 0) {
         LOG_INFO << "MediaCleanup sweep: local_removed=" << localRemoved
+                 << " object_removed=" << objectRemoved
                  << " cloudinary_pending=" << remotePending
                  << " abandoned=" << abandoned
                  << " failed=" << failed;
