@@ -14,9 +14,9 @@ ENV DEBIAN_FRONTEND=noninteractive
 # apt's own exit code still decides success, and the unfiltered log is printed
 # if it fails.
 RUN set -eu; \
-    apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || apt-get update --fix-missing; \
+    apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host || apt-get update --fix-missing; \
     for i in 1 2 3; do \
-      if apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
+      if apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host \
          git g++ cmake make pkg-config libjsoncpp-dev libcurl4-openssl-dev libssl-dev \
          libpq-dev uuid-dev libhiredis-dev zlib1g-dev ca-certificates \
          libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev > /tmp/apt.log 2>&1; then \
@@ -26,7 +26,7 @@ RUN set -eu; \
       else \
         cat /tmp/apt.log; \
         rm -f /tmp/apt.log; \
-        apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || true; \
+        apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host || true; \
       fi; \
     done; \
     command -v git; \
@@ -59,9 +59,9 @@ COPY src ./src
 RUN mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} && make -j"${BUILD_JOBS:-2}" && strip ghassanstore_backend
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || apt-get update --fix-missing; \
+RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host || apt-get update --fix-missing; \
     for i in 1 2 3; do \
-      apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
+      apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host \
       libcurl4 libjsoncpp25 libfmt9 libpq5 libhiredis1.1.0 libssl3 libuuid1 \
       libxxhash0 libsimdjson19 curl ca-certificates \
       && { apt-get install -y --no-install-recommends libmimalloc2.0 || apt-get install -y --no-install-recommends libmimalloc-dev; } \

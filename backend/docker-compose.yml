@@ -330,6 +330,32 @@ services:
           cpus: "0.25"
         reservations:
           memory: 64M
+  # Quick tunnel: a public https://<random>.trycloudflare.com URL that needs
+  # no Cloudflare account and no token. The URL changes every time the
+  # container restarts, so it is only good for testing; the reserved ngrok
+  # domain below is the stable one the app is built against.
+  cloudflare-quick:
+    profiles: ["cloudflare-quick"]
+    image: cloudflare/cloudflared:2025.1.1
+    container_name: ghassanstore_cloudflare_quick
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    command: tunnel --no-autoupdate --url http://nginx:80
+    depends_on:
+      - nginx
+    mem_limit: 256M
+    cpus: 0.25
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.25"
+        reservations:
+          memory: 64M
   ngrok:
     profiles: ["ngrok-tunnel"]
     image: ngrok/ngrok:alpine

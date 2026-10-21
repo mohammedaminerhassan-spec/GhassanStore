@@ -28,7 +28,16 @@ android {
         gradle.startParameter.taskNames.any {
             it.contains("Bundle", ignoreCase = true) || it.contains("bundle", ignoreCase = true)
         }
-    val useAbiSplits = !isBundleBuild()
+    // Release builds ship ONE artifact: the universal APK.
+    //
+    // With the ABI splits enabled the release task emits one APK per ABI
+    // (arm64-v8a, armeabi-v7a) PLUS the universal one, so the same code is
+    // downloaded and installed three times and the "release" folder fills up
+    // with near-duplicates. The release build is therefore a single
+    // universal APK; the x86 / x86_64 libraries are still stripped by the
+    // packaging rules below, so the universal APK carries exactly
+    // arm64-v8a + armeabi-v7a.
+    val useAbiSplits = !isBundleBuild() && !isReleaseBuild()
     val versionProps = Properties().apply {
         val versionPropsFile = rootProject.file("version.properties")
         if (versionPropsFile.exists()) {

@@ -63,6 +63,12 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
                 } catch (_: Exception) {}
                 if (BuildConfig.DEBUG) {
                     reqBuilder.header("ngrok-skip-browser-warning", "true")
+                } else {
+                    // A release build can be pointed at the tunnel domain as
+                    // well. Without this header ngrok answers the image
+                    // request with its HTML interstitial and Coil fails to
+                    // decode it.
+                    com.example.core.di.TunnelHeaders.apply(reqBuilder, targetUrl.host)
                 }
                 chain.proceed(reqBuilder.build())
             }

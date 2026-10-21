@@ -78,6 +78,39 @@ object CertPinning {
         }
     }
 }
+
+/**
+ * The ngrok free tier answers a request with an HTML "browser warning"
+ * interstitial unless the request carries `ngrok-skip-browser-warning`.
+ * A native app receives that page too, and the JSON parser then chokes on it.
+ *
+ * The header used to be sent only in debug builds, so a RELEASE build
+ * pointed at the ngrok domain (the domain the API is actually served from
+ * while the tunnel is up) got the interstitial instead of the payload.
+ * It is now sent for every request that goes to a tunnel host, in every
+ * build type.
+ */
+internal object TunnelHeaders {
+    private val TUNNEL_SUFFIXES = listOf(
+        "ngrok.io",
+        "ngrok-free.app",
+        "ngrok-free.dev",
+        "ngrok.app",
+        "trycloudflare.com",
+        "loca.lt",
+        "serveo.net"
+    )
+    fun isTunnelHost(host: String?): Boolean {
+        val h = host?.trim()?.lowercase() ?: return false
+        if (h.isEmpty()) return false
+        return TUNNEL_SUFFIXES.any { h == it || h.endsWith(".$it") }
+    }
+    fun apply(builder: okhttp3.Request.Builder, host: String?) {
+        if (isTunnelHost(host)) {
+            builder.header("ngrok-skip-browser-warning", "true")
+        }
+    }
+}
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
@@ -164,7 +197,7 @@ object NetworkModule {
             .header("Accept", "application/json")
             .header("X-App-Version", BuildConfig.VERSION_NAME)
             .header("X-Platform", "android")
-            .apply { if (BuildConfig.DEBUG) addHeader("ngrok-skip-browser-warning", "true") }
+            .apply { TunnelHeaders.apply(this, java.net.URI(BuildConfig.BASE_URL).host) }
             .build()
         return try {
             client.newCall(request).execute().use { refreshResp ->
@@ -283,7 +316,7 @@ object NetworkModule {
                     .header("X-App-Version", BuildConfig.VERSION_NAME)
                     .header("X-Platform", "android")
                     .header("Accept", "application/json")
-                    .apply { if (BuildConfig.DEBUG) addHeader("ngrok-skip-browser-warning", "true") }
+                    .apply { TunnelHeaders.apply(this, original.url.host) }
                     .header("X-Correlation-ID", java.util.UUID.randomUUID().toString())
                 if (!token.isNullOrBlank()) {
                     builder.header("Authorization", "Bearer $token")
