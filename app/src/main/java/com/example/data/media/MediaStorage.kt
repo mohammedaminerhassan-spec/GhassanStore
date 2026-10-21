@@ -112,11 +112,13 @@ object MediaStorage {
     fun trimAgedCache(context: Context, maxAgeDays: Int = 3) {
         try {
             val cutoff = System.currentTimeMillis() - maxAgeDays * 24L * 60L * 60L * 1000L
+            // Product/reel media may still be referenced by offline drafts or
+            // upload outbox rows. A generic age-based sweeper cannot tell which
+            // files are still live, so expire only disposable caches here.
+            // Persistent media needs reference-aware cleanup.
             listOf(
                 getTempDir(context),
-                getThumbnailsDir(context),
-                getProductMediaDir(context),
-                getReelMediaDir(context)
+                getThumbnailsDir(context)
             ).forEach { dir ->
                 dir.walkTopDown().filter { it.isFile && it.lastModified() < cutoff }.forEach {
                     try { it.delete() } catch (_: Exception) {}
