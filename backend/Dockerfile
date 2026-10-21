@@ -39,7 +39,7 @@ RUN set -eu; \
 RUN git clone --depth 1 --branch ${DROGON_VERSION} https://github.com/drogonframework/drogon.git /tmp/drogon \
  && cd /tmp/drogon && git submodule update --init \
  && mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Wno-deprecated-declarations" \
- && make -j"${BUILD_JOBS:-2}" && make install && ldconfig
+ && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" && make install && ldconfig
 FROM drogon-builder AS app-builder
 WORKDIR /app
 ARG REDIS_PLUS_PLUS_VERSION
@@ -48,15 +48,15 @@ RUN git clone --depth 1 --branch ${REDIS_PLUS_PLUS_VERSION} https://github.com/s
  || git clone --depth 1 https://github.com/sewenew/redis-plus-plus.git /tmp/redis-plus-plus \
  && cd /tmp/redis-plus-plus \
  && mkdir build && cd build && cmake -DCMAKE_BUILD_TYPE=Release -DREDIS_PLUS_PLUS_CXX_STANDARD=20 -DREDIS_PLUS_PLUS_BUILD_TEST=OFF -DREDIS_PLUS_PLUS_BUILD_SHARED=ON .. \
- && make -j"${BUILD_JOBS:-2}" && make install && ldconfig \
- && rm -rf /tmp/redis-plus-plus \
- && echo "redis-plus-plus installed"
+  && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" && make install && ldconfig \
+  && rm -rf /tmp/redis-plus-plus \
+  && echo "redis-plus-plus installed"
 COPY CMakeLists.txt config.json.template ./
 RUN cp config.json.template config.json
 ARG CACHEBUST=1
 ARG USE_MIMALLOC=ON
 COPY src ./src
-RUN mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} && make -j"${BUILD_JOBS:-2}" && strip ghassanstore_backend
+RUN mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" && strip ghassanstore_backend
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host || apt-get update --fix-missing; \
