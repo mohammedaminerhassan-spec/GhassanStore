@@ -22,6 +22,7 @@
 #include "../utils/Cache.h"
 #include "../utils/JsonWrite.h"
 #include "../utils/Presign.h"
+#include "../utils/HttpClient.h"
 #include "../utils/Governor.h"
 using namespace drogon;
 namespace {
@@ -568,14 +569,20 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
     } catch (...) {
         size = 0;
     }
-    if (size < 0) size = 0;
+    if (size <= 0 || size > presigner.config().maxBytes) {
+        Json::Value e;
+        e["error"] = "invalid_size";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k400BadRequest);
+        cb(r);
+        return;
+    }
     const std::string publicUrl = presigner.publicUrl(objectKey);
     try {
-        // The lookup is what enforces the ownership: an object key that
-        // this backend did not sign, or that belongs to another merchant,
-        // simply does not resolve.
+        // The pre-sign row binds the object key and the exact size reserved
+        // before the client received its signed URL.
         auto res = db->execSqlSync(
-            "SELECT id FROM media_assets WHERE storage_kind='object' AND object_key=$1 AND owner_id=$2",
+            "SELECT id, byte_size FROM media_assets WHERE storage_kind='object' AND object_key=$1 AND owner_id=$2",
             objectKey, uid);
         if (res.empty()) {
             Json::Value e;
@@ -585,9 +592,49 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             cb(r);
             return;
         }
-        // The byte size is what the client declared. The object store is
-        // the authority on the real size, and the device is the one that
-        // measured it before it signed the upload.
+        long long reservedSize = -1;
+        try { reservedSize = res[0]["byte_size"].as<long long>(); } catch (...) {}
+        if (reservedSize != size) {
+            Json::Value e;
+            e["error"] = "size_mismatch";
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(k400BadRequest);
+            cb(r);
+            return;
+        }
+
+        // The completion callback is untrusted: HEAD the signed object URL
+        // and compare the provider's actual Content-Length with the reserved
+        // size. Missing or mismatched objects must not look like successful
+        // uploads to the app.
+        std::string headUrl;
+        std::string signError;
+        if (!presigner.presignHead(objectKey, headUrl, signError)) {
+            Json::Value e;
+            e["error"] = "storage_verification_unavailable";
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(k503ServiceUnavailable);
+            cb(r);
+            return;
+        }
+        ::utils::HttpClient http;
+        const auto remote = http.head(headUrl, 8);
+        if (remote.code < 200 || remote.code >= 300) {
+            Json::Value e;
+            e["error"] = remote.code == 404 ? "upload_not_found" : "storage_verification_failed";
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(remote.code == 404 ? k409Conflict : k503ServiceUnavailable);
+            cb(r);
+            return;
+        }
+        if (remote.contentLength < 0 || remote.contentLength != size) {
+            Json::Value e;
+            e["error"] = "size_mismatch";
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(k400BadRequest);
+            cb(r);
+            return;
+        }
         try {
             db->execSqlSync(
                 "UPDATE media_assets SET byte_size=$1::bigint, deleted_at=NULL, purged_at=NULL "

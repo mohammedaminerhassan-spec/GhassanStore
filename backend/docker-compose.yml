@@ -57,6 +57,7 @@ services:
       - ./database/35_denormalized_counters.sql:/docker-entrypoint-initdb.d/35-denormalized-counters.sql:ro
       - ./database/36_constraints_hardening.sql:/docker-entrypoint-initdb.d/36-constraints-hardening.sql:ro
       - ./database/37_query_shaping_indexes.sql:/docker-entrypoint-initdb.d/37-query-shaping-indexes.sql:ro
+      - ./database/38_object_storage.sql:/docker-entrypoint-initdb.d/38-object-storage.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s

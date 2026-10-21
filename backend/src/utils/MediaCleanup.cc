@@ -1,6 +1,7 @@
 #include "MediaCleanup.h"
 #include "Globals.h"
 #include "JsonWrite.h"
+#include "HttpClient.h"
 #include <drogon/drogon.h>
 #include <trantor/utils/Logger.h>
 #include <algorithm>
@@ -461,8 +462,9 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
     drogon::orm::Result rows{nullptr};
     try {
         rows = db->execSqlSync(
-            "SELECT id, storage_kind, local_path, remote_public_id, purge_attempts FROM media_assets "
+            "SELECT id, storage_kind, local_path, remote_public_id, object_key, purge_attempts FROM media_assets "
             "WHERE purged_at IS NULL AND deleted_at IS NOT NULL "
+            "AND purge_attempts < " + std::to_string(kMaxPurgeAttempts) + " "
             "AND ( (ref_table = '' AND ref_id = '' "
             "        AND created_at < NOW() - make_interval(days => $2::int) ) "
             "   OR ( (ref_table <> '' OR ref_id <> '') "
@@ -474,30 +476,55 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
         return;
     }
     if (rows.empty()) return;
-    int localRemoved = 0, remotePending = 0, failed = 0, abandoned = 0;
+    int localRemoved = 0, objectRemoved = 0, remotePending = 0, failed = 0, abandoned = 0;
+    // Object-store DELETEs are synchronous and this cleanup currently runs on
+    // a worker pool also used by media operations. Bound remote calls per run
+    // so a large backlog or a slow provider cannot occupy that worker for
+    // minutes; the next scheduled sweep continues with the remaining rows.
+    constexpr int kMaxObjectDeletesPerSweep = 4;
+    int objectDeleteAttempts = 0;
     for (const auto& row : rows) {
         const std::string id = row["id"].as<std::string>();
         const std::string storage = row["storage_kind"].isNull() ? "" : row["storage_kind"].as<std::string>();
         const std::string localPath = row["local_path"].isNull() ? "" : row["local_path"].as<std::string>();
         const std::string publicId = row["remote_public_id"].isNull() ? "" : row["remote_public_id"].as<std::string>();
+        const std::string objectKey = row["object_key"].isNull() ? "" : row["object_key"].as<std::string>();
         const int attempts = row["purge_attempts"].isNull() ? 0 : row["purge_attempts"].as<int>();
         bool done = false;
-        bool abandonedNow = false;
         if (storage == "cloudinary") {
             if (publicId.empty()) {
                 done = true;
-            } else if (attempts >= kMaxPurgeAttempts) {
-                ++abandoned;
-                abandonedNow = true;
-                LOG_ERROR << "MediaCleanup: giving up on remote asset after "
-                          << attempts << " attempts, id=" << id << " public_id=" << publicId;
             } else {
                 ++remotePending;
                 LOG_WARN << "MediaCleanup: remote asset cannot be purged (no provider credentials), id=" << id
                          << " public_id=" << publicId;
-                try {
-                    db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
-                } catch (...) {}
+            }
+        } else if (storage == "object") {
+            if (objectDeleteAttempts >= kMaxObjectDeletesPerSweep) {
+                // Do not age out or increment the retry counter for rows that
+                // were simply deferred to the next sweep.
+                continue;
+            }
+            ++objectDeleteAttempts;
+            std::string deleteUrl;
+            std::string signError;
+            if (!objectKey.empty() &&
+                ::utils::Presigner::instance().presignDelete(objectKey, deleteUrl, signError)) {
+                ::utils::HttpClient http;
+                const auto response = http.deleteObject(deleteUrl, 3);
+                // S3-compatible DeleteObject is idempotent; 404 means the
+                // object is already absent and the registry can be purged.
+                if ((response.code >= 200 && response.code < 300) || response.code == 404) {
+                    done = true;
+                    ++objectRemoved;
+                } else {
+                    LOG_WARN << "MediaCleanup: object delete failed id=" << id
+                             << " key=" << objectKey << " HTTP=" << response.code
+                             << " err=" << response.error;
+                }
+            } else {
+                LOG_WARN << "MediaCleanup: object delete unavailable id=" << id
+                         << " key=" << objectKey << " err=" << signError;
             }
         } else if (!localPath.empty()) {
             done = deleteLocalFile(localPath);
@@ -510,20 +537,21 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
             try {
                 db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
             } catch (...) {}
-            continue;
-        }
-        if (abandonedNow) {
-            try {
-                db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
-            } catch (...) { ++failed; }
+            if (attempts + 1 >= kMaxPurgeAttempts) {
+                ++abandoned;
+                LOG_ERROR << "MediaCleanup: giving up after " << kMaxPurgeAttempts
+                          << " failed purge attempts; row remains unpurged for manual review, id="
+                          << id << " storage=" << storage;
+            }
             continue;
         }
         try {
             db->execSqlSync("UPDATE media_assets SET purged_at = NOW(), purge_attempts = 0 WHERE id=$1", id);
         } catch (...) { ++failed; }
     }
-    if (localRemoved > 0 || remotePending > 0 || failed > 0 || abandoned > 0) {
+    if (localRemoved > 0 || objectRemoved > 0 || remotePending > 0 || failed > 0 || abandoned > 0) {
         LOG_INFO << "MediaCleanup sweep: local_removed=" << localRemoved
+                 << " object_removed=" << objectRemoved
                  << " cloudinary_pending=" << remotePending
                  << " abandoned=" << abandoned
                  << " failed=" << failed;

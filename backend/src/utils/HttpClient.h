@@ -11,7 +11,14 @@ public:
     ~HttpClient() = default;
     HttpClient(const HttpClient&) = delete;
     HttpClient& operator=(const HttpClient&) = delete;
-    struct Response { long code = 0; std::string body; std::string error; };
+    struct Response {
+        long code = 0;
+        long long contentLength = -1;
+        std::string body;
+        std::string error;
+    };
+    Response head(const std::string& url, long timeoutSec = 8L);
+    Response deleteObject(const std::string& url, long timeoutSec = 8L);
     Response postJson(const std::string& url, const std::string& jsonBody,
                       const std::string& bearerOrKey, bool isBearer = true, long timeoutSec = 8L);
     Response postJsonWithHeaders(const std::string& url, const std::string& jsonBody,
