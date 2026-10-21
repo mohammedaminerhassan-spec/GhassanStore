@@ -123,7 +123,7 @@ public:
                 "UPDATE media_assets SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
                 "deleted_at=NULL, purged_at=NULL, byte_size=$5::bigint, mime_type=$6, public_url=$10 "
                 "WHERE storage_kind=$7 AND local_path=$8 AND remote_public_id=$9 AND object_key=$11 "
-                "AND ref_table='' AND ref_id='' AND deleted_at IS NOT NULL",
+                "AND ref_table='' AND ref_id=''",
                 refTable, refId, kindName, ownerId, std::to_string(size), mime,
                 storage, local, publicId, url, objectKey)) {
                 if (!bound.empty()) return;
@@ -222,8 +222,8 @@ public:
         // silently rolled the product back and the API still answered
         // "created", so the product existed nowhere.
         //
-        // 1) Bind assets that were uploaded before their owner existed
-        //    (orphans) to the new reference.
+        // 1) Bind an unreferenced upload (including a brand-new upload whose
+        //    deleted_at is NULL) to the product/reel that now owns its URL.
         runOptional(exec,
             "UPDATE media_assets m SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
             "deleted_at=NULL, purged_at=NULL, byte_size=v.byte_size, mime_type=v.mime_type, "
@@ -232,7 +232,7 @@ public:
             "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
             "WHERE m.storage_kind=v.storage_kind AND m.local_path=v.local_path "
             "AND m.remote_public_id=v.remote_public_id AND m.object_key=v.object_key "
-            "AND m.ref_table='' AND m.ref_id='' AND m.deleted_at IS NOT NULL",
+            "AND m.ref_table='' AND m.ref_id=''",
             refTable, refId, kindName, ownerId, batch);
         // 2) Register the assets that are still unknown.
         runOptional(exec,
