@@ -49,11 +49,19 @@ HttpClient::Response HttpClient::perform(CURL* curl, Response&& res) {
     CURLcode code = curl_easy_perform(curl);
     if (code == CURLE_OK) {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.code);
+#if LIBCURL_VERSION_NUM >= 0x073700
+        curl_off_t length = -1;
+        if (curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &length) == CURLE_OK &&
+            length >= 0) {
+            res.contentLength = static_cast<long long>(length);
+        }
+#else
         double length = -1.0;
         if (curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD, &length) == CURLE_OK &&
             length >= 0.0) {
             res.contentLength = static_cast<long long>(length);
         }
+#endif
     } else {
         res.code = 0;
         res.error = curl_easy_strerror(code);
