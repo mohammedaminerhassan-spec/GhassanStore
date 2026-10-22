@@ -408,6 +408,16 @@ bool MediaCleanup::isSafePublicMediaPath(const std::string& u) {
         if (value < 0x20 || value == 0x7f || value == '\\') return false;
         decoded.push_back(static_cast<char>(value));
     }
+    // Nginx may merge repeated URI slashes before route matching. Canonicalize
+    // them before checking for protected route prefixes to avoid a //api or
+    // encoded-slash bypass.
+    std::string normalized;
+    normalized.reserve(decoded.size());
+    for (char c : decoded) {
+        if (c == '/' && !normalized.empty() && normalized.back() == '/') continue;
+        normalized.push_back(c);
+    }
+    decoded.swap(normalized);
 
     auto matchesPrivatePrefix = [&](const char* prefix) {
         const std::string p(prefix);
