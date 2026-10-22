@@ -1,5 +1,6 @@
 package com.example.data.database
 import androidx.room.*
+import androidx.paging.PagingSource
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.BuildConfig
@@ -54,7 +55,10 @@ data class ProductEntity(
 }
 @Entity(
     tableName = "reels",
-    indices = [Index("merchantId")]
+    indices = [
+        Index("merchantId"),
+        Index(value = ["isDeleted", "isVisible", "dateAdded", "id"])
+    ]
 )
 data class ReelEntity(
     @PrimaryKey val id: String,
@@ -246,6 +250,8 @@ interface ShopDao {
     suspend fun getProductsSync(limit: Int, offset: Int): List<ProductEntity>
     @Query("SELECT * FROM products WHERE id = :id")
     suspend fun getProductById(id: String): ProductEntity?
+    @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
+    fun observeProductById(id: String): Flow<ProductEntity?>
     @Query("SELECT * FROM products WHERE id IN (:ids)")
     suspend fun getProductsByIds(ids: List<String>): List<ProductEntity>
     @Query("SELECT * FROM products WHERE merchantId = :merchantId ORDER BY dateAdded DESC")
@@ -262,6 +268,12 @@ interface ShopDao {
     fun getAllReels(): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels WHERE id = :id")
     suspend fun getReelById(id: String): ReelEntity?
+    @Query("SELECT * FROM reels WHERE id = :id LIMIT 1")
+    fun observeReelById(id: String): Flow<ReelEntity?>
+    @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT 1")
+    fun observeFirstVisibleReel(): Flow<ReelEntity?>
+    @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC")
+    fun getPagedVisibleReels(): PagingSource<Int, ReelEntity>
     @Query("SELECT * FROM reels WHERE merchantId = :merchantId ORDER BY dateAdded DESC")
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels ORDER BY dateAdded DESC")
@@ -402,7 +414,7 @@ interface ShopDao {
         FollowerEntity::class,
         NotificationEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 @androidx.room.TypeConverters(Converters::class)
@@ -420,7 +432,7 @@ abstract class ShopDatabase : RoomDatabase() {
                     "ghassanstore_db"
                 )
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
                 .addCallback(object : androidx.room.RoomDatabase.Callback() {
                     override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                         super.onOpen(db)
@@ -635,5 +647,11 @@ val MIGRATION_15_16 = object : Migration(15, 16) {
         """.trimIndent())
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_reel_outbox_status` ON `reel_outbox` (`status`)")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_reel_outbox_merchantId` ON `reel_outbox` (`merchantId`)")
+    }
+}
+
+val MIGRATION_16_17 = object : Migration(16, 17) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reels_isDeleted_isVisible_dateAdded_id` ON `reels` (`isDeleted`, `isVisible`, `dateAdded`, `id`)")
     }
 }

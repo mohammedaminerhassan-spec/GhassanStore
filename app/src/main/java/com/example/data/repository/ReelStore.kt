@@ -1,6 +1,9 @@
 package com.example.data.repository
 import android.content.Context
 import androidx.room.withTransaction
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
+import androidx.paging.PagingData
 import com.example.core.security.SecureStorage
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ReelEntity
@@ -30,6 +33,19 @@ class ReelStore(
     private val media: MediaStore
 ) {
     fun getAllReels(): Flow<List<ReelEntity>> = shopDao.getAllReels()
+    fun getPagedVisibleReels(): Flow<PagingData<ReelEntity>> =
+        Pager(
+            config = PagingConfig(
+                pageSize = REEL_PAGE_SIZE,
+                initialLoadSize = REEL_PAGE_SIZE,
+                prefetchDistance = 6,
+                enablePlaceholders = false,
+                maxSize = 120
+            ),
+            pagingSourceFactory = { shopDao.getPagedVisibleReels() }
+        ).flow
+    fun observeReelById(id: String): Flow<ReelEntity?> = shopDao.observeReelById(id)
+    suspend fun getReelById(id: String): ReelEntity? = shopDao.getReelById(id)
     suspend fun insertReel(reel: ReelEntity) {
         val user = session.currentUserValue()
         shopDao.insertReel(reel)

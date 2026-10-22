@@ -71,6 +71,7 @@ class ShopRepository @Inject constructor(
     suspend fun verifyPasswordResetCode(email: String, code: String): Boolean =
         auth.verifyPasswordResetCode(email, code)
     fun getAllProducts(): Flow<List<ProductEntity>> = products.getAllProducts()
+    fun observeProductById(id: String): Flow<ProductEntity?> = shopDao.observeProductById(id)
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>> =
         products.getProductsByMerchant(merchantId)
     suspend fun addProduct(
@@ -115,6 +116,9 @@ class ShopRepository @Inject constructor(
     suspend fun syncMerchantsFromServer(maxPages: Int = 20): Boolean =
         merchants.syncMerchantsFromServer(maxPages)
     fun getAllReels(): Flow<List<ReelEntity>> = reels.getAllReels()
+    fun getPagedVisibleReels(): Flow<androidx.paging.PagingData<ReelEntity>> = reels.getPagedVisibleReels()
+    fun observeReelById(id: String): Flow<ReelEntity?> = reels.observeReelById(id)
+    suspend fun getReelById(id: String): ReelEntity? = reels.getReelById(id)
     suspend fun insertReel(reel: ReelEntity) = reels.insertReel(reel)
     suspend fun refreshReelRemoteUrls(reelId: String, videoUri: String, thumbnailUri: String, audioUri: String) = reels.refreshReelRemoteUrls(reelId, videoUri, thumbnailUri, audioUri)
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>> =
