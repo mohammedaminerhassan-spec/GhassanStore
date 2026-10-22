@@ -54,21 +54,28 @@ static bool redisAuthIfNeeded(redisContext* c) {
     if (!c || c->err) return false;
     const char* pw = std::getenv("REDIS_PASSWORD");
     std::string password = pw ? pw : "";
-    if (password.empty() || password == "dev_only_change_me") {
-        const char* url = std::getenv("REDIS_URL");
-        std::string u = url ? url : "";
-        auto at = u.find('@');
-        auto proto = u.find("://");
-        if (at != std::string::npos && proto != std::string::npos && at > proto + 3) {
-            std::string userinfo = u.substr(proto + 3, at - (proto + 3));
-            auto colon = userinfo.find(':');
-            if (colon != std::string::npos) password = decodeRedisUrlCredential(userinfo.substr(colon + 1));
-            else if (!userinfo.empty() && userinfo.find('/') == std::string::npos)
-                password = decodeRedisUrlCredential(userinfo);
+    std::string username;
+    const char* url = std::getenv("REDIS_URL");
+    std::string u = url ? url : "";
+    const auto proto = u.find("://");
+    const auto at = u.find('@');
+    if (proto != std::string::npos && at != std::string::npos && at > proto + 3) {
+        const std::string userinfo = u.substr(proto + 3, at - (proto + 3));
+        const auto colon = userinfo.find(':');
+        if (colon != std::string::npos) {
+            username = decodeRedisUrlCredential(userinfo.substr(0, colon));
+            if (password.empty() || password == "dev_only_change_me")
+                password = decodeRedisUrlCredential(userinfo.substr(colon + 1));
+        } else if (!userinfo.empty() && (password.empty() || password == "dev_only_change_me")) {
+            // redis-plus-plus also accepts redis://password@host for the
+            // default user, even though ACL URLs usually spell default:pass.
+            password = decodeRedisUrlCredential(userinfo);
         }
     }
     if (password.empty()) return true;
-    void* r = redisCommand(c, "AUTH %s", password.c_str());
+    void* r = (!username.empty() && username != "default")
+        ? redisCommand(c, "AUTH %s %s", username.c_str(), password.c_str())
+        : redisCommand(c, "AUTH %s", password.c_str());
     if (!r) return false;
     redisReply* reply = static_cast<redisReply*>(r);
     bool ok = (reply->type != REDIS_REPLY_ERROR);
@@ -204,21 +211,37 @@ namespace {
 #ifdef HAVE_HIREDIS
 constexpr size_t kRedisPoolSize = 16;
 constexpr long kRedisProbeIntervalSec = 30;
+std::string resolveRedisUsername() {
+    if (const char* url = std::getenv("REDIS_URL")) {
+        const std::string u = url;
+        const auto scheme = u.find("://");
+        const std::string rest = scheme == std::string::npos ? u : u.substr(scheme + 3);
+        const auto at = rest.find('@');
+        const auto slash = rest.find('/');
+        if (at != std::string::npos && (slash == std::string::npos || at < slash)) {
+            const std::string creds = rest.substr(0, at);
+            const auto colon = creds.find(':');
+            if (colon != std::string::npos && colon > 0)
+                return decodeRedisUrlCredential(creds.substr(0, colon));
+        }
+    }
+    return {};
+}
 std::string resolveRedisPassword() {
     if (const char* p = std::getenv("REDIS_PASSWORD")) {
         std::string v = p;
         if (!v.empty() && v != "dev_only_change_me") return v;
     }
     if (const char* url = std::getenv("REDIS_URL")) {
-        std::string u = url;
-        auto scheme = u.find("://");
-        if (scheme != std::string::npos) u = u.substr(scheme + 3);
-        auto at = u.find('@');
-        auto slash = u.find('/');
+        const std::string u = url;
+        const auto scheme = u.find("://");
+        const std::string rest = scheme == std::string::npos ? u : u.substr(scheme + 3);
+        const auto at = rest.find('@');
+        const auto slash = rest.find('/');
         if (at != std::string::npos && (slash == std::string::npos || at < slash)) {
-            std::string creds = u.substr(0, at);
-            auto colon = creds.rfind(':');
-            std::string pass = (colon == std::string::npos) ? creds : creds.substr(colon + 1);
+            const std::string creds = rest.substr(0, at);
+            const auto colon = creds.rfind(':');
+            const std::string pass = colon == std::string::npos ? creds : creds.substr(colon + 1);
             if (!pass.empty()) return decodeRedisUrlCredential(pass);
         }
     }
@@ -229,13 +252,15 @@ std::string resolveRedisPassword() {
 #ifdef HAVE_HIREDIS
 struct RedisCache::Pool {
     std::shared_ptr<sw::redis::ConnectionPool> conns;
-    Pool(const std::string& host, int port, const std::string& pass, size_t size) {
+    Pool(const std::string& host, int port, const std::string& user,
+         const std::string& pass, size_t size) {
         sw::redis::ConnectionPoolOptions poolOpts;
         poolOpts.size = size;
         poolOpts.wait_timeout = std::chrono::milliseconds(500);
         sw::redis::ConnectionOptions connOpts;
         connOpts.host = host;
         connOpts.port = port;
+        if (!user.empty()) connOpts.user = user;
         connOpts.password = pass;
         connOpts.keep_alive = true;
         connOpts.connect_timeout = std::chrono::milliseconds(600);
@@ -306,6 +331,7 @@ RedisCache::RedisCache(){
         try{ port_=std::stoi(ps);}catch(...){}
     }
 #ifdef HAVE_HIREDIS
+    username_ = resolveRedisUsername();
     password_ = resolveRedisPassword();
     if (const char* e = std::getenv("REDIS_POOL_SIZE")) {
         try {
@@ -334,7 +360,7 @@ bool RedisCache::initPool(){
     }
     auto candidate = std::shared_ptr<Pool>();
     try {
-        candidate = std::make_shared<Pool>(host_, port_, password_, poolSize_.load());
+        candidate = std::make_shared<Pool>(host_, port_, username_, password_, poolSize_.load());
     } catch (...) {
         available_.store(false);
         return false;
