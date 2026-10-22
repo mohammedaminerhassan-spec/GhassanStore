@@ -480,7 +480,7 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         Json::Value e; e["error"]="invalid: image url too long";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    if (!imageUrl.empty() && !::utils::MediaCleanup::isAllowedMediaUrl(imageUrl, true)) {
+    if (!imageUrl.empty() && !::utils::MediaCleanup::isAllowedPublicMediaUrl(imageUrl, false)) {
         Json::Value e; e["error"]="invalid:image_url";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
