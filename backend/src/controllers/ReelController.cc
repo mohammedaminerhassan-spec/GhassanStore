@@ -516,7 +516,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             auto dup = db->execSqlSync(
                 "SELECT merchant_id,COALESCE(product_id::text,'') AS product_id,"
                 "video_uri,COALESCE(thumbnail_uri,'') AS thumbnail_uri,COALESCE(audio_uri,'') AS audio_uri,"
-                "COALESCE(moderation_status,'pending') AS moderation_status,is_visible "
+                "COALESCE(moderation_status,'approved') AS moderation_status,is_visible "
                 "FROM reels WHERE id=$1 LIMIT 1", id);
             if (dup.empty()) return false;
             const std::string existingOwner = dup[0]["merchant_id"].isNull()
@@ -527,12 +527,16 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                 return true;
             }
             const std::string existingStatus = dup[0]["moderation_status"].as<std::string>();
-            bool existingVisible = false;
-            try { existingVisible = !dup[0]["is_visible"].isNull() && dup[0]["is_visible"].as<bool>(); } catch (...) {}
+            bool dbVisible = false;
+            try { dbVisible = !dup[0]["is_visible"].isNull() && dup[0]["is_visible"].as<bool>(); } catch (...) {}
+            // Public feeds require both approved moderation and visibility.
+            const bool existingVisible = dbVisible && existingStatus == "approved";
             Json::Value out;
             out["id"] = id;
             out["message"] = "already_exists";
-            out["status"] = existingVisible ? "published" : (existingStatus == "rejected" ? "rejected" : "pending_moderation");
+            out["status"] = existingVisible ? "published"
+                : (existingStatus == "rejected" ? "rejected"
+                   : (existingStatus == "approved" ? "hidden" : "pending_moderation"));
             out["moderation_status"] = existingStatus;
             out["is_visible"] = existingVisible;
             out["product_id"] = dup[0]["product_id"].as<std::string>();
