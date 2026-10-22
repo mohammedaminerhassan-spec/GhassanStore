@@ -211,7 +211,7 @@ services:
       # PBKDF2-HMAC-SHA256 iterations for password hashing. 100000 iterations
       # provides rock-solid security with strong random salt while keeping login
       # latency under 25ms and avoiding CPU exhaustion on 1-4 core VMs.
-      PBKDF2_ITERATIONS: "${PBKDF2_ITERATIONS:-100000}"
+      PBKDF2_ITERATIONS: "${PBKDF2_ITERATIONS:-600000}"
       CPU_THREADS: "${CPU_THREADS:-2}"
       CRITICAL_THREADS: "${CRITICAL_THREADS:-2}"
       CALL_THREADS: "${CALL_THREADS:-1}"

@@ -1,4 +1,5 @@
 #include "AuthService.h"
+#include <atomic>
 #include "PasswordService.h"
 #include "utils/HttpClient.h"
 #include "../utils/CircuitBreaker.h"
@@ -304,7 +305,7 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
         // Previously app_id was only checked in the fallback path, allowing tokens from other
         // Facebook apps to be accepted when the /me endpoint returned 200.
         auto verifyAppId = [&](const std::string& inputToken) -> bool {
-            if (!hasFbCreds) return true; // no creds configured → skip app verification (warn at startup)
+            if (!hasFbCreds) return false; // without credentials, token ownership by this app cannot be verified
             std::string appToken = urlEncode(fbAppId) + "|" + urlEncode(std::string(appSecret));
             std::string debugUrl = "https://graph.facebook.com/debug_token?input_token=" + urlEncode(inputToken);
             auto dbg = hc.getWithHeaders(debugUrl, {"Authorization: Bearer " + appToken});
@@ -772,8 +773,9 @@ static std::string sha256Hex(const std::string& s){
     return std::string(out);
 }
 bool AuthService::hasRefreshFamilyColumn() {
-    static int cached = -1;
-    if (cached >= 0) return cached == 1;
+    static std::atomic<int> cached{-1};
+    const int cachedValue = cached.load(std::memory_order_relaxed);
+    if (cachedValue >= 0) return cachedValue == 1;
     int verdict = 0;
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -785,7 +787,7 @@ bool AuthService::hasRefreshFamilyColumn() {
             verdict = (n == 2) ? 1 : 0;
         }
     } catch (...) { verdict = 0; }
-    cached = verdict;
+    cached.store(verdict, std::memory_order_relaxed);
     if (verdict == 0) {
         LOG_WARN << "refresh_tokens.family_id or refresh_token_reuse.family_id is missing; "
                  << "refresh-token family revocation is disabled. "

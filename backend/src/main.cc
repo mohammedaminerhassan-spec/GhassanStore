@@ -1,4 +1,5 @@
 #include <drogon/drogon.h>
+#include <unordered_set>
 #include <drogon/utils/Utilities.h>
 #include "services/AuthService.h"
 #include "services/PasswordService.h"
@@ -391,9 +392,21 @@ int main() {
             auto c2 = hostPort.find(':');
             if (c2 != std::string::npos) { host = hostPort.substr(0,c2); port = hostPort.substr(c2+1); } else host = hostPort;
             bool isNeon = host.find("neon.tech") != std::string::npos || query.find("neon") != std::string::npos;
-            bool needSSL = query.find("sslmode=require") != std::string::npos || isNeon;
+            std::string sslMode;
+            const auto sslPos = query.find("sslmode=");
+            if (sslPos != std::string::npos) {
+                const auto valueStart = sslPos + 8;
+                const auto valueEnd = query.find('&', valueStart);
+                const std::string requested = query.substr(
+                    valueStart, valueEnd == std::string::npos ? std::string::npos : valueEnd - valueStart);
+                static const std::unordered_set<std::string> allowedSslModes = {
+                    "disable", "allow", "prefer", "require", "verify-ca", "verify-full"
+                };
+                if (allowedSslModes.find(requested) != allowedSslModes.end()) sslMode = requested;
+            }
+            if (isNeon) sslMode = "require";
             connInfo = "host=" + host + " port=" + port + " dbname=" + escapeConnArg(dbname) + " user=" + escapeConnArg(user) + " password=" + escapeConnArg(pass);
-            if (needSSL) connInfo += " sslmode=require";
+            if (!sslMode.empty()) connInfo += " sslmode=" + sslMode;
             connInfo += isNeon ? " connect_timeout=30 keepalives=1 keepalives_idle=30" : " connect_timeout=10";
             const bool isPooled = host.find("-pooler.") != std::string::npos || query.find("pgbouncer") != std::string::npos;
             if (!isPooled) connInfo += " options='-c statement_timeout=30000 -c idle_in_transaction_session_timeout=30000'";
