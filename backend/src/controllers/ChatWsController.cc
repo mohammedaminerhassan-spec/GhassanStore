@@ -134,55 +134,56 @@ bool isWsBannedCached(const std::string& userId, bool& known) {
     if (auto c = ::utils::LruCache::instance().get(key)) { known = true; return *c == "1"; }
     return false;
 }
+struct WsBanInFlightState {
+    std::mutex mutex;
+    std::unordered_set<std::string> users;
+};
+WsBanInFlightState& wsBanInFlightState() {
+    static WsBanInFlightState state;
+    return state;
+}
 void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnectionPtr& wsConn) {
-    // Only one ban lookup per user may be in flight. Without this guard every
-    // frame sent while the 60 s cache entry was expired enqueued its own
-    // database lookup, so a chatty user turned into a database query storm.
+    if (userId.empty()) {
+        try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
+        return;
+    }
     {
-        static std::mutex banMx;
-        static std::unordered_set<std::string> inFlight;
-        std::lock_guard<std::mutex> lk(banMx);
-        if (!inFlight.insert(userId).second) return;
+        auto& state = wsBanInFlightState();
+        std::lock_guard<std::mutex> lk(state.mutex);
+        if (!state.users.insert(userId).second) return;
     }
     const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId, wsConn]() {
-        {
-            static std::mutex banMx;
-            static std::unordered_set<std::string> inFlight;
-            std::lock_guard<std::mutex> lk(banMx);
-            inFlight.erase(userId);
-        }
+        struct ReleaseInFlight {
+            std::string id;
+            ~ReleaseInFlight() {
+                auto& state = wsBanInFlightState();
+                std::lock_guard<std::mutex> lk(state.mutex);
+                state.users.erase(id);
+            }
+        } release{userId};
         bool banned = true;
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
-            if (db) {
-                auto r = db->execSqlSync(
-                    "SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
-                if (!r.empty()) {
-                    try { banned = !r[0]["is_banned"].isNull() && r[0]["is_banned"].as<bool>(); }
-                    catch (...) {
-                        try { const std::string s = r[0]["is_banned"].as<std::string>(); banned = (s == "t" || s == "true" || s == "1"); }
-                        catch (...) { banned = false; }
-                    }
-                } else {
-                    banned = false;
-                }
-                if (!banned) {
+            if (!db) throw std::runtime_error("database unavailable");
+            auto r = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
+            if (!r.empty()) {
+                try { banned = !r[0]["is_banned"].isNull() && r[0]["is_banned"].as<bool>(); }
+                catch (...) {
                     try {
-                        db->execSqlSync("UPDATE push_tokens SET last_seen_at=NOW() WHERE user_id=$1", userId);
-                    } catch (...) {}
+                        const std::string value = r[0]["is_banned"].as<std::string>();
+                        banned = value == "t" || value == "true" || value == "1";
+                    } catch (...) { banned = true; }
                 }
+            }
+            if (!banned) {
+                try { db->execSqlSync("UPDATE push_tokens SET last_seen_at=NOW() WHERE user_id=$1", userId); } catch (...) {}
             }
         } catch (const std::exception& e) {
             LOG_ERROR << "WS ban check failed for " << userId << ": " << e.what();
             try {
                 if (wsConn && wsConn->connected()) {
-                    if (auto* loop = drogon::app().getLoop()) {
-                        loop->queueInLoop([wsConn]() {
-                            try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
-                        });
-                    } else {
-                        wsConn->shutdown();
-                    }
+                    if (auto* loop = drogon::app().getLoop()) loop->queueInLoop([wsConn]() { try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {} });
+                    else wsConn->shutdown();
                 }
             } catch (...) {}
             return;
@@ -190,29 +191,23 @@ void verifyWsBanAsync(const std::string& userId, const drogon::WebSocketConnecti
             try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
             return;
         }
-        try { ::utils::LruCache::instance().put(::utils::banCacheKey(userId), banned ? "1" : "0", 60); } catch (...) {}
+        try {
+            ::utils::LruCache::instance().put(::utils::banCacheKey(userId), banned ? "1" : "0", 60);
+            ::utils::RedisCache::instance().set(::utils::banCacheKey(userId), banned ? "1" : "0", 60);
+        } catch (...) {}
         if (banned) {
-            LOG_WARN << "WS async-rejected banned user " << userId;
+            LOG_WARN << "WS async-rejected banned/missing user " << userId;
             try {
                 if (wsConn && wsConn->connected()) {
-                    if (auto* loop = drogon::app().getLoop()) {
-                        loop->queueInLoop([wsConn]() {
-                            try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
-                        });
-                    } else {
-                        wsConn->shutdown();
-                    }
+                    if (auto* loop = drogon::app().getLoop()) loop->queueInLoop([wsConn]() { try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {} });
+                    else wsConn->shutdown();
                 }
             } catch (...) {}
         }
     });
     if (!accepted) {
-        {
-            static std::mutex banMx;
-            static std::unordered_set<std::string> inFlight;
-            std::lock_guard<std::mutex> lk(banMx);
-            inFlight.erase(userId);
-        }
+        auto& state = wsBanInFlightState();
+        { std::lock_guard<std::mutex> lk(state.mutex); state.users.erase(userId); }
         LOG_WARN << "WS async ban check rejected: queue full, shutting down connection for user " << userId;
         try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
     }

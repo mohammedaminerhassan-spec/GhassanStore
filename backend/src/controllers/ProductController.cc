@@ -606,8 +606,8 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         if (chk.empty()) { Json::Value e; e["error"]="merchant not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
         const std::string merchantPhone = chk[0]["phone"].isNull() ? "" : chk[0]["phone"].as<std::string>();
         if (merchant_name == merchant_id) merchant_name = chk[0]["name"].as<std::string>();
-        bool isVisible = true;
-        std::string moderationStatus = "approved";
+        bool isVisible = false;
+        std::string moderationStatus = "pending";
         if (g_groq) {
             try {
                 services::ModerationResult mod = ::utils::moderateOnPool(title, category, description, "ar", 6, 8);
@@ -623,6 +623,9 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
                     r->setStatusCode(k422UnprocessableEntity);
                     cb(r);
                     return;
+                } else {
+                    isVisible = true;
+                    moderationStatus = "approved";
                 }
             } catch (const std::exception& e) {
                 isVisible = false;

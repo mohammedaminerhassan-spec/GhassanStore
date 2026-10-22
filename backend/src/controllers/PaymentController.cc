@@ -367,7 +367,7 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             try {
                 auto ownership = db->execSqlSync(
                     "SELECT plan_id FROM subscriptions WHERE user_id=$1 AND paypal_order_id=$2 "
-                    "AND status='pending' LIMIT 1", uid, orderId);
+                    "AND status IN ('pending','active') LIMIT 1", uid, orderId);
                 if (ownership.empty()) return errorResponse(drogon::k403Forbidden, "order_not_owned");
                 planId = ownership[0]["plan_id"].as<std::string>();
             } catch (const std::exception& e) {
@@ -433,13 +433,33 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             if (!trx) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             try {
                 trx->execSqlSync("SET LOCAL statement_timeout='30s'");
-                const auto already = trx->execSqlSync(
-                    "SELECT 1 FROM payments WHERE paypal_order_id=$1 AND status='completed' LIMIT 1", orderId);
-                if (!already.empty()) { trx.reset(); out["message"] = "already_completed"; return ::utils::jsonResponse(out); }
-                trx->execSqlSync(
+                const auto paymentWrite = trx->execSqlSync(
                     "INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_order_id) "
-                    "VALUES ($1,$2,$3,$4,'paypal','completed',$5) ON CONFLICT DO NOTHING",
+                    "VALUES ($1,$2,$3,$4,'paypal','completed',$5) "
+                    "ON CONFLICT (paypal_order_id) DO UPDATE SET status='completed' "
+                    "WHERE payments.user_id=EXCLUDED.user_id "
+                    "AND ROUND(payments.amount*100)::bigint=ROUND(EXCLUDED.amount*100)::bigint "
+                    "AND payments.currency=EXCLUDED.currency "
+                    "AND payments.status IN ('pending','failed','cancelled') RETURNING id",
                     drogon::utils::getUuid(), uid, centsToStr(capturedCents), capturedCurrency, orderId);
+                if (paymentWrite.empty()) {
+                    const auto existing = trx->execSqlSync(
+                        "SELECT user_id,ROUND(amount*100)::bigint AS amount_cents,currency,status "
+                        "FROM payments WHERE paypal_order_id=$1 FOR UPDATE", orderId);
+                    if (!existing.empty() &&
+                        existing[0]["user_id"].as<std::string>() == uid &&
+                        existing[0]["amount_cents"].as<long long>() == capturedCents &&
+                        existing[0]["currency"].as<std::string>() == capturedCurrency &&
+                        existing[0]["status"].as<std::string>() == "completed") {
+                        trx.reset();
+                        out["message"] = "already_completed";
+                        out["plan_id"] = planId;
+                        return ::utils::jsonResponse(out);
+                    }
+                    try { trx->rollback(); } catch (...) {}
+                    trx.reset();
+                    return errorResponse(drogon::k409Conflict, "payment_conflict");
+                }
                 trx->execSqlSync(
                     "DELETE FROM subscriptions WHERE user_id=$1 AND status IN ('active','pending','cancelled')", uid);
                 trx->execSqlSync(

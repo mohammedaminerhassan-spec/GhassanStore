@@ -513,9 +513,9 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                 auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
             }
         }
-        bool isVisible = true;
-        std::string publishStatus = "published";
-        std::string publishMessage = "published";
+        bool isVisible = false;
+        std::string publishStatus = "pending_moderation";
+        std::string publishMessage = "submitted_for_moderation";
         std::string finalDesc = desc;
         if (g_groq) {
             try {

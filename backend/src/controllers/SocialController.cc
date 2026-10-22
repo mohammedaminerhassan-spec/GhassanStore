@@ -489,15 +489,30 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         Json::Value e; e["error"]="rate_limited";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
-    if (g_groq && !text.empty()) {
+    if (!text.empty()) {
+        if (!g_groq) {
+            Json::Value e; e["error"] = "moderation_unavailable";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        }
         try {
             services::ModerationResult mod = ::utils::moderateOnPool("تعليق", "", text, "ar", 5, 7);
-            if (!mod.providerFailed && !mod.isSafe) {
-                Json::Value e; e["error"]="content_policy_violation";
-                e["reason"] = mod.reason.empty() ? "comment violated community safety guidelines" : mod.reason;
-                auto r=::utils::jsonResponse(e); r->setStatusCode(k422UnprocessableEntity); cb(r); return;
+            if (mod.providerFailed) {
+                Json::Value e; e["error"] = "moderation_unavailable";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
-        } catch (...) {}
+            if (!mod.isSafe) {
+                Json::Value e; e["error"] = "content_policy_violation";
+                e["reason"] = mod.reason.empty() ? "comment violated community safety guidelines" : mod.reason;
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k422UnprocessableEntity); cb(r); return;
+            }
+        } catch (const std::exception& e) {
+            LOG_WARN << "comment moderation failed closed: " << e.what();
+            Json::Value error; error["error"] = "moderation_unavailable";
+            auto r = ::utils::jsonResponse(error); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        } catch (...) {
+            Json::Value error; error["error"] = "moderation_unavailable";
+            auto r = ::utils::jsonResponse(error); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        }
     }
     try {
         auto db = resolveDb();
