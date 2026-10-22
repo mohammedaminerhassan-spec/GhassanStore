@@ -1109,8 +1109,8 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 auto cur = db->execSqlSync(
                     "SELECT title,COALESCE(description,'') AS description,COALESCE(category,'') AS category,"
                     "(NULLIF(logo_uri,'') IS NOT NULL AND logo_uri<>'default_logo') AS has_logo_media,"
-                    "(jsonb_typeof(images_uris_json)='array' AND jsonb_array_length(images_uris_json)>0) AS has_gallery_media,"
-                    "is_visible,moderation_status "
+                    "(CASE WHEN jsonb_typeof(images_uris_json)='array' THEN jsonb_array_length(images_uris_json)>0 ELSE false END) AS has_gallery_media,"
+                    "COALESCE(is_visible,false) AS is_visible,COALESCE(moderation_status,'pending') AS moderation_status "
                     "FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false",
                     id, uid);
                 if (cur.empty()) {
@@ -1165,7 +1165,8 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 LOG_WARN << "product-moderation: error, pending id=" << id << ": " << e.what();
             }
         }
-        if (contentChanged && visionReviewRequested && !g_groq)
+        // No moderation service means edited text/media cannot be approved.
+        if (contentChanged && !g_groq)
             modPending = true;
         if (sets.size() > 10) {
             // Reject before touching the database: the moderation state used
