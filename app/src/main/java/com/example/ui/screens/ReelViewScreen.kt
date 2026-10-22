@@ -74,13 +74,13 @@ fun ReelViewScreen(
             ReelFullScreenItem(
                 reel = currentReel,
                 isActive = !showComments,
-                isLiked = likedReelIds.contains(reel.id),
-                onLikeToggle = { viewModel.toggleReelLike(reel.id, reel.productId) },
-                isSaved = savedReelIds.contains(reel.id),
-                onSaveToggle = { viewModel.toggleSavedReel(reel.id) },
+                isLiked = likedReelIds.contains(currentReel.id),
+                onLikeToggle = { viewModel.toggleReelLike(currentReel.id, currentReel.productId) },
+                isSaved = savedReelIds.contains(currentReel.id),
+                onSaveToggle = { viewModel.toggleSavedReel(currentReel.id) },
                 lang = lang,
                 viewModel = viewModel,
-                isFollowingMerchant = reel.merchantId in followingIds,
+                isFollowingMerchant = currentReel.merchantId in followingIds,
                 onCommentsClick = { showComments = true },
                 onNavigateToProfile = onNavigateToProfile,
                 onProductClick = onProductClick
