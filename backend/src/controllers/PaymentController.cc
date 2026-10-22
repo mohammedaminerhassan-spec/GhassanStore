@@ -436,7 +436,7 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                 const auto paymentWrite = trx->execSqlSync(
                     "INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_order_id) "
                     "VALUES ($1,$2,$3,$4,'paypal','completed',$5) "
-                    "ON CONFLICT (paypal_order_id) DO UPDATE SET status='completed' "
+                    "ON CONFLICT (paypal_order_id) WHERE paypal_order_id IS NOT NULL DO UPDATE SET status='completed' "
                     "WHERE payments.user_id=EXCLUDED.user_id "
                     "AND ROUND(payments.amount*100)::bigint=ROUND(EXCLUDED.amount*100)::bigint "
                     "AND payments.currency=EXCLUDED.currency "
