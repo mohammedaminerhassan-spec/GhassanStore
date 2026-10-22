@@ -114,8 +114,20 @@ fun MerchantProfileScreen(
     val visitingReelsState by profileViewModel.visitingReels.collectAsStateWithLifecycle()
     val hasMoreVisitingProducts by profileViewModel.hasMoreVisitingProducts.collectAsStateWithLifecycle()
     val hasMoreVisitingReels by profileViewModel.hasMoreVisitingReels.collectAsStateWithLifecycle()
-    val activeProducts = visitingProductsState
-    val activeReels = visitingReelsState
+    val cachedMerchantProducts by remember(merchantId) {
+        shopViewModel.recentProductsForMerchant(merchantId, limit = 100)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val cachedMerchantReels by remember(merchantId) {
+        shopViewModel.recentReelsForMerchant(merchantId, limit = 100)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val activeProducts = remember(visitingProductsState, cachedMerchantProducts) {
+        (visitingProductsState + cachedMerchantProducts).filter { it.merchantId == merchantId }
+            .distinctBy { it.id }.sortedByDescending { it.dateAdded }
+    }
+    val activeReels = remember(visitingReelsState, cachedMerchantReels) {
+        (visitingReelsState + cachedMerchantReels).filter { it.merchantId == merchantId }
+            .distinctBy { it.id }.sortedByDescending { it.dateAdded }
+    }
     var selectedSubTab by remember { mutableIntStateOf(0) }
     val productGridState = rememberLazyGridState()
     val reelGridState = rememberLazyGridState()
@@ -207,7 +219,7 @@ fun MerchantProfileScreen(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                ProfileStat("${activeProducts.size}", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
+                ProfileStat("${merchant?.productsCount ?: activeProducts.size}", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
                 ProfileStat("$liveFollowers", if (lang == AppLanguage.ENGLISH) "Followers" else "متابعون")
                 ProfileStat("0", if (lang == AppLanguage.ENGLISH) "Following" else "أتابع")
             }

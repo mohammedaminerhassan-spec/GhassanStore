@@ -47,7 +47,11 @@ class ShopViewModel @Inject constructor(
     val allReels: StateFlow<List<ReelEntity>> = repository.getRecentVisibleReels(300)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     fun productsForMerchant(merchantId: String): Flow<List<ProductEntity>> =
-        if (merchantId.isBlank()) flowOf(emptyList()) else repository.getProductsByMerchant(merchantId)
+        if (merchantId.isBlank()) flowOf(emptyList()) else repository.getRecentProductsByMerchant(merchantId, limit = 100)
+    fun recentProductsForMerchant(merchantId: String, limit: Int = 100): Flow<List<ProductEntity>> =
+        repository.getRecentProductsByMerchant(merchantId, limit.coerceIn(1, 100))
+    fun recentReelsForMerchant(merchantId: String, limit: Int = 100): Flow<List<ReelEntity>> =
+        repository.getRecentReelsByMerchant(merchantId, limit.coerceIn(1, 100))
     // Room emits only the pages the pager has requested. Previously the feed
     // observed a Flow<List<ReelEntity>>, materializing the entire growing table.
     val pagedReels = repository.getPagedVisibleReels().cachedIn(viewModelScope)
