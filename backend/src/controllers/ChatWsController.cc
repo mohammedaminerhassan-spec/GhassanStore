@@ -187,25 +187,39 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
     }
     const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId]() {
         bool banned = true;
-        bool lookupSucceeded = false;
+        bool resultKnown = false;
+        bool refreshRedis = false;
+        const std::string cacheKey = ::utils::banCacheKey(userId);
         try {
-            auto db = g_db ? g_db : drogon::app().getDbClient();
-            if (!db) throw std::runtime_error("database unavailable");
-            auto r = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
-            // Missing rows fail closed, just like a ban. A successful query with
-            // no row is not evidence that this user may send messages.
-            if (!r.empty()) {
-                try { banned = !r[0]["is_banned"].isNull() && r[0]["is_banned"].as<bool>(); }
-                catch (...) {
-                    try {
-                        const std::string value = r[0]["is_banned"].as<std::string>();
-                        banned = value == "t" || value == "true" || value == "1";
-                    } catch (...) { banned = true; }
+            std::string cached;
+            bool redisHit = false;
+            try {
+                redisHit = ::utils::RedisCache::instance().get(cacheKey, cached) &&
+                    (cached == "0" || cached == "1");
+            } catch (...) {}
+            if (redisHit) {
+                // Redis is only a second-level cache for entries evicted early
+                // from L1. Do not refresh its TTL on hits: a short L1 reinsert
+                // avoids extending a stale ban decision indefinitely.
+                banned = (cached == "1");
+                resultKnown = true;
+            } else {
+                auto db = g_db ? g_db : drogon::app().getDbClient();
+                if (!db) throw std::runtime_error("database unavailable");
+                auto r = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
+                // Missing rows fail closed, just like a ban. A successful query with
+                // no row is not evidence that this user may send messages.
+                if (!r.empty()) {
+                    try { banned = !r[0]["is_banned"].isNull() && r[0]["is_banned"].as<bool>(); }
+                    catch (...) {
+                        try {
+                            const std::string value = r[0]["is_banned"].as<std::string>();
+                            banned = value == "t" || value == "true" || value == "1";
+                        } catch (...) { banned = true; }
+                    }
                 }
-            }
-            lookupSucceeded = true;
-            if (!banned) {
-                try { db->execSqlSync("UPDATE push_tokens SET last_seen_at=NOW() WHERE user_id=$1", userId); } catch (...) {}
+                resultKnown = true;
+                refreshRedis = true;
             }
         } catch (const std::exception& e) {
             LOG_ERROR << "WS ban check failed for " << userId << ": " << e.what();
@@ -214,11 +228,13 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
             banned = true;
         }
 
-        if (lookupSucceeded) {
+        if (resultKnown) {
             try {
-                ::utils::LruCache::instance().put(::utils::banCacheKey(userId), banned ? "1" : "0", 60);
-                ::utils::RedisCache::instance().set(::utils::banCacheKey(userId), banned ? "1" : "0", 60);
+                ::utils::LruCache::instance().put(cacheKey, banned ? "1" : "0", refreshRedis ? 60 : 10);
             } catch (...) {}
+            if (refreshRedis) {
+                try { ::utils::RedisCache::instance().set(cacheKey, banned ? "1" : "0", 60); } catch (...) {}
+            }
         }
 
         std::vector<std::function<void(bool)>> waiters;
