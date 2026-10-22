@@ -33,6 +33,8 @@ class ReelStore(
     private val media: MediaStore
 ) {
     fun getAllReels(): Flow<List<ReelEntity>> = shopDao.getAllReels()
+    fun getRecentVisibleReels(limit: Int = 300): Flow<List<ReelEntity>> =
+        shopDao.getRecentVisibleReels(limit.coerceIn(1, 500))
     fun getPagedVisibleReels(): Flow<PagingData<ReelEntity>> =
         Pager(
             config = PagingConfig(

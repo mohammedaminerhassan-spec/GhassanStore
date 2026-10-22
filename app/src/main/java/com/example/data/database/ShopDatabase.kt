@@ -279,6 +279,8 @@ interface ShopDao {
     fun observeReelById(id: String): Flow<ReelEntity?>
     @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT 1")
     fun observeFirstVisibleReel(): Flow<ReelEntity?>
+    @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT :limit")
+    fun getRecentVisibleReels(limit: Int): Flow<List<ReelEntity>>
     @Query("SELECT COUNT(*) FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%'")
     fun observeVisibleReelCount(): Flow<Int>
     @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC")

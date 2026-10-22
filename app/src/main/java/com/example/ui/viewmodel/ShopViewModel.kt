@@ -39,10 +39,15 @@ class ShopViewModel @Inject constructor(
     private val uploadTracker = ShopReelUploadTracker(viewModelScope)
     val currentUser: StateFlow<MerchantEntity?> = repository.currentUser
     suspend fun fetchCurrentAccount(): com.example.data.ai.remote.UserDto? = repository.fetchMe()
-    val allProducts: StateFlow<List<ProductEntity>> = repository.getAllProducts()
+    // Lightweight snapshots are used for selectors/recommendation hints only.
+    // The actual Home and Reels feeds use PagingSource and never retain the
+    // entire growing table in a StateFlow.
+    val allProducts: StateFlow<List<ProductEntity>> = repository.getRecentProducts(300)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allReels: StateFlow<List<ReelEntity>> = repository.getAllReels()
+    val allReels: StateFlow<List<ReelEntity>> = repository.getRecentVisibleReels(300)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    fun productsForMerchant(merchantId: String): Flow<List<ProductEntity>> =
+        if (merchantId.isBlank()) flowOf(emptyList()) else repository.getProductsByMerchant(merchantId)
     // Room emits only the pages the pager has requested. Previously the feed
     // observed a Flow<List<ReelEntity>>, materializing the entire growing table.
     val pagedReels = repository.getPagedVisibleReels().cachedIn(viewModelScope)

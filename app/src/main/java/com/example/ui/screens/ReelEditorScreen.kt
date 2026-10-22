@@ -90,11 +90,11 @@ fun ReelEditorScreen(
     var customThumbnailUri by remember { mutableStateOf<Uri?>(null) }
     var customAudioUri by remember { mutableStateOf<Uri?>(null) }
     var linkedProductId by rememberSaveable { mutableStateOf("") }
-    val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
     val sessionUser by viewModel.currentUser.collectAsStateWithLifecycle()
-    val sellerProducts = remember(allProducts, sessionUser?.id) {
-        allProducts.filter { it.merchantId == (sessionUser?.id ?: "") }
+    val sellerProductsFlow = remember(sessionUser?.id) {
+        viewModel.productsForMerchant(sessionUser?.id.orEmpty())
     }
+    val sellerProducts by sellerProductsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? -> uri?.let { customThumbnailUri = it } }

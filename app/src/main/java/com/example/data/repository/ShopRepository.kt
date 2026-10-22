@@ -121,6 +121,7 @@ class ShopRepository @Inject constructor(
     suspend fun resetMerchantPagination() = merchants.resetPagination()
     fun hasMoreMerchantPages(): Boolean = merchants.hasMoreMerchantPages()
     fun getAllReels(): Flow<List<ReelEntity>> = reels.getAllReels()
+    fun getRecentVisibleReels(limit: Int = 300): Flow<List<ReelEntity>> = reels.getRecentVisibleReels(limit)
     fun getPagedVisibleReels(): Flow<androidx.paging.PagingData<ReelEntity>> = reels.getPagedVisibleReels()
     fun observeReelById(id: String): Flow<ReelEntity?> = reels.observeReelById(id)
     fun observeVisibleReelCount(): Flow<Int> = reels.observeVisibleReelCount()
