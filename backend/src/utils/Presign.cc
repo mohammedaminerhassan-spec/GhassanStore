@@ -292,6 +292,22 @@ bool Presigner::presignHead(const std::string& objectKey, std::string& url, std:
     return presignForMethod(config_, "HEAD", objectKey, config_.expiresSeconds, url, error);
 }
 
+bool Presigner::presignGet(const std::string& objectKey, std::string& url, std::string& error) const
+{
+    if (!config_.enabled) {
+        error = "presigner_not_configured";
+        return false;
+    }
+    if (objectKey.empty() || objectKey.size() > 512 ||
+        objectKey.find("..") != std::string::npos || objectKey.find("//") != std::string::npos ||
+        objectKey[0] == '/' || objectKey.find('\r') != std::string::npos ||
+        objectKey.find('\n') != std::string::npos) {
+        error = "invalid_object_key";
+        return false;
+    }
+    return presignForMethod(config_, "GET", objectKey, config_.expiresSeconds, url, error);
+}
+
 std::string Presigner::publicUrl(const std::string& objectKey) const
 {
     if (objectKey.empty())

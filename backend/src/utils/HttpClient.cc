@@ -78,6 +78,24 @@ HttpClient::Response HttpClient::head(const std::string& url, long timeoutSec) {
     applyCommon(curl, timeoutSec);
     return perform(curl, std::move(res));
 }
+HttpClient::Response HttpClient::getRange(const std::string& url, long long start, long long end, long timeoutSec) {
+    Response res;
+    if (start < 0 || end < start || end - start > 4095) {
+        res.error = "invalid range";
+        return res;
+    }
+    CURL* curl = getThreadCurl();
+    if (!curl) { res.error = "curl init failed"; return res; }
+    const std::string range = std::to_string(start) + "-" + std::to_string(end);
+    res.body.reserve(static_cast<std::size_t>(end - start + 1));
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
+    curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
+    applyCommon(curl, timeoutSec);
+    return perform(curl, std::move(res));
+}
 
 HttpClient::Response HttpClient::deleteObject(const std::string& url, long timeoutSec) {
     Response res;

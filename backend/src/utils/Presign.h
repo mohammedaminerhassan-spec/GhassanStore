@@ -103,6 +103,9 @@ class Presigner
     bool presignHead(const std::string& objectKey,
                      std::string& url,
                      std::string& error) const;
+    bool presignGet(const std::string& objectKey,
+                    std::string& url,
+                    std::string& error) const;
 
     // The public URL of an object, used to store in the database.
     std::string publicUrl(const std::string& objectKey) const;

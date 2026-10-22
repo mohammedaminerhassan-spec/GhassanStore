@@ -18,6 +18,7 @@ public:
         std::string error;
     };
     Response head(const std::string& url, long timeoutSec = 8L);
+    Response getRange(const std::string& url, long long start, long long end, long timeoutSec = 8L);
     Response deleteObject(const std::string& url, long timeoutSec = 8L);
     Response deleteWithBasicAuthAndBody(const std::string& url,
                                         const std::string& username,
