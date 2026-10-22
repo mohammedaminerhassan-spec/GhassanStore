@@ -2,6 +2,9 @@ package com.example.data.repository
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
+import androidx.paging.PagingData
 import com.example.core.security.SecureStorage
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ProductEntity
@@ -34,6 +37,20 @@ class ProductStore(
     private val media: MediaStore,
     private val orders: OrdersRepository
 ) {
+    fun getRecentProducts(limit: Int = 300): Flow<List<ProductEntity>> =
+        shopDao.getRecentProducts(limit.coerceIn(1, 500))
+    fun getPagedProducts(category: String): Flow<PagingData<ProductEntity>> =
+        Pager(
+            config = PagingConfig(
+                pageSize = 20,
+                initialLoadSize = 20,
+                prefetchDistance = 8,
+                enablePlaceholders = false,
+                maxSize = 180
+            ),
+            pagingSourceFactory = { shopDao.getPagedProducts(category) }
+        ).flow
+
     fun getAllProducts(): Flow<List<ProductEntity>> = shopDao.getAllProducts()
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>> =
         shopDao.getProductsByMerchant(merchantId)

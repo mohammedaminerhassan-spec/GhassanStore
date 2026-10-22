@@ -81,6 +81,8 @@ class ProductViewModel @Inject constructor(
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
     fun setSearchQuery(q: String) { _searchQuery.value = q }
     @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun pagedLocalProducts(category: String): Flow<PagingData<ProductEntity>> =
+        repository.getPagedLocalProducts(category).cachedIn(viewModelScope)
     val pagedProducts: Flow<PagingData<ProductEntity>> = _searchQuery
         .debounce(300)
         .distinctUntilChanged()
@@ -110,7 +112,7 @@ class ProductViewModel @Inject constructor(
         loadJob?.cancel()
         _isLoading.value = true
         loadJob = viewModelScope.launch {
-            repository.getAllProducts()
+            repository.getRecentProducts(300)
                 .catch {
                     _isLoading.value = false
                     _error.value = "تعذر تحميل المنتجات"
@@ -165,7 +167,7 @@ class ProductViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val more = repository.loadMoreProducts()
-                if (!more) productsExhausted = true
+                if (!more && !repository.hasMoreProductPages()) productsExhausted = true
             } catch (_: Exception) {
             } finally {
                 loadingMoreProducts = false
