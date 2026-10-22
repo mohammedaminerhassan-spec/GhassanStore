@@ -101,6 +101,7 @@ private:
     void recordFailure();
     std::string host_ = "127.0.0.1";
     int port_ = 6379;
+    std::string username_;
     std::string password_;
 #ifdef HAVE_HIREDIS
     struct Pool;
