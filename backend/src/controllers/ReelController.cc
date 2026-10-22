@@ -764,7 +764,7 @@ void ReelController::update(const HttpRequestPtr& req, std::function<void(const 
         [this, req, id](auto&& workerCb) {
             this->updateBlocking(req, std::move(workerCb), id);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string auth = req->getHeader("Authorization");
@@ -787,7 +787,11 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        auto chk = db->execSqlSync("SELECT merchant_id, COALESCE(moderation_status,'approved') AS moderation_status FROM reels WHERE id=$1 AND is_deleted=false", id);
+        auto chk = db->execSqlSync(
+            "SELECT merchant_id, COALESCE(moderation_status,'approved') AS moderation_status, "
+            "COALESCE(title,'') AS title, COALESCE(category,'') AS category, "
+            "COALESCE(description,'') AS description, is_visible "
+            "FROM reels WHERE id=$1 AND is_deleted=false", id);
         if (chk.empty()) {
             Json::Value e; e["error"]="not_found";
             auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
@@ -796,6 +800,19 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             Json::Value e; e["error"]="forbidden";
             auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
         }
+        const std::string oldTitle = chk[0]["title"].as<std::string>();
+        const std::string oldCategory = chk[0]["category"].as<std::string>();
+        const std::string oldDescription = chk[0]["description"].as<std::string>();
+        const std::string oldModerationStatus = chk[0]["moderation_status"].as<std::string>();
+        const bool oldIsVisible = !chk[0]["is_visible"].isNull() && chk[0]["is_visible"].as<bool>();
+        const bool hasVisibilityField = j->isMember("is_visible") || j->isMember("isVisible");
+        const bool requestedVisibility = j->isMember("is_visible")
+            ? j->get("is_visible", true).asBool()
+            : j->get("isVisible", true).asBool();
+
+        std::string nextTitle = oldTitle;
+        std::string nextCategory = oldCategory;
+        std::string nextDescription = oldDescription;
         std::vector<std::string> sets;
         std::vector<std::string> vals;
         auto pushSet = [&](const std::string& col, const std::string& v, const char* cast = nullptr) {
@@ -808,31 +825,79 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             std::string desc = j->get("description","").asString();
             if (desc.empty()) desc = j->get("caption","").asString();
             if (desc.size() > 2000) desc.resize(2000);
+            nextDescription = desc;
             pushSet("description", desc);
         }
         if (j->isMember("title")) {
             std::string t = j->get("title","").asString();
             if (t.size() > 200) t.resize(200);
+            nextTitle = t;
             pushSet("title", t);
         }
         if (j->isMember("category")) {
             std::string c = j->get("category","").asString();
             if (c.size() > 100) c.resize(100);
+            nextCategory = c;
             pushSet("category", c);
         }
-        if (j->isMember("is_visible") || j->isMember("isVisible")) {
-            const bool vis = j->isMember("is_visible")
-                ? j->get("is_visible", true).asBool()
-                : j->get("isVisible", true).asBool();
-            if (vis) {
-                const std::string st = chk[0]["moderation_status"].isNull()
-                    ? "approved" : chk[0]["moderation_status"].as<std::string>();
-                if (st != "approved") {
-                    Json::Value e; e["error"]="reel_not_approved";
-                    auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+        // Any public-content change must pass moderation again. Previously an
+        // owner could edit the title, category or caption of an approved reel
+        // and retain its approved/visible flags without re-running moderation.
+        const bool contentChanged = nextTitle != oldTitle ||
+                                    nextCategory != oldCategory ||
+                                    nextDescription != oldDescription;
+        bool moderationPending = false;
+        bool responseVisible = oldIsVisible;
+        std::string responseModerationStatus = oldModerationStatus;
+        if (contentChanged) {
+            bool approved = false;
+            if (g_groq) {
+                try {
+                    const auto mod = ::utils::moderateOnPool(
+                        nextTitle, nextCategory, nextDescription, "ar", 6, 8);
+                    if (mod.providerFailed) {
+                        moderationPending = true;
+                    } else if (!mod.isSafe) {
+                        Json::Value e; e["error"]="content_policy_violation";
+                        e["reason"] = mod.reason.empty()
+                            ? "content violated community safety guidelines" : mod.reason;
+                        auto r = ::utils::jsonResponse(e);
+                        r->setStatusCode(k422UnprocessableEntity);
+                        cb(r);
+                        return;
+                    } else {
+                        approved = true;
+                    }
+                } catch (const std::exception& e) {
+                    LOG_WARN << "reel-update moderation unavailable; keeping updated content hidden for id="
+                             << id << ": " << e.what();
+                    moderationPending = true;
+                } catch (...) {
+                    moderationPending = true;
                 }
+            } else {
+                moderationPending = true;
             }
-            pushSet("is_visible", vis ? "true" : "false", "::boolean");
+
+            if (moderationPending) {
+                // Save the owner's edit but never leave unmoderated text public.
+                pushSet("is_visible", "false", "::boolean");
+                pushSet("moderation_status", "pending");
+                responseVisible = false;
+                responseModerationStatus = "pending";
+            } else if (approved) {
+                responseVisible = hasVisibilityField ? requestedVisibility : oldIsVisible;
+                pushSet("is_visible", responseVisible ? "true" : "false", "::boolean");
+                pushSet("moderation_status", "approved");
+                responseModerationStatus = "approved";
+            }
+        } else if (hasVisibilityField) {
+            if (requestedVisibility && oldModerationStatus != "approved") {
+                Json::Value e; e["error"]="reel_not_approved";
+                auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+            }
+            responseVisible = requestedVisibility;
+            pushSet("is_visible", requestedVisibility ? "true" : "false", "::boolean");
         }
         if (sets.empty()) {
             Json::Value out; out["id"]=id; out["message"]="updated";
@@ -853,14 +918,16 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         const std::string p1 = vals.size() > 1 ? vals[1] : id;
         const std::string p2 = vals.size() > 2 ? vals[2] : id;
         const std::string p3 = vals.size() > 3 ? vals[3] : id;
+        const std::string p4 = vals.size() > 4 ? vals[4] : id;
         switch (n) {
             case 1: upd = db->execSqlSync(sql, p0, id, uid); break;
             case 2: upd = db->execSqlSync(sql, p0, p1, id, uid); break;
             case 3: upd = db->execSqlSync(sql, p0, p1, p2, id, uid); break;
             case 4: upd = db->execSqlSync(sql, p0, p1, p2, p3, id, uid); break;
+            case 5: upd = db->execSqlSync(sql, p0, p1, p2, p3, p4, id, uid); break;
             default: break;
         }
-        if (n > 4) {
+        if (n > 5) {
             Json::Value e; e["error"]="too many fields";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
         }
@@ -874,6 +941,10 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         Json::Value out;
         out["id"]=id;
         out["message"]="updated";
+        if (contentChanged) {
+            out["moderation_status"] = responseModerationStatus;
+            out["is_visible"] = responseVisible;
+        }
         cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
         Json::Value err; err["error"]="internal";
