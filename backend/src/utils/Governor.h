@@ -3,6 +3,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <string>
 
 namespace utils
 {
@@ -61,10 +63,10 @@ class Governor
 
     struct Limits
     {
-        int light{8192};
-        int normal{1024};
-        int heavy{64};
-        int bulk{16};
+        int light{2048};
+        int normal{128};
+        int heavy{12};
+        int bulk{2};
     };
 
     struct Stats

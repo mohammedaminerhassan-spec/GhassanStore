@@ -165,21 +165,21 @@ void WorkerPools::startAll() {
              << " moderation=" << t[10] << " ai=" << t[11] << " auth=" << t[12]
              << " analytics=" << t[13] << " metrics=" << t[14]
              << " | fixed threads: drogon_io + heartbeat + metrics_collector + redis_subscriber";
-    cpuPool().start(t[0], readCap("CPU_QUEUE_CAPACITY", 256, 16384));
-    criticalPool().start(t[1], readCap("CRITICAL_QUEUE_CAPACITY", 256, 16384));
-    callPool().start(t[2], readCap("CALL_QUEUE_CAPACITY", 64, 8192));
-    adminPool().start(t[3], readCap("ADMIN_QUEUE_CAPACITY", 32, 4096));
-    healthPool().start(t[4], readCap("HEALTH_QUEUE_CAPACITY", 16, 2048));
-    readPool().start(t[5], readCap("READ_QUEUE_CAPACITY", 512, 32768));
-    chatPool().start(t[6], readCap("CHAT_QUEUE_CAPACITY", 512, 16384));
-    notificationPool().start(t[7], readCap("NOTIF_QUEUE_CAPACITY", 512, 32768));
-    mediaPool().start(t[8], readCap("MEDIA_QUEUE_CAPACITY", 64, 8192));
-    webhookPool().start(t[9], readCap("WEBHOOK_QUEUE_CAPACITY", 256, 8192));
-    moderationPool().start(t[10], readCap("MODERATION_QUEUE_CAPACITY", 128, 8192));
-    aiPool().start(t[11], readCap("AI_QUEUE_CAPACITY", 64, 8192));
-    authPool().start(t[12], readCap("AUTH_QUEUE_CAPACITY", 128, 8192));
-    analyticsPool().start(t[13], readCap("ANALYTICS_QUEUE_CAPACITY", 256, 16384));
-    metricsPool().start(t[14], readCap("METRICS_QUEUE_CAPACITY", 256, 8192));
+    cpuPool().start(t[0], readCap("CPU_QUEUE_CAPACITY", 128, 16384));
+    criticalPool().start(t[1], readCap("CRITICAL_QUEUE_CAPACITY", 128, 16384));
+    callPool().start(t[2], readCap("CALL_QUEUE_CAPACITY", 32, 8192));
+    adminPool().start(t[3], readCap("ADMIN_QUEUE_CAPACITY", 16, 4096));
+    healthPool().start(t[4], readCap("HEALTH_QUEUE_CAPACITY", 8, 2048));
+    readPool().start(t[5], readCap("READ_QUEUE_CAPACITY", 128, 32768));
+    chatPool().start(t[6], readCap("CHAT_QUEUE_CAPACITY", 128, 16384));
+    notificationPool().start(t[7], readCap("NOTIF_QUEUE_CAPACITY", 128, 32768));
+    mediaPool().start(t[8], readCap("MEDIA_QUEUE_CAPACITY", 16, 8192));
+    webhookPool().start(t[9], readCap("WEBHOOK_QUEUE_CAPACITY", 64, 8192));
+    moderationPool().start(t[10], readCap("MODERATION_QUEUE_CAPACITY", 32, 8192));
+    aiPool().start(t[11], readCap("AI_QUEUE_CAPACITY", 32, 8192));
+    authPool().start(t[12], readCap("AUTH_QUEUE_CAPACITY", 32, 8192));
+    analyticsPool().start(t[13], readCap("ANALYTICS_QUEUE_CAPACITY", 64, 16384));
+    metricsPool().start(t[14], readCap("METRICS_QUEUE_CAPACITY", 64, 8192));
 }
 void WorkerPools::stopAll() {
     // Use a shared base deadline for fast pools, but give auth/critical more time

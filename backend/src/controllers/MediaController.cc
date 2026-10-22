@@ -132,7 +132,8 @@ void MediaController::upload(const HttpRequestPtr& req, std::function<void(const
         [req](auto&& workerCb) {
             uploadBlocking(req, std::move(workerCb));
         },
-        std::move(cb));
+        std::move(cb),
+        ::utils::Governor::Class::Heavy);
 }
 void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string auth = req->getHeader("Authorization");
