@@ -352,7 +352,7 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
         }
         out["approval_url"] = approval;
         return ::utils::jsonResponse(out);
-    }, std::move(cb));
+    }, std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     const std::string uid = authUser(req);
@@ -494,7 +494,7 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
         out["message"] = "payment_completed";
         out["plan_id"] = planId;
         return ::utils::jsonResponse(out);
-    }, std::move(cb));
+    }, std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void PaymentController::subscriptionStatus(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     const std::string uid = authUser(req);
@@ -796,5 +796,5 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
             return errorResponse(drogon::k500InternalServerError, "webhook_processing_failed");
         }
         return drogon::HttpResponse::newHttpResponse();
-    }, std::move(cb));
+    }, std::move(cb), ::utils::Governor::Class::Heavy);
 }
