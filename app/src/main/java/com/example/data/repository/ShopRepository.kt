@@ -118,6 +118,7 @@ class ShopRepository @Inject constructor(
     fun getAllReels(): Flow<List<ReelEntity>> = reels.getAllReels()
     fun getPagedVisibleReels(): Flow<androidx.paging.PagingData<ReelEntity>> = reels.getPagedVisibleReels()
     fun observeReelById(id: String): Flow<ReelEntity?> = reels.observeReelById(id)
+    fun observeVisibleReelCount(): Flow<Int> = reels.observeVisibleReelCount()
     suspend fun getReelById(id: String): ReelEntity? = reels.getReelById(id)
     suspend fun insertReel(reel: ReelEntity) = reels.insertReel(reel)
     suspend fun refreshReelRemoteUrls(reelId: String, videoUri: String, thumbnailUri: String, audioUri: String) = reels.refreshReelRemoteUrls(reelId, videoUri, thumbnailUri, audioUri)

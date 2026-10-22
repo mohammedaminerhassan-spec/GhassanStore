@@ -45,6 +45,7 @@ class ReelStore(
             pagingSourceFactory = { shopDao.getPagedVisibleReels() }
         ).flow
     fun observeReelById(id: String): Flow<ReelEntity?> = shopDao.observeReelById(id)
+    fun observeVisibleReelCount(): Flow<Int> = shopDao.observeVisibleReelCount()
     suspend fun getReelById(id: String): ReelEntity? = shopDao.getReelById(id)
     suspend fun insertReel(reel: ReelEntity) {
         val user = session.currentUserValue()
