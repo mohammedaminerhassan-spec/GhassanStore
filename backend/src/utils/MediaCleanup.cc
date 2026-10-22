@@ -305,8 +305,12 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     if (u.rfind(kPrivatePrefix, 0) == 0) return true;
     if (u.rfind("https://", 0) != 0) return false;
     std::string host = u.substr(8);
-    const auto slash = host.find('/');
-    if (slash != std::string::npos) host = host.substr(0, slash);
+    const auto authorityEnd = host.find_first_of("/?#");
+    if (authorityEnd != std::string::npos) host = host.substr(0, authorityEnd);
+    // Public media URLs must not contain credentials. Besides being unnecessary
+    // for public assets, userinfo can confuse naive host parsing (for example,
+    // "trusted.example:443@attacker.example") and bypass an allowlist.
+    if (host.find('@') != std::string::npos) return false;
     if (host.empty() || host.size() > 253) return false;
     for (auto& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     const auto colon = host.find(':');

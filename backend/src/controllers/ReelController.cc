@@ -173,7 +173,9 @@ bool mediaUrlOk(const std::string& u, bool allowEmpty) {
     const std::string after = u.substr(8);
     const auto slash = after.find('/');
     std::string host = (slash == std::string::npos) ? after : after.substr(0, slash);
-    if (host.empty()) return false;
+    // Userinfo is never valid for a public media URL and can confuse host
+    // allowlisting if a colon is mistaken for the port separator.
+    if (host.empty() || host.find('@') != std::string::npos) return false;
     return hostAllowed(host);
 }
 int readBoundedInt(const Json::Value& j, const char* key, int lo, int hi, int def) {
