@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.paging.cachedIn
 import com.example.core.security.StorageKeys
 import com.example.data.database.CommentEntity
 import com.example.data.database.MerchantEntity
@@ -42,6 +43,9 @@ class ShopViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allReels: StateFlow<List<ReelEntity>> = repository.getAllReels()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    // Room emits only the pages the pager has requested. Previously the feed
+    // observed a Flow<List<ReelEntity>>, materializing the entire growing table.
+    val pagedReels = repository.getPagedVisibleReels().cachedIn(viewModelScope)
     val allMerchants: StateFlow<List<MerchantEntity>> = repository.getAllMerchants()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val reelUploadState: StateFlow<ReelUploadState?> = uploadTracker.reelUploadState
@@ -191,14 +195,9 @@ class ShopViewModel @Inject constructor(
         val matchedLang = AppLanguage.entries.find { it.code == langCode } ?: AppLanguage.ARABIC
         _appLanguage.value = matchedLang
         viewModelScope.launch {
-            allProducts.collect { products ->
-                _reelCategoryMap.value = products.associate { p -> p.id to p.category }
-            }
-        }
-        viewModelScope.launch {
             try {
                 kotlinx.coroutines.withTimeout(3000) {
-                    allReels.firstOrNull { it.isNotEmpty() }
+                    repository.observeVisibleReelCount().first { it > 0 }
                 }
             } catch (_: Exception) { }
             _reelsLoading.value = false
@@ -260,13 +259,14 @@ class ShopViewModel @Inject constructor(
             } catch (_: Exception) {}
         }
     }
-    fun fetchReelById(reelId: String) { viewModelScope.launch {
+    suspend fun fetchReelById(reelId: String): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
             try {
                 val resp = aiApiService.getReelById(reelId)
-                if (!resp.isSuccessful) return@launch
-                val dto = resp.body() ?: return@launch
+                if (!resp.isSuccessful) return@withContext false
+                val dto = resp.body() ?: return@withContext false
                 repository.insertReel(
-                    com.example.data.database.ReelEntity(
+                    ReelEntity(
                         id = dto.id,
                         productId = dto.productId,
                         videoUri = dto.videoUri,
@@ -277,16 +277,24 @@ class ShopViewModel @Inject constructor(
                         likesCount = dto.likesCount,
                         merchantId = dto.merchantId,
                         merchantName = dto.merchantName,
-                        merchantAvatar = dto.merchantAvatar
-                    )
+                        merchantAvatar = dto.merchantAvatar,
+                        isVisible = dto.isVisible,
+                        dateAdded = if (dto.dateAdded != 0L) dto.dateAdded else System.currentTimeMillis()
+                    ).resolved()
                 )
-            } catch (_: Exception) { }
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
         }
-    }
+    fun observeReelById(reelId: String) = repository.observeReelById(reelId)
+    fun observeProductById(productId: String) = repository.observeProductById(productId)
     fun toggleReelLike(reelId: String, productId: String?) { viewModelScope.launch {
             val isLikedNow = engagementRepository.toggleLikedReel(reelId)
             if (productId != null) {
-                val category = allProducts.value.find { it.id == productId }?.category
+                val category = repository.fetchProductById(productId)?.category
                 if (category != null) {
                     engagementRepository.updateLikedCategory(category, if (isLikedNow) 1 else -1)
                 }
@@ -296,7 +304,7 @@ class ShopViewModel @Inject constructor(
                 engagementRepository.setFavorite(productId, isLikedNow)
             }
             if (isLikedNow) {
-                val matchedReel = allReels.value.find { it.id == reelId }
+                val matchedReel = repository.getReelById(reelId)
                 val textMsg = if (matchedReel != null) {
                     "لقد حظي المنتج ${matchedReel.description.take(15)} بإعجاب جديد"
                 } else {
