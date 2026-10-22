@@ -134,10 +134,12 @@ bool isWsBannedCached(const std::string& userId, bool& known) {
     if (auto c = ::utils::LruCache::instance().get(key)) { known = true; return *c == "1"; }
     return false;
 }
+// Each waiter retains its original frame until the ban lookup completes.
+// A slow database must not turn incoming WebSocket traffic into an unbounded
+// per-user heap queue. Excess frames fail closed by disconnecting that sender.
+constexpr std::size_t kMaxWsBanWaitersPerUser = 4;
 struct WsBanInFlightState {
     std::mutex mutex;
-    // Coalesce a single database lookup per user while preserving every
-    // bounded/rate-limited frame waiting for that lookup to complete.
     std::unordered_map<std::string, std::vector<std::function<void(bool)>>> waiters;
 };
 WsBanInFlightState& wsBanInFlightState() {
@@ -164,12 +166,24 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
         try { if (completion) completion(true); } catch (...) {}
         return;
     }
+    bool waiterOverflow = false;
     {
         auto& state = wsBanInFlightState();
         std::lock_guard<std::mutex> lk(state.mutex);
         auto [it, inserted] = state.waiters.try_emplace(userId);
-        it->second.push_back(std::move(completion));
-        if (!inserted) return;
+        if (it->second.size() >= kMaxWsBanWaitersPerUser) {
+            waiterOverflow = true;
+        } else {
+            it->second.push_back(std::move(completion));
+            if (!inserted) return;
+        }
+    }
+    if (waiterOverflow) {
+        LOG_WARN << "WS ban lookup waiter limit reached; dropping connection frame for user " << userId;
+        std::vector<std::function<void(bool)>> overflow;
+        overflow.push_back(std::move(completion));
+        dispatchWsBanWaiters(std::move(overflow), true);
+        return;
     }
     const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId]() {
         bool banned = true;
