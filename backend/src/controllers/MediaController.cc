@@ -691,15 +691,18 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         }
         bool assetUpdated = false;
         try {
-            db->execSqlSync(
+            const auto updated = db->execSqlSync(
                 "UPDATE media_assets SET byte_size=$1::bigint, deleted_at=NULL, purged_at=NULL "
-                "WHERE storage_kind='object' AND object_key=$2 AND owner_id=$3",
+                "WHERE storage_kind='object' AND object_key=$2 AND owner_id=$3 RETURNING id",
                 std::to_string(size), objectKey, uid);
-            assetUpdated = true;
+            assetUpdated = !updated.empty();
         } catch (const std::exception& e) {
             LOG_WARN << "media complete: could not update the asset: " << e.what();
         } catch (...) {}
         if (!assetUpdated) {
+            // The upload reservation belongs to this user. Releasing it is safe
+            // when we cannot reattach the completed object to its registry row.
+            try { db->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size)); } catch (...) {}
             Json::Value e; e["error"] = "asset_registration_failed";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
