@@ -393,7 +393,7 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
                     try { banned = !r[0]["is_banned"].isNull() && r[0]["is_banned"].as<bool>(); }
                     catch (...) {
                         try { const std::string s = r[0]["is_banned"].as<std::string>(); banned = (s == "t" || s == "true" || s == "1"); }
-                        catch (...) { banned = false; }
+                        catch (...) { banned = true; }
                     }
                 } // A missing merchant row remains banned (fail closed).
             } else {
