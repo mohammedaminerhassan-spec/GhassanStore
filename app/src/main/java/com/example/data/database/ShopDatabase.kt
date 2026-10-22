@@ -408,6 +408,8 @@ interface ShopDao {
     suspend fun getReelOutboxById(id: String): ReelOutboxEntity?
     @Query("SELECT * FROM reel_outbox WHERE status IN ('PENDING','UPLOADING') ORDER BY createdAt ASC")
     suspend fun getPendingReelOutbox(): List<ReelOutboxEntity>
+    @Query("SELECT * FROM reel_outbox WHERE merchantId = :merchantId AND status IN ('PENDING','UPLOADING') ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun getPendingReelOutboxForMerchant(merchantId: String, limit: Int = 100): List<ReelOutboxEntity>
     @Query("UPDATE reel_outbox SET status = :status, updatedAt = :now WHERE id = :id")
     suspend fun updateReelOutboxStatus(id: String, status: String, now: Long = System.currentTimeMillis())
     @Query("UPDATE reel_outbox SET status = 'PENDING', failureReason = :reason, retryCount = retryCount + 1, updatedAt = :now WHERE id = :id")
