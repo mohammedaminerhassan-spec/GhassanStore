@@ -67,6 +67,9 @@ fun VoiceCallScreen(
     var isCallActive by remember { mutableStateOf(false) }
     var finished by remember { mutableStateOf(false) }
     var permissionReady by remember { mutableStateOf(false) }
+    // Token fetch and RTC creation are single-flight. A call can be signalled
+    // as accepted and permissions can complete nearly simultaneously.
+    var joinInProgress by remember { mutableStateOf(false) }
     var agoraManager by remember { mutableStateOf<AgoraCallManager?>(null) }
     val session by CallSessionManager.session.collectAsStateWithLifecycle()
     fun endCallLocally(notifyBackend: Boolean, showToast: String? = null) {
@@ -93,33 +96,65 @@ fun VoiceCallScreen(
         onBack()
     }
     fun startJoin() {
-        val s = session ?: return
+        // Read from the source-of-truth session, not a potentially older UI
+        // snapshot held by a long-lived event collector.
+        val s = CallSessionManager.session.value ?: return
+        if (finished || joinInProgress || agoraManager != null) return
+        joinInProgress = true
         scope.launch {
-            val tokenInfo = CallRepository.fetchAgoraToken(s.channel)
-            if (tokenInfo == null || tokenInfo.token.isBlank() || tokenInfo.app_id.isBlank()) {
+            try {
+                val tokenInfo = CallRepository.fetchAgoraToken(s.channel)
+                // The user can end/switch calls while token issuance is in flight.
+                // Do not create an RTC engine for a session that no longer exists.
+                if (finished || CallSessionManager.session.value?.callId != s.callId) {
+                    joinInProgress = false
+                    return@launch
+                }
+                val rtcUid = tokenInfo?.uid
+                    ?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }
+                    ?.toInt()
+                if (tokenInfo == null || tokenInfo.token.isBlank() ||
+                    tokenInfo.app_id.isBlank() || tokenInfo.channel_name != s.channel ||
+                    tokenInfo.expires_in <= 0 || rtcUid == null) {
+                    joinInProgress = false
+                    endCallLocally(true, "تعذر الاتصال بخادم المكالمات")
+                    return@launch
+                }
+                    val manager = AgoraCallManager(
+                        context, tokenInfo.app_id, s.channel, tokenInfo.token, rtcUid, isVideo = false
+                    )
+                    manager.listener = object : AgoraCallManager.Listener {
+                        override fun onJoined() {
+                            isCallActive = true
+                            CallSessionManager.markConnected()
+                            scope.launch { startCallForegroundService(context, false) }
+                        }
+                        override fun onRemoteUserJoined(uid: Int) {
+                            isCallActive = true
+                            CallSessionManager.markConnected()
+                        }
+                        override fun onRemoteUserOffline(uid: Int) {
+                            endCallLocally(false, "انتهت المكالمة")
+                        }
+                        override fun onError(code: Int) {
+                            endCallLocally(true, "خطأ في المكالمة ($code)")
+                        }
+                    }
+                if (finished || CallSessionManager.session.value?.callId != s.callId) {
+                    try { manager.leave() } catch (_: Exception) {}
+                    joinInProgress = false
+                    return@launch
+                }
+                agoraManager = manager
+                joinInProgress = false
+                manager.join()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                joinInProgress = false
+                throw e
+            } catch (_: Exception) {
+                joinInProgress = false
                 endCallLocally(true, "تعذر الاتصال بخادم المكالمات")
-                return@launch
             }
-            val manager = AgoraCallManager(context, tokenInfo.app_id, s.channel, tokenInfo.token, try { tokenInfo.uid.toString().toIntOrNull() ?: 0 } catch (_: Exception) { 0 }, isVideo = false)
-            manager.listener = object : AgoraCallManager.Listener {
-                override fun onJoined() {
-                    isCallActive = true
-                    CallSessionManager.markConnected()
-                    scope.launch { startCallForegroundService(context, false) }
-                }
-                override fun onRemoteUserJoined(uid: Int) {
-                    isCallActive = true
-                    CallSessionManager.markConnected()
-                }
-                override fun onRemoteUserOffline(uid: Int) {
-                    endCallLocally(false, "انتهت المكالمة")
-                }
-                override fun onError(code: Int) {
-                    endCallLocally(true, "خطأ في المكالمة ($code)")
-                }
-            }
-            agoraManager = manager
-            manager.join()
         }
     }
     val audioPermissionLauncher = rememberLauncherForActivityResult(
@@ -183,6 +218,10 @@ fun VoiceCallScreen(
             @Suppress("UNUSED_EXPRESSION") latestManager
         }
     }
+    // A Unit-keyed collector outlives recompositions; always invoke the latest
+    // permission state and latest join callback from that collector.
+    val latestPermissionReady by rememberUpdatedState(permissionReady)
+    val latestStartJoin by rememberUpdatedState(newValue = { startJoin() })
     LaunchedEffect(Unit) {
         CallSessionManager.events.collect { event ->
             when (event) {
@@ -190,7 +229,7 @@ fun VoiceCallScreen(
                     if (event.callId == CallSessionManager.session.value?.callId) {
                         isCallActive = true
                         CallSessionManager.markConnected()
-                        if (permissionReady) startJoin()
+                        if (latestPermissionReady) latestStartJoin()
                         else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }

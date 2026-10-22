@@ -71,6 +71,9 @@ fun VideoCallScreen(
     var showControls by remember { mutableStateOf(true) }
     var finished by remember { mutableStateOf(false) }
     var permissionReady by remember { mutableStateOf(false) }
+    // Token fetch and RTC creation are single-flight. A call can be signalled
+    // as accepted and permissions can complete nearly simultaneously.
+    var joinInProgress by remember { mutableStateOf(false) }
     var agoraManager by remember { mutableStateOf<AgoraCallManager?>(null) }
     var remoteUid by remember { mutableStateOf<Int?>(null) }
     var localSurface by remember { mutableStateOf<SurfaceView?>(null) }
@@ -98,35 +101,67 @@ fun VideoCallScreen(
         onBack()
     }
     fun startJoin() {
-        val s = session ?: return
+        // Read from the source-of-truth session, not a potentially older UI
+        // snapshot held by a long-lived event collector.
+        val s = CallSessionManager.session.value ?: return
+        if (finished || joinInProgress || agoraManager != null) return
+        joinInProgress = true
         scope.launch {
-            val tokenInfo = CallRepository.fetchAgoraToken(s.channel)
-            if (tokenInfo == null || tokenInfo.token.isBlank() || tokenInfo.app_id.isBlank()) {
+            try {
+                val tokenInfo = CallRepository.fetchAgoraToken(s.channel)
+                // The user can end/switch calls while token issuance is in flight.
+                // Do not create an RTC engine for a session that no longer exists.
+                if (finished || CallSessionManager.session.value?.callId != s.callId) {
+                    joinInProgress = false
+                    return@launch
+                }
+                val rtcUid = tokenInfo?.uid
+                    ?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }
+                    ?.toInt()
+                if (tokenInfo == null || tokenInfo.token.isBlank() ||
+                    tokenInfo.app_id.isBlank() || tokenInfo.channel_name != s.channel ||
+                    tokenInfo.expires_in <= 0 || rtcUid == null) {
+                    joinInProgress = false
+                    endCallLocally(true, "تعذر الاتصال بخادم المكالمات")
+                    return@launch
+                }
+                    val manager = AgoraCallManager(
+                        context, tokenInfo.app_id, s.channel, tokenInfo.token, rtcUid, isVideo = true
+                    )
+                    manager.listener = object : AgoraCallManager.Listener {
+                        override fun onJoined() {
+                            isCallConnected = true
+                            CallSessionManager.markConnected()
+                            scope.launch { startCallForegroundService(context, true) }
+                        }
+                        override fun onRemoteUserJoined(uid: Int) {
+                            isCallConnected = true
+                            CallSessionManager.markConnected()
+                            remoteUid = uid
+                        }
+                        override fun onRemoteUserOffline(uid: Int) {
+                            if (remoteUid == uid) remoteUid = null
+                            endCallLocally(false, "انتهت المكالمة")
+                        }
+                        override fun onError(code: Int) {
+                            endCallLocally(true, "خطأ في المكالمة ($code)")
+                        }
+                    }
+                if (finished || CallSessionManager.session.value?.callId != s.callId) {
+                    try { manager.leave() } catch (_: Exception) {}
+                    joinInProgress = false
+                    return@launch
+                }
+                agoraManager = manager
+                joinInProgress = false
+                manager.join()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                joinInProgress = false
+                throw e
+            } catch (_: Exception) {
+                joinInProgress = false
                 endCallLocally(true, "تعذر الاتصال بخادم المكالمات")
-                return@launch
             }
-            val manager = AgoraCallManager(context, tokenInfo.app_id, s.channel, tokenInfo.token, try { tokenInfo.uid.toString().toIntOrNull() ?: 0 } catch (_: Exception) { 0 }, isVideo = true)
-            manager.listener = object : AgoraCallManager.Listener {
-                override fun onJoined() {
-                    isCallConnected = true
-                    CallSessionManager.markConnected()
-                    scope.launch { startCallForegroundService(context, true) }
-                }
-                override fun onRemoteUserJoined(uid: Int) {
-                    isCallConnected = true
-                    CallSessionManager.markConnected()
-                    remoteUid = uid
-                }
-                override fun onRemoteUserOffline(uid: Int) {
-                    if (remoteUid == uid) remoteUid = null
-                    endCallLocally(false, "انتهت المكالمة")
-                }
-                override fun onError(code: Int) {
-                    endCallLocally(true, "خطأ في المكالمة ($code)")
-                }
-            }
-            agoraManager = manager
-            manager.join()
         }
     }
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -193,6 +228,10 @@ fun VideoCallScreen(
             @Suppress("UNUSED_EXPRESSION") latestVideoManager
         }
     }
+    // A Unit-keyed collector outlives recompositions; always invoke the latest
+    // permission state and latest join callback from that collector.
+    val latestPermissionReady by rememberUpdatedState(permissionReady)
+    val latestStartJoin by rememberUpdatedState(newValue = { startJoin() })
     LaunchedEffect(Unit) {
         CallSessionManager.events.collect { event ->
             when (event) {
@@ -200,7 +239,7 @@ fun VideoCallScreen(
                     if (event.callId == CallSessionManager.session.value?.callId) {
                         isCallConnected = true
                         CallSessionManager.markConnected()
-                        if (permissionReady) startJoin()
+                        if (latestPermissionReady) latestStartJoin()
                         else permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA))
                     }
                 }
