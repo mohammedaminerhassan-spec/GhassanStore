@@ -89,24 +89,6 @@ fun ExploreScreen(
         try { cm.registerDefaultNetworkCallback(cb) } catch (_: Exception) {}
         awaitDispose { try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {} }
     }
-    if (!isReelsOnline) {
-        Box(
-            modifier = modifier.fillMaxSize().background(LocalAppColors.current.background),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Icon(Icons.Default.WifiOff, contentDescription = "لا يوجد اتصال", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(64.dp))
-                Text("لا يوجد اتصال بالإنترنت", color = LocalAppColors.current.onBackground, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text("يرجى التحقق من اتصالك والمحاولة مرة أخرى", color = LocalAppColors.current.onSurfaceMuted, fontSize = 14.sp)
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(onClick = { retryTrigger++ },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))) {
-                    Text("تحديث", color = Color.White)
-                }
-            }
-        }
-        return
-    }
     val fallbackLang by viewModel.appLanguage.collectAsStateWithLifecycle()
     val effectiveLang = lang ?: fallbackLang
     val reels = viewModel.pagedReels.collectAsLazyPagingItems()
@@ -149,6 +131,26 @@ fun ExploreScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
+        if (!isReelsOnline) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 42.dp, start = 12.dp, end = 12.dp)
+                    .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(18.dp))
+                    .clickable { retryTrigger++ }
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.WifiOff, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
+                Text(
+                    "غير متصل — يعرض التطبيق المحتوى المحفوظ",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    maxLines = 1
+                )
+            }
+        }
         when {
             reels.isEmpty() && reelsLoading && !skeletonTimeout -> {
                 ReelSkeletonLoader()
