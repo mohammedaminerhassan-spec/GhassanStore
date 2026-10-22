@@ -638,7 +638,9 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
     // so a large backlog or a slow provider cannot occupy that worker for
     // minutes; the next scheduled sweep continues with the remaining rows.
     constexpr int kMaxObjectDeletesPerSweep = 4;
+    constexpr int kMaxCloudinaryDeletesPerSweep = 4;
     int objectDeleteAttempts = 0;
+    int cloudinaryDeleteAttempts = 0;
     for (const auto& row : rows) {
         const std::string id = row["id"].as<std::string>();
         const std::string storage = row["storage_kind"].isNull() ? "" : row["storage_kind"].as<std::string>();
@@ -682,6 +684,12 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
                     // failure; keep the row eligible so adding credentials can repair it.
                     continue;
                 }
+                if (cloudinaryDeleteAttempts >= kMaxCloudinaryDeletesPerSweep) {
+                    // Defer remaining remote objects to a later sweep without
+                    // charging a retry or monopolizing the media pool on a large backlog.
+                    continue;
+                }
+                ++cloudinaryDeleteAttempts;
                 const std::string endpoint = "https://api.cloudinary.com/v1_1/" +
                     cloudName + "/resources/" + resourceType + "/upload";
                 const std::string body = "public_ids%5B%5D=" + formEncode(publicId);
