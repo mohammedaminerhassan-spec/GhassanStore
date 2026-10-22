@@ -55,8 +55,23 @@ std::vector<std::string> readImageList(const Json::Value& j, size_t cap) {
         std::string v = raw;
         if (v.rfind("data:", 0) == 0) return;
         if (!urlCharsOk(v)) return;
-        if (v.size() > 12 && v.compare(v.size() - 12, 12, "/uploads/prod") == 0) return;
-        if (v.size() > 22 && v.compare(v.size() - 22, 22, "/api/v1/media/private/") == 0) return;
+        // Product image URLs are public. Never allow a private-media endpoint
+        // to be attached to a public product, whether the URL is relative or
+        // absolute (the previous suffix comparison missed normal URLs ending
+        // in a private asset id).
+        const auto schemeEnd = v.find("://");
+        const auto pathStart = schemeEnd == std::string::npos ? 0 : v.find('/', schemeEnd + 3);
+        if (pathStart != std::string::npos) {
+            const std::string privateApiPrefix = "/api/v1/media/private/";
+            const std::string privateUploadPrefix = "/uploads/private/";
+            if (v.compare(pathStart, privateApiPrefix.size(), privateApiPrefix) == 0 ||
+                v.compare(pathStart, privateUploadPrefix.size(), privateUploadPrefix) == 0) return;
+        }
+        // Match logo_uri/reels_uri validation: only HTTPS URLs on configured
+        // media providers, the configured public CDN, or local public uploads
+        // are accepted. This prevents arbitrary HTTP URLs and private hosts
+        // from being exposed to every shopper through the product feed.
+        if (!::utils::MediaCleanup::isAllowedMediaUrl(v, false)) return;
         for (const auto& e : out) if (e == v) return;
         out.push_back(std::move(v));
     };
