@@ -10,12 +10,12 @@
 # modest; this does not create data and does not test write/payment endpoints.
 set -uo pipefail
 
-BACKEND_URL="\${BACKEND_URL:-http://127.0.0.1:8080}"
-FEED_PATH="\${FEED_PATH:-/api/v1/products?limit=20}"
-REQUESTS="\${REQUESTS:-50}"
-CONCURRENCY="\${CONCURRENCY:-8}"
-LOAD_TIMEOUT="\${LOAD_TIMEOUT:-10}"
-CONNECT_TIMEOUT="\${CONNECT_TIMEOUT:-3}"
+BACKEND_URL="${BACKEND_URL:-http://127.0.0.1:8080}"
+FEED_PATH="${FEED_PATH:-/api/v1/products?limit=20}"
+REQUESTS="${REQUESTS:-50}"
+CONCURRENCY="${CONCURRENCY:-8}"
+LOAD_TIMEOUT="${LOAD_TIMEOUT:-10}"
+CONNECT_TIMEOUT="${CONNECT_TIMEOUT:-3}"
 
 fail() { printf 'error: %s\n' "$*" >&2; exit 2; }
 [[ "$REQUESTS" =~ ^[0-9]+$ ]] || fail "REQUESTS must be a positive integer"
@@ -30,7 +30,7 @@ command -v awk >/dev/null 2>&1 || fail "awk is required"
 command -v sort >/dev/null 2>&1 || fail "sort is required"
 command -v date >/dev/null 2>&1 || fail "date is required"
 
-URL="\${BACKEND_URL%/}\${FEED_PATH}"
+URL="${BACKEND_URL%/}${FEED_PATH}"
 tmpdir="$(mktemp -d 2>/dev/null)" || fail "could not create temporary directory"
 trap 'rm -rf "$tmpdir"' EXIT
 export URL LOAD_TIMEOUT CONNECT_TIMEOUT
