@@ -75,7 +75,7 @@ class SyncStore(
                                     commercialZone = serverDto.commercialZone, facebookLink = serverDto.facebookLink,
                                     instagramLink = serverDto.instagramLink, whatsappNumber = serverDto.whatsappNumber,
                                     barcodeValue = serverDto.barcodeValue,
-                                    barcodeImageUri = remoteBarcode ?: serverDto.barcodeImageUri,
+                                    barcodeImageUri = remoteBarcode.ifBlank { serverDto.barcodeImageUri },
                                     barcodeType = serverDto.barcodeType
                                 ).resolved()
                             )

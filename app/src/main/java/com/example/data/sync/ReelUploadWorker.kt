@@ -59,8 +59,11 @@ class ReelUploadWorker @AssistedInject constructor(
                 MediaStorage.getExportsDir(workerContext)
             ).map { it.canonicalFile.path.trimEnd(java.io.File.separatorChar) + java.io.File.separator }
             if (roots.none { file.path.startsWith(it) }) return
-            if (shopDao.countReelVideoUriReferences(uri, reelId) > 0 ||
-                shopDao.countReelOutboxUriReferences(uri, reelId) > 0) return
+            val fileUri = android.net.Uri.fromFile(file).toString()
+            if (listOf(uri, file.path, fileUri).any { candidate ->
+                    shopDao.countReelVideoUriReferences(candidate, reelId) > 0 ||
+                        shopDao.countReelOutboxUriReferences(candidate, reelId) > 0
+                }) return
             file.delete()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

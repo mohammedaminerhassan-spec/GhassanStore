@@ -531,9 +531,11 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
         bool done = false;
         if (storage == "cloudinary") {
             if (publicId.empty()) {
-                // No provider ID exists to target; remove the stale registry row but
-                // never construct a destructive request from an incomplete identity.
-                done = true;
+                // Keep this row available for repair; marking it purged would hide
+                // a remote object that we cannot identify or actually delete.
+                ++remotePending;
+                LOG_ERROR << "MediaCleanup: Cloudinary asset has no public_id; manual repair required, id=" << id;
+                continue;
             } else {
                 const char* apiKey = std::getenv("CLOUDINARY_API_KEY");
                 const char* apiSecret = std::getenv("CLOUDINARY_API_SECRET");
