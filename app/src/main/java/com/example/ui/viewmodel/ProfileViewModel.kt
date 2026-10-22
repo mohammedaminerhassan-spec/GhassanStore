@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import com.example.data.repository.parseCursorHeaders
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -39,6 +40,17 @@ class ProfileViewModel @Inject constructor(
     val visitingProducts: StateFlow<List<ProductEntity>> = _visitingProducts.asStateFlow()
     private val _visitingReels = MutableStateFlow<List<ReelEntity>>(emptyList())
     val visitingReels: StateFlow<List<ReelEntity>> = _visitingReels.asStateFlow()
+    private val _hasMoreVisitingProducts = MutableStateFlow(false)
+    val hasMoreVisitingProducts: StateFlow<Boolean> = _hasMoreVisitingProducts.asStateFlow()
+    private val _hasMoreVisitingReels = MutableStateFlow(false)
+    val hasMoreVisitingReels: StateFlow<Boolean> = _hasMoreVisitingReels.asStateFlow()
+    @Volatile private var activeVisitedMerchantId: String = ""
+    @Volatile private var visitingProductCursor: String? = null
+    @Volatile private var visitingReelCursor: String? = null
+    @Volatile private var loadingMoreVisitingProducts = false
+    @Volatile private var loadingMoreVisitingReels = false
+    private var productMoreJob: Job? = null
+    private var reelMoreJob: Job? = null
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
     private val _isProfileLoading = MutableStateFlow(false)
@@ -76,19 +88,32 @@ class ProfileViewModel @Inject constructor(
     private var reelsJob: Job? = null
     private var profileJob: Job? = null
     fun visitMerchantProfile(merchantId: String) {
+        if (merchantId.isBlank()) {
+            clearVisitingProfile()
+            return
+        }
         followerJob?.cancel()
         productsJob?.cancel()
         reelsJob?.cancel()
         profileJob?.cancel()
+        productMoreJob?.cancel()
+        reelMoreJob?.cancel()
+        activeVisitedMerchantId = merchantId
+        visitingProductCursor = null
+        visitingReelCursor = null
+        loadingMoreVisitingProducts = false
+        loadingMoreVisitingReels = false
+        _hasMoreVisitingProducts.value = false
+        _hasMoreVisitingReels.value = false
+        _visitingProducts.value = emptyList()
+        _visitingReels.value = emptyList()
         _isProfileLoading.value = true
         _isPremium.value = secureStorage.getBoolean(StorageKeys.IS_PREMIUM, false)
         _subscriptionPlan.value = secureStorage.getString(StorageKeys.SUBSCRIPTION_PLAN, "") ?: ""
         profileJob = viewModelScope.launch {
             val profileResult = merchantRepository.getMerchantProfile(merchantId)
             when (profileResult) {
-                is Result.Success -> {
-                    _visitingProfile.value = profileResult.data
-                }
+                is Result.Success -> _visitingProfile.value = profileResult.data
                 is Result.Error -> _error.value = profileResult.error.message
                 else -> {}
             }
@@ -96,56 +121,151 @@ class ProfileViewModel @Inject constructor(
         }
         followerJob = viewModelScope.launch {
             shopRepository.getFollowerCount(merchantId).collect { count ->
-                _visitorFollowers.value = count
+                if (activeVisitedMerchantId == merchantId) _visitorFollowers.value = count
             }
         }
         productsJob = viewModelScope.launch {
-            var serverOk = false
+            // Show locally cached merchant content immediately while the first
+            // server page is in flight. Never load another seller's global feed.
+            val local = try { shopRepository.getProductsByMerchant(merchantId).first().take(20) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { emptyList() }
+            if (activeVisitedMerchantId != merchantId) return@launch
+            if (local.isNotEmpty()) _visitingProducts.value = local
             try {
-                val prodResp = aiApiService.getProducts(page = 1, limit = 20, merchantId = merchantId)
-                if (prodResp.isSuccessful) {
-                    val dtos = prodResp.body() ?: emptyList()
-                    _visitingProducts.value = dtos.map { dto ->
-                        com.example.data.database.ProductEntity(
+                val resp = aiApiService.getProducts(page = null, limit = 20, merchantId = merchantId)
+                if (resp.isSuccessful && activeVisitedMerchantId == merchantId) {
+                    val dtos = resp.body().orEmpty()
+                    val mapped = dtos.map { dto ->
+                        ProductEntity(
                             id = dto.id, title = dto.title, description = dto.description,
                             category = dto.category, quantity = dto.quantity, price = dto.price,
                             currency = dto.currency, logoUri = dto.logoUri, imagesUris = dto.imagesUris,
                             reelsUri = "", merchantId = dto.merchantId, merchantName = dto.merchantName,
-                            merchantPhone = "", likes = dto.likes, rating = dto.rating
+                            merchantPhone = "", likes = dto.likes, rating = dto.rating,
+                            dateAdded = dto.dateAdded
                         ).resolved()
                     }
-                    serverOk = true
+                    val (cursor, more) = parseCursorHeaders(resp.headers())
+                    visitingProductCursor = cursor
+                    _hasMoreVisitingProducts.value = more && !cursor.isNullOrBlank() && mapped.isNotEmpty()
+                    _visitingProducts.value = mapped.distinctBy { it.id }
+                } else if (resp.code() == 404) {
+                    visitingProductCursor = null
+                    _hasMoreVisitingProducts.value = false
                 }
-            } catch (_: Exception) {}
-            if (!serverOk) {
-                try {
-                    val local = shopRepository.getProductsByMerchant(merchantId).first()
-                    if (local.isNotEmpty()) _visitingProducts.value = local.take(20)
-                } catch (_: Exception) {}
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                visitingProductCursor = null
+                _hasMoreVisitingProducts.value = false
             }
         }
         reelsJob = viewModelScope.launch {
-            var serverOk = false
+            val local = try { shopRepository.getReelsByMerchant(merchantId).first().take(20) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { emptyList() }
+            if (activeVisitedMerchantId != merchantId) return@launch
+            if (local.isNotEmpty()) _visitingReels.value = local
             try {
-                val reelResp = aiApiService.getReels(page = 1, limit = 20, merchantId = merchantId)
-                if (reelResp.isSuccessful) {
-                    val dtos = reelResp.body() ?: emptyList()
-                    _visitingReels.value = dtos.map { dto ->
-                        com.example.data.database.ReelEntity(
+                val resp = aiApiService.getReels(page = null, limit = 20, merchantId = merchantId)
+                if (resp.isSuccessful && activeVisitedMerchantId == merchantId) {
+                    val dtos = resp.body().orEmpty()
+                    val mapped = dtos.map { dto ->
+                        ReelEntity(
                             id = dto.id, productId = dto.productId, videoUri = dto.videoUri,
-                            description = dto.description, viewsCount = dto.viewsCount,
+                            description = dto.description, thumbnailUri = dto.thumbnailUri,
+                            audioUri = dto.audioUri, viewsCount = dto.viewsCount,
                             likesCount = dto.likesCount, merchantId = dto.merchantId,
-                            merchantName = dto.merchantName, merchantAvatar = dto.merchantAvatar
-                        )
+                            merchantName = dto.merchantName, merchantAvatar = dto.merchantAvatar,
+                            isVisible = dto.isVisible,
+                            dateAdded = dto.dateAdded.takeIf { it > 0L } ?: System.currentTimeMillis()
+                        ).resolved()
                     }
-                    serverOk = true
+                    val (cursor, more) = parseCursorHeaders(resp.headers())
+                    visitingReelCursor = cursor
+                    _hasMoreVisitingReels.value = more && !cursor.isNullOrBlank() && mapped.isNotEmpty()
+                    _visitingReels.value = mapped.distinctBy { it.id }
+                } else if (resp.code() == 404) {
+                    visitingReelCursor = null
+                    _hasMoreVisitingReels.value = false
                 }
-            } catch (_: Exception) {}
-            if (!serverOk) {
-                try {
-                    val local = shopRepository.getReelsByMerchant(merchantId).first()
-                    if (local.isNotEmpty()) _visitingReels.value = local.take(20)
-                } catch (_: Exception) {}
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                visitingReelCursor = null
+                _hasMoreVisitingReels.value = false
+            }
+        }
+    }
+
+    fun loadMoreVisitingProducts() {
+        val merchantId = activeVisitedMerchantId
+        val cursor = visitingProductCursor
+        if (merchantId.isBlank() || cursor.isNullOrBlank() ||
+            !_hasMoreVisitingProducts.value || loadingMoreVisitingProducts) return
+        loadingMoreVisitingProducts = true
+        productMoreJob = viewModelScope.launch {
+            try {
+                val resp = aiApiService.getProducts(page = null, limit = 20, cursor = cursor, merchantId = merchantId)
+                if (!resp.isSuccessful || activeVisitedMerchantId != merchantId) return@launch
+                val dtos = resp.body().orEmpty()
+                val mapped = dtos.map { dto ->
+                    ProductEntity(
+                        id = dto.id, title = dto.title, description = dto.description,
+                        category = dto.category, quantity = dto.quantity, price = dto.price,
+                        currency = dto.currency, logoUri = dto.logoUri, imagesUris = dto.imagesUris,
+                        reelsUri = "", merchantId = dto.merchantId, merchantName = dto.merchantName,
+                        merchantPhone = "", likes = dto.likes, rating = dto.rating,
+                        dateAdded = dto.dateAdded
+                    ).resolved()
+                }
+                val (nextCursor, more) = parseCursorHeaders(resp.headers())
+                _visitingProducts.value = (_visitingProducts.value + mapped).distinctBy { it.id }
+                visitingProductCursor = nextCursor
+                _hasMoreVisitingProducts.value = more && !nextCursor.isNullOrBlank() && mapped.isNotEmpty()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep the cursor on transport failure so the next scroll can retry.
+            } finally {
+                loadingMoreVisitingProducts = false
+            }
+        }
+    }
+
+    fun loadMoreVisitingReels() {
+        val merchantId = activeVisitedMerchantId
+        val cursor = visitingReelCursor
+        if (merchantId.isBlank() || cursor.isNullOrBlank() ||
+            !_hasMoreVisitingReels.value || loadingMoreVisitingReels) return
+        loadingMoreVisitingReels = true
+        reelMoreJob = viewModelScope.launch {
+            try {
+                val resp = aiApiService.getReels(page = null, limit = 20, cursor = cursor, merchantId = merchantId)
+                if (!resp.isSuccessful || activeVisitedMerchantId != merchantId) return@launch
+                val dtos = resp.body().orEmpty()
+                val mapped = dtos.map { dto ->
+                    ReelEntity(
+                        id = dto.id, productId = dto.productId, videoUri = dto.videoUri,
+                        description = dto.description, thumbnailUri = dto.thumbnailUri,
+                        audioUri = dto.audioUri, viewsCount = dto.viewsCount,
+                        likesCount = dto.likesCount, merchantId = dto.merchantId,
+                        merchantName = dto.merchantName, merchantAvatar = dto.merchantAvatar,
+                        isVisible = dto.isVisible,
+                        dateAdded = dto.dateAdded.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    ).resolved()
+                }
+                val (nextCursor, more) = parseCursorHeaders(resp.headers())
+                _visitingReels.value = (_visitingReels.value + mapped).distinctBy { it.id }
+                visitingReelCursor = nextCursor
+                _hasMoreVisitingReels.value = more && !nextCursor.isNullOrBlank() && mapped.isNotEmpty()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep the cursor on transport failure for a later scroll retry.
+            } finally {
+                loadingMoreVisitingReels = false
             }
         }
     }
@@ -154,6 +274,15 @@ class ProfileViewModel @Inject constructor(
         productsJob?.cancel()
         reelsJob?.cancel()
         profileJob?.cancel()
+        productMoreJob?.cancel()
+        reelMoreJob?.cancel()
+        activeVisitedMerchantId = ""
+        visitingProductCursor = null
+        visitingReelCursor = null
+        loadingMoreVisitingProducts = false
+        loadingMoreVisitingReels = false
+        _hasMoreVisitingProducts.value = false
+        _hasMoreVisitingReels.value = false
         _visitingProfile.value = null
         _visitingProducts.value = emptyList()
         _visitingReels.value = emptyList()
