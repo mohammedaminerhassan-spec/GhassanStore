@@ -105,8 +105,10 @@ class SyncStore(
             throw e
         } catch (_: Exception) { ok = false }
         try {
-            val unqueuedLocalReels = shopDao.getLocalReelsNeedingOutbox(limit = 500)
-            for (r in unqueuedLocalReels) {
+            val activeOwner = session.currentUserValue()?.id
+            if (!activeOwner.isNullOrBlank()) {
+                val unqueuedLocalReels = shopDao.getLocalReelsNeedingOutbox(activeOwner, limit = 500)
+                for (r in unqueuedLocalReels) {
                 if (shopDao.getReelOutboxById(r.id) == null) {
                     shopDao.insertReelOutbox(
                         com.example.data.database.ReelOutboxEntity(
@@ -121,11 +123,10 @@ class SyncStore(
                         )
                     )
                 }
-                SyncManager(context).enqueueReelUpload(r.id)
-            }
-            val staleCutoff = System.currentTimeMillis() - STALE_UPLOAD_MS
-            for (stuck in shopDao.getPendingReelOutbox()) {
-                if (stuck.status == "UPLOADING" && stuck.updatedAt < staleCutoff) {
+                    SyncManager(context).enqueueReelUpload(r.id)
+                }
+                val staleCutoff = System.currentTimeMillis() - STALE_UPLOAD_MS
+                for (stuck in shopDao.getStaleReelOutboxForMerchant(activeOwner, staleCutoff, limit = 100)) {
                     shopDao.resetReelOutboxToPending(stuck.id)
                     SyncManager(context).enqueueReelUpload(stuck.id, replace = true)
                 }
