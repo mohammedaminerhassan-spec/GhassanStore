@@ -334,6 +334,7 @@ void CallController::historyBlocking(const HttpRequestPtr& req, std::function<vo
     std::string userId;
     if (auth.rfind("Bearer ",0)==0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
     if (userId.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (!::utils::callerActive(userId)) { cb(::utils::accountSuspendedResponse()); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }

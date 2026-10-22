@@ -4,6 +4,7 @@
 #include "../utils/WorkerPools.h"
 #include "../utils/RequestOffload.h"
 #include "../utils/Globals.h"
+#include "../utils/AuthGuard.h"
 #include "../utils/MediaCleanup.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/Cache.h"
@@ -66,6 +67,10 @@ bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpRespon
     static AiQuota quota;
     long long n = 0;
     const std::string uid = userIdOf(req);
+    if (!uid.empty() && !::utils::callerActive(uid)) {
+        cb(::utils::accountSuspendedResponse());
+        return false;
+    }
     if (!uid.empty()) {
         const std::string key = "ai:quota:" + endpoint + ":" + uid;
         if (::utils::RedisCache::instance().incrWithTtl(key, 86400, n) && n <= cap)
