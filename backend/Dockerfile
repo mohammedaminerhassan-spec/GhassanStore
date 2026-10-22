@@ -58,6 +58,11 @@ ARG USE_MIMALLOC=ON
 COPY src ./src
 RUN mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" && strip ghassanstore_backend
 FROM ubuntu:24.04
+# Carry the build-time allocator choice into the runtime entrypoint. Linking
+# mimalloc alone does not interpose malloc/free when --as-needed drops the
+# unused library; the entrypoint activates it with LD_PRELOAD when enabled.
+ARG USE_MIMALLOC
+ENV USE_MIMALLOC=${USE_MIMALLOC}
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host || apt-get update --fix-missing; \
     for i in 1 2 3; do \

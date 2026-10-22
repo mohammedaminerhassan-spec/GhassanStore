@@ -56,6 +56,24 @@ else
   echo "[entrypoint] DATABASE_URL not set - main.cc falls back to dev config."
 fi
 
+# Activate the allocator selected at image build time. The library is shipped
+# in the runtime image and is deliberately preloaded before the app process so
+# its malloc/free/realloc implementations are actually used. Set
+# USE_MIMALLOC=OFF at build or runtime to keep glibc's allocator.
+case "${USE_MIMALLOC:-ON}" in
+  1|[Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss])
+    if [ -r /usr/lib/libmimalloc.so.2 ]; then
+      export LD_PRELOAD="/usr/lib/libmimalloc.so.2${LD_PRELOAD:+:$LD_PRELOAD}"
+      echo "[entrypoint] mimalloc allocator enabled"
+    else
+      echo "[entrypoint] WARNING: USE_MIMALLOC is enabled but libmimalloc.so.2 is missing; using system allocator" >&2
+    fi
+    ;;
+  *)
+    echo "[entrypoint] system allocator selected"
+    ;;
+esac
+
 # Helper to run command as user 'app' if started as root
 run_as_app() {
   if [ "$(id -u)" = "0" ]; then
