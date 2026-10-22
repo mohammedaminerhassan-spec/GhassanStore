@@ -145,16 +145,15 @@ WsBanInFlightState& wsBanInFlightState() {
     return state;
 }
 void dispatchWsBanWaiters(std::vector<std::function<void(bool)>> waiters, bool banned) {
-    auto deliver = [waiters = std::move(waiters), banned]() mutable {
-        for (auto& waiter : waiters) {
-            try { if (waiter) waiter(banned); } catch (...) {}
-        }
-    };
     if (auto* loop = drogon::app().getLoop()) {
-        loop->queueInLoop(std::move(deliver));
+        loop->queueInLoop([waiters = std::move(waiters), banned]() mutable {
+            for (auto& waiter : waiters) {
+                try { if (waiter) waiter(banned); } catch (...) {}
+            }
+        });
     } else {
-        // Never re-enter a WebSocket event handler from a worker thread.
-        // Without an event loop we fail closed instead.
+        // Without an event loop, fail closed and do not re-enter message
+        // processing from a worker thread.
         for (auto& waiter : waiters) {
             try { if (waiter) waiter(true); } catch (...) {}
         }
