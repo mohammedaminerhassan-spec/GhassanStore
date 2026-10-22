@@ -33,12 +33,16 @@ struct Bucket {
 };
 std::mutex g_rlMutex;
 std::unordered_map<std::string, Bucket> g_rlBuckets;
+std::size_t g_rlSweepTicks = 0;
 bool allowUploadBurst(const std::string& uid, int maxPerWindow, long long windowSec) {
     const long long now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> lk(g_rlMutex);
     constexpr std::size_t kMaxLocalBuckets = 25000;
-    if (g_rlBuckets.size() >= 20000) {
+    // This fallback is used when Redis is unavailable. Avoid an O(N)
+    // sweep on every upload once the map reaches 20k entries; the hard cap
+    // below prevents cardinality from growing while sweeps run periodically.
+    if (g_rlBuckets.size() >= 20000 && (++g_rlSweepTicks % 64U == 0U)) {
         for (auto it = g_rlBuckets.begin(); it != g_rlBuckets.end();) {
             if (now - it->second.windowStart > windowSec * 4) it = g_rlBuckets.erase(it);
             else ++it;

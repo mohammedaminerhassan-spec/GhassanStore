@@ -60,7 +60,9 @@ private:
     bool allowLocal(const std::string& ip) {
         const auto now = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lk(mtx_);
-        if (buckets_.size() > 20000) {
+        // Redis outage fallback: sweep a large key map periodically, not
+        // on every login/reset request, and reject new keys at a hard cap.
+        if (buckets_.size() > 20000 && (++sweepTicks_ % 64U == 0U)) {
             for (auto it = buckets_.begin(); it != buckets_.end();) {
                 if (now - it->second.first > std::chrono::seconds(window_.count() * 3)) {
                     it = buckets_.erase(it);
@@ -69,16 +71,20 @@ private:
                 }
             }
         }
+        if (buckets_.find(ip) == buckets_.end() && buckets_.size() >= kMaxLocalBuckets_)
+            return false;
         auto& entry = buckets_[ip];
         if (now - entry.first > window_) { entry.first = now; entry.second = 0; }
         if (entry.second >= maxAttempts_) return false;
         ++entry.second;
         return true;
     }
+    static constexpr std::size_t kMaxLocalBuckets_ = 25000;
     const char* ns_;
     int maxAttempts_;
     std::chrono::seconds window_;
     std::mutex mtx_;
+    std::size_t sweepTicks_{0};
     std::unordered_map<std::string, std::pair<std::chrono::steady_clock::time_point, int>> buckets_;
 };
 AuthRateLimiter registerLimiter("rl:register", 6, 300);

@@ -24,7 +24,10 @@ public:
         using Clock = std::chrono::steady_clock;
         const auto now = Clock::now();
         std::lock_guard<std::mutex> lk(mtx_);
-        if (calls_.size() > 20000) {
+        // Sweeping 20k entries on every call once the map grows is O(N)
+        // work on the hot path. Sweep periodically; the hard map cap below
+        // still bounds memory when the caller population is highly diverse.
+        if (calls_.size() > 20000 && (++sweepTicks_ % 64U == 0U)) {
             for (auto it = calls_.begin(); it != calls_.end();) {
                 auto& v = it->second;
                 v.erase(std::remove_if(v.begin(), v.end(), [&](const auto& t) { return now - t > std::chrono::seconds(60); }), v.end());
@@ -46,6 +49,7 @@ public:
     }
 private:
     std::mutex mtx_;
+    std::size_t sweepTicks_{0};
     std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> calls_;
 } callInitiateLimiter;
 static std::atomic<int> s_activeRingingCalls{0};
