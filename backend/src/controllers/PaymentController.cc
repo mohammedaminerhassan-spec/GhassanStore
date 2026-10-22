@@ -697,7 +697,7 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                 // existing row instead of inserting a second one (ON CONFLICT
                 // DO NOTHING would have silently discarded the refund record).
                 auto updatedPay = trx->execSqlSync(
-                    "UPDATE payments SET status=$1 WHERE paypal_order_id=$2 AND status<>'refunded'",
+                    "UPDATE payments SET status=$1 WHERE paypal_order_id=$2 AND status<>'refunded' RETURNING id",
                     payStatus, orderId);
                 if (updatedPay.empty()) {
                     trx->execSqlSync(
