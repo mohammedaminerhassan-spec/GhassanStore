@@ -134,8 +134,10 @@ class ProductStore(
                 val remoteBarcode = if (persistentBarcodeUri.isNotBlank()) media.uploadToCdn(persistentBarcodeUri) else ""
                 fun isServerUrl(u: String): Boolean {
                     if (u.isBlank()) return false
-                    return u.startsWith("http://") || u.startsWith("https://") ||
-                        u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
+                    // Keep this in sync with MediaCleanup::isAllowedPublicMediaUrl:
+                    // public absolute URLs must use HTTPS, and local paths must
+                    // be in the public products directory—not private/temp media.
+                    return u.startsWith("https://") || u.startsWith("/uploads/products/")
                 }
                 val logoOk = persistentLogoUri.isBlank() || isServerUrl(remoteLogo)
                 // Do not treat an entirely/partially failed gallery upload as an optional empty gallery.
