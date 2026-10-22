@@ -407,7 +407,6 @@ fun HomeScreen(
             }
         }
         }
-        }
     }
 }
 data class BannerData(
