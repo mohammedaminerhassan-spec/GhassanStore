@@ -453,6 +453,7 @@ void OrderController::updateStatus(const HttpRequestPtr& req, std::function<void
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [req, bearer, id]() {
         const std::string uid = verifyBearer(bearer);
         if (uid.empty()) return err(k401Unauthorized, "unauthorized");
+        if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto j = req->getJsonObject();
         std::string to;
         if (j && (*j).isMember("status")) to = (*j)["status"].asString();

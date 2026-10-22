@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <drogon/utils/Utilities.h>
 #include "../utils/Globals.h"
+#include "../utils/AuthGuard.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/RequestOffload.h"
@@ -141,6 +142,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         uid = g_jwt->verifyAccessToken(auth.substr(7));
     }
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (!redisUploadBurst(uid, kMaxBurst, kBurstWindowSec)) {
         Json::Value e; e["error"]="too_many_uploads";
         auto r = ::utils::jsonResponse(e);
@@ -335,6 +337,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
         cb(r);
         return;
     }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     auto& presigner = ::utils::Presigner::instance();
     if (!presigner.enabled()) {
         // The direct path is optional. The device falls back to the upload
@@ -473,6 +476,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     // The asset is registered before the bytes are sent, so a completed
     // upload is already tracked and the purge job can clean up an upload
     // that was signed and never finished.
+    bool assetRegistered = false;
     try {
         quotaDb->execSqlSync(
             "INSERT INTO media_assets (storage_kind,bucket,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
@@ -481,8 +485,16 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
             "public_url=EXCLUDED.public_url, byte_size=EXCLUDED.byte_size, mime_type=EXCLUDED.mime_type",
             pconf.bucket, objectKey, upload.publicUrl, uid, kind, std::to_string(size),
             ::utils::MediaCleanup::mimeForExtension(ext));
+        assetRegistered = true;
     } catch (const std::exception& e) {
         LOG_ERROR << "presign: could not register the asset: " << e.what();
+    } catch (...) {
+        LOG_ERROR << "presign: could not register the asset: unknown database error";
+    }
+    if (!assetRegistered) {
+        try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size)); } catch (...) {}
+        Json::Value e; e["error"] = "asset_registration_failed";
+        auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
     }
     Json::Value out;
     out["upload_url"] = upload.uploadUrl;
@@ -517,6 +529,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         cb(r);
         return;
     }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     auto j = req->getJsonObject();
     if (!j) {
         Json::Value e;
@@ -635,13 +648,19 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             cb(r);
             return;
         }
+        bool assetUpdated = false;
         try {
             db->execSqlSync(
                 "UPDATE media_assets SET byte_size=$1::bigint, deleted_at=NULL, purged_at=NULL "
                 "WHERE storage_kind='object' AND object_key=$2 AND owner_id=$3",
                 std::to_string(size), objectKey, uid);
+            assetUpdated = true;
         } catch (const std::exception& e) {
             LOG_WARN << "media complete: could not update the asset: " << e.what();
+        } catch (...) {}
+        if (!assetUpdated) {
+            Json::Value e; e["error"] = "asset_registration_failed";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         Json::Value out;
         out["cdn_url"] = publicUrl;

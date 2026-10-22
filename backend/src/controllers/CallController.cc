@@ -4,6 +4,7 @@
 #include "ChatWsController.h"
 #include "../services/FcmService.h"
 #include "../utils/Globals.h"
+#include "../utils/AuthGuard.h"
 #include "../utils/WorkerPools.h"
 #include <json/json.h>
 #include <drogon/utils/Utilities.h>
@@ -42,10 +43,13 @@ private:
     std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> calls_;
 } callInitiateLimiter;
 static std::atomic<int> s_activeRingingCalls{0};
+static std::atomic<bool> s_ringingCountInitialized{false};
 }
 void CallController::expireStaleRingingCalls() noexcept {
-    // If no ringing calls are active, skip hitting Neon Postgres to let serverless compute sleep
-    if (s_activeRingingCalls.load(std::memory_order_relaxed) <= 0) return;
+    // The first sweep after restart must expire persisted ringing calls and rebuild
+    // the counter. Later empty sweeps can skip a DB round-trip and let Neon sleep.
+    if (s_ringingCountInitialized.load(std::memory_order_relaxed) &&
+        s_activeRingingCalls.load(std::memory_order_relaxed) <= 0) return;
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) return;
@@ -68,13 +72,24 @@ void CallController::expireStaleRingingCalls() noexcept {
                 ChatWsController::sendToUser(calleeId, ws);
             LOG_INFO << "call_missed: expired call id=" << callId;
         }
-        if (!stale.empty()) {
-            int prev = s_activeRingingCalls.fetch_sub(static_cast<int>(stale.size()), std::memory_order_relaxed);
-            if (prev < static_cast<int>(stale.size())) {
-                s_activeRingingCalls.store(0, std::memory_order_relaxed);
+        if (!stale.empty() && s_ringingCountInitialized.load(std::memory_order_relaxed)) {
+            int current = s_activeRingingCalls.load(std::memory_order_relaxed);
+            while (current > 0) {
+                const int next = std::max(0, current - static_cast<int>(stale.size()));
+                if (s_activeRingingCalls.compare_exchange_weak(current, next,
+                        std::memory_order_relaxed, std::memory_order_relaxed)) break;
             }
-        } else {
-            s_activeRingingCalls.store(0, std::memory_order_relaxed);
+        }
+        if (!s_ringingCountInitialized.load(std::memory_order_relaxed)) {
+            try {
+                auto active = db->execSqlSync(
+                    "SELECT COUNT(*) AS active_count FROM calls WHERE status='ringing' "
+                    "AND ring_expires_at IS NOT NULL AND ring_expires_at > NOW()");
+                if (!active.empty()) {
+                    s_activeRingingCalls.store(active[0]["active_count"].as<int>(), std::memory_order_relaxed);
+                    s_ringingCountInitialized.store(true, std::memory_order_relaxed);
+                }
+            } catch (...) {}
         }
     } catch (...) {}
 }
@@ -109,6 +124,7 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
         Json::Value err; err["error"]="unauthorized";
         auto r=::utils::jsonResponse(err); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
+    if (!::utils::callerActive(callerId)) { cb(::utils::accountSuspendedResponse()); return; }
     // NOTE: the stale-call sweep is NOT run here. It is an UPDATE ...
     // RETURNING over the whole `calls` table and it is already scheduled
     // every 30 seconds (see main.cc). Running it on every call-initiate
@@ -225,6 +241,7 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
     std::string userId;
     if (auth.rfind("Bearer ",0)==0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
     if (userId.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (!::utils::callerActive(userId)) { cb(::utils::accountSuspendedResponse()); return; }
     long long callId = 0;
     try {
         callId = std::stoll(id);
@@ -274,6 +291,7 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
     std::string userId;
     if (auth.rfind("Bearer ",0)==0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
     if (userId.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (!::utils::callerActive(userId)) { cb(::utils::accountSuspendedResponse()); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -283,7 +301,10 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
         if (chk[0]["caller_id"].as<std::string>() != userId && chk[0]["callee_id"].as<std::string>() != userId) { Json::Value e; e["error"]="forbidden"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
         auto changed = db->execSqlSync("UPDATE calls SET status='ended', ended_at=NOW(), duration_seconds=CASE WHEN accepted_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW()-accepted_at))::INTEGER) ELSE NULL END WHERE id=$1::bigint AND status IN ('ringing','accepted') RETURNING id", std::to_string(cid));
         if (changed.empty()) { Json::Value e; e["error"]="call_already_ended"; auto r=::utils::jsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
-        if (s_activeRingingCalls.load(std::memory_order_relaxed) > 0) s_activeRingingCalls.fetch_sub(1, std::memory_order_relaxed);
+        if (chk[0]["status"].as<std::string>() == "ringing" &&
+            s_activeRingingCalls.load(std::memory_order_relaxed) > 0) {
+            s_activeRingingCalls.fetch_sub(1, std::memory_order_relaxed);
+        }
         {
             std::string callerId = chk[0]["caller_id"].as<std::string>();
             std::string calleeId = chk[0]["callee_id"].as<std::string>();
