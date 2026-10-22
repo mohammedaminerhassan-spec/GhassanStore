@@ -381,7 +381,7 @@ data class ReelSyncDto(
     @Json(name = "merchant_id") val merchantId: String = "",
     @Json(name = "merchant_name") val merchantName: String = "",
     @Json(name = "merchant_avatar") val merchantAvatar: String = "",
-    @Json(name = "is_visible") val isVisible: Boolean = true,
+    @Json(name = "is_visible") val isVisible: Boolean = false,
     @Json(name = "date_added") val dateAdded: Long = 0,
     @Json(name = "created_at") val createdAt: String = ""
 )

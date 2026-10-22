@@ -510,10 +510,40 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         if (merchant_name.empty()) merchant_name = merchant[0]["name"].as<std::string>();
         if (merchant_name.size() > 200) merchant_name.resize(200);
         const std::string merchant_avatar = merchant[0]["avatar_uri"].as<std::string>();
-        {
-            auto dup = db->execSqlSync("SELECT id FROM reels WHERE id=$1", id);
-            if (!dup.empty()) { Json::Value e; e["error"]="reel_exists"; e["id"]=id; auto r=::utils::jsonResponse(e); r->setStatusCode(k409Conflict); cb(r); return; }
-        }
+        // Idempotency: Android retries an outbox item after network loss, so
+        // the same owner may POST the same ID after the original insert committed.
+        auto respondExisting = [&]() -> bool {
+            auto dup = db->execSqlSync(
+                "SELECT merchant_id,COALESCE(product_id::text,'') AS product_id,"
+                "video_uri,COALESCE(thumbnail_uri,'') AS thumbnail_uri,COALESCE(audio_uri,'') AS audio_uri,"
+                "COALESCE(moderation_status,'pending') AS moderation_status,is_visible "
+                "FROM reels WHERE id=$1 LIMIT 1", id);
+            if (dup.empty()) return false;
+            const std::string existingOwner = dup[0]["merchant_id"].isNull()
+                ? std::string{} : dup[0]["merchant_id"].as<std::string>();
+            if (existingOwner != uid) {
+                Json::Value e; e["error"]="reel_exists";
+                auto r=::utils::jsonResponse(e); r->setStatusCode(k409Conflict); cb(r);
+                return true;
+            }
+            const std::string existingStatus = dup[0]["moderation_status"].as<std::string>();
+            bool existingVisible = false;
+            try { existingVisible = !dup[0]["is_visible"].isNull() && dup[0]["is_visible"].as<bool>(); } catch (...) {}
+            Json::Value out;
+            out["id"] = id;
+            out["message"] = "already_exists";
+            out["status"] = existingVisible ? "published" : (existingStatus == "rejected" ? "rejected" : "pending_moderation");
+            out["moderation_status"] = existingStatus;
+            out["is_visible"] = existingVisible;
+            out["product_id"] = dup[0]["product_id"].as<std::string>();
+            out["video_uri"] = dup[0]["video_uri"].as<std::string>();
+            out["thumbnail_uri"] = dup[0]["thumbnail_uri"].as<std::string>();
+            out["audio_uri"] = dup[0]["audio_uri"].as<std::string>();
+            out["merchant_id"] = existingOwner;
+            cb(::utils::jsonResponse(out));
+            return true;
+        };
+        if (respondExisting()) return;
         if (!product_id.empty()) {
             auto prow = db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND is_deleted=false", product_id);
             if (prow.empty()) {
@@ -560,11 +590,11 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         const std::string sqlWithProduct =
             "INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
             "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,is_visible,moderation_status) "
-            "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,$19::boolean,$20) RETURNING id";
+            "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,$19::boolean,$20) ON CONFLICT (id) DO NOTHING RETURNING id";
         const std::string sqlWithoutProduct =
             "INSERT INTO reels (id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
             "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,is_visible,moderation_status) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::boolean,$19) RETURNING id";
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::boolean,$19) ON CONFLICT (id) DO NOTHING RETURNING id";
         auto trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         drogon::orm::Result ins{nullptr};
@@ -583,7 +613,13 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                                    std::to_string(duration), std::to_string(width), std::to_string(height),
                                    merchant_id, merchant_name, merchant_avatar, visibleStr, moderationStatus);
         }
-        if (ins.empty()) { trx->rollback(); Json::Value e; e["error"]="reel not created"; auto r=::utils::jsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return; }
+        if (ins.empty()) {
+            try { trx->rollback(); } catch (...) {}
+            trx.reset();
+            if (respondExisting()) return;
+            Json::Value e; e["error"]="reel not created";
+            auto r=::utils::jsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
+        }
         const std::string kindRef = "reels";
         {
             // One batched statement pair instead of two per media URL.

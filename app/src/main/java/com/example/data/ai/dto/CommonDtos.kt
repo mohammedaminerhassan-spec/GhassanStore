@@ -55,7 +55,19 @@ data class CreateReelResponseDto(
     val message: String = "",
     val status: String = "",
     @Json(name = "moderation_status") val moderationStatus: String = "",
-    @Json(name = "is_visible") val isVisible: Boolean = true
+    @Json(name = "is_visible") val isVisible: Boolean = false,
+    @Json(name = "video_uri") val videoUri: String = "",
+    @Json(name = "thumbnail_uri") val thumbnailUri: String = "",
+    @Json(name = "audio_uri") val audioUri: String = "",
+    @Json(name = "product_id") val productId: String = "",
+    @Json(name = "merchant_id") val merchantId: String = ""
+)
+@JsonClass(generateAdapter = true)
+data class UpdateReelResponseDto(
+    @Json(name = "id") val id: String = "",
+    @Json(name = "message") val message: String = "",
+    @Json(name = "moderation_status") val moderationStatus: String? = null,
+    @Json(name = "is_visible") val isVisible: Boolean? = null
 )
 @JsonClass(generateAdapter = true)
 data class CallActionResponseDto(

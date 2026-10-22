@@ -234,5 +234,5 @@ interface AiApiService {
     suspend fun updateReelDescription(
         @Path("id") reelId: String,
         @retrofit2.http.Body body: Map<String, String>
-    ): Response<OkResponseDto>
+    ): Response<UpdateReelResponseDto>
 }
