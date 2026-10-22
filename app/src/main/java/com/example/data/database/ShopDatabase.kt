@@ -265,6 +265,8 @@ interface ShopDao {
     fun observeProductsByIds(ids: List<String>): Flow<List<ProductEntity>>
     @Query("SELECT * FROM products WHERE merchantId = :merchantId ORDER BY dateAdded DESC")
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>>
+    @Query("SELECT * FROM products WHERE merchantId = :merchantId ORDER BY dateAdded DESC LIMIT :limit")
+    fun getRecentProductsByMerchant(merchantId: String, limit: Int): Flow<List<ProductEntity>>
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertProduct(product: ProductEntity)
     @Update
@@ -291,6 +293,8 @@ interface ShopDao {
     fun getPagedVisibleReels(): PagingSource<Int, ReelEntity>
     @Query("SELECT * FROM reels WHERE merchantId = :merchantId ORDER BY dateAdded DESC")
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>>
+    @Query("SELECT * FROM reels WHERE merchantId = :merchantId AND isDeleted = 0 AND isVisible = 1 ORDER BY dateAdded DESC LIMIT :limit")
+    fun getRecentReelsByMerchant(merchantId: String, limit: Int): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels ORDER BY dateAdded DESC")
     suspend fun getAllReelsSync(): List<ReelEntity>
     @Query("SELECT * FROM reels WHERE productId = :productId ORDER BY dateAdded DESC LIMIT :limit")

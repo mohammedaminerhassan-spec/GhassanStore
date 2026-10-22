@@ -127,7 +127,7 @@ class ProfileViewModel @Inject constructor(
         productsJob = viewModelScope.launch {
             // Show locally cached merchant content immediately while the first
             // server page is in flight. Never load another seller's global feed.
-            val local = try { shopRepository.getProductsByMerchant(merchantId).first().take(20) }
+            val local = try { shopRepository.getRecentProductsByMerchant(merchantId, 20).first() }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (_: Exception) { emptyList() }
             if (activeVisitedMerchantId != merchantId) return@launch
@@ -162,7 +162,7 @@ class ProfileViewModel @Inject constructor(
             }
         }
         reelsJob = viewModelScope.launch {
-            val local = try { shopRepository.getReelsByMerchant(merchantId).first().take(20) }
+            val local = try { shopRepository.getRecentReelsByMerchant(merchantId, 20).first() }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (_: Exception) { emptyList() }
             if (activeVisitedMerchantId != merchantId) return@launch
