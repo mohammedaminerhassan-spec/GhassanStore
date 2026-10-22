@@ -22,7 +22,8 @@ BACKEND_URL="${BACKEND_URL:-http://127.0.0.1:8080}"
 METRICS_URL="${METRICS_URL:-${BACKEND_URL}/metrics}"
 FEED_PATH="${FEED_PATH:-/api/v1/products?limit=50}"
 COMPOSE="${COMPOSE:-docker compose}"
-CONTAINER="${CONTAINER:-backend}"
+CONTAINER="${CONTAINER:-ghassanstore_backend}"
+DB_CONTAINER="${DB_CONTAINER:-ghassanstore_db}"
 SAMPLE_SECONDS="${SAMPLE_SECONDS:-5}"
 
 hr() { printf '\n=== %s ===\n' "$1"; }
@@ -78,7 +79,7 @@ fi
 
 hr "slowest SQL statements"
 if have docker; then
-  docker exec db psql -U "${POSTGRES_USER:-ghassan}" -d "${POSTGRES_DB:-ghassanstore}" -c \
+  docker exec "$DB_CONTAINER" psql -U "${POSTGRES_USER:-ghassan}" -d "${POSTGRES_DB:-ghassanstore}" -c \
     "SELECT calls, round(total_exec_time::numeric,1) AS total_ms, \
             round(mean_exec_time::numeric,2) AS mean_ms, \
             left(regexp_replace(query, '\s+', ' ', 'g'), 110) AS query \
