@@ -641,6 +641,17 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                 try { trx->rollback(); } catch (...) {}
                 return drogon::HttpResponse::newHttpResponse();
             }
+            // Webhook deliveries may arrive out of order. A late denial/cancel
+            // must not revoke access once this same order has a completed capture.
+            if (eventType == "PAYMENT.CAPTURE.DENIED" || eventType == "CHECKOUT.ORDER.CANCELLED") {
+                const auto captured = trx->execSqlSync(
+                    "SELECT id FROM payments WHERE paypal_order_id=$1 AND status='completed' LIMIT 1 FOR UPDATE",
+                    orderId);
+                if (!captured.empty()) {
+                    try { trx->rollback(); } catch (...) {}
+                    return drogon::HttpResponse::newHttpResponse();
+                }
+            }
             if (eventType == "PAYMENT.CAPTURE.REFUNDED" || eventType == "PAYMENT.CAPTURE.REVERSED" ||
                 eventType == "PAYMENT.CAPTURE.DENIED" || eventType == "CHECKOUT.ORDER.CANCELLED") {
                 // Revoke ONLY the subscription this order granted. Deleting by
@@ -721,10 +732,22 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                 try { trx->rollback(); } catch (...) {}
                 return drogon::HttpResponse::newHttpResponse();
             }
-            trx->execSqlSync(
+            const auto paymentWrite = trx->execSqlSync(
                 "INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_event_id,paypal_order_id) "
-                "VALUES ($1,$2,$3,$4,'paypal','completed',$5,$6) ON CONFLICT DO NOTHING",
+                "VALUES ($1,$2,$3,$4,'paypal','completed',$5,$6) "
+                "ON CONFLICT (paypal_order_id) WHERE paypal_order_id IS NOT NULL DO UPDATE SET "
+                "status='completed', paypal_event_id=COALESCE(payments.paypal_event_id, EXCLUDED.paypal_event_id) "
+                "WHERE payments.user_id=EXCLUDED.user_id "
+                "AND ROUND(payments.amount*100)::bigint=ROUND(EXCLUDED.amount*100)::bigint "
+                "AND payments.currency=EXCLUDED.currency "
+                "AND payments.status IN ('pending','failed','cancelled') "
+                "RETURNING id",
                 drogon::utils::getUuid(), userId, centsToStr(amountCents), currencyVal, eventId, orderId);
+            if (paymentWrite.empty()) {
+                try { trx->rollback(); } catch (...) {}
+                try { LOG_WARN << "PayPal webhook: payment conflict, refusing subscription activation for order=" << orderId; } catch (...) {}
+                return drogon::HttpResponse::newHttpResponse();
+            }
             // Supersede only the subscriptions that are not newer than this
             // order. ux_one_active_subscription_per_user allows a single active
             // row per user, so something has to give way - but a late
