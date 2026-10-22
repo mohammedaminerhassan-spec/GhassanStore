@@ -41,20 +41,29 @@ static BanState accountBanState(const std::shared_ptr<drogon::orm::DbClient>& db
     if (!db || userId.empty()) return BanState::Indeterminate;
     try {
         auto ban = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
-        if (ban.empty()) return BanState::Ok;
-        try { if (!ban[0]["is_banned"].isNull() && ban[0]["is_banned"].as<bool>()) return BanState::Banned; }
-        catch (...) {
+        // A successful query without a matching merchant is not proof that the
+        // account is active: OAuth flows must not mint tokens for a vanished
+        // or concurrently deleted account.
+        if (ban.empty() || ban[0]["is_banned"].isNull()) return BanState::Indeterminate;
+        try {
+            return ban[0]["is_banned"].as<bool>() ? BanState::Banned : BanState::Ok;
+        } catch (...) {
             try {
-                std::string s = ban[0]["is_banned"].as<std::string>();
-                if (s == "t" || s == "true" || s == "1") return BanState::Banned;
-            } catch (...) { return BanState::Indeterminate; }
-            return BanState::Ok;
+                const std::string value = ban[0]["is_banned"].as<std::string>();
+                if (value == "t" || value == "true" || value == "1") return BanState::Banned;
+                if (value == "f" || value == "false" || value == "0") return BanState::Ok;
+                return BanState::Indeterminate;
+            } catch (...) {
+                return BanState::Indeterminate;
+            }
         }
-    } catch (const std::exception& e) {
+    } catch (const std::exception&) {
+        LOG_WARN << "ban check unavailable — failing closed (no token will issue)";
+        return BanState::Indeterminate;
+    } catch (...) {
         LOG_WARN << "ban check unavailable — failing closed (no token will issue)";
         return BanState::Indeterminate;
     }
-    return BanState::Ok;
 }
 static inline std::string normalizePhoneAuth(const std::string& in) {
     return ::utils::normalizePhone(in);
