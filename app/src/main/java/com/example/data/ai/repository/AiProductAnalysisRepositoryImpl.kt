@@ -25,6 +25,7 @@ class AiProductAnalysisRepositoryImpl(
 ) : IAiProductAnalysisRepository {
     private val TAG = "AiProductAnalysisRepo"
     private val moshi = Moshi.Builder().add(KotlinJsonAdapterFactory()).build()
+    private fun analysisCacheKey(productId: String) = "analysis_v2_$productId"
     override suspend fun analyzeProduct(product: ProductEntity): Result<ProductAnalysisResult> {
         return try {
             val backendResult = tryBackendAnalysis(product)
@@ -41,7 +42,7 @@ class AiProductAnalysisRepositoryImpl(
         }
     }
     override suspend fun getCachedAnalysis(productId: String): ProductAnalysisResult? {
-        val entry = cacheDao.getValidEntry("analysis_$productId") ?: return null
+        val entry = cacheDao.getValidEntry(analysisCacheKey(productId)) ?: return null
         return try {
             deserializeResult(entry.jsonPayload)
         } catch (e: Exception) {
@@ -57,7 +58,7 @@ class AiProductAnalysisRepositoryImpl(
         }
     }
     override suspend fun invalidateCache(productId: String) {
-        cacheDao.deleteByKey("analysis_$productId")
+        cacheDao.deleteByKey(analysisCacheKey(productId))
     }
     override suspend fun getProductScore(productId: String): Float? {
         val cached = getCachedAnalysis(productId) ?: return null
@@ -65,7 +66,7 @@ class AiProductAnalysisRepositoryImpl(
     }
     override fun observeAllAnalysisResults(): Flow<List<ProductAnalysisResult>> {
         return cacheDao.observeByType(AiCacheType.PRODUCT_ANALYSIS).map { entries ->
-            entries.mapNotNull { entry ->
+            entries.filter { it.cacheKey.startsWith("analysis_v2_") }.mapNotNull { entry ->
                 try { deserializeResult(entry.jsonPayload) } catch (e: Exception) { null }
             }
         }
@@ -88,7 +89,9 @@ class AiProductAnalysisRepositoryImpl(
             val response = aiApiService.analyzeProduct(request)
             if (response.isSuccessful) {
                 response.body()?.let { dto ->
-                    mapDtoToResult(dto, product)
+                    // The backend labels heuristic-v1 non-authoritative. Never
+                    // display its synthetic image/market values as real AI analysis.
+                    if (dto.authoritative) mapDtoToResult(dto, product) else null
                 }
             } else null
         } catch (e: Exception) {
@@ -123,21 +126,20 @@ class AiProductAnalysisRepositoryImpl(
             if (descLen < 100) add("أضف تفاصيل أكثر عن المزايا والخصائص")
         }
         val hasImages = product.logoUri.isNotBlank() || product.imagesUris.isNotBlank()
-        val imageScore = if (hasImages) 0.6f else 0.0f
+        // Local fallback checks text/field completeness only. Image presence is
+        // not evidence about sharpness, lighting, authenticity or duplicates.
         val priceRealism = PriceRealism(
-            isRealistic = product.price > 0,
-            estimatedMarketValue = product.price,
+            isRealistic = false,
+            estimatedMarketValue = 0.0,
             priceGapPercent = 0f,
             currency = product.currency,
-            assessment = if (product.price <= 0) PriceAssessment.SUSPICIOUS else PriceAssessment.FAIR
+            assessment = if (product.price <= 0) PriceAssessment.SUSPICIOUS else PriceAssessment.UNKNOWN,
+            marketEstimateAvailable = false
         )
-        val overall = if (hasImages) {
-            (imageScore * 0.3f + titleScore * 0.3f + descScore * 0.4f) * 100f
-        } else {
-            (titleScore * 0.4f + descScore * 0.6f) * 100f * 0.7f
-        }
+        val overall = ((titleScore * 0.5f + descScore * 0.5f) * 100f *
+            (if (hasImages) 1.0f else 0.7f)).coerceIn(0f, 100f)
         val suggestions = buildList {
-            if (!hasImages) add("أضف صوراً للمنتج - المنتجات التي تحتوي على صور تُباع بنسبة 70٪ أكثر")
+            if (!hasImages) add("أضف صوراً واضحة للمنتج")
             if (descLen < 100) add("أكمل وصف المنتج بمزيد من التفاصيل والمزايا")
             if (titleScore < 0.6f) add("حسّن عنوان المنتج ليكون أوضح وأكثر جذباً")
             if (product.category.isBlank()) add("حدد فئة المنتج الصحيحة لزيادة الظهور")
@@ -145,19 +147,21 @@ class AiProductAnalysisRepositoryImpl(
         return ProductAnalysisResult(
             productId = product.id,
             imageAnalysis = ImageAnalysis(
-                score = imageScore,
-                resolution = ImageResolution(0, 0, 0f, ResolutionQuality.ACCEPTABLE),
+                score = 0f,
+                resolution = ImageResolution(0, 0, 0f, ResolutionQuality.UNKNOWN),
                 isBlurry = false,
                 blurScore = 0f,
-                lightingScore = 0.5f,
-                backgroundScore = 0.5f,
-                productVisibilityScore = if (hasImages) 0.7f else 0f,
-                angleScore = 0.5f,
+                lightingScore = 0f,
+                backgroundScore = 0f,
+                productVisibilityScore = 0f,
+                angleScore = 0f,
                 isCropped = false,
                 appearsFake = false,
                 fakeConfidence = 0f,
                 isDuplicate = false,
-                issues = if (!hasImages) listOf("لا توجد صور للمنتج") else emptyList()
+                issues = if (!hasImages) listOf("لا توجد صور للمنتج")
+                    else listOf("تحليل جودة الصورة غير متاح؛ لم يتم فحص البكسلات"),
+                visionAvailable = false
             ),
             titleAnalysis = TextQualityAnalysis(
                 score = titleScore,
@@ -181,13 +185,16 @@ class AiProductAnalysisRepositoryImpl(
             ),
             categoryAccuracy = if (product.category.isNotBlank()) 0.8f else 0.2f,
             priceRealism = priceRealism,
-            overallScore = overall.coerceIn(0f, 100f),
-            confidenceScore = 0.6f,
+            overallScore = overall,
+            confidenceScore = 0f,
             completenessScore = ((if (hasImages) 1 else 0) + (if (titleLen > 15) 1 else 0) +
                     (if (descLen > 100) 1 else 0) + (if (product.category.isNotBlank()) 1 else 0) +
                     (if (product.price > 0) 1 else 0)).toFloat() / 5f,
             suggestions = suggestions,
             warnings = buildList {
+                add("هذا تقدير محلي إرشادي للنصوص والحقول، وليس تحليلاً بصرياً موثوقاً")
+                add("لم تتم مقارنة السعر ببيانات سوق فعلية")
+                if (hasImages) add("تحليل جودة الصور غير متاح حالياً")
                 if (product.price <= 0) add("السعر يجب أن يكون أكبر من 0")
                 if (!hasImages) add("المنتج بدون صور لن يظهر بشكل جيد في نتائج البحث")
             },
@@ -199,28 +206,34 @@ class AiProductAnalysisRepositoryImpl(
                     actionLabel = "تحسين الآن"
                 )
             },
-            estimatedRankingBoost = (overall / 100f) * 0.3f,
-            readyToPublish = overall >= 40f && hasImages && product.price > 0
+            estimatedRankingBoost = 0f,
+            readyToPublish = overall >= 40f && hasImages && product.price > 0,
+            analysisSource = "local-heuristic",
+            imageAnalysisAvailable = false
         )
     }
     private fun mapDtoToResult(dto: com.example.data.ai.dto.ProductAnalysisResponseDto, product: ProductEntity): ProductAnalysisResult {
+        val visionAvailable = dto.authoritative && dto.image_analysis_available
+        val marketEstimateAvailable = dto.authoritative && dto.market_estimate_available
         return ProductAnalysisResult(
             productId = dto.product_id,
             timestamp = dto.timestamp,
             imageAnalysis = ImageAnalysis(
-                score = dto.image_score,
-                resolution = ImageResolution(0, 0, 0f, ResolutionQuality.ACCEPTABLE),
-                isBlurry = dto.is_blurry,
-                blurScore = if (dto.is_blurry) 0.7f else 0.1f,
-                lightingScore = dto.image_score,
-                backgroundScore = dto.image_score,
-                productVisibilityScore = dto.image_score,
-                angleScore = dto.image_score,
+                score = if (visionAvailable) dto.image_score else 0f,
+                resolution = ImageResolution(0, 0, 0f, if (visionAvailable) ResolutionQuality.ACCEPTABLE else ResolutionQuality.UNKNOWN),
+                isBlurry = visionAvailable && dto.is_blurry,
+                blurScore = if (visionAvailable && dto.is_blurry) 0.7f else 0f,
+                lightingScore = if (visionAvailable) dto.image_score else 0f,
+                backgroundScore = if (visionAvailable) dto.image_score else 0f,
+                productVisibilityScore = if (visionAvailable) dto.image_score else 0f,
+                angleScore = if (visionAvailable) dto.image_score else 0f,
                 isCropped = false,
                 appearsFake = dto.appears_fake,
                 fakeConfidence = if (dto.appears_fake) 0.8f else 0.05f,
-                isDuplicate = dto.is_duplicate,
-                issues = dto.warnings
+                isDuplicate = visionAvailable && dto.is_duplicate,
+                issues = if (visionAvailable) dto.warnings
+                    else dto.warnings + "تحليل جودة الصورة غير متاح من هذا المصدر",
+                visionAvailable = visionAvailable
             ),
             titleAnalysis = TextQualityAnalysis(
                 score = dto.title_score,
@@ -244,13 +257,14 @@ class AiProductAnalysisRepositoryImpl(
             ),
             categoryAccuracy = dto.category_accuracy,
             priceRealism = PriceRealism(
-                isRealistic = dto.price_is_realistic,
-                estimatedMarketValue = dto.estimated_market_value,
-                priceGapPercent = if (dto.estimated_market_value > 0)
+                isRealistic = marketEstimateAvailable && dto.price_is_realistic,
+                estimatedMarketValue = if (marketEstimateAvailable) dto.estimated_market_value else 0.0,
+                priceGapPercent = if (marketEstimateAvailable && dto.estimated_market_value > 0)
                     ((product.price - dto.estimated_market_value) / dto.estimated_market_value * 100).toFloat()
                 else 0f,
                 currency = product.currency,
-                assessment = PriceAssessment.FAIR
+                assessment = if (marketEstimateAvailable) PriceAssessment.FAIR else PriceAssessment.UNKNOWN,
+                marketEstimateAvailable = marketEstimateAvailable
             ),
             overallScore = dto.overall_score,
             confidenceScore = dto.confidence_score,
@@ -266,7 +280,9 @@ class AiProductAnalysisRepositoryImpl(
                 )
             },
             estimatedRankingBoost = dto.overall_score / 100f * 0.3f,
-            readyToPublish = dto.ready_to_publish
+            readyToPublish = dto.ready_to_publish,
+            analysisSource = dto.model,
+            imageAnalysisAvailable = visionAvailable
         )
     }
     private suspend fun cacheResult(productId: String, result: ProductAnalysisResult) {
@@ -274,7 +290,7 @@ class AiProductAnalysisRepositoryImpl(
             val json = serializeResult(result)
             cacheDao.insertOrReplace(
                 AiCacheEntity(
-                    cacheKey = "analysis_$productId",
+                    cacheKey = analysisCacheKey(productId),
                     cacheType = AiCacheType.PRODUCT_ANALYSIS,
                     jsonPayload = json,
                     expiresAt = System.currentTimeMillis() + AiCacheTtl.PRODUCT_ANALYSIS_MS
@@ -294,6 +310,10 @@ class AiProductAnalysisRepositoryImpl(
             put("titleScore", result.titleAnalysis.score)
             put("descScore", result.descriptionAnalysis.score)
             put("readyToPublish", result.readyToPublish)
+            put("analysisSource", result.analysisSource)
+            put("imageAnalysisAvailable", result.imageAnalysisAvailable)
+            put("visionAvailable", result.imageAnalysis.visionAvailable)
+            put("marketEstimateAvailable", result.priceRealism.marketEstimateAvailable)
         }.toString()
     }
     private fun deserializeResult(json: String): ProductAnalysisResult? {
@@ -303,11 +323,13 @@ class AiProductAnalysisRepositoryImpl(
                 productId = obj.getString("productId"),
                 imageAnalysis = ImageAnalysis(
                     score = obj.getDouble("imageScore").toFloat(),
-                    resolution = ImageResolution(0, 0, 0f, ResolutionQuality.ACCEPTABLE),
-                    isBlurry = false, blurScore = 0f, lightingScore = 0.5f,
-                    backgroundScore = 0.5f, productVisibilityScore = 0.5f,
-                    angleScore = 0.5f, isCropped = false, appearsFake = false,
-                    fakeConfidence = 0f, isDuplicate = false, issues = emptyList()
+                    resolution = ImageResolution(0, 0, 0f, ResolutionQuality.UNKNOWN),
+                    isBlurry = false, blurScore = 0f, lightingScore = 0f,
+                    backgroundScore = 0f, productVisibilityScore = 0f,
+                    angleScore = 0f, isCropped = false, appearsFake = false,
+                    fakeConfidence = 0f, isDuplicate = false,
+                    issues = listOf("تحليل جودة الصورة غير متاح؛ لم يتم فحص البكسلات"),
+                    visionAvailable = obj.optBoolean("visionAvailable", false)
                 ),
                 titleAnalysis = TextQualityAnalysis(
                     score = obj.getDouble("titleScore").toFloat(), length = 0,
@@ -322,7 +344,7 @@ class AiProductAnalysisRepositoryImpl(
                     readabilityScore = 0.5f, issues = emptyList()
                 ),
                 categoryAccuracy = 0.8f,
-                priceRealism = PriceRealism(true, 0.0, 0f, "MAD", PriceAssessment.FAIR),
+                priceRealism = PriceRealism(false, 0.0, 0f, "MAD", PriceAssessment.UNKNOWN, marketEstimateAvailable = obj.optBoolean("marketEstimateAvailable", false)),
                 overallScore = obj.getDouble("overallScore").toFloat(),
                 confidenceScore = obj.getDouble("confidenceScore").toFloat(),
                 completenessScore = obj.getDouble("completenessScore").toFloat(),
@@ -330,7 +352,9 @@ class AiProductAnalysisRepositoryImpl(
                 warnings = emptyList(),
                 recommendedImprovements = emptyList(),
                 estimatedRankingBoost = 0f,
-                readyToPublish = obj.getBoolean("readyToPublish")
+                readyToPublish = obj.getBoolean("readyToPublish"),
+                analysisSource = obj.optString("analysisSource", "local-heuristic"),
+                imageAnalysisAvailable = obj.optBoolean("imageAnalysisAvailable", false)
             )
         } catch (e: Exception) {
             null

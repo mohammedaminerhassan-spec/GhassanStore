@@ -30,7 +30,11 @@ data class ProductAnalysisResponseDto(
     val warnings: List<String> = emptyList(),
     val improvements: List<ImprovementDto> = emptyList(),
     val ready_to_publish: Boolean = false,
-    val timestamp: Long = 0L
+    val timestamp: Long = 0L,
+    val model: String = "unknown",
+    val authoritative: Boolean = false,
+    val image_analysis_available: Boolean = false,
+    val market_estimate_available: Boolean = false
 )
 @JsonClass(generateAdapter = true)
 data class ImprovementDto(

@@ -16,7 +16,9 @@ data class ProductAnalysisResult(
     val warnings: List<String>,
     val recommendedImprovements: List<Improvement>,
     val estimatedRankingBoost: Float,
-    val readyToPublish: Boolean
+    val readyToPublish: Boolean,
+    val analysisSource: String = "local-heuristic",
+    val imageAnalysisAvailable: Boolean = false
 )
 @JsonClass(generateAdapter = true)
 data class ImageAnalysis(
@@ -32,7 +34,8 @@ data class ImageAnalysis(
     val appearsFake: Boolean,
     val fakeConfidence: Float,
     val isDuplicate: Boolean,
-    val issues: List<String>
+    val issues: List<String>,
+    val visionAvailable: Boolean = false
 )
 @JsonClass(generateAdapter = true)
 data class ImageResolution(
@@ -41,7 +44,7 @@ data class ImageResolution(
     val megapixels: Float,
     val quality: ResolutionQuality
 )
-enum class ResolutionQuality { VERY_LOW, LOW, ACCEPTABLE, GOOD, EXCELLENT }
+enum class ResolutionQuality { VERY_LOW, LOW, ACCEPTABLE, GOOD, EXCELLENT, UNKNOWN }
 @JsonClass(generateAdapter = true)
 data class TextQualityAnalysis(
     val score: Float,
@@ -59,9 +62,10 @@ data class PriceRealism(
     val estimatedMarketValue: Double,
     val priceGapPercent: Float,
     val currency: String,
-    val assessment: PriceAssessment
+    val assessment: PriceAssessment,
+    val marketEstimateAvailable: Boolean = false
 )
-enum class PriceAssessment { TOO_LOW, FAIR, SLIGHTLY_HIGH, TOO_HIGH, SUSPICIOUS }
+enum class PriceAssessment { TOO_LOW, FAIR, SLIGHTLY_HIGH, TOO_HIGH, SUSPICIOUS, UNKNOWN }
 @JsonClass(generateAdapter = true)
 data class Improvement(
     val type: ImprovementType,
