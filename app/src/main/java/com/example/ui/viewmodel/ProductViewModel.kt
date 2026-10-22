@@ -177,16 +177,26 @@ class ProductViewModel @Inject constructor(
     // thousands of rows by every user at the same time.
     private var loadingMoreProducts = false
     private var productsExhausted = false
+    private val _serverPageRevision = MutableStateFlow(0)
+    val serverPageRevision: StateFlow<Int> = _serverPageRevision.asStateFlow()
+    fun hasMoreServerProductPages(): Boolean = !productsExhausted && repository.hasMoreProductPages()
     fun loadMoreProducts() {
         if (loadingMoreProducts || productsExhausted) return
         loadingMoreProducts = true
         viewModelScope.launch {
+            var cursorAdvanced = false
             try {
-                val more = repository.loadMoreProducts()
-                if (!more && !repository.hasMoreProductPages()) productsExhausted = true
+                cursorAdvanced = repository.loadMoreProducts()
+                if (!cursorAdvanced && !repository.hasMoreProductPages()) productsExhausted = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
+                // Network errors must not mark the feed exhausted.
             } finally {
                 loadingMoreProducts = false
+                // A cursor can advance while a selected Room category gains no rows.
+                // Notify the UI so it can scan a bounded number of additional pages.
+                if (cursorAdvanced) _serverPageRevision.value += 1
             }
         }
     }
