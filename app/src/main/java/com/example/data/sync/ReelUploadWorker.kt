@@ -81,6 +81,12 @@ class ReelUploadWorker @AssistedInject constructor(
             Log.i(TAG, "Outbox row not found for reel=$reelId — already processed")
             return Result.success()
         }
+        val currentUserId = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
+        if (outbox.merchantId.isBlank() || currentUserId.isNullOrBlank() || outbox.merchantId != currentUserId) {
+            shopDao.updateReelOutboxStatus(reelId, "PENDING")
+            Log.i(TAG, "Deferring reel=$reelId because its owner is not the active account")
+            return Result.success()
+        }
         val attempts = maxOf(runAttemptCount, outbox.retryCount)
         if (outbox.status == "FAILED" && attempts > 0) {
             Log.w(TAG, "Reel=$reelId is permanently failed, aborting retry")
@@ -129,6 +135,12 @@ class ReelUploadWorker @AssistedInject constructor(
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Thumbnail gen/upload failed for reel=$reelId: ${e.message}")
+            }
+            val ownerBeforePublish = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
+            if (ownerBeforePublish.isNullOrBlank() || ownerBeforePublish != outbox.merchantId) {
+                shopDao.updateReelOutboxStatus(reelId, "PENDING")
+                Log.i(TAG, "Deferring publish for reel=$reelId after account switch")
+                return Result.success()
             }
             val resp = aiApiService.createReelOnServer(
                 com.example.data.ai.dto.CreateReelRequest(

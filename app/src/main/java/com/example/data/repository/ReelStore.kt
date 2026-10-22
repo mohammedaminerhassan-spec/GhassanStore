@@ -32,6 +32,14 @@ class ReelStore(
     private val session: SessionState,
     private val media: MediaStore
 ) {
+    suspend fun resumePendingUploadsForMerchant(merchantId: String) {
+        if (merchantId.isBlank()) return
+        val currentOwner = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
+        if (currentOwner.isNullOrBlank() || currentOwner != merchantId) return
+        val pending = shopDao.getPendingReelOutboxForMerchant(merchantId, limit = 100)
+        val manager = SyncManager(context)
+        for (item in pending) manager.enqueueReelUpload(item.id)
+    }
     fun getAllReels(): Flow<List<ReelEntity>> = shopDao.getAllReels()
     fun getRecentVisibleReels(limit: Int = 300): Flow<List<ReelEntity>> =
         shopDao.getRecentVisibleReels(limit.coerceIn(1, 500))

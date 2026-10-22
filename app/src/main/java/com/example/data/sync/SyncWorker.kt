@@ -30,6 +30,16 @@ class SyncWorker @AssistedInject constructor(
             }
             try { aiCacheDao.pruneExpired() } catch (_: Exception) {}
             try { com.example.data.media.MediaStorage.trimAgedCache(applicationContext) } catch (_: Exception) {}
+            val currentUserId = secureStorage.getString(com.example.core.security.SecureStorage.KEY_USER_ID, null)
+            if (!currentUserId.isNullOrBlank()) {
+                try {
+                    shopRepository.resumePendingReelUploads(currentUserId)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e, "resumePendingReelUploads failed")
+                }
+            }
             val syncType = inputData.getString("sync_type") ?: "full"
             when (syncType) {
                 "products" -> syncProducts()

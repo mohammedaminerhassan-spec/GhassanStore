@@ -139,6 +139,7 @@ class SessionState(
             wm.cancelAllWorkByTag("manual_sync")
             wm.cancelAllWorkByTag("sync_on_boot")
             wm.cancelAllWorkByTag("sync_on_connectivity")
+            wm.cancelAllWorkByTag(com.example.data.sync.SyncManager.TAG_REEL_UPLOAD)
         } catch (_: Exception) {}
         try { com.google.firebase.messaging.FirebaseMessaging.getInstance().deleteToken() } catch (_: Exception) {}
         secureStorage.remove(StorageKeys.LOGGED_IN_EMAIL)

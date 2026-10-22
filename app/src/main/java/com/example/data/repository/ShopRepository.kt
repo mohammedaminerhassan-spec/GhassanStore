@@ -144,6 +144,8 @@ class ShopRepository @Inject constructor(
     suspend fun reportReelView(reelId: String): Boolean = reels.reportReelView(reelId)
     suspend fun syncReelsFromServer(maxPages: Int = 1): Boolean =
         reels.syncReelsFromServer(maxPages)
+    suspend fun resumePendingReelUploads(merchantId: String) =
+        reels.resumePendingUploadsForMerchant(merchantId)
     /** Fetches the next page of the reels feed (infinite scroll). */
     suspend fun loadMoreReels(): Boolean = reels.loadMoreReels()
     fun hasMoreReelPages(): Boolean = reels.hasMoreReelsPages()
