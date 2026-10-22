@@ -2,6 +2,7 @@
 #include "../utils/FastJson.h"
 #include <drogon/drogon.h>
 #include "../utils/Globals.h"
+#include "../utils/AuthGuard.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/HttpClient.h"
 #include "../utils/ClientIp.h"
@@ -286,6 +287,7 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
     const std::string amount = planAmount(plan);
     if (amount.empty()) { cb(errorResponse(drogon::k400BadRequest, "invalid_plan")); return; }
     ::utils::offloadResponse(::utils::WorkerPools::webhookPool(), [uid, plan, amount]() {
+        if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         ::utils::HttpClient http;
         const auto token = paypalAccessToken(http);
         if (token.empty()) return errorResponse(drogon::k503ServiceUnavailable, "paypal_unavailable");
@@ -360,6 +362,7 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
     if (orderId.empty()) { cb(errorResponse(drogon::k400BadRequest, "missing_order_id")); return; }
     if (!validPaypalOrderId(orderId)) { cb(errorResponse(drogon::k400BadRequest, "invalid_order_id")); return; }
     ::utils::offloadResponse(::utils::WorkerPools::webhookPool(), [uid, orderId]() {
+        if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto db = dbClient();
         if (!db) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         std::string planId;
@@ -524,6 +527,7 @@ void PaymentController::cancelSubscription(const drogon::HttpRequestPtr& req, st
     const std::string uid = authUser(req);
     if (uid.empty()) { cb(errorResponse(drogon::k401Unauthorized, "unauthorized")); return; }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [uid]() {
+        if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto db = dbClient();
         if (!db) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         try {

@@ -816,6 +816,7 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
     std::string platform = json ? (*json).get("platform", "android").asString() : "android";
     if (platform.size() > 32) platform = "android";
     ::utils::offloadResponse(::utils::WorkerPools::notificationPool(), [userId, token, platform, ip]() {
+        if (!::utils::callerActive(userId)) return ::utils::accountSuspendedResponse();
         // Rate limiting hits Redis, which is a blocking network round-trip.
         // It must never run on a Drogon I/O thread, so it lives here and not
         // before offloadResponse.
@@ -865,6 +866,7 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
                    (static_cast<uint32_t>(uidBytes[2]) << 8) | static_cast<uint32_t>(uidBytes[3]);
     int uid = static_cast<int>((raw % 2000000000u) + 1u);
     ::utils::offloadResponse(::utils::WorkerPools::callPool(), [ip, uidStr, channel, uid]() {
+        if (!::utils::callerActive(uidStr)) return ::utils::accountSuspendedResponse();
         if (rateLimitedIp(ip, agoraLimiter)) return tooManyRequests();
         long long agoraHits = 0;
         if (::utils::RedisCache::instance().incrWithTtl("agora:tok:" + uidStr, 60, agoraHits) && agoraHits > 10) {

@@ -3,6 +3,7 @@
 #include "../services/FcmService.h"
 #include "../services/GroqService.h"
 #include "../utils/Globals.h"
+#include "../utils/AuthGuard.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/RequestOffload.h"
 #include "../utils/WorkerPools.h"
@@ -174,6 +175,7 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
     const bool hasCursor = !cursorId.empty();
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [uid, limit, hasCursor, cursorAt, cursorId](auto&& done) {
+            if (!::utils::callerActive(uid)) { done(::utils::accountSuspendedResponse()); return; }
             try {
                 auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
@@ -296,6 +298,7 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
         " FROM messages m JOIN merchants u ON u.id=m.sender_id WHERE m.conversation_id=$1";
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [uid, id, limit, hasCursor, cursorSeq, cursorMsgId, legacyOffset, offset, base](auto&& done) {
+            if (!::utils::callerActive(uid)) { done(::utils::accountSuspendedResponse()); return; }
             try {
                 auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
@@ -434,6 +437,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
         [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
          thumbnailUrl, blobJson, replyLoop](auto&& done) {
+            if (!::utils::callerActive(uid)) { done(::utils::accountSuspendedResponse()); return; }
             // The transaction handle is declared outside the try block so that
             // the catch clauses can roll it back explicitly. Drogon COMMITS a
             // transaction whose destructor runs without an explicit commit or
@@ -631,6 +635,7 @@ void ConversationController::markRead(const drogon::HttpRequestPtr& req,
     }
     ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
         [uid, id, requestedSeq](auto&& done) {
+            if (!::utils::callerActive(uid)) { done(::utils::accountSuspendedResponse()); return; }
             try {
                 auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
@@ -661,6 +666,7 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
     if (!validId(userId) || userId == uid) { cb(errorResp(k400BadRequest, "invalid_user")); return; }
     ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
         [uid, userId](auto&& done) {
+            if (!::utils::callerActive(uid)) { done(::utils::accountSuspendedResponse()); return; }
             try {
                 auto db = dbClient();
                 if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
