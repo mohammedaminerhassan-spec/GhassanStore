@@ -39,11 +39,14 @@ fun ReelViewScreen(
 ) {
     val reelFlow = remember(reelId) { viewModel.observeReelById(reelId) }
     val reel by reelFlow.collectAsStateWithLifecycle(initialValue = null)
+    // Delegated Compose state cannot be smart-cast reliably across property reads.
+    // A local immutable snapshot is stable for this recomposition.
+    val currentReel = reel
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
     val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     var showComments by remember { mutableStateOf(false) }
-    var isLoadingReel by remember { mutableStateOf(reel == null) }
+    var isLoadingReel by remember { mutableStateOf(currentReel == null) }
     LaunchedEffect(reelId) {
         if (reel == null) {
             isLoadingReel = true
@@ -67,9 +70,9 @@ fun ReelViewScreen(
         }
     }
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        if (reel != null) {
+        if (currentReel != null) {
             ReelFullScreenItem(
-                reel = reel,
+                reel = currentReel,
                 isActive = !showComments,
                 isLiked = likedReelIds.contains(reel.id),
                 onLikeToggle = { viewModel.toggleReelLike(reel.id, reel.productId) },
@@ -116,9 +119,9 @@ fun ReelViewScreen(
                 tint = Color.White
             )
         }
-        if (showComments && reel != null) {
+        if (showComments && currentReel != null) {
             ReelCommentsSheet(
-                reelId = reel.id,
+                reelId = currentReel.id,
                 viewModel = viewModel,
                 onDismiss = { showComments = false }
             )
