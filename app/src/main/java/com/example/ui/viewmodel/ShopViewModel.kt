@@ -219,12 +219,10 @@ class ShopViewModel @Inject constructor(
                 val localCount = kotlinx.coroutines.withTimeoutOrNull(1500L) {
                     repository.observeVisibleReelCount().first()
                 } ?: 0
-                if (localCount == 0) {
-                    val token = secureStorage.getString(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN, null)
-                    val online = com.example.core.util.ConnectivityUtil.isOnline(getApplication())
-                    if (online && !token.isNullOrBlank()) {
-                        repository.syncReelsFromServer(maxPages = 1)
-                    }
+                val token = secureStorage.getString(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN, null)
+                val online = com.example.core.util.ConnectivityUtil.isOnline(getApplication())
+                if ((localCount == 0 || !repository.hasMoreReelPages()) && online && !token.isNullOrBlank()) {
+                    repository.syncReelsFromServer(maxPages = 1)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

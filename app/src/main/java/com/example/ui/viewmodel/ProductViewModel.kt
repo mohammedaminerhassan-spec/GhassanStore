@@ -115,7 +115,7 @@ class ProductViewModel @Inject constructor(
                 val cached = repository.getRecentProducts(1).first()
                 val token = secureStorage.getString(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN, null)
                 val online = com.example.core.util.ConnectivityUtil.isOnline(getApplication())
-                if (cached.isEmpty() && online && !token.isNullOrBlank()) {
+                if ((cached.isEmpty() || !repository.hasMoreProductPages()) && online && !token.isNullOrBlank()) {
                     repository.syncProductsFromServer(maxPages = 1)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
