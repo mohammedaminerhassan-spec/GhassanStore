@@ -47,6 +47,8 @@ import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.ProfileViewModel
 import com.example.ui.viewmodel.ReelViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 @Composable
 fun ProfileScreen(
     profileViewModel: ProfileViewModel = hiltViewModel(),
