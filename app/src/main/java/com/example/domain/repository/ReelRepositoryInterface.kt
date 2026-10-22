@@ -4,6 +4,7 @@ import com.example.data.database.ReelEntity
 import kotlinx.coroutines.flow.Flow
 interface ReelRepositoryInterface {
     fun getAllReels(): Flow<List<ReelEntity>>
+    fun getRecentVisibleReels(limit: Int): Flow<List<ReelEntity>>
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>>
     suspend fun addReel(productId: String, videoUri: String, description: String): Result<Unit>
     suspend fun addReelDirectly(productId: String, videoUri: String, description: String): Result<Unit>

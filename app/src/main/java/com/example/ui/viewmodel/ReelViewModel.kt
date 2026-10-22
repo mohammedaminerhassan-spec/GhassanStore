@@ -47,7 +47,7 @@ class ReelViewModel @Inject constructor(
         reelsJob?.cancel()
         _isLoading.value = true
         reelsJob = viewModelScope.launch {
-            reelRepository.getAllReels().collect { reelList ->
+            reelRepository.getRecentVisibleReels(limit = 300).collect { reelList ->
                 _reels.value = reelList
                 _isLoading.value = false
             }
@@ -56,6 +56,7 @@ class ReelViewModel @Inject constructor(
     fun loadReelsByMerchant(merchantId: String) {
         merchantReelsJob?.cancel()
         _isLoading.value = true
+        _merchantReels.value = emptyList()
         merchantReelsJob = viewModelScope.launch {
             reelRepository.getReelsByMerchant(merchantId).collect { reelList ->
                 _merchantReels.value = reelList

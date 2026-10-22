@@ -22,6 +22,7 @@ class ReelRepositoryImpl(
     private val engagementRepository: com.example.data.repository.EngagementRepository
 ) : ReelRepositoryInterface {
     override fun getAllReels() = shopRepository.getAllReels()
+    override fun getRecentVisibleReels(limit: Int) = shopRepository.getRecentVisibleReels(limit)
     override fun getReelsByMerchant(merchantId: String) = shopRepository.getReelsByMerchant(merchantId)
     override suspend fun addReel(productId: String, videoUri: String, description: String): Result<Unit> {
         return try {
