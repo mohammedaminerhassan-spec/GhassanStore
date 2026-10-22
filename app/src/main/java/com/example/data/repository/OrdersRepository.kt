@@ -207,7 +207,11 @@ class OrdersRepository @Inject constructor(
         return response.body()?.order?.takeIf { it.id.isNotBlank() }
             ?: throw IllegalStateException("order_response_missing")
     }
-    suspend fun submitOrder(product: ProductEntity, quantity: Int = 1): Result<String> =
+    suspend fun submitOrder(
+        product: ProductEntity,
+        quantity: Int = 1,
+        requireServer: Boolean = false
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             val owner = currentOwnerKey()
             switchAccount(owner)
@@ -218,11 +222,15 @@ class OrdersRepository @Inject constructor(
                 } ?: Order(
                     product = product,
                     quantity = qty,
-                    status = if (orderApi == null) "pending" else "pending_sync"
+                    status = if (orderApi == null && !requireServer) "pending" else "pending_sync"
                 ).also { _orders.value = listOf(it) + _orders.value }
             }
             persist(_orders.value, owner)
-            val api = orderApi ?: return@withContext Result.success(order.id)
+            val api = orderApi ?: return@withContext if (requireServer) {
+                Result.failure(IllegalStateException("order_api_unavailable"))
+            } else {
+                Result.success(order.id)
+            }
             try {
                 val server = placeServerOrder(product.id, qty, order.id)
                     ?: throw IllegalStateException("order_api_unavailable")

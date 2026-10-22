@@ -252,8 +252,11 @@ class ProductStore(
     suspend fun purchaseProduct(id: String, count: Int): Boolean {
         if (id.isBlank() || count < 1) return false
         return try {
-            val serverOrder = orders.placeServerOrder(id, count)
-            if (serverOrder == null) return false
+            // Route all purchases through the persisted order record so an
+            // ambiguous timeout reuses the same server idempotency key.
+            val product = shopDao.getProductById(id) ?: fetchProductById(id) ?: return false
+            val submitted = orders.submitOrder(product, count, requireServer = true)
+            if (submitted.isFailure) return false
             try {
                 val resp = aiApiService.getProductById(id)
                 if (resp.isSuccessful) {
