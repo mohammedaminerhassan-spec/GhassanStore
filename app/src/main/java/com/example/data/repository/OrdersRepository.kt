@@ -10,6 +10,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 data class Order(
     val id: String = UUID.randomUUID().toString(),
@@ -122,10 +125,37 @@ class OrdersRepository @Inject constructor(
         else -> "pending"
     }
     private fun parseCreatedAt(value: String, fallback: Long): Long {
-        if (value.isBlank()) return fallback
-        return runCatching { java.time.Instant.parse(value).toEpochMilli() }
-            .recoverCatching { java.time.OffsetDateTime.parse(value).toInstant().toEpochMilli() }
-            .getOrDefault(fallback)
+        val raw = value.trim()
+        if (raw.isEmpty()) return fallback
+        raw.toLongOrNull()?.let { numeric ->
+            return if (raw.length <= 10) numeric * 1_000L else numeric
+        }
+        val match = SERVER_TIMESTAMP.matchEntire(raw) ?: return fallback
+        val year = match.groupValues[1].toIntOrNull() ?: return fallback
+        val month = match.groupValues[2].toIntOrNull() ?: return fallback
+        val day = match.groupValues[3].toIntOrNull() ?: return fallback
+        val hour = match.groupValues[4].toIntOrNull() ?: return fallback
+        val minute = match.groupValues[5].toIntOrNull() ?: return fallback
+        val second = match.groupValues[6].toIntOrNull() ?: return fallback
+        val fraction = match.groups[7]?.value.orEmpty().padEnd(3, '0').take(3).toIntOrNull() ?: 0
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 ||
+            minute !in 0..59 || second !in 0..59 || fraction !in 0..999) return fallback
+
+        val calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US)
+        calendar.isLenient = false
+        calendar.clear()
+        calendar.set(year, month - 1, day, hour, minute, second)
+        calendar.set(Calendar.MILLISECOND, fraction)
+        val utcMillis = try { calendar.timeInMillis } catch (_: IllegalArgumentException) { return fallback }
+
+        val offsetSign = match.groups[9]?.value
+        if (offsetSign == null) return utcMillis
+        val offsetHours = match.groups[10]?.value?.toIntOrNull() ?: return fallback
+        val offsetMinutes = match.groups[11]?.value?.toIntOrNull() ?: 0
+        if (offsetHours !in 0..23 || offsetMinutes !in 0..59) return fallback
+        val offsetMillis = (offsetHours * 60L + offsetMinutes) * 60_000L *
+            if (offsetSign == "+") 1L else -1L
+        return utcMillis - offsetMillis
     }
     private fun serverOrderProduct(remote: com.example.data.ai.dto.ServerOrderDto): ProductEntity =
         ProductEntity(
@@ -324,5 +354,8 @@ class OrdersRepository @Inject constructor(
     fun getOrdersCount(): Int = _orders.value.size
     companion object {
         private const val KEY_PREFIX = "orders_json_"
+        private val SERVER_TIMESTAMP = Regex(
+            """^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2})(?::?(\d{2}))?)?$"""
+        )
     }
 }
