@@ -354,6 +354,8 @@ ModerationResult GroqService::moderateImages(const std::vector<std::string>& ima
     r.confidenceScore = 0.75f;
     r.reason = ::utils::truncateUtf8(sanitizeUntrusted(
         output.get("reason", "").asString(), 500), 500);
+    if (!r.isSafe && r.reason.empty())
+        r.reason = "visual_content_policy_violation";
     const std::string generated = sanitizeUntrusted(
         output.get("generated_description", "").asString(), 500);
     if (!generated.empty()) r.generatedDescription = ::utils::truncateUtf8(generated, 200);

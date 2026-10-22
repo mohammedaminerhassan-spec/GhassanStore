@@ -316,14 +316,16 @@ void scheduleProductVisualModeration(const std::string& id,
                     const auto rows = db->execSqlSync(
                         "SELECT p.title,COALESCE(p.description,'') AS description,"
                         "COALESCE(p.category,'') AS category,"
-                        "md5(COALESCE(p.logo_uri,'') || '|' || COALESCE(p.images_uris_json::text,'')) AS image_digest,"
+                        "md5(COALESCE(p.logo_uri,'') || '|' || COALESCE(p.images_uris_json::text,'') || '|' || COALESCE(p.images_uris,'')) AS image_digest,"
                         "v.url "
                         "FROM products p CROSS JOIN LATERAL ("
                         " SELECT NULLIF(p.logo_uri,'') AS url "
                         " UNION ALL "
                         " SELECT NULLIF(img.url,'') AS url FROM jsonb_array_elements_text("
-                        "   CASE WHEN jsonb_typeof(p.images_uris_json)='array' "
-                        "        THEN p.images_uris_json ELSE '[]'::jsonb END) AS img(url)"
+                        "   CASE WHEN jsonb_typeof(p.images_uris_json)='array' THEN "
+                        "     CASE WHEN jsonb_array_length(p.images_uris_json)>0 THEN p.images_uris_json "
+                        "          ELSE to_jsonb(string_to_array(COALESCE(p.images_uris,''), ',')) END "
+                        "   ELSE to_jsonb(string_to_array(COALESCE(p.images_uris,''), ',')) END) AS img(url)"
                         ") v "
                         "WHERE p.id=$1 AND p.is_deleted=false AND p.is_visible=false "
                         "AND p.moderation_status='pending' AND p.title=$2 "
@@ -397,11 +399,11 @@ void scheduleProductVisualModeration(const std::string& id,
                         ? "UPDATE products SET is_visible=true,moderation_status='approved' "
                           "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                           "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,''))=$5 RETURNING id"
+                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,''))=$5 RETURNING id"
                         : "UPDATE products SET is_visible=false,moderation_status='rejected' "
                           "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                           "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,''))=$5 RETURNING id";
+                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,''))=$5 RETURNING id";
                     const auto changed = db->execSqlSync(
                         updateSql, id, expectedTitle, expectedDescription, expectedCategory, imageDigest);
                     if (changed.empty()) {
@@ -1109,7 +1111,7 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 auto cur = db->execSqlSync(
                     "SELECT title,COALESCE(description,'') AS description,COALESCE(category,'') AS category,"
                     "(NULLIF(logo_uri,'') IS NOT NULL AND logo_uri<>'default_logo') AS has_logo_media,"
-                    "(CASE WHEN jsonb_typeof(images_uris_json)='array' THEN jsonb_array_length(images_uris_json)>0 ELSE false END) AS has_gallery_media,"
+                    "(CASE WHEN jsonb_typeof(images_uris_json)='array' THEN (jsonb_array_length(images_uris_json)>0 OR COALESCE(images_uris,'')<>'') ELSE COALESCE(images_uris,'')<>'' END) AS has_gallery_media,"
                     "COALESCE(is_visible,false) AS is_visible,COALESCE(moderation_status,'pending') AS moderation_status "
                     "FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false",
                     id, uid);

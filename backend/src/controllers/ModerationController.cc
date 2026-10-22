@@ -391,7 +391,8 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
 
         bool allSafe = true;
         float minConfidence = 1.0f;
-        std::string reason;
+        std::string safeReason;
+        std::string unsafeReason;
         std::string generated = description;
         Json::Value violations(Json::arrayValue);
         std::vector<std::string> seenViolations;
@@ -407,7 +408,10 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
             }
             allSafe = allSafe && result.isSafe;
             minConfidence = std::min(minConfidence, result.confidenceScore);
-            if (reason.empty() && !result.reason.empty()) reason = result.reason;
+            if (!result.reason.empty()) {
+                if (!result.isSafe && unsafeReason.empty()) unsafeReason = result.reason;
+                else if (result.isSafe && safeReason.empty()) safeReason = result.reason;
+            }
             if (generated == description && !result.generatedDescription.empty())
                 generated = result.generatedDescription;
             for (const auto& violation : result.violations) {
@@ -420,7 +424,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
 
         Json::Value out;
         out["is_safe"] = allSafe;
-        out["reason"] = reason;
+        out["reason"] = unsafeReason.empty() ? safeReason : unsafeReason;
         out["violations"] = violations;
         out["generated_description"] = ::utils::truncateUtf8(generated, 200);
         out["confidence_score"] = minConfidence;
