@@ -1133,11 +1133,12 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 const bool finalHasGallery = hasImg
                     ? !imageList.empty()
                     : cur[0]["has_gallery_media"].as<bool>();
-                const bool currentUnapproved =
-                    !cur[0]["is_visible"].as<bool>() ||
-                    cur[0]["moderation_status"].as<std::string>() != "approved";
+                const bool visualContextChanged =
+                    !title.empty() || hasDesc || !category.empty() || hasLogo || hasImg;
+                // Text/category edits change the context that vision moderation
+                // evaluates, so image-bearing products must be checked again.
                 visionReviewRequested = (finalHasLogo || finalHasGallery) &&
-                    (hasLogo || hasImg || currentUnapproved);
+                    visualContextChanged;
             }
         }
         bool modPending = false;
