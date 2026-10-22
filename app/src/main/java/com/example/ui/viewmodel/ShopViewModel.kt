@@ -161,7 +161,10 @@ class ShopViewModel @Inject constructor(
             input.products.associate { p -> p.id to p.category }
         }
         val now = System.currentTimeMillis()
-        val source = if (input.reels.size > 2000) input.reels.take(2000) else input.reels
+        // Keep ranking CPU bounded even when the local cache grows into many pages.
+        // Never truncate the returned feed: a hard 220-item slice made the pager
+        // stop permanently even though newer cursor pages had been stored in Room.
+        val source = input.reels.take(2000)
         val ranked = source.map { reel ->
             val category = categoryByReel[reel.productId] ?: ""
             val catBoost = input.likedCats[category] ?: 0
@@ -170,12 +173,17 @@ class ShopViewModel @Inject constructor(
             val score = (catBoost * 10.0) + (popularity * 2.0) + (freshness * 5.0)
             reel to score
         }.sortedByDescending { it.second }.map { it.first }
-        val top = ranked.take(200).toMutableList()
+        val priority = ranked.take(200).toMutableList()
         val fresh = ranked.drop(200).filter { now - it.dateAdded < 86400000L }.take(20)
         if (fresh.isNotEmpty()) {
-            fresh.reversed().forEach { if (!top.contains(it)) top.add(0, it) }
+            fresh.asReversed().forEach { reel ->
+                if (priority.none { it.id == reel.id }) priority.add(0, reel)
+            }
         }
-        top.take(220)
+        val priorityIds = priority.mapTo(HashSet(priority.size)) { it.id }
+        val remainder = ranked.filterNot { it.id in priorityIds }
+        val uncappedTail = input.reels.drop(source.size).filterNot { it.id in priorityIds }
+        priority + remainder + uncappedTail
     }.flowOn(kotlinx.coroutines.Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(3000), emptyList())
     init {

@@ -174,6 +174,7 @@ fun ExploreScreen(
                 VerticalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
+                    key = { pageIndex -> reels.getOrNull(pageIndex)?.id ?: pageIndex },
                     beyondViewportPageCount = 1,
                     pageSpacing = 0.dp
                 ) { pageIndex ->
