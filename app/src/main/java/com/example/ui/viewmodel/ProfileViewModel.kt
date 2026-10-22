@@ -99,6 +99,8 @@ class ProfileViewModel @Inject constructor(
         productMoreJob?.cancel()
         reelMoreJob?.cancel()
         activeVisitedMerchantId = merchantId
+        _visitingProfile.value = null
+        _visitorFollowers.value = 0
         visitingProductCursor = null
         visitingReelCursor = null
         loadingMoreVisitingProducts = false

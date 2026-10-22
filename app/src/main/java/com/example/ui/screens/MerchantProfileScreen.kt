@@ -76,8 +76,37 @@ fun MerchantProfileScreen(
         profileViewModel.visitMerchantProfile(merchantId)
     }
     if (merchant == null) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = Color(0xFF7C3AED))
+        Box(
+            modifier = modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            if (profileLoading) {
+                CircularProgressIndicator(color = Color(0xFF7C3AED))
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = if (lang == AppLanguage.ENGLISH) "Store unavailable" else "المتجر غير متوفر",
+                        color = LocalAppColors.current.onBackground,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (lang == AppLanguage.ENGLISH) "Check your connection or try again later." else "تحقق من الاتصال أو حاول مرة أخرى",
+                        color = LocalAppColors.current.onSurfaceMuted
+                    )
+                    Button(
+                        onClick = { profileViewModel.visitMerchantProfile(merchantId) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Brand)
+                    ) {
+                        Text(if (lang == AppLanguage.ENGLISH) "Retry" else "إعادة المحاولة")
+                    }
+                    TextButton(onClick = onBack) {
+                        Text(if (lang == AppLanguage.ENGLISH) "Back" else "رجوع")
+                    }
+                }
+            }
         }
         return
     }
