@@ -253,6 +253,8 @@ interface ShopDao {
     fun getPagedProducts(category: String): PagingSource<Int, ProductEntity>
     @Query("SELECT * FROM products ORDER BY dateAdded DESC LIMIT :limit OFFSET :offset")
     suspend fun getProductsSync(limit: Int, offset: Int): List<ProductEntity>
+    @Query("SELECT * FROM products WHERE substr(id, 1, 6) = 'local_' ORDER BY dateAdded ASC, id ASC LIMIT :limit")
+    suspend fun getPendingLocalProducts(limit: Int = 100): List<ProductEntity>
     @Query("SELECT * FROM products WHERE id = :id")
     suspend fun getProductById(id: String): ProductEntity?
     @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
@@ -285,6 +287,8 @@ interface ShopDao {
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels ORDER BY dateAdded DESC")
     suspend fun getAllReelsSync(): List<ReelEntity>
+    @Query("SELECT * FROM reels WHERE productId = :productId ORDER BY dateAdded DESC LIMIT :limit")
+    suspend fun getReelsByProductId(productId: String, limit: Int = 500): List<ReelEntity>
     @Query("SELECT * FROM reels ORDER BY dateAdded DESC LIMIT :limit")
     suspend fun getAllReelsSync(limit: Int): List<ReelEntity>
     @Query("SELECT * FROM reels WHERE TRIM(videoUri) <> '' AND videoUri NOT LIKE 'http://%' AND videoUri NOT LIKE 'https://%' AND NOT EXISTS (SELECT 1 FROM reel_outbox WHERE reel_outbox.id = reels.id) ORDER BY dateAdded DESC LIMIT :limit")

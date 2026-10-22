@@ -18,8 +18,7 @@ class SyncStore(
     suspend fun flushOfflineQueue(): Boolean = withContext(Dispatchers.IO) {
         var ok = true
         try {
-            val pendingProducts = shopDao.getProductsSync(limit = 1000, offset = 0)
-                .filter { it.id.startsWith("local_") }
+            val pendingProducts = shopDao.getPendingLocalProducts(limit = 100)
             for (p in pendingProducts) {
                 try {
                     val remoteLogo = if (p.logoUri.isNotBlank()) media.uploadToCdn(p.logoUri) else ""
@@ -85,8 +84,7 @@ class SyncStore(
                             )
                         }
                     }
-                    val orphanedReels = shopDao.getAllReelsSync()
-                        .filter { it.productId == localId }
+                    val orphanedReels = shopDao.getReelsByProductId(localId, limit = 500)
                     for (reel in orphanedReels) {
                         try {
                             shopDao.insertReel(reel.copy(productId = serverId))
