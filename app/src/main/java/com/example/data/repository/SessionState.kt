@@ -118,12 +118,24 @@ class SessionState(
         val owner = secureStorage.getString(SecureStorage.KEY_USER_ID, null)?.takeIf { it.isNotBlank() } ?: "anonymous"
         return "cursor_${owner}_${feed}"
     }
+    private fun cursorStateKey(feed: String): String {
+        val owner = secureStorage.getString(SecureStorage.KEY_USER_ID, null)?.takeIf { it.isNotBlank() } ?: "anonymous"
+        return "cursor_state_${owner}_${feed}"
+    }
+    fun hasCursorState(feed: String): Boolean = try {
+        val store = prefs()
+        // Older app versions persisted only the cursor key, so treat that as initialized.
+        store.getBoolean(cursorStateKey(feed), false) || store.contains(cursorKey(feed))
+    } catch (_: Exception) { false }
     fun getStoredCursor(feed: String): String? =
         try { prefs().getString(cursorKey(feed), null)?.takeIf { it.isNotBlank() } } catch (_: Exception) { null }
     fun storeCursor(feed: String, cursor: String?) {
         try {
             val key = cursorKey(feed)
             prefs().edit().apply {
+                // A stored-but-null cursor means the feed has been fully paginated.
+                // This distinguishes "no first sync yet" from "reached the end".
+                putBoolean(cursorStateKey(feed), true)
                 if (cursor.isNullOrBlank()) remove(key) else putString(key, cursor)
             }.apply()
         } catch (_: Exception) {}

@@ -366,8 +366,14 @@ class ProductStore(
             session.setCurrentUser(updated)
         }
     }
-    suspend fun syncProductsFromServer(maxPages: Int = 1 ): Boolean = withContext(Dispatchers.IO) {
+    suspend fun syncProductsFromServer(
+        maxPages: Int = 1,
+        preserveCursor: Boolean = false
+    ): Boolean = withContext(Dispatchers.IO) {
         try {
+            // Background refresh should update the newest page without resetting
+            // the user's scroll position to page two (which can stall the local pager).
+            val preserveExistingCursor = preserveCursor && session.hasCursorState("products")
             var cursor: String? = null
             var pageCount = 0
             var hasMore = true
@@ -382,12 +388,15 @@ class ProductStore(
                     return@withContext false
                 }
                 val serverProducts = response.body() ?: break
-                if (serverProducts.isEmpty()) break
+                if (serverProducts.isEmpty()) {
+                    if (!preserveExistingCursor) session.storeCursor("products", null)
+                    break
+                }
                 upsertProductPage(serverProducts)
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
                 cursor = nextCursor
                 hasMore = more && cursor != null && serverProducts.isNotEmpty()
-                session.storeCursor("products", cursor)
+                if (!preserveExistingCursor) session.storeCursor("products", if (hasMore) cursor else null)
                 if (!hasMore) break
                 kotlinx.coroutines.delay(50)
             }

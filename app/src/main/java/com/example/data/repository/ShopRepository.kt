@@ -112,8 +112,10 @@ class ShopRepository @Inject constructor(
     suspend fun fetchProductById(productId: String): com.example.data.database.ProductEntity? =
         products.fetchProductById(productId)
     suspend fun deleteProduct(id: String) = products.deleteProduct(id)
-    suspend fun syncProductsFromServer(maxPages: Int = 1): Boolean =
-        products.syncProductsFromServer(maxPages)
+    suspend fun syncProductsFromServer(
+        maxPages: Int = 1,
+        preserveCursor: Boolean = false
+    ): Boolean = products.syncProductsFromServer(maxPages, preserveCursor)
     /** Fetches the next page of the product feed (infinite scroll). */
     suspend fun loadMoreProducts(): Boolean = products.loadMoreProducts()
     fun hasMoreProductPages(): Boolean = products.hasMoreProductsPages()
@@ -144,8 +146,10 @@ class ShopRepository @Inject constructor(
     suspend fun updateReelDescription(reelId: String, newDescription: String) = reels.updateReelDescription(reelId, newDescription)
     suspend fun retryReelUpload(reelId: String) = reels.retryReelUpload(reelId)
     suspend fun reportReelView(reelId: String): Boolean = reels.reportReelView(reelId)
-    suspend fun syncReelsFromServer(maxPages: Int = 1): Boolean =
-        reels.syncReelsFromServer(maxPages)
+    suspend fun syncReelsFromServer(
+        maxPages: Int = 1,
+        preserveCursor: Boolean = false
+    ): Boolean = reels.syncReelsFromServer(maxPages, preserveCursor)
     suspend fun resumePendingReelUploads(merchantId: String) =
         reels.resumePendingUploadsForMerchant(merchantId)
     /** Fetches the next page of the reels feed (infinite scroll). */
