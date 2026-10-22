@@ -87,11 +87,15 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
     val statusColor = when (order.status) {
         "shipped" -> Accent
         "delivered" -> Success
+        "cancelled" -> LocalAppColors.current.error
         else -> Warning
     }
     val statusText = when (order.status) {
         "shipped" -> "قيد التوصيل"
         "delivered" -> "تم التوصيل"
+        "confirmed" -> "تم تأكيد الطلب"
+        "cancelled" -> "تم إلغاء الطلب"
+        "pending_sync" -> "في انتظار الاتصال لإرسال الطلب"
         else -> "قيد المعالجة"
     }
     Surface(

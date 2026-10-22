@@ -42,9 +42,27 @@ class OrdersRepository @Inject constructor(
             persist(merged)
         }
     }
-    private fun loadOrders(): List<Order> {
+    private fun ownerKey(owner: String = currentOwnerKey()): String = "${KEY_PREFIX}${owner}"
+    private fun currentOwnerKey(): String =
+        secureStorage.getString(SecureStorage.KEY_USER_ID, null)?.takeIf { it.isNotBlank() } ?: "anonymous"
+    @Volatile private var loadedOwner: String? = null
+
+    fun switchAccount(userId: String?) {
+        val owner = userId?.takeIf { it.isNotBlank() } ?: "anonymous"
+        val snapshot = synchronized(stateLock) {
+            if (loaded.get() && loadedOwner == owner) return
+            val persisted = loadOrders(owner)
+            pendingAdds.clear()
+            loadedOwner = owner
+            loaded.set(true)
+            _orders.value = persisted
+            persisted
+        }
+        persist(snapshot, owner)
+    }
+    private fun loadOrders(owner: String = currentOwnerKey()): List<Order> {
         return try {
-            val json = secureStorage.getString(KEY, null) ?: return emptyList()
+            val json = secureStorage.getString(ownerKey(owner), null) ?: return emptyList()
             if (json.isBlank()) return emptyList()
             val arr = org.json.JSONArray(json)
             buildList {
@@ -70,9 +88,7 @@ class OrdersRepository @Inject constructor(
                                 merchantPhone = p.optString("merchant_phone", "")
                             ),
                             quantity = o.optInt("quantity", 1).coerceIn(1, 999),
-                            status = o.optString("status", "pending").takeIf {
-                                it == "pending" || it == "shipped" || it == "delivered"
-                            } ?: "pending",
+                            status = normalizeServerStatus(o.optString("status", "pending")),
                             createdAt = o.optLong("created_at", System.currentTimeMillis())
                         )
                     )
@@ -80,7 +96,7 @@ class OrdersRepository @Inject constructor(
             }
         } catch (_: Exception) { emptyList() }
     }
-    private fun persist(orders: List<Order>) {
+    private fun persist(orders: List<Order>, owner: String = currentOwnerKey()) {
         try {
             val arr = org.json.JSONArray()
             for (o in orders.take(200)) {
@@ -106,137 +122,216 @@ class OrdersRepository @Inject constructor(
                         .put("created_at", o.createdAt)
                 )
             }
-            secureStorage.putString(KEY, arr.toString())
+            secureStorage.putString(ownerKey(owner), arr.toString())
         } catch (_: Exception) { }
     }
-    suspend fun placeServerOrder(
+    private fun normalizeServerStatus(status: String): String = when (status.lowercase()) {
+        "pending_sync" -> "pending_sync"
+        "pending" -> "pending"
+        "confirmed" -> "confirmed"
+        "shipped" -> "shipped"
+        "delivered" -> "delivered"
+        "cancelled", "canceled" -> "cancelled"
+        else -> "pending"
+    }
+    private fun parseCreatedAt(value: String, fallback: Long): Long {
+        if (value.isBlank()) return fallback
+        return runCatching { java.time.Instant.parse(value).toEpochMilli() }
+            .recoverCatching { java.time.OffsetDateTime.parse(value).toInstant().toEpochMilli() }
+            .getOrDefault(fallback)
+    }
+    private fun serverOrderProduct(remote: com.example.data.ai.dto.ServerOrderDto): ProductEntity =
+        ProductEntity(
+            id = remote.productId,
+            title = remote.productTitle,
+            description = "",
+            category = "",
+            quantity = 0,
+            price = remote.unitPrice,
+            currency = remote.currency.ifBlank { "MAD" },
+            logoUri = "",
+            imagesUris = "",
+            reelsUri = "",
+            merchantId = remote.merchantId,
+            merchantName = "",
+            merchantPhone = ""
+        )
+    init {
+        appScope.launch(Dispatchers.IO) {
+            switchAccount(currentOwnerKey())
+        }
+    }
+        suspend fun placeServerOrder(
         productId: String,
-        quantity: Int
+        quantity: Int,
+        orderId: String
     ): com.example.data.ai.dto.ServerOrderDto? {
         val api = orderApi ?: return null
-        if (productId.isBlank()) return null
+        if (productId.isBlank() || orderId.isBlank()) throw IllegalArgumentException("invalid_order")
         val q = quantity.coerceIn(1, 999)
-        val idem = UUID.randomUUID().toString()
-        return try {
-            val resp = api.createOrder(
-                com.example.data.ai.dto.CreateOrderRequest(
-                    productId = productId,
-                    quantity = q,
-                    idempotencyKey = idem,
-                    id = idem
-                )
+        val response = api.createOrder(
+            com.example.data.ai.dto.CreateOrderRequest(
+                productId = productId,
+                quantity = q,
+                idempotencyKey = orderId,
+                id = orderId
             )
-            if (!resp.isSuccessful) null else resp.body()?.order?.takeIf { it.id.isNotBlank() }
-        } catch (_: Exception) { null }
+        )
+        if (!response.isSuccessful) {
+            // A retry after a lost response may race with an order already committed.
+            if (response.code() == 409) {
+                val existing = runCatching { api.getOrder(orderId) }.getOrNull()
+                if (existing?.isSuccessful == true) {
+                    existing.body()?.order?.takeIf { it.id.isNotBlank() }?.let { return it }
+                }
+            }
+            throw IllegalStateException("order_submit_http_${response.code()}")
+        }
+        return response.body()?.order?.takeIf { it.id.isNotBlank() }
+            ?: throw IllegalStateException("order_response_missing")
     }
     suspend fun submitOrder(product: ProductEntity, quantity: Int = 1): Result<String> =
-        withContext(kotlinx.coroutines.Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
+            val owner = currentOwnerKey()
+            switchAccount(owner)
             val qty = quantity.coerceIn(1, 999)
-            val order = Order(product = product, quantity = qty)
-            val updated = synchronized(stateLock) {
-                val next = listOf(order) + _orders.value
-                _orders.value = next
-                next
+            val order = synchronized(stateLock) {
+                _orders.value.firstOrNull {
+                    it.status == "pending_sync" && it.product.id == product.id && it.quantity == qty
+                } ?: Order(
+                    product = product,
+                    quantity = qty,
+                    status = if (orderApi == null) "pending" else "pending_sync"
+                ).also { _orders.value = listOf(it) + _orders.value }
             }
-            persist(updated)
+            persist(_orders.value, owner)
             val api = orderApi ?: return@withContext Result.success(order.id)
             try {
-                val server = placeServerOrder(product.id, qty)
-                if (server != null) {
-                    val reconciled = synchronized(stateLock) {
-                        val next = _orders.value.map {
-                            if (it.id == order.id) it.copy(status = server.status) else it
-                        }
-                        _orders.value = next
-                        next
+                val server = placeServerOrder(product.id, qty, order.id)
+                    ?: throw IllegalStateException("order_api_unavailable")
+                val reconciled = synchronized(stateLock) {
+                    val base = if (loadedOwner == owner) _orders.value else loadOrders(owner)
+                    val next = base.map {
+                        if (it.id == order.id) it.copy(
+                            id = server.id,
+                            status = normalizeServerStatus(server.status),
+                            createdAt = parseCreatedAt(server.createdAt, it.createdAt)
+                        ) else it
                     }
-                    persist(reconciled)
+                    if (loadedOwner == owner) _orders.value = next
+                    next
                 }
-                Result.success(server?.id ?: order.id)
+                persist(reconciled, owner)
+                Result.success(server.id)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val rolled = synchronized(stateLock) {
-                    val next = _orders.value.filterNot { it.id == order.id }
-                    _orders.value = next
+                val retained = synchronized(stateLock) {
+                    val base = if (loadedOwner == owner) _orders.value else loadOrders(owner)
+                    val next = base.map { if (it.id == order.id) it.copy(status = "pending_sync") else it }
+                    if (loadedOwner == owner) _orders.value = next
                     next
                 }
-                persist(rolled)
+                // Keep the same ID so a later retry cannot create a duplicate order.
+                persist(retained, owner)
                 Result.failure(e)
             }
         }
     fun addOrder(product: ProductEntity, quantity: Int = 1) {
-        val order = Order(product = product, quantity = quantity.coerceIn(1, 999))
+        val owner = currentOwnerKey()
+        switchAccount(owner)
+        val order = Order(
+            product = product,
+            quantity = quantity.coerceIn(1, 999),
+            status = if (orderApi == null) "pending" else "pending_sync"
+        )
         val updated = synchronized(stateLock) {
-            if (!loaded.get()) {
-                pendingAdds.add(order)
-                _orders.value = _orders.value + order
-                return@synchronized _orders.value
-            }
             val next = listOf(order) + _orders.value
             _orders.value = next
             next
         }
-        persist(updated)
-        val api = orderApi ?: return
-        appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        persist(updated, owner)
+        if (orderApi == null) return
+        appScope.launch(Dispatchers.IO) {
             try {
-                val server = placeServerOrder(product.id, quantity.coerceIn(1, 999))
-                if (server != null) {
-                    val reconciled = synchronized(stateLock) {
-                    val next = _orders.value.map {
-                        if (it.id == order.id) it.copy(status = server.status) else it
+                val server = placeServerOrder(product.id, order.quantity, order.id) ?: return@launch
+                val reconciled = synchronized(stateLock) {
+                    val base = if (loadedOwner == owner) _orders.value else loadOrders(owner)
+                    val next = base.map {
+                        if (it.id == order.id) it.copy(id = server.id, status = normalizeServerStatus(server.status),
+                            createdAt = parseCreatedAt(server.createdAt, it.createdAt)) else it
                     }
-                    _orders.value = next
+                    if (loadedOwner == owner) _orders.value = next
                     next
                 }
-                    persist(reconciled)
-                }
-            } catch (_: Exception) { }
+                persist(reconciled, owner)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Retain the local pending_sync row; the UI must not lose the order on a timeout.
+            }
         }
     }
     fun removeOrder(orderId: String) {
+        val owner = currentOwnerKey()
         val updated = synchronized(stateLock) {
             val next = _orders.value.filter { it.id != orderId }
             _orders.value = next
             next
         }
-        persist(updated)
+        persist(updated, owner)
     }
     fun updateStatus(orderId: String, status: String) {
-        if (status != "pending" && status != "shipped" && status != "delivered") return
+        if (status !in setOf("pending", "pending_sync", "confirmed", "shipped", "delivered", "cancelled")) return
+        val owner = currentOwnerKey()
         val updated = synchronized(stateLock) {
             val next = _orders.value.map { if (it.id == orderId) it.copy(status = status) else it }
             _orders.value = next
             next
         }
-        persist(updated)
+        persist(updated, owner)
     }
     fun clearAll() {
+        val owner = currentOwnerKey()
         synchronized(stateLock) {
             pendingAdds.clear()
+            loadedOwner = owner
             loaded.set(true)
             _orders.value = emptyList()
         }
-        persist(emptyList())
+        persist(emptyList(), owner)
     }
     suspend fun refreshOrders() {
         val api = orderApi ?: return
+        val owner = currentOwnerKey()
+        switchAccount(owner)
         try {
-            val resp = api.listOrders("buyer", 100, 0)
-            if (!resp.isSuccessful) return
-            val server = resp.body()?.orders ?: return
-            if (server.isEmpty()) return
-            val byId = server.associateBy { it.id }
-            val merged = synchronized(stateLock) {
-                val next = _orders.value.map { local ->
-                    val remote = byId[local.id]
-                    if (remote != null) local.copy(status = remote.status) else local
+            val response = api.listOrders("buyer", 100, 0)
+            if (!response.isSuccessful) return
+            val remoteOrders = response.body()?.orders ?: return
+            val updated = synchronized(stateLock) {
+                val next = _orders.value.toMutableList()
+                for (remote in remoteOrders) {
+                    if (remote.id.isBlank()) continue
+                    val index = next.indexOfFirst { it.id == remote.id }
+                    val existing = if (index >= 0) next[index] else null
+                    val baseTime = existing?.createdAt ?: System.currentTimeMillis()
+                    val serverOrder = Order(
+                        id = remote.id,
+                        product = existing?.product ?: serverOrderProduct(remote),
+                        quantity = remote.quantity.coerceIn(1, 999),
+                        status = normalizeServerStatus(remote.status),
+                        createdAt = parseCreatedAt(remote.createdAt, baseTime)
+                    )
+                    if (index >= 0) next[index] = serverOrder else next.add(serverOrder)
                 }
-                _orders.value = next
-                next
+                val result = next.distinctBy { it.id }.sortedByDescending { it.createdAt }.take(200)
+                _orders.value = result
+                result
             }
-            persist(merged)
+            persist(updated, owner)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) { }
     }
     fun getOrdersCount(): Int = _orders.value.size

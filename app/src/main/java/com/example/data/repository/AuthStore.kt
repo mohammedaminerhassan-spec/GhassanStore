@@ -148,6 +148,11 @@ class AuthStore(
         val phone = user?.phone ?: ""
         val canonicalId = user?.id?.takeIf { it.isNotBlank() } ?: email.ifBlank { phone }
         if (canonicalId.isEmpty()) return
+        val previousId = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
+        if (!previousId.isNullOrBlank() && previousId != canonicalId) {
+            session.clearSessionLocal()
+        }
+        session.awaitPendingLocalClear()
         try {
             if (token.isNotEmpty()) {
                 secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, token)

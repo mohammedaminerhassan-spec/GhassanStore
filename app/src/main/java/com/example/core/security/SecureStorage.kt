@@ -114,11 +114,19 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
         }
         if (fromSecure != null) return fromSecure
         (memFallback[key] as? String)?.let { return it }
-        return try {
-            uiPrefs.getString(key, defaultValue)
-        } catch (_: Exception) {
-            defaultValue
+        if (isCriticalKey(key)) {
+            return try {
+                val legacy = uiPrefs.getString(key, null) ?: return defaultValue
+                val secure = securePrefsOrThrow(key)
+                if (!secure.edit().putString(key, legacy).commit()) return defaultValue
+                uiPrefs.edit().remove(key).commit()
+                legacy
+            } catch (_: Exception) {
+                // A failed secure store must not cause a plaintext token fallback.
+                defaultValue
+            }
         }
+        return try { uiPrefs.getString(key, defaultValue) } catch (_: Exception) { defaultValue }
     }
     fun putBoolean(key: String, value: Boolean) {
         if (isUiOnlyKey(key)) {

@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 class SessionState(
     private val context: Context,
     private val shopDao: ShopDao,
@@ -26,6 +27,7 @@ class SessionState(
     val currentUser: StateFlow<MerchantEntity?> = _currentUser.asStateFlow()
     private val likedReels = MutableStateFlow<Set<String>>(emptySet())
     private val reelReactions = MutableStateFlow<Map<String, String>>(emptyMap())
+    @Volatile private var pendingLocalClear: Job? = null
     val scope: CoroutineScope get() = appScope
     fun restoreSession() {
         val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null)
@@ -72,6 +74,10 @@ class SessionState(
     fun currentUserValue(): MerchantEntity? = _currentUser.value
     fun setCurrentUser(merchant: MerchantEntity?) {
         _currentUser.value = merchant
+        try { ordersRepository.switchAccount(merchant?.id) } catch (_: Exception) {}
+    }
+    suspend fun awaitPendingLocalClear() {
+        pendingLocalClear?.join()
     }
     fun updateCurrentUser(transform: (MerchantEntity?) -> MerchantEntity?) {
         _currentUser.value = transform(_currentUser.value)
@@ -108,17 +114,22 @@ class SessionState(
     fun getReelReaction(reelId: String): String? = reelReactions.value[reelId]
     private fun prefs(): SharedPreferences =
         context.getSharedPreferences("ghassanstore_cursor", Context.MODE_PRIVATE)
+    private fun cursorKey(feed: String): String {
+        val owner = secureStorage.getString(SecureStorage.KEY_USER_ID, null)?.takeIf { it.isNotBlank() } ?: "anonymous"
+        return "cursor_${owner}_${feed}"
+    }
     fun getStoredCursor(feed: String): String? =
-        try { prefs().getString("cursor_$feed", null)?.takeIf { it.isNotBlank() } } catch (_: Exception) { null }
+        try { prefs().getString(cursorKey(feed), null)?.takeIf { it.isNotBlank() } } catch (_: Exception) { null }
     fun storeCursor(feed: String, cursor: String?) {
         try {
+            val key = cursorKey(feed)
             prefs().edit().apply {
-                if (cursor.isNullOrBlank()) remove("cursor_$feed") else putString("cursor_$feed", cursor)
+                if (cursor.isNullOrBlank()) remove(key) else putString(key, cursor)
             }.apply()
         } catch (_: Exception) {}
     }
     fun clearSessionLocal() {
-        scope.launch(Dispatchers.IO) { try { shopDao.clearAllData() } catch (_: Exception) {} }
+        pendingLocalClear = scope.launch(Dispatchers.IO) { try { shopDao.clearAllData() } catch (_: Exception) {} }
         try { draftRepository.clear() } catch (_: Exception) {}
         try { engagementRepository.clearForLogout() } catch (_: Exception) {}
         try { ordersRepository.clearAll() } catch (_: Exception) {}
@@ -157,6 +168,7 @@ class SessionState(
         try { context.getSharedPreferences("ghassanstore_views", android.content.Context.MODE_PRIVATE).edit().clear().apply() } catch (_: Exception) {}
         try { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() } catch (_: Exception) {}
         _currentUser.value = null
+        try { ordersRepository.switchAccount(null) } catch (_: Exception) {}
         likedReels.value = emptySet()
         reelReactions.value = emptyMap()
     }
