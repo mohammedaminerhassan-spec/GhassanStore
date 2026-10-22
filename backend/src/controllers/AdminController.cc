@@ -19,16 +19,22 @@ std::string AdminController::checkAdmin(const HttpRequestPtr& req){
         if (!db) return "";
         auto r = db->execSqlSync("SELECT is_admin, is_banned FROM merchants WHERE id=$1", uid);
         if (r.empty()) return "";
-        try {
-            if (r[0]["is_banned"].as<bool>()) return "";
-        } catch (...) {
-            try { if (r[0]["is_banned"].as<std::string>()=="t") return ""; } catch (...) {}
-        }
-        bool isAdmin = false;
-        try { isAdmin = r[0]["is_admin"].as<bool>(); } catch (...) {
-            try { isAdmin = r[0]["is_admin"].as<std::string>()=="t" || r[0]["is_admin"].as<std::string>()=="1"; } catch (...) { isAdmin=false; }
-        }
-        if (isAdmin) return uid;
+        // Authorization booleans must be parsed strictly. A null or malformed
+        // ban state is not evidence that an account is safe to administer.
+        auto parsePgBool = [](const auto& field) -> int {
+            if (field.isNull()) return -1;
+            try { return field.as<bool>() ? 1 : 0; } catch (...) {}
+            try {
+                const std::string value = field.as<std::string>();
+                if (value == "t" || value == "true" || value == "1") return 1;
+                if (value == "f" || value == "false" || value == "0") return 0;
+            } catch (...) {}
+            return -1;
+        };
+        const int banned = parsePgBool(r[0]["is_banned"]);
+        if (banned != 0) return "";
+        const int isAdmin = parsePgBool(r[0]["is_admin"]);
+        if (isAdmin == 1) return uid;
         return "";
     } catch (...) { return ""; }
 }
