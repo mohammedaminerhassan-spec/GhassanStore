@@ -247,9 +247,15 @@ fun HomeScreen(
                             fontSize = 18.sp,
                             color = LocalAppColors.current.onBackground
                         )
-                        if (filteredProducts.isNotEmpty()) {
+                        if (usePagedFeed && localPagedProducts.itemCount > 0) {
                             Text(
-                                text = "${filteredProducts.size} منتج متاح",
+                                text = "تم تحميل ${localPagedProducts.itemCount} منتج — مرّر للمزيد",
+                                fontSize = 12.sp,
+                                color = LocalAppColors.current.onSurfaceMuted
+                            )
+                        } else if (filteredProducts.isNotEmpty()) {
+                            Text(
+                                text = "${filteredProducts.size} منتج محلي مطابق",
                                 fontSize = 12.sp,
                                 color = LocalAppColors.current.onSurfaceMuted
                             )
