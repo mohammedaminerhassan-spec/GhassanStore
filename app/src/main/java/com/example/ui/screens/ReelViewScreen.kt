@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.example.ui.viewmodel.ShopViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.first
 @Composable
 fun ReelViewScreen(
     reelId: String,
@@ -48,8 +49,17 @@ fun ReelViewScreen(
         if (reel == null) {
             isLoadingReel = true
             try {
-                val fetched = viewModel.fetchReelById(reelId)
-                if (!fetched) android.util.Log.w("ReelViewScreen", "could not fetch reel=$reelId")
+                // Let Room's first query resolve before hitting the network. A reel
+                // already cached on-device should open without another server request.
+                val cached = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                    reelFlow.first()
+                }
+                if (cached == null) {
+                    val fetched = viewModel.fetchReelById(reelId)
+                    if (!fetched) android.util.Log.w("ReelViewScreen", "could not fetch reel=$reelId")
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("ReelViewScreen", "fetchReelById error", e)
             } finally {
