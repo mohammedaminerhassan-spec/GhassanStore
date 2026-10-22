@@ -19,6 +19,10 @@ plugins {
   alias(libs.plugins.google.services)
   alias(libs.plugins.firebase.crashlytics)
 }
+ksp {
+    // Keep Room schema snapshots available for future migration review and tests.
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
 android {
     namespace = "com.example"
     compileSdk = 36

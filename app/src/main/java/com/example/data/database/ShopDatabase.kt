@@ -441,7 +441,7 @@ interface ShopDao {
         NotificationEntity::class
     ],
     version = 19,
-    exportSchema = false
+    exportSchema = true
 )
 @androidx.room.TypeConverters(Converters::class)
 abstract class ShopDatabase : RoomDatabase() {
