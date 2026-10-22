@@ -156,7 +156,7 @@ fun HomeScreen(
         serverPageRevision
     ) {
         if (nearEndOfFeed && usePagedFeed) {
-            if (activeCategory == "الكل" || emptyCategoryPageBurst < 3) {
+            if (emptyCategoryPageBurst < 3) {
                 emptyCategoryPageBurst += 1
                 productViewModel.loadMoreProducts()
             }
@@ -317,7 +317,6 @@ fun HomeScreen(
                 item { EmptyProductsState(showOnlyFavorites = showOnlyFavorites) }
                 if (
                     usePagedFeed &&
-                    activeCategory != "الكل" &&
                     emptyCategoryPageBurst >= 3 &&
                     productViewModel.hasMoreServerProductPages()
                 ) {
@@ -332,7 +331,7 @@ fun HomeScreen(
                                     productViewModel.loadMoreProducts()
                                 }
                             ) {
-                                Text("تحميل المزيد من هذا التصنيف")
+                                Text(if (activeCategory == "الكل") "تحميل المزيد من المنتجات" else "تحميل المزيد من هذا التصنيف")
                             }
                         }
                     }
@@ -425,7 +424,6 @@ fun HomeScreen(
                         }
                     }
                     if (
-                        activeCategory != "الكل" &&
                         emptyCategoryPageBurst >= 3 &&
                         productViewModel.hasMoreServerProductPages()
                     ) {
@@ -440,7 +438,7 @@ fun HomeScreen(
                                         productViewModel.loadMoreProducts()
                                     }
                                 ) {
-                                    Text("تحميل المزيد من هذا التصنيف")
+                                    Text(if (activeCategory == "الكل") "تحميل المزيد من المنتجات" else "تحميل المزيد من هذا التصنيف")
                                 }
                             }
                         }
