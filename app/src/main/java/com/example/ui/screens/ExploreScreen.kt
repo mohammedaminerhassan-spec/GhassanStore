@@ -482,7 +482,7 @@ fun ReelFullScreenItem(
     }
     // A fatal player error changes videoError, which must dispose the old
     // ExoPlayer and return its global permit immediately.
-    DisposableEffect(reel.videoUri, budgetRetry, videoError) {
+    DisposableEffect(reel.id, reel.videoUri, budgetRetry, videoError) {
         var player: androidx.media3.exoplayer.ExoPlayer? = null
         var holdsBudget = false
         if (hasValidVideo && !videoError) {
@@ -500,31 +500,36 @@ fun ReelFullScreenItem(
                     )
                 val sourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
                     .setDataSourceFactory(cacheFactory)
-                player = androidx.media3.exoplayer.ExoPlayer.Builder(context)
+                // Assign the player before configuration/prepare so the catch
+                // block can release native resources if any setup step fails.
+                val createdPlayer = androidx.media3.exoplayer.ExoPlayer.Builder(context)
                     .setMediaSourceFactory(sourceFactory)
                     .build()
-                    .apply {
-                        setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.parse(resolvedVideoUrl)))
-                        repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
-                        volume = if (isMuted) 0f else 1f
-                        addListener(object : androidx.media3.common.Player.Listener {
-                            override fun onPlaybackStateChanged(state: Int) {
-                                if (state == androidx.media3.common.Player.STATE_READY) isPrepared = true
+                player = createdPlayer
+                createdPlayer.apply {
+                    setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.parse(resolvedVideoUrl)))
+                    repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
+                    volume = if (isMuted) 0f else 1f
+                    addListener(object : androidx.media3.common.Player.Listener {
+                        override fun onPlaybackStateChanged(state: Int) {
+                            if (state == androidx.media3.common.Player.STATE_READY) isPrepared = true
+                        }
+                        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                            videoError = true
+                        }
+                        override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                            if (videoSize.width > 0 && videoSize.height > 0) {
+                                videoAspectRatio = videoSize.width.toFloat() / videoSize.height.toFloat()
                             }
-                            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                                videoError = true
-                            }
-                            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                                if (videoSize.width > 0 && videoSize.height > 0) {
-                                    videoAspectRatio = videoSize.width.toFloat() / videoSize.height.toFloat()
-                                }
-                            }
-                        })
-                        prepare()
-                        playWhenReady = isActive
-                    }
+                        }
+                    })
+                    prepare()
+                    playWhenReady = isActive
+                }
             } catch (_: Exception) {
                 videoError = true
+                // Release a partially configured player as well as its permit.
+                try { player?.release() } catch (_: Exception) {}
                 player = null
                 if (holdsBudget) {
                     try { com.example.data.media.ReelPlayerBudget.release() } catch (_: Exception) {}
