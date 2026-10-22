@@ -372,7 +372,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return; }
         drogon::orm::Result res{nullptr};
         if (hasCursor) {
-            const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND (r.date_added < $1 OR (r.date_added = $1 AND r.id < $2))";
+            const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND COALESCE(r.moderation_status,'approved')='approved' AND (r.date_added < $1 OR (r.date_added = $1 AND r.id < $2))";
             if (!merchantId.empty()) {
                 res = db->execSqlSync(
                     std::string(kReelSelect) + boundary + " AND r.merchant_id=$3" +
@@ -385,7 +385,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
                     cursorDate, cursorId);
             }
         } else {
-            const std::string baseWhere = " WHERE r.is_deleted=false AND r.is_visible=true";
+            const std::string baseWhere = " WHERE r.is_deleted=false AND r.is_visible=true AND COALESCE(r.moderation_status,'approved')='approved'";
             if (!merchantId.empty()) {
                 res = db->execSqlSync(
                     std::string(kReelSelect) + baseWhere + " AND r.merchant_id=$1" +
@@ -689,7 +689,7 @@ void ReelController::getOneBlocking(const HttpRequestPtr&, std::function<void(co
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto res = db->execSqlSync(
-            std::string(kReelDetailCols) + "WHERE id=$1 AND is_deleted=false AND is_visible=true", id);
+            std::string(kReelDetailCols) + "WHERE id=$1 AND is_deleted=false AND is_visible=true AND COALESCE(moderation_status,'approved')='approved'", id);
         if (res.empty()) {
             ::utils::LruCache::instance().put(cacheKey, "__404__", 5);
             ::utils::RedisCache::instance().set(cacheKey, "__404__", 5);
