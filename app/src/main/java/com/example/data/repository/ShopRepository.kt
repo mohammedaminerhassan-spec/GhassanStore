@@ -38,7 +38,7 @@ class ShopRepository @Inject constructor(
     private val auth = AuthStore(context, shopDao, secureStorage, appScope, authApiService, session)
     private val products = ProductStore(shopDao, context, secureStorage, appScope, aiApiService, session, media, ordersRepository)
     private val merchants = MerchantStore(shopDao, context, aiApiService)
-    private val reels = ReelStore(shopDao, context, secureStorage, appScope, aiApiService, session, media)
+    private val reels = ReelStore(shopDao, context, secureStorage, aiApiService, session, media)
     private val social = SocialStore(shopDao, aiApiService, appScope, session, media)
     private val messaging = MessagingStore(shopDao, aiApiService, session, chatWsClient)
     private val sync = SyncStore(shopDao, context, aiApiService, session, media)
@@ -131,7 +131,9 @@ class ShopRepository @Inject constructor(
     fun observeVisibleReelCount(): Flow<Int> = reels.observeVisibleReelCount()
     suspend fun getReelById(id: String): ReelEntity? = reels.getReelById(id)
     suspend fun insertReel(reel: ReelEntity) = reels.insertReel(reel)
-    suspend fun refreshReelRemoteUrls(reelId: String, videoUri: String, thumbnailUri: String, audioUri: String) = reels.refreshReelRemoteUrls(reelId, videoUri, thumbnailUri, audioUri)
+    suspend fun refreshReelRemoteUrls(
+        reelId: String, videoUri: String, thumbnailUri: String, audioUri: String, isVisible: Boolean = false
+    ) = reels.refreshReelRemoteUrls(reelId, videoUri, thumbnailUri, audioUri, isVisible)
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>> =
         reels.getReelsByMerchant(merchantId)
     fun getRecentReelsByMerchant(merchantId: String, limit: Int = 20): Flow<List<ReelEntity>> =

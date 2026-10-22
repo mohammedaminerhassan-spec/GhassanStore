@@ -154,35 +154,43 @@ class ReelUploadWorker @AssistedInject constructor(
                 )
             )
             val body = resp.body()
-            if (resp.isSuccessful) {
-                val serverVisible = body?.isVisible ?: true
+            if (resp.isSuccessful && body != null) {
+                val serverVisible = body.isVisible
+                val acceptedVideo = body.videoUri.ifBlank { remoteVideo }
+                val acceptedThumbnail = body.thumbnailUri.ifBlank { remoteThumbnail }
                 shopDao.getReelById(reelId)?.let { local ->
                     shopDao.insertReel(
                         local.copy(
-                            videoUri = remoteVideo,
-                            thumbnailUri = remoteThumbnail,
+                            videoUri = acceptedVideo,
+                            thumbnailUri = acceptedThumbnail,
+                            audioUri = body.audioUri,
+                            description = outbox.description,
                             isVisible = serverVisible
                         ).resolved()
                     )
                 }
                 shopDao.deleteReelOutbox(reelId)
                 cleanupUploadedLocalVideo(outbox.localVideoUri, reelId)
-                Log.i(TAG, "Reel $reelId published (visible=$serverVisible)")
+                Log.i(TAG, "Reel $reelId accepted by server (visible=" + serverVisible + ", moderation=" + body.moderationStatus + ")")
                 Result.success()
+            } else if (resp.isSuccessful) {
+                if (attempts + 1 >= MAX_RETRIES) {
+                    shopDao.markReelOutboxFailed(reelId, "missing_server_state")
+                    Result.failure()
+                } else {
+                    shopDao.markReelOutboxRetryable(reelId, "missing_server_state")
+                    Result.retry()
+                }
             } else {
                 val code = resp.code()
                 Log.w(TAG, "Server returned HTTP $code for reel=$reelId")
                 when {
                     code == 409 -> {
-                        shopDao.getReelById(reelId)?.let { local ->
-                            shopDao.insertReel(
-                                local.copy(videoUri = remoteVideo, thumbnailUri = remoteThumbnail).resolved()
-                            )
-                        }
-                        shopDao.deleteReelOutbox(reelId)
-                        cleanupUploadedLocalVideo(outbox.localVideoUri, reelId)
-                        Log.i(TAG, "Reel $reelId already published (409), treated as success")
-                        Result.success()
+                        // Same-owner retries now return prior state as HTTP 200.
+                        // A 409 therefore means the ID belongs to another record.
+                        shopDao.markReelOutboxFailed(reelId, "reel_id_conflict")
+                        Log.e(TAG, "Reel ID conflict for $reelId; upload was not published")
+                        Result.failure()
                     }
                     code == 404 || code == 425 || code == 429 || code in 500..599 -> {
                         if (attempts + 1 >= MAX_RETRIES) {

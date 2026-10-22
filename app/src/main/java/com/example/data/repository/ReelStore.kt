@@ -11,10 +11,8 @@ import com.example.data.database.ReelOutboxEntity
 import com.example.data.database.ShopDao
 import com.example.data.sync.ReelUploadWorker
 import com.example.data.sync.SyncManager
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 /**
  * Number of reels fetched per request. The reels feed is a vertical pager:
@@ -27,7 +25,6 @@ class ReelStore(
     private val shopDao: ShopDao,
     private val context: Context,
     private val secureStorage: SecureStorage,
-    private val appScope: CoroutineScope,
     private val aiApiService: AiApiService,
     private val session: SessionState,
     private val media: MediaStore
@@ -82,9 +79,20 @@ class ReelStore(
             SyncManager(context).enqueueReelUpload(reel.id)
         }
     }
-    suspend fun refreshReelRemoteUrls(reelId: String, videoUri: String, thumbnailUri: String, audioUri: String) {
+    suspend fun refreshReelRemoteUrls(
+        reelId: String,
+        videoUri: String,
+        thumbnailUri: String,
+        audioUri: String,
+        isVisible: Boolean = false
+    ) {
         val existing = try { shopDao.getReelById(reelId) } catch (_: Exception) { null } ?: return
-        shopDao.insertReel(existing.copy(videoUri = videoUri, thumbnailUri = thumbnailUri, audioUri = audioUri, isVisible = true))
+        shopDao.insertReel(existing.copy(
+            videoUri = videoUri,
+            thumbnailUri = thumbnailUri,
+            audioUri = audioUri,
+            isVisible = isVisible
+        ))
         try { shopDao.deleteReelOutbox(reelId) } catch (_: Exception) {}
         SyncManager(context).cancelReelUpload(reelId)
     }
@@ -139,17 +147,29 @@ class ReelStore(
         if (!deletedOnServer) return
         shopDao.softDeleteReel(reelId)
     }
-    suspend fun updateReelDescription(reelId: String, newDescription: String) {
-        val existing = try { shopDao.getReelById(reelId) } catch (_: Exception) { null } ?: return
-        shopDao.insertReel(existing.copy(description = newDescription))
-        appScope.launch(Dispatchers.IO) {
-            try {
+    suspend fun updateReelDescription(reelId: String, newDescription: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (reelId.isBlank() || newDescription.length > 2000) return@withContext false
+            val existing = try { shopDao.getReelById(reelId) } catch (_: Exception) { null }
+                ?: return@withContext false
+            if (existing.description == newDescription) return@withContext true
+            val response = try {
                 aiApiService.updateReelDescription(reelId, mapOf("description" to newDescription))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+                return@withContext false
+            }
+            if (!response.isSuccessful) return@withContext false
+            // The backend re-runs moderation and may hide a reel while the edit
+            // is pending review. Keep the local cache aligned with that decision.
+            val body = response.body() ?: return@withContext false
+            shopDao.insertReel(existing.copy(
+                description = newDescription,
+                isVisible = body.isVisible ?: existing.isVisible
+            ))
+            true
         }
-    }
     suspend fun reportReelView(reelId: String): Boolean = withContext(Dispatchers.IO) {
         if (reelId.isBlank()) return@withContext false
         return@withContext try {

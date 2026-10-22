@@ -127,8 +127,12 @@ class ReelViewModel @Inject constructor(
     }
     fun updateReelDescription(reelId: String, newDescription: String) {
         viewModelScope.launch {
-            reelRepository.updateReelDescription(reelId, newDescription)
-            loadReels()
+            val updated = reelRepository.updateReelDescription(reelId, newDescription)
+            if (updated) {
+                loadReels()
+            } else {
+                _error.value = "تعذر تحديث وصف الريل. قد يحتاج المحتوى إلى مراجعة أو أن الاتصال غير متاح."
+            }
         }
     }
     fun retryReelUpload(reelId: String) {
