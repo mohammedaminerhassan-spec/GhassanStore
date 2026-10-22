@@ -25,6 +25,13 @@ import kotlinx.coroutines.withContext
  * for the next one when the user reaches the end of the list. Nothing ever
  * downloads the whole catalogue.
  */
+data class ProductAddResult(
+    val acceptedByServer: Boolean,
+    val isVisible: Boolean,
+    val moderationStatus: String,
+    val savedLocally: Boolean
+)
+
 private const val PRODUCT_PAGE_SIZE = 50
 
 class ProductStore(
@@ -79,7 +86,8 @@ class ProductStore(
         barcodeImageUri: String = "",
         barcodeType: String = ""
     ) = withContext(Dispatchers.IO) {
-        val user = session.currentUserValue() ?: return@withContext false
+        val user = session.currentUserValue()
+            ?: return@withContext ProductAddResult(false, false, "error", false)
         val productId = java.util.UUID.randomUUID().toString()
         val persistentLogoUri = if (logoUri.startsWith("content://")) {
             MediaStorage.copyUriToPersistent(context, Uri.parse(logoUri), "product_logo")
@@ -123,6 +131,8 @@ class ProductStore(
             barcodeType = barcodeType
         )
         var confirmed = false
+        var serverVisible = false
+        var serverModerationStatus = "pending"
         var activeProductId = productId
         try {
             val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
@@ -171,13 +181,23 @@ class ProductStore(
                         )
                     )
                     if (resp.isSuccessful) {
-                        val confirmedRow = product.copy(
-                            logoUri = remoteLogo,
-                            imagesUris = remoteImages,
-                            barcodeImageUri = remoteBarcode
-                        ).resolved()
-                        shopDao.insertProduct(confirmedRow)
-                        confirmed = true
+                        val response = resp.body()
+                        val responseStatus = response?.moderationStatus?.trim()?.lowercase()
+                        if (response != null && response.id == productId &&
+                            responseStatus != null &&
+                            responseStatus in setOf("approved", "pending", "rejected")) {
+                            serverModerationStatus = responseStatus
+                            serverVisible = response.isVisible && serverModerationStatus == "approved"
+                            val confirmedRow = product.copy(
+                                logoUri = remoteLogo,
+                                imagesUris = remoteImages,
+                                barcodeImageUri = remoteBarcode,
+                                isVisible = serverVisible,
+                                moderationStatus = serverModerationStatus
+                            ).resolved()
+                            shopDao.insertProduct(confirmedRow)
+                            confirmed = true
+                        }
                     }
                 }
             }
@@ -187,7 +207,11 @@ class ProductStore(
         if (!confirmed) {
             val pendingId = "local_" + productId
             try {
-                shopDao.insertProduct(product.copy(id = pendingId))
+                shopDao.insertProduct(product.copy(
+                    id = pendingId,
+                    isVisible = false,
+                    moderationStatus = "pending"
+                ))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) { }
@@ -228,10 +252,15 @@ class ProductStore(
             shopDao.insertMerchant(finalUser)
             session.setCurrentUser(finalUser)
         }
-        confirmed
+        ProductAddResult(
+            acceptedByServer = confirmed,
+            isVisible = confirmed && serverVisible,
+            moderationStatus = if (confirmed) serverModerationStatus else "pending",
+            savedLocally = !confirmed
+        )
     }
     suspend fun updateProduct(product: ProductEntity): Boolean = withContext(Dispatchers.IO) {
-        val serverOk = try {
+        val responseState = try {
             val body = com.example.data.ai.dto.UpdateProductRequest(
                 title = product.title,
                 description = product.description,
@@ -242,13 +271,21 @@ class ProductStore(
                 imagesUris = product.imagesUris
             )
             val resp = aiApiService.updateProductOnServer(product.id, body)
-            resp.isSuccessful
+            if (!resp.isSuccessful) null else resp.body()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) { false }
-        if (!serverOk) return@withContext false
+        } catch (_: Exception) { null }
+        if (responseState == null) return@withContext false
         try {
-            shopDao.insertProduct(product.resolved())
+            val returnedStatus = responseState.moderationStatus?.trim()?.lowercase()
+                ?.takeIf { it == "approved" || it == "pending" || it == "rejected" }
+            val visibleFromServer = responseState.isVisible ?: product.isVisible
+            val statusFromServer = returnedStatus
+                ?: if (!visibleFromServer) "pending" else product.moderationStatus
+            shopDao.insertProduct(product.copy(
+                isVisible = visibleFromServer && statusFromServer == "approved",
+                moderationStatus = statusFromServer
+            ).resolved())
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {}
@@ -293,7 +330,9 @@ class ProductStore(
                                 whatsappNumber = dto.whatsappNumber,
                                 barcodeValue = dto.barcodeValue,
                                 barcodeImageUri = dto.barcodeImageUri,
-                                barcodeType = dto.barcodeType
+                                barcodeType = dto.barcodeType,
+                                isVisible = dto.isVisible,
+                                moderationStatus = dto.moderationStatus
                             ).resolved()
                             shopDao.insertProduct(entity)
                         }
@@ -345,7 +384,9 @@ class ProductStore(
                 whatsappNumber = dto.whatsappNumber,
                 barcodeValue = dto.barcodeValue,
                 barcodeImageUri = dto.barcodeImageUri,
-                barcodeType = dto.barcodeType
+                barcodeType = dto.barcodeType,
+                isVisible = dto.isVisible,
+                moderationStatus = dto.moderationStatus
             ).resolved()
             shopDao.insertProduct(entity)
             entity
@@ -485,7 +526,9 @@ class ProductStore(
                             whatsappNumber = dto.whatsappNumber,
                             barcodeValue = dto.barcodeValue,
                             barcodeImageUri = dto.barcodeImageUri,
-                            barcodeType = dto.barcodeType
+                            barcodeType = dto.barcodeType,
+                            isVisible = dto.isVisible,
+                            moderationStatus = dto.moderationStatus
                         ).resolved()
                     )
                 } else {
@@ -516,7 +559,9 @@ class ProductStore(
                         whatsappNumber = dto.whatsappNumber.ifBlank { existing.whatsappNumber },
                         barcodeValue = dto.barcodeValue.ifBlank { existing.barcodeValue },
                         barcodeImageUri = dto.barcodeImageUri.ifBlank { existing.barcodeImageUri },
-                        barcodeType = dto.barcodeType.ifBlank { existing.barcodeType }
+                        barcodeType = dto.barcodeType.ifBlank { existing.barcodeType },
+                        isVisible = dto.isVisible,
+                        moderationStatus = dto.moderationStatus
                     ).resolved())
                 }
             }

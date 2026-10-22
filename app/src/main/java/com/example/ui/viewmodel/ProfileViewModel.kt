@@ -150,7 +150,9 @@ class ProfileViewModel @Inject constructor(
                             currency = dto.currency, logoUri = dto.logoUri, imagesUris = dto.imagesUris,
                             reelsUri = "", merchantId = dto.merchantId, merchantName = dto.merchantName,
                             merchantPhone = "", likes = dto.likes, rating = dto.rating,
-                            dateAdded = dto.dateAdded
+                            dateAdded = dto.dateAdded,
+                            isVisible = dto.isVisible,
+                            moderationStatus = dto.moderationStatus
                         ).resolved()
                     }
                     val (cursor, more) = parseCursorHeaders(resp.headers())

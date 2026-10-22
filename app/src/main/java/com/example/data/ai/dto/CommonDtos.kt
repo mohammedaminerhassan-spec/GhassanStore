@@ -104,3 +104,11 @@ data class UpdateProductRequest(
     @Json(name = "logo_uri") val logoUri: String? = null,
     @Json(name = "images_uris") val imagesUris: String? = null
 )
+
+@JsonClass(generateAdapter = true)
+data class UpdateProductResponseDto(
+    @Json(name = "id") val id: String = "",
+    @Json(name = "message") val message: String = "",
+    @Json(name = "moderation_status") val moderationStatus: String? = null,
+    @Json(name = "is_visible") val isVisible: Boolean? = null
+)

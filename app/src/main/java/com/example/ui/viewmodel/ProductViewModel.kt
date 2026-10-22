@@ -6,6 +6,7 @@ import com.example.core.domain.Result
 import com.example.data.database.ProductEntity
 import com.example.data.repository.EngagementRepository
 import com.example.data.repository.ShopRepository
+import com.example.data.repository.ProductAddResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
@@ -224,21 +225,23 @@ class ProductViewModel @Inject constructor(
         barcodeValue: String = "",
         barcodeImageUri: String = "",
         barcodeType: String = "",
-        onResult: ((Boolean) -> Unit)? = null
+        onResult: ((ProductAddResult) -> Unit)? = null
     ) {
         _isLoading.value = true
         viewModelScope.launch {
             try {
-                val ok = repository.addProduct(title, description, category, quantity, price, currency, logoUri, imagesUris, reelsUri, null, latitude, longitude, address, commercialZone, facebookLink, instagramLink, whatsappNumber ?: "", barcodeValue, barcodeImageUri, barcodeType)
-                if (ok) {
+                val result = repository.addProduct(title, description, category, quantity, price, currency, logoUri, imagesUris, reelsUri, null, latitude, longitude, address, commercialZone, facebookLink, instagramLink, whatsappNumber ?: "", barcodeValue, barcodeImageUri, barcodeType)
+                if (result.acceptedByServer) {
                     clearDraft()
-                } else {
+                } else if (result.savedLocally) {
                     _error.value = "تم الحفظ محلياً وسينشر تلقائياً عند توفر الاتصال"
+                } else {
+                    _error.value = "تعذر إرسال المنتج إلى الخادم"
                 }
-                onResult?.invoke(ok)
+                onResult?.invoke(result)
             } catch (e: Exception) {
                 _error.value = e.message
-                onResult?.invoke(false)
+                onResult?.invoke(ProductAddResult(false, false, "error", false))
             } finally {
                 _isLoading.value = false
             }

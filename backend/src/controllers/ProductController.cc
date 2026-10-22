@@ -547,7 +547,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 args.push_back(pat);
             }
         }
-        const std::string cols = "SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,reels_uri,merchant_id,merchant_name,merchant_phone,likes,rating,date_added,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,created_at ";
+        const std::string cols = "SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,reels_uri,merchant_id,merchant_name,merchant_phone,likes,rating,date_added,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,created_at,COALESCE(is_visible,true) AS is_visible,COALESCE(moderation_status,'approved') AS moderation_status ";
         const std::string boundary = hasCursor ? " AND (date_added < $1 OR (date_added = $1 AND id < $2))" : "";
         const std::string tail = boundary + " ORDER BY date_added DESC,id DESC LIMIT " + std::to_string(fetchLimit);
         auto execWithArgs = [&](const std::string& fullCond, const std::vector<std::string>& a) {
@@ -634,6 +634,12 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 j.strField("barcode_type", row, "barcode_type");
                 j.optI64Field("date_added", row, "date_added");
                 j.optStrField("created_at", row, "created_at");
+                if (ownView) {
+                    j.strField("moderation_status", row, "moderation_status", "approved");
+                    bool productVisible = true;
+                    try { productVisible = row["is_visible"].as<bool>(); } catch (...) {}
+                    j.boolField("is_visible", productVisible);
+                }
                 j.endObject();
                 ++emitted;
             }

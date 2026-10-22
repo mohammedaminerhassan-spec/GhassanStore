@@ -232,6 +232,14 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
                 Text(product.title, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${product.price} ${product.currency}", color = BrandLight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text("${product.category} · المخزون: ${product.quantity}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+                if (!product.isVisible || product.moderationStatus != "approved") {
+                    val statusLabel = when (product.moderationStatus) {
+                        "pending" -> "قيد المراجعة"
+                        "rejected" -> "مرفوض — يحتاج إلى تعديل"
+                        else -> "غير منشور"
+                    }
+                    Text(statusLabel, color = if (product.moderationStatus == "rejected") Color(0xFFEF4444) else BrandLight, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 IconButton(modifier = Modifier.size(32.dp), onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = BrandLight, modifier = Modifier.size(18.dp)) }
@@ -366,11 +374,16 @@ private fun SimpleAddProductSheet(
                         title.isBlank() -> Toast.makeText(context, "اكتب اسم المنتج", Toast.LENGTH_SHORT).show()
                         p == null || p <= 0 -> Toast.makeText(context, "أدخل سعراً صحيحاً", Toast.LENGTH_SHORT).show()
                         else -> {
-                            productViewModel.addProduct(title, description, category, stock.toIntOrNull() ?: 10, p, currency, productImages.firstOrNull() ?: "", productImages.joinToString(","), "", whatsappNumber) { ok ->
-                                if (ok) {
-                                    Toast.makeText(context, "تم نشر المنتج بنجاح", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "تم الحفظ محلياً — سيُنشر عند توفر الاتصال", Toast.LENGTH_LONG).show()
+                            productViewModel.addProduct(title, description, category, stock.toIntOrNull() ?: 10, p, currency, productImages.firstOrNull() ?: "", productImages.joinToString(","), "", whatsappNumber) { result ->
+                                when {
+                                    result.acceptedByServer && result.isVisible && result.moderationStatus == "approved" ->
+                                        Toast.makeText(context, "تم نشر المنتج بنجاح", Toast.LENGTH_SHORT).show()
+                                    result.acceptedByServer && result.moderationStatus == "pending" ->
+                                        Toast.makeText(context, "تم إرسال المنتج للمراجعة، وسيظهر بعد الموافقة", Toast.LENGTH_LONG).show()
+                                    result.savedLocally ->
+                                        Toast.makeText(context, "تم الحفظ محلياً — سيُنشر عند توفر الاتصال", Toast.LENGTH_LONG).show()
+                                    else ->
+                                        Toast.makeText(context, "تعذر إرسال المنتج", Toast.LENGTH_LONG).show()
                                 }
                             }
                             onDismiss()

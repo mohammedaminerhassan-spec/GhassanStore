@@ -207,11 +207,18 @@ fun AddProductScreen(
                     geoLat, geoLng, geoAddress, geoZone,
                     facebookLink, instagramLink,
                     "", "", ""
-                ) { published ->
-                    if (published) {
-                        Toast.makeText(context, "تم نشر المنتج بنجاح", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "تم الحفظ محلياً — سيُنشر تلقائياً عند توفر الاتصال", Toast.LENGTH_LONG).show()
+                ) { result ->
+                    when {
+                        result.acceptedByServer && result.isVisible && result.moderationStatus == "approved" ->
+                            Toast.makeText(context, "تم نشر المنتج بنجاح", Toast.LENGTH_SHORT).show()
+                        result.acceptedByServer && result.moderationStatus == "pending" ->
+                            Toast.makeText(context, "تم إرسال المنتج للمراجعة، وسيظهر بعد الموافقة", Toast.LENGTH_LONG).show()
+                        result.acceptedByServer && result.moderationStatus == "rejected" ->
+                            Toast.makeText(context, "تم رفض المنتج بعد المراجعة", Toast.LENGTH_LONG).show()
+                        result.savedLocally ->
+                            Toast.makeText(context, "تم الحفظ محلياً — سيُنشر تلقائياً عند توفر الاتصال", Toast.LENGTH_LONG).show()
+                        else ->
+                            Toast.makeText(context, "تعذر إرسال المنتج، حاول مرة أخرى", Toast.LENGTH_LONG).show()
                     }
                     onSuccess()
                 }

@@ -46,7 +46,9 @@ data class ProductEntity(
     val whatsappNumber: String = "",
     val barcodeValue: String = "",
     val barcodeImageUri: String = "",
-    val barcodeType: String = ""
+    val barcodeType: String = "",
+    @ColumnInfo(defaultValue = "1") val isVisible: Boolean = true,
+    @ColumnInfo(defaultValue = "'approved'") val moderationStatus: String = "approved"
 ) {
     fun resolved() = copy(
         logoUri = MediaUtils.resolveMediaUrl(logoUri),
@@ -246,13 +248,13 @@ interface ShopDao {
     suspend fun clearCredentials()
     @Query("DELETE FROM ai_cache")
     suspend fun clearAiCache()
-    @Query("SELECT * FROM products WHERE id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC")
+    @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC")
     fun getAllProducts(): Flow<List<ProductEntity>>
-    @Query("SELECT * FROM products WHERE id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT :limit")
+    @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT :limit")
     fun getRecentProducts(limit: Int): Flow<List<ProductEntity>>
-    @Query("SELECT * FROM products WHERE id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC")
+    @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC")
     fun getPagedAllProducts(): PagingSource<Int, ProductEntity>
-    @Query("SELECT * FROM products WHERE category = :category AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC")
+    @Query("SELECT * FROM products WHERE category = :category AND isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC")
     fun getPagedProductsByCategory(category: String): PagingSource<Int, ProductEntity>
     @Query("SELECT * FROM products ORDER BY dateAdded DESC LIMIT :limit OFFSET :offset")
     suspend fun getProductsSync(limit: Int, offset: Int): List<ProductEntity>
@@ -444,7 +446,7 @@ interface ShopDao {
         FollowerEntity::class,
         NotificationEntity::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = true
 )
 @androidx.room.TypeConverters(Converters::class)
@@ -462,7 +464,7 @@ abstract class ShopDatabase : RoomDatabase() {
                     "ghassanstore_db"
                 )
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
                 .addCallback(object : androidx.room.RoomDatabase.Callback() {
                     override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                         super.onOpen(db)
@@ -695,5 +697,12 @@ val MIGRATION_17_18 = object : Migration(17, 18) {
 val MIGRATION_18_19 = object : Migration(18, 19) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_category_dateAdded_id` ON `products` (`category`, `dateAdded`, `id`)")
+    }
+}
+
+val MIGRATION_19_20 = object : Migration(19, 20) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `isVisible` INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `moderationStatus` TEXT NOT NULL DEFAULT 'approved'")
     }
 }

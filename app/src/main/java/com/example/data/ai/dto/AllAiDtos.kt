@@ -366,7 +366,9 @@ data class ProductSyncDto(
     @Json(name = "created_at") val createdAt: String = "",
     // The feed endpoint truncates the marketing description to keep the page
     // small and flags it here. The detail endpoint returns the full text.
-    @Json(name = "description_truncated") val descriptionTruncated: Boolean = false
+    @Json(name = "description_truncated") val descriptionTruncated: Boolean = false,
+    @Json(name = "is_visible") val isVisible: Boolean = true,
+    @Json(name = "moderation_status") val moderationStatus: String = "approved"
 )
 @JsonClass(generateAdapter = true)
 data class ReelSyncDto(
@@ -400,8 +402,8 @@ data class CreateReelRequest(
 data class CreateProductResponse(
     @Json(name = "id") val id: String = "",
     @Json(name = "title") val title: String = "",
-    @Json(name = "moderation_status") val moderationStatus: String = "approved",
-    @Json(name = "is_visible") val isVisible: Boolean = true
+    @Json(name = "moderation_status") val moderationStatus: String = "pending",
+    @Json(name = "is_visible") val isVisible: Boolean = false
 )
 @JsonClass(generateAdapter = true)
 data class MerchantSyncDto(

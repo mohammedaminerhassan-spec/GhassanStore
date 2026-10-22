@@ -47,7 +47,8 @@ class ServerProductPagingSource(
                     facebookLink = dto.facebookLink, instagramLink = dto.instagramLink,
                     whatsappNumber = dto.whatsappNumber,
                     barcodeValue = dto.barcodeValue, barcodeImageUri = dto.barcodeImageUri,
-                    barcodeType = dto.barcodeType
+                    barcodeType = dto.barcodeType,
+                    isVisible = dto.isVisible, moderationStatus = dto.moderationStatus
                 ).resolved()
             }
             LoadResult.Page(

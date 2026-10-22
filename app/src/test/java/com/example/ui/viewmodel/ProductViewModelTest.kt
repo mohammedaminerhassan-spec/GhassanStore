@@ -6,6 +6,7 @@ import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ProductEntity
 import com.example.data.repository.EngagementRepository
 import com.example.data.repository.ShopRepository
+import com.example.data.repository.ProductAddResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,6 +82,10 @@ class ProductViewModelTest {
     }
     @Test
     fun `addProduct - delegates to repository with mapped args`() = runTest {
+        whenever(repository.addProduct(
+            "title", "desc", "cat", 1, 100.0, "MAD", "logo", "", "",
+            null, 0.0, 0.0, "", "", "", "", "212600000000", "", "", ""
+        )).thenReturn(ProductAddResult(false, false, "pending", true))
         viewModel.addProduct("title", "desc", "cat", 1, 100.0, "MAD", "logo", "", "", "212600000000")
         verify(repository).addProduct(
             "title", "desc", "cat", 1, 100.0, "MAD", "logo", "", "",
