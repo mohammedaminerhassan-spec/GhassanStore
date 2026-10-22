@@ -381,7 +381,7 @@ fun ProductDetailsScreen(
                         if (isOrdering) return@Button
                         isOrdering = true
                         scope.launch {
-                            val result = ordersRepo.submitOrder(product, orderQuantity)
+                            val result = ordersRepo.submitOrder(product, orderQuantity, requireServer = true)
                             isOrdering = false
                             // The snackbar is shown directly. The previous
                             // implementation used a MutableState as a one-shot
