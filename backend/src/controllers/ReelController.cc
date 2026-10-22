@@ -106,77 +106,13 @@ void appendReelJson(std::string& out, const drogon::orm::Row& r) {
     j.optI64Field("date_added", r, "date_added");
     j.endObject();
 }
-bool hostAllowed(const std::string& host) {
-    if (host.empty() || host.size() > 253) return false;
-    std::string h = host;
-    for (auto& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    const auto colon = h.find(':');
-    if (colon != std::string::npos) h = h.substr(0, colon);
-    auto endsWith = [&](const std::string& suffix) {
-        if (h.size() < suffix.size()) return false;
-        if (h.compare(h.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
-        return h.size() == suffix.size() || h[h.size() - suffix.size() - 1] == '.';
-    };
-    if (h == "firebasestorage.googleapis.com") return true;
-    if (endsWith("oraclecloud.com")) return true;
-    if (endsWith("supabase.co") || endsWith("supabase.in")) return true;
-    if (endsWith("r2.cloudflarestorage.com")) return true;
-    if (endsWith("cloudinary.com")) return true;
-    if (h == "res.cloudinary.com") return true;
-    const std::string cdn = ::utils::MediaCleanup::publicBaseUrl();
-    if (!cdn.empty()) {
-        std::string hh = cdn;
-        const auto p = hh.find("://");
-        hh = (p == std::string::npos) ? hh : hh.substr(p + 3);
-        const auto slash = hh.find('/');
-        if (slash != std::string::npos) hh = hh.substr(0, slash);
-        const auto cp = hh.find(':');
-        if (cp != std::string::npos) hh = hh.substr(0, cp);
-        for (auto& c : hh) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (!hh.empty() && (h == hh || endsWith("." + hh))) return true;
-    }
-    if (const char* extra = std::getenv("STORAGE_PUBLIC_HOSTS")) {
-        std::string list = extra;
-        size_t i = 0;
-        while (i < list.size()) {
-            size_t j = list.find(',', i);
-            std::string one = list.substr(i, j == std::string::npos ? std::string::npos : j - i);
-            size_t a = one.find_first_not_of(" \t\r\n");
-            size_t b2 = one.find_last_not_of(" \t\r\n");
-            if (a != std::string::npos) {
-                one = one.substr(a, b2 - a + 1);
-                for (auto& c : one) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                if (!one.empty() && (h == one || endsWith("." + one))) return true;
-            }
-            if (j == std::string::npos) break;
-            i = j + 1;
-        }
-    }
-    return false;
-}
 bool mediaUrlOk(const std::string& u, bool allowEmpty) {
     if (u.empty()) return allowEmpty;
-    if (u.size() > 2048) return false;
-    for (char c : u) {
-        if (c == ' ' || c == '\r' || c == '\n' || c == '\t') return false;
-        if (static_cast<unsigned char>(c) < 0x20) return false;
-    }
-    // Reel media is public after creation/moderation. Reuse the shared path
-    // guard so private routes, temporary files and encoded dot-segments cannot
-    // be attached as public video, thumbnail, or audio URLs.
-    if (!::utils::MediaCleanup::isSafePublicMediaPath(u)) return false;
-    // Local public uploads live below /uploads/products/. Do not accept the
-    // broader /uploads/ prefix, which also covers private and temporary files.
-    if (u.rfind("/uploads/products/", 0) == 0) return true;
-    if (u.rfind("/uploads/", 0) == 0 || u.rfind("/api/v1/media/private/", 0) == 0) return false;
-    if (u.rfind("https://", 0) != 0) return false;
-    const std::string after = u.substr(8);
-    const auto slash = after.find('/');
-    std::string host = (slash == std::string::npos) ? after : after.substr(0, slash);
-    // Userinfo is never valid for a public media URL and can confuse host
-    // allowlisting if a colon is mistaken for the port separator.
-    if (host.empty() || host.find('@') != std::string::npos) return false;
-    return hostAllowed(host);
+    if (u.rfind("data:", 0) == 0) return false;
+    // Use the same allowlist and path canonicalization as product and comment
+    // media. This includes the configured Presigner public base and endpoint,
+    // which the old Reel-only host list accidentally rejected.
+    return ::utils::MediaCleanup::isAllowedPublicMediaUrl(u, false);
 }
 int readBoundedInt(const Json::Value& j, const char* key, int lo, int hi, int def) {
     if (!j.isMember(key)) return def;
