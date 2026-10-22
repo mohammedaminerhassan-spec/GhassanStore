@@ -598,17 +598,12 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 j.strField("id", row, "id");
                 j.strField("title", row, "title");
                 {
-                    // The feed is a card grid: the full marketing description
-                    // is not rendered there, and shipping up to 5 KB of text
-                    // per product turned a 50-item page into a ~250 KB
-                    // response that had to be buffered by nginx on disk,
-                    // JSON-parsed on the device and re-serialised here. The
-                    // detail endpoint still returns the complete text.
-                    const auto &f = row["description"];
-                    const std::string desc = f.isNull() ? std::string() : f.as<std::string>();
-                    j.key("description");
-                    j.value(::utils::truncateUtf8(desc, kFeedDescriptionBytes));
-                    j.boolField("description_truncated", desc.size() > kFeedDescriptionBytes);
+                    // Write directly from the database-owned string view.
+                    // Avoid a per-row description copy plus a second substring
+                    // allocation when building the hot public feed response.
+                    const bool descTruncated =
+                        j.strFieldTruncated("description", row, "description", kFeedDescriptionBytes);
+                    j.boolField("description_truncated", descTruncated);
                 }
                 j.numField("price", row, "price", 0);
                 j.strField("currency", row, "currency", "MAD");

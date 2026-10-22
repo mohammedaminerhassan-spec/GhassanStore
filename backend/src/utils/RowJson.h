@@ -125,6 +125,43 @@ class RowJson
         }
     }
 
+    // Serialise a UTF-8 string up to a byte limit without allocating a
+    // temporary std::string or substring. Returns true when the source field
+    // was longer than maxBytes (matching the feed's truncation flag).
+    bool strFieldTruncated(const char *k, const drogon::orm::Row &r,
+                           const char *col, std::size_t maxBytes)
+    {
+        const auto &f = r[col];
+        key(k);
+        if (f.isNull())
+        {
+            out_.append("\"\"", 2);
+            return false;
+        }
+        try
+        {
+            const std::string &v = f.as<std::string>();
+            const bool truncated = v.size() > maxBytes;
+            std::size_t bytes = v.size();
+            if (truncated)
+            {
+                bytes = maxBytes;
+                // Back up over UTF-8 continuation bytes so the JSON contains
+                // valid UTF-8 and never splits a multi-byte code point.
+                while (bytes > 0 &&
+                       (static_cast<unsigned char>(v[bytes]) & 0xC0u) == 0x80u)
+                    --bytes;
+            }
+            detail::appendEscaped(out_, v.data(), bytes);
+            return truncated;
+        }
+        catch (...)
+        {
+            out_.append("\"\"", 2);
+            return false;
+        }
+    }
+
     // Text column with a non empty fallback, used for the few columns that
     // carry a default (for example the currency).
     void strField(const char *k, const drogon::orm::Row &r, const char *col, const char *fallback)

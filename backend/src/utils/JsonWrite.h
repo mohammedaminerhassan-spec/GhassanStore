@@ -110,7 +110,7 @@ inline void appendNumber(std::string &out, double d)
                 out.append(intBuf, static_cast<size_t>(intResult.ptr - intBuf));
                 return;
             }
-            return;
+            // Fall through to floating to_chars as a safe fallback.
         }
     }
 
