@@ -25,6 +25,7 @@ class ReelRepositoryImpl(
     override fun getRecentVisibleReels(limit: Int) = shopRepository.getRecentVisibleReels(limit)
     override fun getReelsByMerchant(merchantId: String) = shopRepository.getReelsByMerchant(merchantId)
     override fun getRecentReelsByMerchant(merchantId: String, limit: Int) = shopRepository.getRecentReelsByMerchant(merchantId, limit)
+    override fun getRecentOwnerReelsByMerchant(merchantId: String, limit: Int) = shopRepository.getRecentOwnerReelsByMerchant(merchantId, limit)
     override suspend fun addReel(productId: String, videoUri: String, description: String): Result<Unit> {
         return try {
             shopRepository.addReelDirectly(productId, videoUri, description)

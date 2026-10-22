@@ -140,6 +140,8 @@ class ShopRepository @Inject constructor(
         reels.getReelsByMerchant(merchantId)
     fun getRecentReelsByMerchant(merchantId: String, limit: Int = 20): Flow<List<ReelEntity>> =
         shopDao.getRecentReelsByMerchant(merchantId, limit.coerceIn(1, 100))
+    fun getRecentOwnerReelsByMerchant(merchantId: String, limit: Int = 100): Flow<List<ReelEntity>> =
+        shopDao.getRecentOwnerReelsByMerchant(merchantId, limit.coerceIn(1, 100))
     suspend fun addReelDirectly(productId: String, videoUri: String, description: String) =
         reels.addReelDirectly(productId, videoUri, description)
     suspend fun softDeleteReel(reelId: String) = reels.softDeleteReel(reelId)

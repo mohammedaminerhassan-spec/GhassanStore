@@ -129,9 +129,14 @@ class ProfileViewModel @Inject constructor(
         productsJob = viewModelScope.launch {
             // Show locally cached merchant content immediately while the first
             // server page is in flight. Never load another seller's global feed.
-            val local = try { shopRepository.getRecentProductsByMerchant(merchantId, 20).first() }
+            // Only reuse local product rows immediately for the signed-in owner's
+            // own profile. Local product rows do not record moderation visibility,
+            // so a cache hit for another merchant must not leak pending/unapproved items.
+            val local = if (secureStorage.getString(SecureStorage.KEY_USER_ID, null) == merchantId) {
+                try { shopRepository.getRecentProductsByMerchant(merchantId, 20).first() }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (_: Exception) { emptyList() }
+            } else emptyList()
             if (activeVisitedMerchantId != merchantId) return@launch
             if (local.isNotEmpty()) _visitingProducts.value = local
             try {

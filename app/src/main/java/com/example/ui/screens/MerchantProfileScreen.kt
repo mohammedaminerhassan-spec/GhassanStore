@@ -114,14 +114,13 @@ fun MerchantProfileScreen(
     val visitingReelsState by profileViewModel.visitingReels.collectAsStateWithLifecycle()
     val hasMoreVisitingProducts by profileViewModel.hasMoreVisitingProducts.collectAsStateWithLifecycle()
     val hasMoreVisitingReels by profileViewModel.hasMoreVisitingReels.collectAsStateWithLifecycle()
-    val cachedMerchantProducts by remember(merchantId) {
-        shopViewModel.recentProductsForMerchant(merchantId, limit = 100)
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val cachedMerchantReels by remember(merchantId) {
         shopViewModel.recentReelsForMerchant(merchantId, limit = 100)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val activeProducts = remember(visitingProductsState, cachedMerchantProducts) {
-        (visitingProductsState + cachedMerchantProducts).filter { it.merchantId == merchantId }
+    // ProductEntity has no persisted moderation-visibility flag. For public stores,
+    // show only server-approved pages; never merge potentially pending local rows.
+    val activeProducts = remember(visitingProductsState) {
+        visitingProductsState.filter { it.merchantId == merchantId }
             .distinctBy { it.id }.sortedByDescending { it.dateAdded }
     }
     val activeReels = remember(visitingReelsState, cachedMerchantReels) {
