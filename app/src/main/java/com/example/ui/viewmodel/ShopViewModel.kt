@@ -240,7 +240,7 @@ class ShopViewModel @Inject constructor(
                 } ?: 0
                 val token = secureStorage.getString(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN, null)
                 val online = com.example.core.util.ConnectivityUtil.isOnline(getApplication())
-                if ((localCount == 0 || !repository.hasMoreReelPages()) && online && !token.isNullOrBlank()) {
+                if (localCount == 0 && online && !token.isNullOrBlank()) {
                     repository.syncReelsFromServer(maxPages = 1)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
