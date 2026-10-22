@@ -540,7 +540,20 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
                 std::string cloudName, resourceType;
                 const char* configuredCloud = std::getenv("CLOUDINARY_CLOUD_NAME");
                 const bool urlKnown = cloudinaryResourceDetails(publicUrl, cloudName, resourceType);
-                if (configuredCloud && *configuredCloud) cloudName = configuredCloud;
+                if (configuredCloud && *configuredCloud) {
+                    const std::string candidate = configuredCloud;
+                    const bool validCloudName = candidate.size() <= 128 &&
+                        std::all_of(candidate.begin(), candidate.end(), [](unsigned char c) {
+                            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                   (c >= '0' && c <= '9') || c == '-' || c == '_';
+                        });
+                    if (validCloudName) cloudName = candidate;
+                    else {
+                        ++remotePending;
+                        LOG_ERROR << "MediaCleanup: invalid CLOUDINARY_CLOUD_NAME configuration";
+                        continue;
+                    }
+                }
                 if (!apiKey || !*apiKey || !apiSecret || !*apiSecret ||
                     cloudName.empty() || !urlKnown || resourceType.empty()) {
                     ++remotePending;

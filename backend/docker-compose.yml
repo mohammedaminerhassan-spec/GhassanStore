@@ -184,6 +184,9 @@ services:
       BASE_URL: "${BASE_URL:-https://api.ghassanstore.ma/}"
       CDN_BASE_URL: "${CDN_BASE_URL:-}"
       STORAGE_MODE: "${STORAGE_MODE:-local}"
+      CLOUDINARY_CLOUD_NAME: "${CLOUDINARY_CLOUD_NAME:-}"
+      CLOUDINARY_API_KEY: "${CLOUDINARY_API_KEY:-}"
+      CLOUDINARY_API_SECRET: "${CLOUDINARY_API_SECRET:-}"
       STORAGE_PUBLIC_HOSTS: "${STORAGE_PUBLIC_HOSTS:-}"
       # Direct to object storage uploads. When these are set the device
       # uploads the media straight to the bucket and the backend only signs
@@ -208,9 +211,8 @@ services:
       LRU_CACHE_MB: "${LRU_CACHE_MB:-40}"
       DROGON_THREADS: "${DROGON_THREADS:-2}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
-      # PBKDF2-HMAC-SHA256 iterations for password hashing. 100000 iterations
-      # provides rock-solid security with strong random salt while keeping login
-      # latency under 25ms and avoiding CPU exhaustion on 1-4 core VMs.
+      # PBKDF2-HMAC-SHA256 iterations for password hashing. The default aligns
+      # with .env.example. Benchmark login latency on the target VM before overriding.
       PBKDF2_ITERATIONS: "${PBKDF2_ITERATIONS:-600000}"
       CPU_THREADS: "${CPU_THREADS:-2}"
       CRITICAL_THREADS: "${CRITICAL_THREADS:-2}"
