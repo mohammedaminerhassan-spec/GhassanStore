@@ -99,6 +99,11 @@ fun HomeScreen(
         if (searchQuery.trim().length >= 2) productViewModel.addSearchQuery(searchQuery.trim())
     }
     var activeCategory by rememberSaveable { mutableStateOf("الكل") }
+    val localProductsFlow = remember(activeCategory) {
+        productViewModel.pagedLocalProducts(if (activeCategory == "الكل") "" else activeCategory)
+    }
+    val localPagedProducts = localProductsFlow.collectAsLazyPagingItems()
+    val usePagedFeed = searchQuery.isBlank() && !showOnlyFavorites
     val filteredProducts by remember(products, activeCategory, searchQuery, showOnlyFavorites, favoriteProductIds) {
         derivedStateOf {
             products.filter { product ->
@@ -125,8 +130,8 @@ fun HomeScreen(
             info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 4
         }
     }
-    LaunchedEffect(nearEndOfFeed) {
-        if (nearEndOfFeed && filteredProductPairs.isNotEmpty()) {
+    LaunchedEffect(nearEndOfFeed, localPagedProducts.itemCount, activeCategory, searchQuery, showOnlyFavorites) {
+        if (nearEndOfFeed && usePagedFeed) {
             productViewModel.loadMoreProducts()
         }
     }
@@ -266,20 +271,19 @@ fun HomeScreen(
                 }
             }
 
-            if (isLoading && filteredProducts.isEmpty()) {
-                item {
-                    ProductSkeletonList()
-                }
+            if ((isLoading && filteredProducts.isEmpty()) ||
+                (usePagedFeed && localPagedProducts.itemCount == 0 &&
+                    localPagedProducts.loadState.refresh is androidx.paging.LoadState.Loading)) {
+                item { ProductSkeletonList() }
                 item {
                     Spacer(modifier = Modifier.height(12.dp))
                     ProductGridShimmer(count = 6)
                 }
-            } else if (filteredProducts.isEmpty()) {
-                item {
-                    EmptyProductsState(showOnlyFavorites = showOnlyFavorites)
-                }
+            } else if ((usePagedFeed && localPagedProducts.itemCount == 0 && !isLoading) ||
+                       (!usePagedFeed && filteredProducts.isEmpty())) {
+                item { EmptyProductsState(showOnlyFavorites = showOnlyFavorites) }
             } else {
-                if (filteredProducts.size > 2 && activeCategory == "الكل" && !showOnlyFavorites) {
+                if (usePagedFeed && filteredProducts.size > 2 && activeCategory == "الكل") {
                     item {
                         Column(modifier = Modifier.padding(bottom = 8.dp)) {
                             Text(
@@ -289,7 +293,7 @@ fun HomeScreen(
                                 color = LocalAppColors.current.onBackground,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                             )
-                            androidx.compose.foundation.lazy.LazyRow(
+                            LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -316,34 +320,86 @@ fun HomeScreen(
                     }
                 }
 
-                items(filteredProductPairs, key = { pair -> "grid_row_" + pair.first().id }) { pair ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        ProductItemCard(
-                            product = pair[0],
-                            isFavorite = favoriteProductIds.contains(pair[0].id),
-                            onFavoriteToggle = { productViewModel.toggleFavorite(pair[0].id) },
-                            onClick = { onProductClick(pair[0].id) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (pair.size > 1) {
+                if (usePagedFeed) {
+                    items(
+                        (localPagedProducts.itemCount + 1) / 2,
+                        key = { rowIndex ->
+                            "paged_product_row_" + (localPagedProducts.peek(rowIndex * 2)?.id ?: rowIndex.toString())
+                        }
+                    ) { rowIndex ->
+                        val firstIndex = rowIndex * 2
+                        val first = localPagedProducts[firstIndex]
+                        val secondIndex = firstIndex + 1
+                        val second = if (secondIndex < localPagedProducts.itemCount) localPagedProducts[secondIndex] else null
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (first != null) {
+                                ProductItemCard(
+                                    product = first,
+                                    isFavorite = favoriteProductIds.contains(first.id),
+                                    onFavoriteToggle = { productViewModel.toggleFavorite(first.id) },
+                                    onClick = { onProductClick(first.id) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f).height(180.dp))
+                            }
+                            if (second != null) {
+                                ProductItemCard(
+                                    product = second,
+                                    isFavorite = favoriteProductIds.contains(second.id),
+                                    onFavoriteToggle = { productViewModel.toggleFavorite(second.id) },
+                                    onClick = { onProductClick(second.id) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f).height(180.dp))
+                            }
+                        }
+                    }
+                    if (localPagedProducts.loadState.append is androidx.paging.LoadState.Loading) {
+                        item {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) { CircularProgressIndicator(color = BrandLight) }
+                        }
+                    }
+                } else {
+                    items(filteredProductPairs, key = { pair -> "grid_row_" + pair.first().id }) { pair ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             ProductItemCard(
-                                product = pair[1],
-                                isFavorite = favoriteProductIds.contains(pair[1].id),
-                                onFavoriteToggle = { productViewModel.toggleFavorite(pair[1].id) },
-                                onClick = { onProductClick(pair[1].id) },
+                                product = pair[0],
+                                isFavorite = favoriteProductIds.contains(pair[0].id),
+                                onFavoriteToggle = { productViewModel.toggleFavorite(pair[0].id) },
+                                onClick = { onProductClick(pair[0].id) },
                                 modifier = Modifier.weight(1f)
                             )
-                        } else {
-                            Spacer(modifier = Modifier.weight(1f))
+                            if (pair.size > 1) {
+                                ProductItemCard(
+                                    product = pair[1],
+                                    isFavorite = favoriteProductIds.contains(pair[1].id),
+                                    onFavoriteToggle = { productViewModel.toggleFavorite(pair[1].id) },
+                                    onClick = { onProductClick(pair[1].id) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
             }
+        }
         }
         }
     }
