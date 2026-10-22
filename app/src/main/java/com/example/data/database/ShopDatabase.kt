@@ -304,8 +304,8 @@ interface ShopDao {
     suspend fun getReelsByProductId(productId: String, limit: Int = 500): List<ReelEntity>
     @Query("SELECT * FROM reels ORDER BY dateAdded DESC LIMIT :limit")
     suspend fun getAllReelsSync(limit: Int): List<ReelEntity>
-    @Query("SELECT * FROM reels WHERE TRIM(videoUri) <> '' AND videoUri NOT LIKE 'http://%' AND videoUri NOT LIKE 'https://%' AND NOT EXISTS (SELECT 1 FROM reel_outbox WHERE reel_outbox.id = reels.id) ORDER BY dateAdded DESC LIMIT :limit")
-    suspend fun getLocalReelsNeedingOutbox(limit: Int = 500): List<ReelEntity>
+    @Query("SELECT * FROM reels WHERE merchantId = :merchantId AND isDeleted = 0 AND TRIM(videoUri) <> '' AND videoUri NOT LIKE 'http://%' AND videoUri NOT LIKE 'https://%' AND NOT EXISTS (SELECT 1 FROM reel_outbox WHERE reel_outbox.id = reels.id) ORDER BY dateAdded DESC LIMIT :limit")
+    suspend fun getLocalReelsNeedingOutbox(merchantId: String, limit: Int = 500): List<ReelEntity>
     @Query("SELECT COUNT(*) FROM reels WHERE id != :exceptId AND videoUri = :uri")
     suspend fun countReelVideoUriReferences(uri: String, exceptId: String): Int
     @Query("SELECT COUNT(*) FROM reel_outbox WHERE id != :exceptId AND localVideoUri = :uri")
@@ -418,6 +418,8 @@ interface ShopDao {
     suspend fun markReelOutboxFailed(id: String, reason: String, now: Long = System.currentTimeMillis())
     @Query("UPDATE reel_outbox SET status = 'PENDING', failureReason = '', retryCount = 0, updatedAt = :now WHERE id = :id")
     suspend fun resetReelOutboxToPending(id: String, now: Long = System.currentTimeMillis())
+    @Query("SELECT * FROM reel_outbox WHERE merchantId = :merchantId AND status = 'UPLOADING' AND updatedAt < :updatedBefore ORDER BY updatedAt ASC LIMIT :limit")
+    suspend fun getStaleReelOutboxForMerchant(merchantId: String, updatedBefore: Long, limit: Int = 100): List<ReelOutboxEntity>
     @Query("UPDATE reel_outbox SET productId = :newProductId, updatedAt = :now WHERE productId = :oldProductId")
     suspend fun updateReelOutboxProductId(oldProductId: String, newProductId: String, now: Long = System.currentTimeMillis())
     @Query("DELETE FROM reel_outbox WHERE id = :id")
