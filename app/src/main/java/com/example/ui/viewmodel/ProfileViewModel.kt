@@ -152,15 +152,17 @@ class ProfileViewModel @Inject constructor(
                     visitingProductCursor = cursor
                     _hasMoreVisitingProducts.value = more && !cursor.isNullOrBlank() && mapped.isNotEmpty()
                     _visitingProducts.value = mapped.distinctBy { it.id }
-                } else if (resp.code() == 404) {
+                } else if (resp.code() == 404 && activeVisitedMerchantId == merchantId) {
                     visitingProductCursor = null
                     _hasMoreVisitingProducts.value = false
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                visitingProductCursor = null
-                _hasMoreVisitingProducts.value = false
+                if (activeVisitedMerchantId == merchantId) {
+                    visitingProductCursor = null
+                    _hasMoreVisitingProducts.value = false
+                }
             }
         }
         reelsJob = viewModelScope.launch {
@@ -188,15 +190,17 @@ class ProfileViewModel @Inject constructor(
                     visitingReelCursor = cursor
                     _hasMoreVisitingReels.value = more && !cursor.isNullOrBlank() && mapped.isNotEmpty()
                     _visitingReels.value = mapped.distinctBy { it.id }
-                } else if (resp.code() == 404) {
+                } else if (resp.code() == 404 && activeVisitedMerchantId == merchantId) {
                     visitingReelCursor = null
                     _hasMoreVisitingReels.value = false
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                visitingReelCursor = null
-                _hasMoreVisitingReels.value = false
+                if (activeVisitedMerchantId == merchantId) {
+                    visitingReelCursor = null
+                    _hasMoreVisitingReels.value = false
+                }
             }
         }
     }
@@ -210,7 +214,13 @@ class ProfileViewModel @Inject constructor(
         productMoreJob = viewModelScope.launch {
             try {
                 val resp = aiApiService.getProducts(page = null, limit = 20, cursor = cursor, merchantId = merchantId)
-                if (!resp.isSuccessful || activeVisitedMerchantId != merchantId) return@launch
+                if (activeVisitedMerchantId != merchantId) return@launch
+                if (resp.code() == 404) {
+                    visitingProductCursor = null
+                    _hasMoreVisitingProducts.value = false
+                    return@launch
+                }
+                if (!resp.isSuccessful) return@launch
                 val dtos = resp.body().orEmpty()
                 val mapped = dtos.map { dto ->
                     ProductEntity(
@@ -245,7 +255,13 @@ class ProfileViewModel @Inject constructor(
         reelMoreJob = viewModelScope.launch {
             try {
                 val resp = aiApiService.getReels(page = null, limit = 20, cursor = cursor, merchantId = merchantId)
-                if (!resp.isSuccessful || activeVisitedMerchantId != merchantId) return@launch
+                if (activeVisitedMerchantId != merchantId) return@launch
+                if (resp.code() == 404) {
+                    visitingReelCursor = null
+                    _hasMoreVisitingReels.value = false
+                    return@launch
+                }
+                if (!resp.isSuccessful) return@launch
                 val dtos = resp.body().orEmpty()
                 val mapped = dtos.map { dto ->
                     ReelEntity(
