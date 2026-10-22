@@ -384,11 +384,15 @@ class ProductStore(
      * stops every user from pulling thousands of rows from the server at
      * the same moment.
      */
+    fun hasMoreProductsPages(): Boolean = session.getStoredCursor("products") != null
     suspend fun loadMoreProducts(): Boolean = withContext(Dispatchers.IO) {
         val cursor = session.getStoredCursor("products") ?: return@withContext false
         try {
             val response = aiApiService.getProducts(page = null, limit = PRODUCT_PAGE_SIZE, cursor = cursor)
-            if (!response.isSuccessful) return@withContext false
+            if (!response.isSuccessful) {
+                if (response.code() == 404) session.storeCursor("products", null)
+                return@withContext false
+            }
             val dtos = response.body() ?: return@withContext false
             val (nextCursor, more) = parseCursorHeaders(response.headers())
             if (dtos.isEmpty()) {

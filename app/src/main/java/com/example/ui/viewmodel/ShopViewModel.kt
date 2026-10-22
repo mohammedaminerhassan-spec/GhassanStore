@@ -113,7 +113,7 @@ class ShopViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val more = repository.loadMoreProducts()
-                if (!more) productsExhausted = true
+                if (!more && !repository.hasMoreProductPages()) productsExhausted = true
             } catch (_: Exception) {
             } finally {
                 loadingMoreProducts = false
@@ -128,7 +128,7 @@ class ShopViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val more = repository.loadMoreReels()
-                if (!more) reelsExhausted = true
+                if (!more && !repository.hasMoreReelPages()) reelsExhausted = true
             } catch (_: Exception) {
             } finally {
                 loadingMoreReels = false

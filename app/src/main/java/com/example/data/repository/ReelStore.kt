@@ -173,11 +173,15 @@ class ReelStore(
      * more page when the user scrolls close to the last reel, instead of
      * downloading thousands of reels at once.
      */
+    fun hasMoreReelsPages(): Boolean = session.getStoredCursor("reels") != null
     suspend fun loadMoreReels(): Boolean = withContext(Dispatchers.IO) {
         val cursor = session.getStoredCursor("reels") ?: return@withContext false
         try {
             val response = aiApiService.getReels(page = null, limit = REEL_PAGE_SIZE, cursor = cursor)
-            if (!response.isSuccessful) return@withContext false
+            if (!response.isSuccessful) {
+                if (response.code() == 404) session.storeCursor("reels", null)
+                return@withContext false
+            }
             val dtos = response.body() ?: return@withContext false
             val (nextCursor, more) = parseCursorHeaders(response.headers())
             if (dtos.isEmpty()) {

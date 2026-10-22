@@ -108,6 +108,7 @@ class ShopRepository @Inject constructor(
         products.syncProductsFromServer(maxPages)
     /** Fetches the next page of the product feed (infinite scroll). */
     suspend fun loadMoreProducts(): Boolean = products.loadMoreProducts()
+    fun hasMoreProductPages(): Boolean = products.hasMoreProductsPages()
     fun getAllMerchants(): Flow<List<MerchantEntity>> = merchants.getAllMerchants()
     suspend fun getMerchantProfile(id: String): MerchantEntity? = merchants.getMerchantProfile(id)
     fun getFollowerCount(userId: String): Flow<Int> = merchants.getFollowerCount(userId)
@@ -128,6 +129,7 @@ class ShopRepository @Inject constructor(
         reels.syncReelsFromServer(maxPages)
     /** Fetches the next page of the reels feed (infinite scroll). */
     suspend fun loadMoreReels(): Boolean = reels.loadMoreReels()
+    fun hasMoreReelPages(): Boolean = reels.hasMoreReelsPages()
     fun getCommentsForReel(reelId: String): Flow<List<com.example.data.database.CommentEntity>> =
         social.getCommentsForReel(reelId)
     suspend fun syncCommentsFromServer(reelId: String) = social.syncCommentsFromServer(reelId)
