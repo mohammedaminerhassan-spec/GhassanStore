@@ -57,19 +57,26 @@ fun ContentManagementScreen(
     onPublishSuccess: () -> Unit = {},
     onNavigateToAddProduct: () -> Unit = {}
 ) {
-    val allProducts by productViewModel.products.collectAsStateWithLifecycle()
-    val allReels by reelViewModel.reels.collectAsStateWithLifecycle()
     val sessionUser by productViewModel.currentUser.collectAsStateWithLifecycle()
-    // The management screen must only ever show the signed-in merchant's own
-    // content. It previously listed every merchant's products and reels and
-    // offered a delete button on them, so a seller could remove another
-    // seller's catalogue from the device.
+    val merchantProducts by productViewModel.merchantProducts.collectAsStateWithLifecycle()
+    val merchantReels by reelViewModel.merchantReels.collectAsStateWithLifecycle()
+    // Scope subscriptions to the signed-in seller rather than loading every
+    // user's content and filtering the full in-memory catalogues.
     val myId = sessionUser?.id.orEmpty()
-    val products = remember(allProducts, myId) {
-        if (myId.isBlank()) emptyList() else allProducts.filter { it.merchantId == myId }
+    LaunchedEffect(myId) {
+        if (myId.isBlank()) {
+            productViewModel.loadMerchantProducts("")
+            reelViewModel.clearMerchantReels()
+        } else {
+            productViewModel.loadMerchantProducts(myId)
+            reelViewModel.loadReelsByMerchant(myId)
+        }
     }
-    val reels = remember(allReels, myId) {
-        if (myId.isBlank()) emptyList() else allReels.filter { it.merchantId == myId }
+    val products = remember(merchantProducts, myId) {
+        if (myId.isBlank()) emptyList() else merchantProducts.filter { it.merchantId == myId }
+    }
+    val reels = remember(merchantReels, myId) {
+        if (myId.isBlank()) emptyList() else merchantReels.filter { it.merchantId == myId }
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

@@ -140,6 +140,7 @@ class ProductViewModel @Inject constructor(
     }
     fun loadMerchantProducts(merchantId: String) {
         merchantJob?.cancel()
+        _merchantProducts.value = emptyList()
         merchantJob = viewModelScope.launch {
             repository.getProductsByMerchant(merchantId)
                 .catch { _error.value = "تعذر تحميل منتجات التاجر" }

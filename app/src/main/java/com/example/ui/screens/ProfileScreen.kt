@@ -64,13 +64,23 @@ fun ProfileScreen(
     val subscriptionTier by profileViewModel.subscriptionTier.collectAsStateWithLifecycle()
     val profileLoading by profileViewModel.isProfileLoading.collectAsStateWithLifecycle()
     val likedReelIds by reelViewModel.likedReelIds.collectAsStateWithLifecycle()
-    val allProducts by productViewModel.allProducts.collectAsStateWithLifecycle()
-    val allReels by reelViewModel.reels.collectAsStateWithLifecycle()
-    val activeProducts = remember(allProducts, user) {
-        allProducts.filter { it.merchantId == (user?.id ?: "") }
+    val merchantProducts by productViewModel.merchantProducts.collectAsStateWithLifecycle()
+    val merchantReels by reelViewModel.merchantReels.collectAsStateWithLifecycle()
+    LaunchedEffect(user?.id) {
+        val id = user?.id.orEmpty()
+        if (id.isBlank()) {
+            productViewModel.loadMerchantProducts("")
+            reelViewModel.clearMerchantReels()
+        } else {
+            productViewModel.loadMerchantProducts(id)
+            reelViewModel.loadReelsByMerchant(id)
+        }
     }
-    val activeReels = remember(allReels, user) {
-        allReels.filter { it.merchantId == (user?.id ?: "") }
+    val activeProducts = remember(merchantProducts, user) {
+        merchantProducts.filter { it.merchantId == (user?.id ?: "") }
+    }
+    val activeReels = remember(merchantReels, user) {
+        merchantReels.filter { it.merchantId == (user?.id ?: "") }
     }
     var selectedSubTab by remember { mutableIntStateOf(0) }
     var showEditSheet by remember { mutableStateOf(false) }
