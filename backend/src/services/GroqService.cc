@@ -349,6 +349,9 @@ ModerationResult GroqService::moderateImages(const std::vector<std::string>& ima
     }
 
     r.isSafe = output["is_safe"].asBool();
+    // Completed provider responses are meaningful even when the model omits
+    // its optional confidence field; malformed output was rejected above.
+    r.confidenceScore = 0.75f;
     r.reason = ::utils::truncateUtf8(sanitizeUntrusted(
         output.get("reason", "").asString(), 500), 500);
     const std::string generated = sanitizeUntrusted(

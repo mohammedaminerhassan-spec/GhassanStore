@@ -9,12 +9,16 @@
 #include "../utils/JwtUtil.h"
 #include "../utils/Cache.h"
 #include <json/json.h>
+#include <algorithm>
+#include <cstddef>
+#include <vector>
 #include <unordered_map>
 #include <mutex>
 #include <iterator>
 #include <chrono>
 #include <cctype>
 #include "../utils/JsonWrite.h"
+#include "../utils/TextUtil.h"
 using namespace drogon;
 namespace {
 bool requireAuth(const HttpRequestPtr& req) {
