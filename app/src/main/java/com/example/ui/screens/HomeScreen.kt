@@ -316,6 +316,28 @@ fun HomeScreen(
             } else if ((usePagedFeed && localPagedProducts.itemCount == 0 && !isLoading) ||
                        (!usePagedFeed && filteredProducts.isEmpty())) {
                 item { EmptyProductsState(showOnlyFavorites = showOnlyFavorites) }
+                if (
+                    usePagedFeed &&
+                    activeCategory != "الكل" &&
+                    emptyCategoryPageBurst >= 3 &&
+                    productViewModel.hasMoreServerProductPages()
+                ) {
+                    item {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    emptyCategoryPageBurst = 0
+                                    productViewModel.loadMoreProducts()
+                                }
+                            ) {
+                                Text("تحميل المزيد من هذا التصنيف")
+                            }
+                        }
+                    }
+                }
             } else {
                 if (usePagedFeed && filteredProducts.size > 2 && activeCategory == "الكل") {
                     item {
