@@ -146,11 +146,15 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+    # Explicit caps keep memory bounded on small/free VMs. Tune these from
+    # .env only after measuring the actual host quota and load-test results.
+    mem_limit: ${BACKEND_MEMORY_LIMIT:-2G}
+    cpus: ${BACKEND_CPUS:-1.5}
     deploy:
       resources:
         limits:
-          memory: 2G
-          cpus: "1.5"
+          memory: ${BACKEND_MEMORY_LIMIT:-2G}
+          cpus: "${BACKEND_CPUS:-1.5}"
         reservations:
           memory: 256M
           cpus: "0.5"
@@ -159,6 +163,7 @@ services:
         condition: service_healthy
     environment:
       ENV: "${DEPLOY_ENV:-prod}"
+      USE_MIMALLOC: "${USE_MIMALLOC:-ON}"
       ORACLE_CLOUD: "${ORACLE_CLOUD:-}"
       DATABASE_URL: "${DATABASE_URL:?Set DATABASE_URL in backend/.env (use db:5432 only together with --profile local-db, or point to your managed PostgreSQL)}"
       REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
