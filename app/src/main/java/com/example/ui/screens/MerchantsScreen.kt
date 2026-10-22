@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -37,6 +38,7 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ShopViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 private val Purple1 = Color(0xFF7C3AED)
 private val Purple2 = Color(0xFF6366F1)
@@ -58,17 +60,49 @@ fun MerchantsScreen(
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     var searchQuery by remember { mutableStateOf("") }
     var selectedTab by remember { mutableIntStateOf(0) }
-    val filteredMerchants = remember(allMerchants, searchQuery, selectedTab) {
+    val filteredMerchants = remember(allMerchants, searchQuery, selectedTab, currentUser?.id) {
         val list = allMerchants
             .filter { it.id != currentUser?.id }
-            .filter {
-                searchQuery.isEmpty() || it.name.contains(searchQuery, ignoreCase = true)
-            }
+            .filter { searchQuery.isEmpty() || it.name.contains(searchQuery, ignoreCase = true) }
         when (selectedTab) {
             1 -> list.sortedByDescending { it.followersCount }
             2 -> list.reversed()
             else -> list
         }
+    }
+    // Aggregate once per Room emission, not once per merchant card.
+    val productCountsByMerchant = remember(allProducts) {
+        allProducts.asSequence().filter { it.merchantId.isNotBlank() }
+            .groupingBy { it.merchantId }.eachCount()
+    }
+    val reelCountsByMerchant = remember(allReels) {
+        allReels.asSequence().filter { it.merchantId.isNotBlank() }
+            .groupingBy { it.merchantId }.eachCount()
+    }
+    val listState = rememberLazyListState()
+    var visibleMerchantLimit by remember(searchQuery, selectedTab) { mutableIntStateOf(40) }
+    var lastPrefetchKey by remember(searchQuery, selectedTab) { mutableStateOf("") }
+    val displayedMerchants = remember(filteredMerchants, visibleMerchantLimit) {
+        filteredMerchants.take(visibleMerchantLimit)
+    }
+    LaunchedEffect(listState, filteredMerchants.size, visibleMerchantLimit) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .collect { lastVisible ->
+                val window = minOf(visibleMerchantLimit, filteredMerchants.size)
+                if (window > 0 && lastVisible >= window - 6) {
+                    val key = "$window:${filteredMerchants.size}"
+                    if (key != lastPrefetchKey) {
+                        lastPrefetchKey = key
+                        if (visibleMerchantLimit <= filteredMerchants.size) {
+                            visibleMerchantLimit += 40
+                        }
+                        viewModel.loadMoreMerchants()
+                    }
+                }
+            }
+    }
+    LaunchedEffect(searchQuery, selectedTab) {
+        listState.scrollToItem(0)
     }
     Column(
         modifier = modifier
@@ -165,15 +199,16 @@ fun MerchantsScreen(
         }
         Spacer(modifier = Modifier.height(8.dp))
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(filteredMerchants, key = { it.id }) { merchant ->
+            items(displayedMerchants, key = { it.id }) { merchant ->
                 MerchantCard(
                     merchant = merchant,
                     isFollowing = merchant.id in followingIds,
-                    productsCount = allProducts.count { it.merchantId == merchant.id },
-                    reelsCount = allReels.count { it.merchantId == merchant.id },
+                    productsCount = productCountsByMerchant[merchant.id] ?: 0,
+                    reelsCount = reelCountsByMerchant[merchant.id] ?: 0,
                     onFollowToggle = { viewModel.toggleFollow(merchant.id) },
                     onClick = { onMerchantClick(merchant.id) }
                 )
