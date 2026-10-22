@@ -31,8 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.data.database.MerchantEntity
-import com.example.data.database.ProductEntity
-import com.example.data.database.ReelEntity
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.AuthViewModel
@@ -54,8 +52,6 @@ fun MerchantsScreen(
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val allMerchants by viewModel.allMerchants.collectAsStateWithLifecycle()
-    val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
-    val allReels by viewModel.allReels.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     var searchQuery by remember { mutableStateOf("") }
@@ -69,15 +65,6 @@ fun MerchantsScreen(
             2 -> list.reversed()
             else -> list
         }
-    }
-    // Aggregate once per Room emission, not once per merchant card.
-    val productCountsByMerchant = remember(allProducts) {
-        allProducts.asSequence().filter { it.merchantId.isNotBlank() }
-            .groupingBy { it.merchantId }.eachCount()
-    }
-    val reelCountsByMerchant = remember(allReels) {
-        allReels.asSequence().filter { it.merchantId.isNotBlank() }
-            .groupingBy { it.merchantId }.eachCount()
     }
     val listState = rememberLazyListState()
     var visibleMerchantLimit by remember(searchQuery, selectedTab) { mutableIntStateOf(40) }
@@ -207,8 +194,8 @@ fun MerchantsScreen(
                 MerchantCard(
                     merchant = merchant,
                     isFollowing = merchant.id in followingIds,
-                    productsCount = productCountsByMerchant[merchant.id] ?: 0,
-                    reelsCount = reelCountsByMerchant[merchant.id] ?: 0,
+                    productsCount = merchant.productsCount.coerceAtLeast(0),
+                    reelsCount = merchant.reelsCount.coerceAtLeast(0),
                     onFollowToggle = { viewModel.toggleFollow(merchant.id) },
                     onClick = { onMerchantClick(merchant.id) }
                 )
