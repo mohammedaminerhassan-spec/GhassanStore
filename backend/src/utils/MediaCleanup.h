@@ -31,6 +31,10 @@ public:
     // Empty for every other URL.
     static std::string objectKeyOf(const std::string& url);
     static bool isAllowedMediaUrl(const std::string& u, bool allowEmpty);
+    // Public media fields must not point at private/temp routes or paths that
+    // escape their upload directory through dot-segments/percent-encoding.
+    static bool isAllowedPublicMediaUrl(const std::string& u, bool allowEmpty);
+    static bool isSafePublicMediaPath(const std::string& u);
     static bool validateFileSignature(const std::string& path, const std::string& ext, long long fileSize);
     static bool validateRemoteFileSignature(const std::string& ext, long long fileSize,
                                             const std::string& headerBytes, const std::string& tailBytes);
