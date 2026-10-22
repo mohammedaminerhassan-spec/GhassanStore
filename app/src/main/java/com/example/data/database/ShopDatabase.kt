@@ -16,7 +16,8 @@ import kotlinx.coroutines.flow.Flow
         Index("category"),
         Index("dateAdded"),
         Index(value = ["merchantId", "dateAdded"]),
-        Index(value = ["dateAdded", "id"])
+        Index(value = ["dateAdded", "id"]),
+        Index(value = ["category", "dateAdded", "id"])
     ]
 )
 data class ProductEntity(
@@ -249,8 +250,10 @@ interface ShopDao {
     fun getAllProducts(): Flow<List<ProductEntity>>
     @Query("SELECT * FROM products WHERE id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT :limit")
     fun getRecentProducts(limit: Int): Flow<List<ProductEntity>>
-    @Query("SELECT * FROM products WHERE id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' AND (:category = '' OR category = :category) ORDER BY dateAdded DESC, id DESC")
-    fun getPagedProducts(category: String): PagingSource<Int, ProductEntity>
+    @Query("SELECT * FROM products WHERE id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC")
+    fun getPagedAllProducts(): PagingSource<Int, ProductEntity>
+    @Query("SELECT * FROM products WHERE category = :category AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC")
+    fun getPagedProductsByCategory(category: String): PagingSource<Int, ProductEntity>
     @Query("SELECT * FROM products ORDER BY dateAdded DESC LIMIT :limit OFFSET :offset")
     suspend fun getProductsSync(limit: Int, offset: Int): List<ProductEntity>
     @Query("SELECT * FROM products WHERE substr(id, 1, 6) = 'local_' ORDER BY dateAdded ASC, id ASC LIMIT :limit")
@@ -435,7 +438,7 @@ interface ShopDao {
         FollowerEntity::class,
         NotificationEntity::class
     ],
-    version = 18,
+    version = 19,
     exportSchema = false
 )
 @androidx.room.TypeConverters(Converters::class)
@@ -453,7 +456,7 @@ abstract class ShopDatabase : RoomDatabase() {
                     "ghassanstore_db"
                 )
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19)
                 .addCallback(object : androidx.room.RoomDatabase.Callback() {
                     override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                         super.onOpen(db)
@@ -680,5 +683,11 @@ val MIGRATION_16_17 = object : Migration(16, 17) {
 val MIGRATION_17_18 = object : Migration(17, 18) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_dateAdded_id` ON `products` (`dateAdded`, `id`)")
+    }
+}
+
+val MIGRATION_18_19 = object : Migration(18, 19) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_category_dateAdded_id` ON `products` (`category`, `dateAdded`, `id`)")
     }
 }
