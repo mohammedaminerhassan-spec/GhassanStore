@@ -279,6 +279,154 @@ std::optional<HttpResponsePtr> fastGetOneResponse(const HttpRequestPtr& req, con
     resp->addHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=30");
     return resp;
 }
+
+void invalidateProductModerationCaches(const std::string& id) {
+    try { ::utils::LruCache::instance().del("product:" + id); } catch (...) {}
+    try { ::utils::RedisCache::instance().del("product:" + id); } catch (...) {}
+    try { ::utils::LruCache::instance().del("product_own:" + id); } catch (...) {}
+    try { ::utils::RedisCache::instance().del("product_own:" + id); } catch (...) {}
+    ::utils::LruCache::incrementProductVersion();
+}
+
+// Product text checks remain on the request path, but any product with public
+// images stays hidden until each image has passed visual moderation. This task
+// only carries media URLs and small text fields; image bytes never enter backend
+// memory. The snapshot/hash predicates prevent an older asynchronous result from
+// approving content that the merchant edited while the provider was processing.
+void scheduleProductVisualModeration(const std::string& id,
+                                    const std::string& expectedTitle,
+                                    const std::string& expectedDescription,
+                                    const std::string& expectedCategory) {
+    auto* loop = ::utils::reactorLoop();
+    if (!loop) {
+        LOG_ERROR << "product-vision: no reactor loop; product remains pending id=" << id;
+        return;
+    }
+    loop->runAfter(5.0, [id, expectedTitle, expectedDescription, expectedCategory]() {
+        const bool queued = ::utils::WorkerPools::aiPool().enqueue(
+            [id, expectedTitle, expectedDescription, expectedCategory]() {
+                try {
+                    auto db = g_db ? g_db : drogon::app().getDbClient();
+                    const auto vision = g_groq;
+                    if (!db || !vision) {
+                        LOG_WARN << "product-vision: provider/database unavailable; product remains pending id=" << id;
+                        return;
+                    }
+
+                    const auto rows = db->execSqlSync(
+                        "SELECT p.title,COALESCE(p.description,'') AS description,"
+                        "COALESCE(p.category,'') AS category,"
+                        "md5(COALESCE(p.logo_uri,'') || '|' || COALESCE(p.images_uris_json::text,'')) AS image_digest,"
+                        "v.url "
+                        "FROM products p CROSS JOIN LATERAL ("
+                        " SELECT NULLIF(p.logo_uri,'') AS url "
+                        " UNION ALL "
+                        " SELECT NULLIF(img.url,'') AS url FROM jsonb_array_elements_text("
+                        "   CASE WHEN jsonb_typeof(p.images_uris_json)='array' "
+                        "        THEN p.images_uris_json ELSE '[]'::jsonb END) AS img(url)"
+                        ") v "
+                        "WHERE p.id=$1 AND p.is_deleted=false AND p.is_visible=false "
+                        "AND p.moderation_status='pending' AND p.title=$2 "
+                        "AND COALESCE(p.description,'')=$3 AND COALESCE(p.category,'')=$4 "
+                        "AND v.url IS NOT NULL",
+                        id, expectedTitle, expectedDescription, expectedCategory);
+                    if (rows.empty()) return;
+
+                    std::string imageDigest;
+                    std::vector<std::string> imageUrls;
+                    bool invalidUrl = false;
+                    auto appendPublicUrl = [&](std::string url) {
+                        const auto first = url.find_first_not_of(" \t\r\n");
+                        if (first == std::string::npos) return;
+                        const auto last = url.find_last_not_of(" \t\r\n");
+                        url = url.substr(first, last - first + 1);
+                        if (url.empty() || url == "default_logo") return;
+
+                        if (!::utils::MediaCleanup::isAllowedPublicMediaUrl(url, false)) {
+                            invalidUrl = true;
+                            return;
+                        }
+                        if (url.front() == '/') {
+                            std::string base = ::utils::MediaCleanup::publicBaseUrl();
+                            while (!base.empty() && base.back() == '/') base.pop_back();
+                            if (base.rfind("https://", 0) != 0) {
+                                invalidUrl = true;
+                                return;
+                            }
+                            url = base + url;
+                        }
+                        if (url.size() > 2048 || url.rfind("https://", 0) != 0 ||
+                            !::utils::MediaCleanup::isAllowedPublicMediaUrl(url, false)) {
+                            invalidUrl = true;
+                            return;
+                        }
+                        if (std::find(imageUrls.begin(), imageUrls.end(), url) == imageUrls.end())
+                            imageUrls.push_back(std::move(url));
+                    };
+
+                    for (const auto& row : rows) {
+                        if (imageDigest.empty()) imageDigest = row["image_digest"].as<std::string>();
+                        appendPublicUrl(row["url"].as<std::string>());
+                    }
+                    // Never auto-approve if a stored media URL cannot be
+                    // safely and publicly inspected by the vision provider.
+                    if (invalidUrl || imageUrls.empty() || imageUrls.size() > 13 || imageDigest.empty()) {
+                        LOG_WARN << "product-vision: invalid/empty media set; product remains pending id=" << id;
+                        return;
+                    }
+
+                    bool allSafe = true;
+                    std::string unsafeReason;
+                    for (std::size_t start = 0; start < imageUrls.size(); start += 3) {
+                        const std::size_t end = std::min(imageUrls.size(), start + 3);
+                        const std::vector<std::string> batch(
+                            imageUrls.begin() + static_cast<std::ptrdiff_t>(start),
+                            imageUrls.begin() + static_cast<std::ptrdiff_t>(end));
+                        const auto result = vision->moderateImages(
+                            batch, expectedTitle, expectedCategory, expectedDescription, "ar", 8L);
+                        if (result.providerFailed) {
+                            LOG_WARN << "product-vision: provider failed; product remains pending id=" << id;
+                            return;
+                        }
+                        allSafe = allSafe && result.isSafe;
+                        if (!result.isSafe && unsafeReason.empty())
+                            unsafeReason = result.reason.empty() ? "visual_content_policy_violation" : result.reason;
+                    }
+
+                    const char* updateSql = allSafe
+                        ? "UPDATE products SET is_visible=true,moderation_status='approved' "
+                          "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                          "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
+                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,''))=$5 RETURNING id"
+                        : "UPDATE products SET is_visible=false,moderation_status='rejected' "
+                          "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                          "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
+                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,''))=$5 RETURNING id";
+                    const auto changed = db->execSqlSync(
+                        updateSql, id, expectedTitle, expectedDescription, expectedCategory, imageDigest);
+                    if (changed.empty()) {
+                        // The content changed during moderation or an admin made
+                        // a decision. Do not overwrite the newer state.
+                        return;
+                    }
+                    invalidateProductModerationCaches(id);
+                    if (allSafe) {
+                        LOG_INFO << "product-vision: all images passed; product published id=" << id;
+                    } else {
+                        LOG_WARN << "product-vision: image rejected id=" << id << " reason=" << unsafeReason;
+                    }
+                } catch (const std::exception& e) {
+                    LOG_WARN << "product-vision: check failed; product remains pending id=" << id
+                             << " error=" << e.what();
+                } catch (...) {
+                    LOG_WARN << "product-vision: unknown failure; product remains pending id=" << id;
+                }
+            });
+        if (!queued)
+            LOG_WARN << "product-vision: AI pool saturated; product remains pending for review id=" << id;
+    });
+}
+
 }
 void ProductController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     // Fast path first: a feed page that is already in the in-process L1 map is
@@ -609,6 +757,9 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         if (merchant_name == merchant_id) merchant_name = chk[0]["name"].as<std::string>();
         bool isVisible = false;
         std::string moderationStatus = "pending";
+        bool scheduleVisionScan = false;
+        const bool hasVisionImages = !imageList.empty() ||
+            (!logo_uri.empty() && logo_uri != "default_logo");
         if (g_groq) {
             try {
                 services::ModerationResult mod = ::utils::moderateOnPool(title, category, description, "ar", 6, 8);
@@ -624,6 +775,12 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
                     r->setStatusCode(k422UnprocessableEntity);
                     cb(r);
                     return;
+                } else if (hasVisionImages) {
+                    // Keep image-bearing products hidden until the async visual
+                    // check has inspected the final media set.
+                    isVisible = false;
+                    moderationStatus = "pending";
+                    scheduleVisionScan = true;
                 } else {
                     isVisible = true;
                     moderationStatus = "approved";
@@ -672,6 +829,8 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         Json::Value imgs(Json::arrayValue);
         for (const auto& u : imageList) imgs.append(u);
         out["images_uris_list"]=imgs;
+        if (scheduleVisionScan)
+            scheduleProductVisualModeration(id, title, description, category);
         cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
         LOG_ERROR << "Product create error: " << e.what();
@@ -873,6 +1032,8 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
         std::vector<std::string> vals;
         std::vector<std::string> mediaToAttach;
         bool contentChanged = false;
+        bool visionReviewRequested = false;
+        bool scheduleVisionScan = false;
         std::string modTitle, modDesc, modCategory;
         {
             std::string title = trimAscii((*j).get("title","").asString());
@@ -946,7 +1107,10 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
             // was not the content that ended up stored.
             {
                 auto cur = db->execSqlSync(
-                    "SELECT title,COALESCE(description,'') AS description,COALESCE(category,'') AS category "
+                    "SELECT title,COALESCE(description,'') AS description,COALESCE(category,'') AS category,"
+                    "(NULLIF(logo_uri,'') IS NOT NULL AND logo_uri<>'default_logo') AS has_logo_media,"
+                    "(jsonb_typeof(images_uris_json)='array' AND jsonb_array_length(images_uris_json)>0) AS has_gallery_media,"
+                    "is_visible,moderation_status "
                     "FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false",
                     id, uid);
                 if (cur.empty()) {
@@ -961,6 +1125,17 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 modTitle = !title.empty() ? title : cur[0]["title"].as<std::string>();
                 modDesc = hasDesc ? description : cur[0]["description"].as<std::string>();
                 modCategory = !category.empty() ? category : cur[0]["category"].as<std::string>();
+                const bool finalHasLogo = hasLogo
+                    ? (!logoV.empty() && logoV != "default_logo")
+                    : cur[0]["has_logo_media"].as<bool>();
+                const bool finalHasGallery = hasImg
+                    ? !imageList.empty()
+                    : cur[0]["has_gallery_media"].as<bool>();
+                const bool currentUnapproved =
+                    !cur[0]["is_visible"].as<bool>() ||
+                    cur[0]["moderation_status"].as<std::string>() != "approved";
+                visionReviewRequested = (finalHasLogo || finalHasGallery) &&
+                    (hasLogo || hasImg || currentUnapproved);
             }
         }
         bool modPending = false;
@@ -979,6 +1154,9 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                     r->setStatusCode(k422UnprocessableEntity);
                     cb(r);
                     return;
+                } else if (visionReviewRequested) {
+                    modPending = true;
+                    scheduleVisionScan = true;
                 } else {
                     modApproved = true;
                 }
@@ -987,6 +1165,8 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 LOG_WARN << "product-moderation: error, pending id=" << id << ": " << e.what();
             }
         }
+        if (contentChanged && visionReviewRequested && !g_groq)
+            modPending = true;
         if (sets.size() > 10) {
             // Reject before touching the database: the moderation state used
             // to be flipped BEFORE this check, so an over-sized edit left the
@@ -1089,6 +1269,8 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
             out["moderation_status"] = modPending ? "pending" : "approved";
             out["is_visible"] = !modPending;
         }
+        if (scheduleVisionScan)
+            scheduleProductVisualModeration(id, modTitle, modDesc, modCategory);
         cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
         LOG_ERROR << "Product update error: " << e.what();
