@@ -94,21 +94,39 @@ class ShopViewModel @Inject constructor(
         syncedUserId = marker
         productsExhausted = false
         reelsExhausted = false
+        merchantsExhausted = false
         viewModelScope.launch(Dispatchers.IO) {
-            try { repository.syncMerchantsFromServer(maxPages = 1) } catch (_: Exception) { }
+            try {
+                repository.resetMerchantPagination()
+                repository.syncMerchantsFromServer(maxPages = 1)
+                if (!repository.hasMoreMerchantPages()) merchantsExhausted = true
+            } catch (_: Exception) { }
             try { repository.syncProductsFromServer(maxPages = 1) } catch (_: Exception) { }
             try { repository.syncReelsFromServer(maxPages = 1) } catch (_: Exception) { }
         }
     }
     fun onSessionEnded() {
         syncedUserId = null
+        merchantsExhausted = false
     }
 
     // ---- Lazy pagination -------------------------------------------------
-    // The feed is never downloaded in one go: the next page is requested
-    // when the user reaches the end of the list. Without this every phone
-    // pulled thousands of rows from the server at the same time, which is
-    // what made the server (and the app) fall over.
+    // Each browse surface requests only one small page at its scroll boundary.
+    private var loadingMoreMerchants = false
+    private var merchantsExhausted = false
+    fun loadMoreMerchants() {
+        if (loadingMoreMerchants || merchantsExhausted) return
+        loadingMoreMerchants = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.syncMerchantsFromServer(maxPages = 1)
+                if (!repository.hasMoreMerchantPages()) merchantsExhausted = true
+            } catch (_: Exception) {
+            } finally {
+                loadingMoreMerchants = false
+            }
+        }
+    }
     private var loadingMoreProducts = false
     private var productsExhausted = false
     fun loadMoreProducts() {
