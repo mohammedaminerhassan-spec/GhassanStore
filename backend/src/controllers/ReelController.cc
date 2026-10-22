@@ -631,13 +631,22 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                         if (!g_db || !g_groq) return;
                         services::ModerationResult mod = g_groq->moderate(ctitle, ccat, cdesc, clang);
                         if (!mod.providerFailed) {
-                            if (mod.isSafe) {
-                                g_db->execSqlSync("UPDATE reels SET is_visible=true, moderation_status='approved' WHERE id=$1 AND is_deleted=false AND moderation_status='pending'", cid);
+                            const char* moderationSql = mod.isSafe
+                                ? "UPDATE reels SET is_visible=true, moderation_status='approved' WHERE id=$1 AND is_deleted=false AND moderation_status='pending' RETURNING id"
+                                : "UPDATE reels SET is_visible=false, moderation_status='rejected' WHERE id=$1 AND is_deleted=false AND moderation_status='pending' RETURNING id";
+                            const auto changed = g_db->execSqlSync(moderationSql, cid);
+                            if (!changed.empty()) {
+                                // The detail endpoint caches both bodies and 404s.
+                                // Evict both tiers when a pending reel transitions so
+                                // newly approved media is immediately visible, and a
+                                // concurrent admin decision cannot leave stale details.
+                                ::utils::LruCache::instance().del("reel:" + cid);
+                                ::utils::RedisCache::instance().del("reel:" + cid);
                                 ::utils::LruCache::incrementReelVersion();
-                                LOG_INFO << "reel-moderation: background retry confirmed safe, published id=" << cid;
-                            } else {
-                                g_db->execSqlSync("UPDATE reels SET is_visible=false, moderation_status='rejected' WHERE id=$1 AND is_deleted=false AND moderation_status='pending'", cid);
-                                LOG_WARN << "reel-moderation: background retry confirmed unsafe, rejected id=" << cid;
+                                if (mod.isSafe)
+                                    LOG_INFO << "reel-moderation: background retry confirmed safe, published id=" << cid;
+                                else
+                                    LOG_WARN << "reel-moderation: background retry confirmed unsafe, rejected id=" << cid;
                             }
                         }
                     } catch (...) {}

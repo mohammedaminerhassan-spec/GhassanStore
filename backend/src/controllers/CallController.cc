@@ -32,6 +32,12 @@ public:
                 else ++it;
             }
         }
+        // Bound attacker-controlled cardinality as well as per-caller rate.
+        // A large burst of distinct authenticated IDs can otherwise grow this
+        // map indefinitely while every entry is still within the 60-second window.
+        constexpr std::size_t kMaxTrackedCallers = 25000;
+        if (calls_.find(caller) == calls_.end() && calls_.size() >= kMaxTrackedCallers)
+            return false;
         auto& vec = calls_[caller];
         vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const auto& t) { return now - t > std::chrono::seconds(60); }), vec.end());
         if (vec.size() >= 10) return false;
