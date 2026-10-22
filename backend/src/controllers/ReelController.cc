@@ -449,7 +449,7 @@ void ReelController::create(const HttpRequestPtr& req, std::function<void(const 
         [this, req](auto&& workerCb) {
             this->createBlocking(req, std::move(workerCb));
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ReelController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string auth = req->getHeader("Authorization");

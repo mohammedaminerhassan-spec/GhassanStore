@@ -621,7 +621,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 LOG_ERROR << "send message failed: unknown exception";
                 done(errorResp(k503ServiceUnavailable, "message_send_failed"));
             }
-        }, std::move(cb));
+        }, std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ConversationController::markRead(const drogon::HttpRequestPtr& req,
                                        std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id) {

@@ -43,15 +43,21 @@ inline bool callerBannedState(const std::string& uid, bool& known) {
     bool banned = false;
     try {
         auto rows = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", uid);
-        if (rows.empty()) return false;
+        if (rows.empty() || rows[0]["is_banned"].isNull()) return false;
+        bool parsed = false;
         try {
-            banned = !rows[0]["is_banned"].isNull() && rows[0]["is_banned"].as<bool>();
-        } catch (...) {
+            banned = rows[0]["is_banned"].as<bool>();
+            parsed = true;
+        } catch (...) {}
+        if (!parsed) {
             try {
                 const std::string s = rows[0]["is_banned"].as<std::string>();
-                banned = (s == "t" || s == "true" || s == "1");
+                if (s == "t" || s == "true" || s == "1") { banned = true; parsed = true; }
+                else if (s == "f" || s == "false" || s == "0") { banned = false; parsed = true; }
             } catch (...) {}
         }
+        // Null or malformed authorization state is not proof that the account is active.
+        if (!parsed) return false;
     } catch (const std::exception& e) {
         LOG_WARN << "ban check failed for " << uid << ": " << e.what();
         return false;

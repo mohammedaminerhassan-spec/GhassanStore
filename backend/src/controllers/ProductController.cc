@@ -528,7 +528,7 @@ void ProductController::create(const HttpRequestPtr& req, std::function<void(con
         [this, req](auto&& workerCb) {
             this->createBlocking(req, std::move(workerCb));
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ProductController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string auth = req->getHeader("Authorization");
@@ -855,7 +855,7 @@ void ProductController::update(const HttpRequestPtr& req, std::function<void(con
         [this, req, id](auto&& workerCb) {
             this->updateBlocking(req, std::move(workerCb), id);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }

@@ -461,7 +461,7 @@ void SocialController::addComment(const HttpRequestPtr& req, std::function<void(
         [this, req, reelId](auto&& workerCb) {
             this->addCommentBlocking(req, std::move(workerCb), reelId);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     std::string me = extractUserId(req);
