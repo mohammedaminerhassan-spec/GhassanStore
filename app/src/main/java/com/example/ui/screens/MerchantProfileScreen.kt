@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -48,6 +49,8 @@ import com.example.ui.theme.*
 import com.example.ui.components.*
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 @Composable
 fun MerchantProfileScreen(
     merchantId: String,
@@ -78,19 +81,40 @@ fun MerchantProfileScreen(
         }
         return
     }
-    val allProducts by productViewModel.allProducts.collectAsStateWithLifecycle()
-    val allReels by reelViewModel.reels.collectAsStateWithLifecycle()
     val visitingProductsState by profileViewModel.visitingProducts.collectAsStateWithLifecycle()
     val visitingReelsState by profileViewModel.visitingReels.collectAsStateWithLifecycle()
-    val activeProducts = remember(allProducts, visitingProductsState, merchant) {
-        if (visitingProductsState.isNotEmpty()) visitingProductsState else allProducts.filter { it.merchantId == merchant?.id }
-    }
-    val activeReels = remember(allReels, visitingReelsState, merchant) {
-        if (visitingReelsState.isNotEmpty()) visitingReelsState else allReels.filter { it.merchantId == merchant?.id }
-    }
+    val hasMoreVisitingProducts by profileViewModel.hasMoreVisitingProducts.collectAsStateWithLifecycle()
+    val hasMoreVisitingReels by profileViewModel.hasMoreVisitingReels.collectAsStateWithLifecycle()
+    val activeProducts = visitingProductsState
+    val activeReels = visitingReelsState
     var selectedSubTab by remember { mutableIntStateOf(0) }
+    val productGridState = rememberLazyGridState()
+    val reelGridState = rememberLazyGridState()
+
     val followingIds by shopViewModel.followingIds.collectAsStateWithLifecycle()
     val isFollowing = merchantId in followingIds
+    LaunchedEffect(selectedSubTab, merchantId, hasMoreVisitingProducts) {
+        if (selectedSubTab == 0) {
+            androidx.compose.runtime.snapshotFlow {
+                val info = productGridState.layoutInfo
+                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 5
+            }.distinctUntilChanged().filter { it }.collect {
+                if (hasMoreVisitingProducts) profileViewModel.loadMoreVisitingProducts()
+            }
+        }
+    }
+    LaunchedEffect(selectedSubTab, merchantId, hasMoreVisitingReels) {
+        if (selectedSubTab == 1) {
+            androidx.compose.runtime.snapshotFlow {
+                val info = reelGridState.layoutInfo
+                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 5
+            }.distinctUntilChanged().filter { it }.collect {
+                if (hasMoreVisitingReels) profileViewModel.loadMoreVisitingReels()
+            }
+        }
+    }
     var showEditSheet by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("ghassanstore_settings", android.content.Context.MODE_PRIVATE) }
@@ -263,6 +287,7 @@ fun MerchantProfileScreen(
                         EmptyTabPlaceholder(text = if (lang == AppLanguage.ENGLISH) "No products yet" else "لا توجد منتجات بعد", icon = Icons.Default.Inventory2)
                     } else {
                         LazyVerticalGrid(
+                            state = productGridState,
                             columns = GridCells.Fixed(3),
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(4.dp),
@@ -282,6 +307,7 @@ fun MerchantProfileScreen(
                         EmptyTabPlaceholder(text = if (lang == AppLanguage.ENGLISH) "No reels yet" else "لا توجد ريلز بعد", icon = Icons.Default.PlayCircle)
                     } else {
                         LazyVerticalGrid(
+                            state = reelGridState,
                             columns = GridCells.Fixed(3),
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(4.dp),
