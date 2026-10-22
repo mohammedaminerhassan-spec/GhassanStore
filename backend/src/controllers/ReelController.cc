@@ -161,16 +161,10 @@ bool mediaUrlOk(const std::string& u, bool allowEmpty) {
         if (c == ' ' || c == '\r' || c == '\n' || c == '\t') return false;
         if (static_cast<unsigned char>(c) < 0x20) return false;
     }
-    // Reel media is public after creation/moderation. Private attachments
-    // must never be accepted as public video, thumbnail, or audio URLs.
-    const auto schemeEnd = u.find("://");
-    const auto pathStart = schemeEnd == std::string::npos ? 0 : u.find('/', schemeEnd + 3);
-    if (pathStart != std::string::npos) {
-        const std::string privateApiPrefix = "/api/v1/media/private/";
-        const std::string privateUploadPrefix = "/uploads/private/";
-        if (u.compare(pathStart, privateApiPrefix.size(), privateApiPrefix) == 0 ||
-            u.compare(pathStart, privateUploadPrefix.size(), privateUploadPrefix) == 0) return false;
-    }
+    // Reel media is public after creation/moderation. Reuse the shared path
+    // guard so private routes, temporary files and encoded dot-segments cannot
+    // be attached as public video, thumbnail, or audio URLs.
+    if (!::utils::MediaCleanup::isSafePublicMediaPath(u)) return false;
     // Local public uploads live below /uploads/products/. Do not accept the
     // broader /uploads/ prefix, which also covers private and temporary files.
     if (u.rfind("/uploads/products/", 0) == 0) return true;
