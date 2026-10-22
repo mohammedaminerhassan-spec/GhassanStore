@@ -113,8 +113,10 @@ class ShopRepository @Inject constructor(
     fun getAllMerchants(): Flow<List<MerchantEntity>> = merchants.getAllMerchants()
     suspend fun getMerchantProfile(id: String): MerchantEntity? = merchants.getMerchantProfile(id)
     fun getFollowerCount(userId: String): Flow<Int> = merchants.getFollowerCount(userId)
-    suspend fun syncMerchantsFromServer(maxPages: Int = 20): Boolean =
+    suspend fun syncMerchantsFromServer(maxPages: Int = 1): Boolean =
         merchants.syncMerchantsFromServer(maxPages)
+    suspend fun resetMerchantPagination() = merchants.resetPagination()
+    fun hasMoreMerchantPages(): Boolean = merchants.hasMoreMerchantPages()
     fun getAllReels(): Flow<List<ReelEntity>> = reels.getAllReels()
     fun getPagedVisibleReels(): Flow<androidx.paging.PagingData<ReelEntity>> = reels.getPagedVisibleReels()
     fun observeReelById(id: String): Flow<ReelEntity?> = reels.observeReelById(id)
