@@ -17,16 +17,25 @@ inline bool callerBannedState(const std::string& uid, bool& known) {
     const std::string key = banCacheKey(uid);
     try {
         if (auto cached = LruCache::instance().get(key)) {
-            known = true;
-            return *cached == "1";
+            // Cache entries are an authorization decision. Trust only the two
+            // canonical encodings; malformed/stale values must trigger a fresh
+            // lookup instead of being treated as "not banned".
+            if (*cached == "1") { known = true; return true; }
+            if (*cached == "0") { known = true; return false; }
+            try { LruCache::instance().del(key); } catch (...) {}
         }
     } catch (...) {}
     try {
         std::string val;
         if (RedisCache::instance().get(key, val)) {
-            known = true;
-            LruCache::instance().put(key, val, 60);
-            return val == "1";
+            if (val == "1" || val == "0") {
+                known = true;
+                LruCache::instance().put(key, val, 60);
+                return val == "1";
+            }
+            // A non-canonical value cannot authorize a mutation. Delete it so
+            // every subsequent request can use the DB-backed source of truth.
+            try { RedisCache::instance().del(key); } catch (...) {}
         }
     } catch (...) {}
     auto db = resolveDb();
