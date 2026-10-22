@@ -47,6 +47,8 @@ import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.ProfileViewModel
 import com.example.ui.viewmodel.ReelViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 @Composable
 fun ProfileScreen(
     profileViewModel: ProfileViewModel = hiltViewModel(),
@@ -66,23 +68,60 @@ fun ProfileScreen(
     val likedReelIds by reelViewModel.likedReelIds.collectAsStateWithLifecycle()
     val merchantProducts by productViewModel.merchantProducts.collectAsStateWithLifecycle()
     val merchantReels by reelViewModel.merchantReels.collectAsStateWithLifecycle()
+    val visitingProducts by profileViewModel.visitingProducts.collectAsStateWithLifecycle()
+    val visitingReels by profileViewModel.visitingReels.collectAsStateWithLifecycle()
+    val hasMoreVisitingProducts by profileViewModel.hasMoreVisitingProducts.collectAsStateWithLifecycle()
+    val hasMoreVisitingReels by profileViewModel.hasMoreVisitingReels.collectAsStateWithLifecycle()
     LaunchedEffect(user?.id) {
         val id = user?.id.orEmpty()
         if (id.isBlank()) {
             productViewModel.loadMerchantProducts("")
             reelViewModel.clearMerchantReels()
+            profileViewModel.clearVisitingProfile()
         } else {
+            // Keep recent local/offline items reactive, while a cursor fetches older server pages.
             productViewModel.loadMerchantProducts(id)
             reelViewModel.loadReelsByMerchant(id)
+            profileViewModel.visitMerchantProfile(id)
         }
     }
-    val activeProducts = remember(merchantProducts, user) {
-        merchantProducts.filter { it.merchantId == (user?.id ?: "") }
+    val activeProducts = remember(merchantProducts, visitingProducts, user) {
+        (visitingProducts + merchantProducts)
+            .filter { it.merchantId == (user?.id ?: "") }
+            .distinctBy { it.id }
+            .sortedByDescending { it.dateAdded }
     }
-    val activeReels = remember(merchantReels, user) {
-        merchantReels.filter { it.merchantId == (user?.id ?: "") }
+    val activeReels = remember(merchantReels, visitingReels, user) {
+        (visitingReels + merchantReels)
+            .filter { it.merchantId == (user?.id ?: "") }
+            .distinctBy { it.id }
+            .sortedByDescending { it.dateAdded }
     }
     var selectedSubTab by remember { mutableIntStateOf(0) }
+    val productGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val reelGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    LaunchedEffect(selectedSubTab, user?.id, hasMoreVisitingProducts, activeProducts.size) {
+        if (selectedSubTab == 0) {
+            androidx.compose.runtime.snapshotFlow {
+                val info = productGridState.layoutInfo
+                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 5
+            }.distinctUntilChanged().filter { it }.collect {
+                if (hasMoreVisitingProducts) profileViewModel.loadMoreVisitingProducts()
+            }
+        }
+    }
+    LaunchedEffect(selectedSubTab, user?.id, hasMoreVisitingReels, activeReels.size) {
+        if (selectedSubTab == 1) {
+            androidx.compose.runtime.snapshotFlow {
+                val info = reelGridState.layoutInfo
+                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 5
+            }.distinctUntilChanged().filter { it }.collect {
+                if (hasMoreVisitingReels) profileViewModel.loadMoreVisitingReels()
+            }
+        }
+    }
     var showEditSheet by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("ghassanstore_settings", android.content.Context.MODE_PRIVATE) }
@@ -167,9 +206,9 @@ fun ProfileScreen(
                         modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        ProfileStatBig("${activeProducts.size}", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
+                        ProfileStatBig("${user?.productsCount ?: activeProducts.size}", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
                         ProfileStatBig("${user?.followersCount ?: 0}", if (lang == AppLanguage.ENGLISH) "Followers" else "متابعون")
-                        ProfileStatBig("${activeReels.size}", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
+                        ProfileStatBig("${user?.reelsCount ?: activeReels.size}", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -259,6 +298,7 @@ fun ProfileScreen(
                             EmptyTabPlaceholder(text = if (lang == AppLanguage.ENGLISH) "No products yet" else "لا توجد منتجات بعد", icon = Icons.Default.Inventory2)
                         } else {
                             LazyVerticalGrid(
+                                state = productGridState,
                                 columns = GridCells.Fixed(3),
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(12.dp),
@@ -278,6 +318,7 @@ fun ProfileScreen(
                             EmptyTabPlaceholder(text = if (lang == AppLanguage.ENGLISH) "No reels yet" else "لا توجد ريلز بعد", icon = Icons.Default.PlayCircle)
                         } else {
                             LazyVerticalGrid(
+                                state = reelGridState,
                                 columns = GridCells.Fixed(3),
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(12.dp),

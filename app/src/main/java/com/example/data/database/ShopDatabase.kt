@@ -298,6 +298,8 @@ interface ShopDao {
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels WHERE merchantId = :merchantId AND isDeleted = 0 AND isVisible = 1 ORDER BY dateAdded DESC LIMIT :limit")
     fun getRecentReelsByMerchant(merchantId: String, limit: Int): Flow<List<ReelEntity>>
+    @Query("SELECT * FROM reels WHERE merchantId = :merchantId AND isDeleted = 0 ORDER BY dateAdded DESC LIMIT :limit")
+    fun getRecentOwnerReelsByMerchant(merchantId: String, limit: Int): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels ORDER BY dateAdded DESC")
     suspend fun getAllReelsSync(): List<ReelEntity>
     @Query("SELECT * FROM reels WHERE productId = :productId ORDER BY dateAdded DESC LIMIT :limit")

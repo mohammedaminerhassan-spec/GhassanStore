@@ -142,7 +142,7 @@ class ProductViewModel @Inject constructor(
         merchantJob?.cancel()
         _merchantProducts.value = emptyList()
         merchantJob = viewModelScope.launch {
-            repository.getProductsByMerchant(merchantId)
+            repository.getRecentProductsByMerchant(merchantId, limit = 100)
                 .catch { _error.value = "تعذر تحميل منتجات التاجر" }
                 .collect { products ->
                     _merchantProducts.value = products
