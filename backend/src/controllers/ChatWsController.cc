@@ -182,24 +182,36 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
         return;
     }
     bool waiterOverflow = false;
+    bool startLookup = false;
     {
         auto& state = wsBanInFlightState();
         std::lock_guard<std::mutex> lk(state.mutex);
-        auto [it, inserted] = state.waiters.try_emplace(userId);
-        if (it->second.size() >= kMaxWsBanWaitersPerUser) {
+        auto it = state.waiters.find(userId);
+        if (state.pendingCount >= kMaxWsBanWaitersGlobal) {
             waiterOverflow = true;
+        } else if (it != state.waiters.end()) {
+            if (it->second.size() >= kMaxWsBanWaitersPerUser) {
+                waiterOverflow = true;
+            } else {
+                it->second.push_back(std::move(completion));
+                ++state.pendingCount;
+            }
         } else {
-            it->second.push_back(std::move(completion));
-            if (!inserted) return;
+            auto inserted = state.waiters.try_emplace(userId);
+            inserted.first->second.push_back(std::move(completion));
+            ++state.pendingCount;
+            startLookup = inserted.second;
         }
     }
     if (waiterOverflow) {
-        LOG_WARN << "WS ban lookup waiter limit reached; dropping connection frame for user " << userId;
+        LOG_WARN << "WS ban lookup waiter capacity reached; dropping connection frame for user " << userId;
         std::vector<std::function<void(bool)>> overflow;
         overflow.push_back(std::move(completion));
-        dispatchWsBanWaiters(std::move(overflow), true);
+        // This frame was rejected before it entered pendingCount.
+        dispatchWsBanWaiters(std::move(overflow), true, false);
         return;
     }
+    if (!startLookup) return;
     const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId]() {
         bool banned = true;
         bool resultKnown = false;
