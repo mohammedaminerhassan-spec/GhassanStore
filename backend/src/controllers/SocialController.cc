@@ -204,6 +204,7 @@ void SocialController::unfollow(const HttpRequestPtr& req, std::function<void(co
 void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) {
         Json::Value e; e["error"]="invalid_id";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -366,6 +367,7 @@ void SocialController::markRead(const HttpRequestPtr& req, std::function<void(co
 void SocialController::markReadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     try {
         auto db = g_db; if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         db->execSqlSync("UPDATE notifications SET is_read=TRUE WHERE id=$1 AND user_id=$2", id, me);
@@ -386,6 +388,7 @@ void SocialController::markAllRead(const HttpRequestPtr& req, std::function<void
 void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     try {
         auto db = g_db; if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         long long total = 0;
@@ -768,6 +771,7 @@ void SocialController::deleteNotification(const HttpRequestPtr& req, std::functi
 void SocialController::deleteNotificationBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     const std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) {
         Json::Value e; e["error"]="invalid_id";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;

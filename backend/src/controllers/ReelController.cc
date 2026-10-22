@@ -901,6 +901,7 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
         Json::Value e; e["error"] = "unauthorized";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) {
         Json::Value e; e["error"] = "invalid_id";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
