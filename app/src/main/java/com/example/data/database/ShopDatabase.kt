@@ -268,6 +268,12 @@ interface ShopDao {
     suspend fun getAllReelsSync(): List<ReelEntity>
     @Query("SELECT * FROM reels ORDER BY dateAdded DESC LIMIT :limit")
     suspend fun getAllReelsSync(limit: Int): List<ReelEntity>
+    @Query("SELECT * FROM reels WHERE TRIM(videoUri) <> '' AND videoUri NOT LIKE 'http://%' AND videoUri NOT LIKE 'https://%' AND NOT EXISTS (SELECT 1 FROM reel_outbox WHERE reel_outbox.id = reels.id) ORDER BY dateAdded DESC LIMIT :limit")
+    suspend fun getLocalReelsNeedingOutbox(limit: Int = 500): List<ReelEntity>
+    @Query("SELECT COUNT(*) FROM reels WHERE id != :exceptId AND videoUri = :uri")
+    suspend fun countReelVideoUriReferences(uri: String, exceptId: String): Int
+    @Query("SELECT COUNT(*) FROM reel_outbox WHERE id != :exceptId AND localVideoUri = :uri")
+    suspend fun countReelOutboxUriReferences(uri: String, exceptId: String): Int
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReel(reel: ReelEntity)
     @Query("UPDATE reels SET likesCount = :likesCount WHERE id = :reelId")

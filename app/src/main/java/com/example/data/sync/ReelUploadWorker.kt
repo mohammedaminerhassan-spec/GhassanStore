@@ -8,6 +8,7 @@ import com.example.core.security.SecureStorage
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ShopDao
 import com.example.data.media.FFmpegEngine
+import com.example.data.media.MediaStorage
 import com.example.data.repository.MediaStore
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -42,6 +43,28 @@ class ReelUploadWorker @AssistedInject constructor(
                 }
             }
         }
+    }
+    private suspend fun cleanupUploadedLocalVideo(uri: String, reelId: String) {
+        try {
+            val parsed = android.net.Uri.parse(uri)
+            val rawPath = when (parsed.scheme?.lowercase()) {
+                "file" -> parsed.path
+                null -> uri.takeIf { it.startsWith("/") }
+                else -> null
+            } ?: return
+            val file = java.io.File(rawPath).canonicalFile
+            if (!file.isFile) return
+            val roots = listOf(
+                MediaStorage.getReelMediaDir(workerContext),
+                MediaStorage.getExportsDir(workerContext)
+            ).map { it.canonicalFile.path.trimEnd(java.io.File.separatorChar) + java.io.File.separator }
+            if (roots.none { file.path.startsWith(it) }) return
+            if (shopDao.countReelVideoUriReferences(uri, reelId) > 0 ||
+                shopDao.countReelOutboxUriReferences(uri, reelId) > 0) return
+            file.delete()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) { }
     }
     override suspend fun doWork(): Result {
         ensureChannel(applicationContext)
@@ -128,6 +151,7 @@ class ReelUploadWorker @AssistedInject constructor(
                     )
                 }
                 shopDao.deleteReelOutbox(reelId)
+                cleanupUploadedLocalVideo(outbox.localVideoUri, reelId)
                 Log.i(TAG, "Reel $reelId published (visible=$serverVisible)")
                 Result.success()
             } else {
@@ -141,6 +165,7 @@ class ReelUploadWorker @AssistedInject constructor(
                             )
                         }
                         shopDao.deleteReelOutbox(reelId)
+                        cleanupUploadedLocalVideo(outbox.localVideoUri, reelId)
                         Log.i(TAG, "Reel $reelId already published (409), treated as success")
                         Result.success()
                     }

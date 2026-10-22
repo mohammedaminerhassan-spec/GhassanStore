@@ -81,7 +81,7 @@ class MediaStore(
         } catch (_: Exception) {
             null
         } finally {
-            tempPath?.let { runCatching { java.io.File(it).delete() } }
+            discardTemp()
         }
     }
     private suspend fun uploadDirect(
@@ -95,6 +95,11 @@ class MediaStore(
         var size = remoteSizeOf(sourceUri)
         var streamUri: Uri? = null
         var tempPath: String? = null
+        fun discardTemp() {
+            val path = tempPath ?: return
+            try { java.io.File(path).delete() } catch (_: Exception) {}
+            tempPath = null
+        }
         if (size == null && sourceUri.startsWith("content://")) {
             val copied = MediaStorage.copyUriToPersistent(context, Uri.parse(sourceUri), "upload_tmp")
             if (copied != sourceUri && java.io.File(copied).exists()) {
@@ -105,7 +110,7 @@ class MediaStore(
             size = Uri.parse(sourceUri).path?.let { java.io.File(it).length() }?.takeIf { it > 0L }
         }
         if (size == null || size <= 0L) {
-            tempPath?.let { runCatching { java.io.File(it).delete() } }
+            discardTemp()
             return DirectOutcome.NotAvailable
         }
         if (sourceUri.startsWith("content://") && tempPath == null) streamUri = Uri.parse(sourceUri)
@@ -119,19 +124,26 @@ class MediaStore(
                 )
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
+            discardTemp()
             throw e
         } catch (t: Throwable) {
+            discardTemp()
             return DirectOutcome.NotAvailable
         }
         // 501 is the explicit "not configured" answer. Any other failure is
         // a real problem with the request, not a reason to fall back.
-        if (presign.code() == 501) return DirectOutcome.NotAvailable
-        if (!presign.isSuccessful) return DirectOutcome.Failed("presign ${presign.code()}")
-        val signed = presign.body() ?: return DirectOutcome.Failed("presign returned no body")
+        if (presign.code() == 501) { discardTemp(); return DirectOutcome.NotAvailable }
+        if (!presign.isSuccessful) { discardTemp(); return DirectOutcome.Failed("presign ${presign.code()}") }
+        val signed = presign.body() ?: run {
+            discardTemp()
+            return DirectOutcome.Failed("presign returned no body")
+        }
         if (signed.uploadUrl.isBlank() || signed.objectKey.isBlank()) {
+            discardTemp()
             return DirectOutcome.Failed("presign returned an incomplete url")
         }
         if (size > signed.maxBytes && signed.maxBytes > 0L) {
+            discardTemp()
             return DirectOutcome.Failed("file is larger than the signed limit (${signed.maxBytes})")
         }
         val contentType = signed.contentType.ifBlank { mimeType }
@@ -151,17 +163,18 @@ class MediaStore(
         try {
             storageClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    tempPath?.let { runCatching { java.io.File(it).delete() } }
+                    discardTemp()
                     return DirectOutcome.Failed("put ${response.code}")
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
+            discardTemp()
             throw e
         } catch (t: Throwable) {
-            tempPath?.let { runCatching { java.io.File(it).delete() } }
+            discardTemp()
             return DirectOutcome.Failed("put ${t.javaClass.simpleName}: ${t.message}")
         }
-        tempPath?.let { runCatching { java.io.File(it).delete() } }
+        discardTemp()
         val completed = try {
             aiApiService.completeMedia(
                 CompleteMediaRequestDto(objectKey = signed.objectKey, sizeBytes = size)

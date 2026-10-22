@@ -22,13 +22,20 @@ class SyncStore(
                 .filter { it.id.startsWith("local_") }
             for (p in pendingProducts) {
                 try {
-                    val remoteLogo = media.uploadToCdn(p.logoUri)
-                    val remoteImages = if (p.imagesUris.isNotBlank()) {
-                        p.imagesUris.split(",").filter { it.isNotBlank() }
-                            .map { media.uploadToCdn(it) }
-                            .joinToString(",")
-                    } else ""
+                    val remoteLogo = if (p.logoUri.isNotBlank()) media.uploadToCdn(p.logoUri) else ""
+                    val imageUris = p.imagesUris.split(",").filter { it.isNotBlank() }
+                    val remoteImageUris = imageUris.map { media.uploadToCdn(it) }
+                    val remoteImages = remoteImageUris.joinToString(",")
                     val remoteBarcode = if (p.barcodeImageUri.isNotBlank()) media.uploadToCdn(p.barcodeImageUri) else ""
+                    val mediaUploadFailed =
+                        (p.logoUri.isNotBlank() && remoteLogo.isBlank()) ||
+                        remoteImageUris.any { it.isBlank() } ||
+                        (p.barcodeImageUri.isNotBlank() && remoteBarcode.isBlank())
+                    if (mediaUploadFailed) {
+                        // Keep the local product and all source files intact; the next sync retries.
+                        ok = false
+                        continue
+                    }
                     val localId = p.id
                     val serverId = if (localId.startsWith("local_")) localId.removePrefix("local_") else localId
                     val resp = aiApiService.createProductOnServer(
@@ -59,8 +66,8 @@ class SyncStore(
                                     id = serverDto.id, title = serverDto.title, description = serverDto.description,
                                     price = serverDto.price, currency = serverDto.currency, category = serverDto.category,
                                     quantity = serverDto.quantity,
-                                    logoUri = remoteLogo ?: serverDto.logoUri,
-                                    imagesUris = remoteImages ?: serverDto.imagesUris,
+                                    logoUri = remoteLogo.ifBlank { serverDto.logoUri },
+                                    imagesUris = remoteImages.ifBlank { serverDto.imagesUris },
                                     reelsUri = "", merchantId = serverDto.merchantId, merchantName = serverDto.merchantName,
                                     merchantPhone = serverDto.merchantPhone, likes = serverDto.likes, rating = serverDto.rating,
                                     dateAdded = if (serverDto.dateAdded != 0L) serverDto.dateAdded else p.dateAdded,
@@ -100,8 +107,7 @@ class SyncStore(
             throw e
         } catch (_: Exception) { ok = false }
         try {
-            val unqueuedLocalReels = shopDao.getAllReelsSync(limit = 50)
-                .filter { !isRemoteUri(it.videoUri) && it.videoUri.isNotBlank() }
+            val unqueuedLocalReels = shopDao.getLocalReelsNeedingOutbox(limit = 500)
             for (r in unqueuedLocalReels) {
                 if (shopDao.getReelOutboxById(r.id) == null) {
                     shopDao.insertReelOutbox(

@@ -29,19 +29,6 @@ class OrdersRepository @Inject constructor(
     private val loaded = java.util.concurrent.atomic.AtomicBoolean(false)
     private val pendingAdds = java.util.concurrent.ConcurrentLinkedQueue<Order>()
     private val stateLock = Any()
-    init {
-        appScope.launch(Dispatchers.IO) {
-            val persisted = loadOrders()
-            val merged = synchronized(stateLock) {
-                val buffered = pendingAdds.toList()
-                pendingAdds.clear()
-                loaded.set(true)
-                (buffered + persisted).distinctBy { it.id }
-            }
-            _orders.value = merged
-            persist(merged)
-        }
-    }
     private fun ownerKey(owner: String = currentOwnerKey()): String = "${KEY_PREFIX}${owner}"
     private fun currentOwnerKey(): String =
         secureStorage.getString(SecureStorage.KEY_USER_ID, null)?.takeIf { it.isNotBlank() } ?: "anonymous"
@@ -336,6 +323,6 @@ class OrdersRepository @Inject constructor(
     }
     fun getOrdersCount(): Int = _orders.value.size
     companion object {
-        private const val KEY = "orders_json"
+        private const val KEY_PREFIX = "orders_json_"
     }
 }
