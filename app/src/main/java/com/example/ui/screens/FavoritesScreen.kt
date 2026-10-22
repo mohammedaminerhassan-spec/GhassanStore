@@ -45,7 +45,7 @@ fun FavoritesScreen(
     val savedReels by viewModel.savedReels.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableIntStateOf(0) }
     var shimmerDone by remember { mutableStateOf(false) }
-    LaunchedEffect(favoriteProductIds.size, savedReelIds.size) {
+    LaunchedEffect(favoriteProducts.size, savedReels.size) {
         shimmerDone = false
         kotlinx.coroutines.delay(500)
         shimmerDone = true
