@@ -157,9 +157,8 @@ void releaseWsBanWaiters(std::size_t count) {
     std::lock_guard<std::mutex> lk(state.mutex);
     state.pendingCount = count >= state.pendingCount ? 0 : state.pendingCount - count;
 }
-void dispatchWsBanWaiters(std::vector<std::function<void(bool)>> waiters, bool banned,
-                          bool counted = true) {
-    const std::size_t count = counted ? waiters.size() : 0;
+void dispatchWsBanWaiters(std::vector<std::function<void(bool)>> waiters, bool banned) {
+    const std::size_t count = waiters.size();
     if (auto* loop = drogon::app().getLoop()) {
         loop->queueInLoop([waiters = std::move(waiters), banned, count]() mutable {
             for (auto& waiter : waiters) {
