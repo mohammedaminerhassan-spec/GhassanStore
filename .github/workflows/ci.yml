@@ -58,6 +58,11 @@ jobs:
           }
           JSON
 
+      # The secrets Gradle plugin expects this local file even when all secret
+      # values are intentionally omitted from CI. Never populate production secrets here.
+      - name: Create empty CI secrets properties
+        run: touch secrets.properties
+
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
