@@ -164,6 +164,8 @@ services:
     environment:
       ENV: "${DEPLOY_ENV:-prod}"
       USE_MIMALLOC: "${USE_MIMALLOC:-ON}"
+      MIMALLOC_PURGE_DELAY: "${MIMALLOC_PURGE_DELAY:-10}"
+      MIMALLOC_ALLOW_LARGE_OS_PAGES: "${MIMALLOC_ALLOW_LARGE_OS_PAGES:-0}"
       ORACLE_CLOUD: "${ORACLE_CLOUD:-}"
       DATABASE_URL: "${DATABASE_URL:?Set DATABASE_URL in backend/.env (use db:5432 only together with --profile local-db, or point to your managed PostgreSQL)}"
       REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
