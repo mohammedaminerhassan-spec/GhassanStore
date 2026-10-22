@@ -184,19 +184,23 @@ class ProductViewModel @Inject constructor(
         if (loadingMoreProducts || productsExhausted) return
         loadingMoreProducts = true
         viewModelScope.launch {
-            var cursorAdvanced = false
+            var completedAttempt = false
             try {
-                cursorAdvanced = repository.loadMoreProducts()
+                val cursorAdvanced = repository.loadMoreProducts()
                 if (!cursorAdvanced && !repository.hasMoreProductPages()) productsExhausted = true
+                completedAttempt = true
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Network errors must not mark the feed exhausted.
+                // Keep the cursor retryable; the bounded UI burst/manual continuation
+                // can recover from temporary network/server errors.
+                completedAttempt = true
             } finally {
                 loadingMoreProducts = false
-                // A cursor can advance while a selected Room category gains no rows.
-                // Notify the UI so it can scan a bounded number of additional pages.
-                if (cursorAdvanced) _serverPageRevision.value += 1
+                // Always publish a completed attempt, not only a successful cursor
+                // advance; otherwise an IOException leaves the infinite scroll idle
+                // with no revision event to trigger a retry or expose manual loading.
+                if (completedAttempt) _serverPageRevision.value += 1
             }
         }
     }
