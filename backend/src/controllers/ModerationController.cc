@@ -98,7 +98,7 @@ void ModerationController::check(const HttpRequestPtr& req, std::function<void(c
     }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
         [req](auto&& workerCb){ checkBlocking(req, std::move(workerCb)); },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ModerationController::checkBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!aiQuotaAllow(req, cb, 60, "check")) return;
@@ -148,7 +148,7 @@ void ModerationController::salesCoach(const HttpRequestPtr& req, std::function<v
     }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
         [req](auto&& workerCb){ salesCoachBlocking(req, std::move(workerCb)); },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!aiQuotaAllow(req, cb, 200, "chat")) return;
@@ -255,7 +255,7 @@ void ModerationController::groqChat(const HttpRequestPtr& req, std::function<voi
     }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
         [req](auto&& workerCb){ groqChatBlocking(req, std::move(workerCb)); },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!aiQuotaAllow(req, cb, 200, "chat")) return;
@@ -323,5 +323,5 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         out["scope"] = "text_only";
         out["note"] = count > 0 ? "image bytes are not inspected by this endpoint; only the text description was moderated" : "no image urls received; only the text description was moderated";
         done(::utils::jsonResponse(out));
-    }, std::move(cb));
+    }, std::move(cb), ::utils::Governor::Class::Heavy);
 }
