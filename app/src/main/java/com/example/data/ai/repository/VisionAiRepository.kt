@@ -9,56 +9,15 @@ class VisionAiRepositoryImpl @Inject constructor(
 ) : com.example.domain.repository.ai.IVisionAiRepository {
     private var activeProvider = com.example.domain.repository.ai.VisionAiProvider.GEMINI_VISION
     override suspend fun analyzeImageFromUri(imageUri: android.net.Uri): Result<com.example.domain.model.ai.ImageAnalysis> {
-        return try {
-            val bytes = appContextForVision?.contentResolver?.openInputStream(imageUri)?.use { ins ->
-                val buf = ByteArray(8 * 1024 * 1024)
-                var total = 0
-                while (true) {
-                    val n = ins.read(buf, total, buf.size - total)
-                    if (n <= 0) break
-                    total += n
-                    if (total >= buf.size) break
-                }
-                buf.copyOf(total)
-            } ?: return Result.failure(IllegalArgumentException("cannot_open_image"))
-            if (bytes.isEmpty()) return Result.failure(IllegalArgumentException("empty_image"))
-            val mime = appContextForVision?.contentResolver?.getType(imageUri) ?: "image/jpeg"
-            val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-            analyzeImageFromBase64(base64, mime)
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+        // The current backend explicitly disables POST /api/v1/ai/vision/analyze
+        // and returns 503 before parsing image bytes. Do not read an image into
+        // an 8 MiB buffer and expand it to Base64 only to receive that response.
+        return Result.failure(IllegalStateException("vision_analysis_unavailable"))
     }
     override suspend fun analyzeImageFromBase64(base64Image: String, mimeType: String): Result<com.example.domain.model.ai.ImageAnalysis> {
-        return try {
-            val response = aiApiService.analyzeImage(
-                com.example.data.ai.dto.VisionAnalysisRequestDto(
-                    image_base64 = base64Image,
-                    mime_type = mimeType,
-                    product_id = null,
-                    provider = activeProvider.name
-                )
-            )
-            if (response.isSuccessful) {
-                val dto = response.body() ?: return Result.success(defaultImageAnalysis())
-                if (!dto.authoritative) return Result.success(defaultImageAnalysis())
-                Result.success(com.example.domain.model.ai.ImageAnalysis(
-                    score = dto.image_score, isBlurry = dto.is_blurry, blurScore = dto.blur_score,
-                    lightingScore = dto.lighting_score, backgroundScore = dto.background_score,
-                    productVisibilityScore = dto.visibility_score, angleScore = dto.angle_score,
-                    isCropped = dto.is_cropped, appearsFake = dto.appears_fake,
-                    fakeConfidence = dto.fake_confidence, isDuplicate = false,
-                    issues = dto.issues,
-                    resolution = com.example.domain.model.ai.ImageResolution(dto.resolution_width, dto.resolution_height, (dto.resolution_width * dto.resolution_height / 1_000_000f), com.example.domain.model.ai.ResolutionQuality.values().firstOrNull { it.name == dto.resolution_quality } ?: com.example.domain.model.ai.ResolutionQuality.ACCEPTABLE)
-                ))
-            } else if (response.code() == 503 || response.code() == 501) {
-                Result.success(defaultImageAnalysis())
-            } else {
-                Result.failure(IllegalStateException("vision_http_${response.code()}"))
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+        // Keep this method fail-explicit too: an absent/non-authoritative
+        // vision provider must never be reported as a neutral successful score.
+        return Result.failure(IllegalStateException("vision_analysis_unavailable"))
     }
     override suspend fun detectDuplicateImage(imageUri1: android.net.Uri, imageUri2: android.net.Uri): Result<com.example.domain.repository.ai.DuplicateDetectionResult> {
         return try {
@@ -115,11 +74,4 @@ class VisionAiRepositoryImpl @Inject constructor(
     }
     override fun getActiveProvider() = activeProvider
     override fun setActiveProvider(provider: com.example.domain.repository.ai.VisionAiProvider) { activeProvider = provider }
-    private fun defaultImageAnalysis() = com.example.domain.model.ai.ImageAnalysis(
-        score = 0.5f, isBlurry = false, blurScore = 0f, lightingScore = 0.5f,
-        backgroundScore = 0.5f, productVisibilityScore = 0.5f, angleScore = 0.5f,
-        isCropped = false, appearsFake = false, fakeConfidence = 0f, isDuplicate = false,
-        issues = emptyList(),
-        resolution = com.example.domain.model.ai.ImageResolution(0, 0, 0f, com.example.domain.model.ai.ResolutionQuality.ACCEPTABLE)
-    )
 }
