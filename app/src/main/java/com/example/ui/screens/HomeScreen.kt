@@ -104,6 +104,12 @@ fun HomeScreen(
     }
     val localPagedProducts = localProductsFlow.collectAsLazyPagingItems()
     val usePagedFeed = searchQuery.isBlank() && !showOnlyFavorites
+    val serverPageRevision by productViewModel.serverPageRevision.collectAsStateWithLifecycle()
+    // When a server page contains no products in the selected category, allow
+    // a small auto-fill burst, then expose a manual continuation instead of
+    // silently stopping or draining the entire remote catalogue.
+    var emptyCategoryPageBurst by remember(activeCategory) { mutableIntStateOf(0) }
+    var lastCategoryItemCount by remember(activeCategory) { mutableIntStateOf(0) }
     val filteredProducts by remember(products, activeCategory, searchQuery, showOnlyFavorites, favoriteProductIds) {
         derivedStateOf {
             products.filter { product ->
@@ -130,9 +136,31 @@ fun HomeScreen(
             info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 4
         }
     }
-    LaunchedEffect(nearEndOfFeed, localPagedProducts.itemCount, activeCategory, searchQuery, showOnlyFavorites) {
+    LaunchedEffect(activeCategory) {
+        lastCategoryItemCount = localPagedProducts.itemCount
+        emptyCategoryPageBurst = 0
+    }
+    LaunchedEffect(activeCategory, localPagedProducts.itemCount) {
+        if (localPagedProducts.itemCount != lastCategoryItemCount) {
+            lastCategoryItemCount = localPagedProducts.itemCount
+            // Matching products arrived (or the selected feed was reset).
+            emptyCategoryPageBurst = 0
+        }
+    }
+    LaunchedEffect(
+        nearEndOfFeed,
+        localPagedProducts.itemCount,
+        activeCategory,
+        searchQuery,
+        showOnlyFavorites,
+        serverPageRevision,
+        emptyCategoryPageBurst
+    ) {
         if (nearEndOfFeed && usePagedFeed) {
-            productViewModel.loadMoreProducts()
+            if (activeCategory == "الكل" || emptyCategoryPageBurst < 3) {
+                emptyCategoryPageBurst += 1
+                productViewModel.loadMoreProducts()
+            }
         }
     }
     Column(
@@ -373,6 +401,27 @@ fun HomeScreen(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                                 contentAlignment = Alignment.Center
                             ) { CircularProgressIndicator(color = BrandLight) }
+                        }
+                    }
+                    if (
+                        activeCategory != "الكل" &&
+                        emptyCategoryPageBurst >= 3 &&
+                        productViewModel.hasMoreServerProductPages()
+                    ) {
+                        item {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        emptyCategoryPageBurst = 0
+                                        productViewModel.loadMoreProducts()
+                                    }
+                                ) {
+                                    Text("تحميل المزيد من هذا التصنيف")
+                                }
+                            }
                         }
                     }
                 } else {
