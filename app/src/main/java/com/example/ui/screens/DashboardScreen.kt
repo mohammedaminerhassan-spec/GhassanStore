@@ -105,6 +105,13 @@ fun DashboardScreen(
     val liveViews by liveAnalyticsViewModel.liveViews.collectAsStateWithLifecycle()
     val liveLikes by liveAnalyticsViewModel.liveLikes.collectAsStateWithLifecycle()
     val isConnected by liveAnalyticsViewModel.isConnected.collectAsStateWithLifecycle()
+    // These ViewModels intentionally keep only a bounded recent cache.
+    // Dashboard counters must use account/server totals rather than infer the
+    // merchant's lifetime count from a capped UI snapshot.
+    val merchantProductsCount = dashboardOverview?.totals?.products
+        ?: currentUser?.productsCount
+        ?: 0
+    val merchantReelsCount = currentUser?.reelsCount ?: allReelsState.size
     val allProducts = remember(allProductsState, currentUser) {
         allProductsState.filter { it.merchantId == currentUser?.id }
     }
@@ -171,8 +178,8 @@ fun DashboardScreen(
                 DashboardHeader(
                     overview = dashboardOverview,
                     fallbackViews = totalViews,
-                    productsCount = allProducts.size,
-                    reelsCount = allReels.size
+                    productsCount = merchantProductsCount,
+                    reelsCount = merchantReelsCount
                 )
             }
             item {
@@ -200,8 +207,8 @@ fun DashboardScreen(
             }
             item {
                 OverviewSection(
-                    productsCount = allProducts.size,
-                    reelsCount = allReels.size,
+                    productsCount = merchantProductsCount,
+                    reelsCount = merchantReelsCount,
                     totalLikes = combinedLikes,
                     totalRevenue = dashboardOverview?.totals?.revenue ?: 0.0,
                     currency = dashboardOverview?.totals?.currency ?: (allProducts.firstOrNull()?.currency ?: "MAD")
