@@ -64,9 +64,9 @@ static bool redisAuthIfNeeded(redisContext* c) {
         const auto colon = userinfo.find(':');
         if (colon != std::string::npos) {
             username = decodeRedisUrlCredential(userinfo.substr(0, colon));
-            if (password.empty() || password == "dev_only_change_me")
+            if (password.empty() || password == "dev_only_change_me" || password == "replace_me")
                 password = decodeRedisUrlCredential(userinfo.substr(colon + 1));
-        } else if (!userinfo.empty() && (password.empty() || password == "dev_only_change_me")) {
+        } else if (!userinfo.empty() && (password.empty() || password == "dev_only_change_me" || password == "replace_me")) {
             // redis-plus-plus also accepts redis://password@host for the
             // default user, even though ACL URLs usually spell default:pass.
             password = decodeRedisUrlCredential(userinfo);
@@ -230,7 +230,7 @@ std::string resolveRedisUsername() {
 std::string resolveRedisPassword() {
     if (const char* p = std::getenv("REDIS_PASSWORD")) {
         std::string v = p;
-        if (!v.empty() && v != "dev_only_change_me") return v;
+        if (!v.empty() && v != "dev_only_change_me" && v != "replace_me") return v;
     }
     if (const char* url = std::getenv("REDIS_URL")) {
         const std::string u = url;
