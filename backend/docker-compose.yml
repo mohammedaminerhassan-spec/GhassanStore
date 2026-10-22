@@ -235,6 +235,7 @@ services:
       MEDIA_ORPHAN_GRACE_DAYS: "${MEDIA_ORPHAN_GRACE_DAYS:-1}"
       GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.8-flash}"
       GROQ_CHAT_MODEL: "${GROQ_CHAT_MODEL:-qwen/qwen3.8-27b}"
+      GROQ_VISION_MODEL: "${GROQ_VISION_MODEL:-qwen/qwen3.8-27b}"
       GROQ_MODERATION_MODEL: "${GROQ_MODERATION_MODEL:-openai/gpt-oss-20b}"
       MODERATION_PERMISSIVE_WITHOUT_KEY: "${MODERATION_PERMISSIVE_WITHOUT_KEY:-}"
       # Queue bounds protect RAM: reject excess work rather than retaining thousands of captured requests.

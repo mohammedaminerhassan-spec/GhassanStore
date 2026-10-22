@@ -287,41 +287,148 @@ void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std:
     check(req, std::move(cb));
 }
 void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    if (!requireAuth(req)) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
-    // The quota probe is a blocking Redis round-trip, so it must run on the
-    // worker thread and never on a Drogon I/O thread.
+    if (!requireAuth(req)) {
+        Json::Value e; e["error"] = "unauthorized";
+        auto r = ::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+    }
+    // URL-based vision keeps image bytes out of backend RAM. Admission is heavy
+    // because up to 12 images may require four provider calls.
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [req](auto&& done) {
         if (!aiQuotaAllow(req, done, 60, "analyze_images")) return;
-        auto j = req->getJsonObject();
-        Json::Value urls(Json::arrayValue);
-        int count = 0;
-        if (j && (*j).isMember("image_urls") && (*j)["image_urls"].isArray()) {
-            for (Json::ArrayIndex i = 0; i < (*j)["image_urls"].size() && i < 12; ++i) {
-                const Json::Value& u = (*j)["image_urls"][i];
-                if (!u.isString()) continue;
-                const std::string s = u.asString();
-                if (!::utils::MediaCleanup::isAllowedMediaUrl(s, false)) continue;
-                urls.append(s);
-                ++count;
+        const auto j = req->getJsonObject();
+        if (!j || !j->isObject()) {
+            Json::Value e; e["error"] = "invalid_json";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;
+        }
+
+        std::string title = (*j).get("title", "").asString();
+        std::string category = (*j).get("category", "").asString();
+        std::string description = (*j).get("description", "").asString();
+        if (title.size() > 500) title.resize(500);
+        if (category.size() > 200) category.resize(200);
+        if (description.size() > 4000) description.resize(4000);
+
+        std::vector<std::string> imageUrls;
+        if (j->isMember("image_urls")) {
+            const Json::Value& supplied = (*j)["image_urls"];
+            if (!supplied.isArray()) {
+                Json::Value e; e["error"] = "invalid_image_urls";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;
+            }
+            if (supplied.size() > 12) {
+                Json::Value e; e["error"] = "too_many_images";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k413RequestEntityTooLarge); done(r); return;
+            }
+            for (Json::ArrayIndex i = 0; i < supplied.size(); ++i) {
+                if (!supplied[i].isString()) {
+                    Json::Value e; e["error"] = "invalid_image_url";
+                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;
+                }
+                std::string imageUrl = supplied[i].asString();
+                if (imageUrl.empty()) continue;
+                if (!::utils::MediaCleanup::isAllowedPublicMediaUrl(imageUrl, false)) {
+                    Json::Value e; e["error"] = "invalid_image_url";
+                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;
+                }
+                // Local product uploads are allowed by the media validator, but
+                // the provider requires an absolute, publicly fetchable URL.
+                if (!imageUrl.empty() && imageUrl.front() == '/') {
+                    std::string base = ::utils::MediaCleanup::publicBaseUrl();
+                    while (!base.empty() && base.back() == '/') base.pop_back();
+                    if (base.rfind("https://", 0) != 0) {
+                        Json::Value e; e["error"] = "public_image_base_unavailable";
+                        auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); done(r); return;
+                    }
+                    imageUrl = base + imageUrl;
+                }
+                if (imageUrl.size() > 2048 || imageUrl.rfind("https://", 0) != 0) {
+                    Json::Value e; e["error"] = "invalid_image_url";
+                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;
+                }
+                if (std::find(imageUrls.begin(), imageUrls.end(), imageUrl) == imageUrls.end())
+                    imageUrls.push_back(std::move(imageUrl));
             }
         }
-        std::string desc;
-        if (j && (*j).isMember("description") && (*j)["description"].isString()) desc = (*j)["description"].asString();
+
+        if (!g_groq) {
+            Json::Value e; e["error"] = "moderation_unavailable";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
+            r->addHeader("Retry-After", "30"); done(r); return;
+        }
+
+        // With no images this endpoint intentionally falls back to text-only
+        // moderation. The client distinguishes this from a completed image scan
+        // using image_count=0 and images_analyzed=false.
+        if (imageUrls.empty()) {
+            const auto result = g_groq->moderate(title, category, description, "ar", 8L);
+            if (result.providerFailed) {
+                Json::Value e; e["error"] = "moderation_unavailable";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
+                r->addHeader("Retry-After", "30"); done(r); return;
+            }
+            Json::Value out;
+            out["is_safe"] = result.isSafe;
+            out["reason"] = result.reason;
+            out["violations"] = Json::Value(Json::arrayValue);
+            if (!result.isSafe && !result.reason.empty()) out["violations"].append(result.reason);
+            out["generated_description"] = result.generatedDescription;
+            out["confidence_score"] = 0.75;
+            out["evaluated"] = true;
+            out["image_count"] = 0;
+            out["image_urls"] = Json::Value(Json::arrayValue);
+            out["text_evaluated"] = true;
+            out["images_analyzed"] = false;
+            out["images_inspected"] = false;
+            out["scope"] = "text_only";
+            out["note"] = "no images supplied; only the text description was moderated";
+            done(::utils::jsonResponse(out));
+            return;
+        }
+
+        bool allSafe = true;
+        float minConfidence = 1.0f;
+        std::string reason;
+        std::string generated = description;
+        Json::Value violations(Json::arrayValue);
+        std::vector<std::string> seenViolations;
+        for (std::size_t start = 0; start < imageUrls.size(); start += 3) {
+            const std::size_t end = std::min(imageUrls.size(), start + 3);
+            const std::vector<std::string> batch(imageUrls.begin() + static_cast<std::ptrdiff_t>(start),
+                                                  imageUrls.begin() + static_cast<std::ptrdiff_t>(end));
+            const auto result = g_groq->moderateImages(batch, title, category, description, "ar", 8L);
+            if (result.providerFailed) {
+                Json::Value e; e["error"] = "moderation_unavailable";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
+                r->addHeader("Retry-After", "30"); done(r); return;
+            }
+            allSafe = allSafe && result.isSafe;
+            minConfidence = std::min(minConfidence, result.confidenceScore);
+            if (reason.empty() && !result.reason.empty()) reason = result.reason;
+            if (generated == description && !result.generatedDescription.empty())
+                generated = result.generatedDescription;
+            for (const auto& violation : result.violations) {
+                if (seenViolations.size() >= 8) break;
+                if (std::find(seenViolations.begin(), seenViolations.end(), violation) != seenViolations.end()) continue;
+                seenViolations.push_back(violation);
+                violations.append(violation);
+            }
+        }
+
         Json::Value out;
-        services::ModerationResult r;
-        if (g_groq) r = g_groq->moderate("تحليل صور", "", desc, "ar");
-        else { r.providerFailed = true; r.reason = "moderation provider unavailable"; }
-        out["is_safe"] = r.isSafe;
-        out["reason"] = r.reason;
-        out["generated_description"] = r.generatedDescription;
-        out["evaluated"] = !r.providerFailed;
-        out["image_count"] = count;
-        out["image_urls"] = urls;
-        out["text_evaluated"] = !r.providerFailed;
-        out["images_analyzed"] = false;
-        out["images_inspected"] = false;
-        out["scope"] = "text_only";
-        out["note"] = count > 0 ? "image bytes are not inspected by this endpoint; only the text description was moderated" : "no image urls received; only the text description was moderated";
+        out["is_safe"] = allSafe;
+        out["reason"] = reason;
+        out["violations"] = violations;
+        out["generated_description"] = ::utils::truncateUtf8(generated, 200);
+        out["confidence_score"] = minConfidence;
+        out["evaluated"] = true;
+        out["image_count"] = static_cast<Json::UInt>(imageUrls.size());
+        out["image_urls"] = Json::Value(Json::arrayValue);
+        for (const auto& url : imageUrls) out["image_urls"].append(url);
+        out["text_evaluated"] = true;
+        out["images_analyzed"] = true;
+        out["images_inspected"] = true;
+        out["scope"] = "text_and_images";
+        out["note"] = "the listing text and every supplied image were inspected";
         done(::utils::jsonResponse(out));
     }, std::move(cb), ::utils::Governor::Class::Heavy);
 }

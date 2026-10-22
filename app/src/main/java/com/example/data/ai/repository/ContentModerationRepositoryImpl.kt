@@ -64,7 +64,7 @@ class ContentModerationRepositoryImpl @Inject constructor(
                     }
                 }
                 Result.Success(ContentModerationResult(
-                    isSafe = dto.is_safe && dto.imagesAnalyzed,
+                    isSafe = dto.is_safe && (dto.imageCount == 0 || dto.imagesAnalyzed),
                     reason = if (dto.imagesAnalyzed || dto.imageCount == 0) dto.reason else (dto.reason.ifBlank { "تحليل الصور غير متاح" }),
                     violations = violations,
                     generatedDescription = dto.generated_description,
