@@ -83,29 +83,54 @@ inline void appendNumber(std::string &out, double d)
         out.append("null", 4);
         return;
     }
-    const double truncated = static_cast<double>(static_cast<long long>(d));
-    if (truncated == d && d > -1e15 && d < 1e15)
+
+    // Preserve the JSON spelling of negative zero. It compares equal to +0,
+    // but some clients use its sign when later performing floating-point math.
+    if (d == 0.0)
     {
-        char buf[24];
-        const int n = std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(d));
+        if (std::signbit(d))
+            out.append("-0", 2);
+        else
+            out.push_back('0');
+        return;
+    }
+
+    // Keep integer-looking values compact, but check the conversion range
+    // BEFORE casting. A finite double can still be far outside int64_t and
+    // converting it first invokes undefined/implementation-defined behavior.
+    if (d > -1e15 && d < 1e15)
+    {
+        const auto integer = static_cast<long long>(d);
+        if (static_cast<double>(integer) == d)
+        {
+            char intBuf[24];
+            const auto intResult = std::to_chars(intBuf, intBuf + sizeof(intBuf), integer);
+            if (intResult.ec == std::errc())
+            {
+                out.append(intBuf, static_cast<size_t>(intResult.ptr - intBuf));
+                return;
+            }
+            return;
+        }
+    }
+
+    // C++20 floating-point to_chars emits a shortest round-trippable decimal
+    // without allocating a locale-aware stream or doing snprintf + strtod
+    // round-trip probes for every numeric field in every response.
+    char buf[128];
+    const auto result = std::to_chars(
+        buf, buf + sizeof(buf), d, std::chars_format::general);
+    if (result.ec == std::errc())
+    {
+        out.append(buf, static_cast<size_t>(result.ptr - buf));
+        return;
+    }
+
+    // Defensive fallback for standard libraries with an incomplete floating
+    // to_chars implementation. The buffer is ample for a finite double.
+    const int n = std::snprintf(buf, sizeof(buf), "%.17g", d);
+    if (n > 0 && static_cast<size_t>(n) < sizeof(buf))
         out.append(buf, static_cast<size_t>(n));
-        return;
-    }
-    char buf[40];
-    int n = std::snprintf(buf, sizeof(buf), "%.15g", d);
-    if (n <= 0)
-        return;
-    if (std::strtod(buf, nullptr) != d)
-    {
-        n = std::snprintf(buf, sizeof(buf), "%.16g", d);
-        if (n <= 0)
-            return;
-        if (std::strtod(buf, nullptr) != d)
-            n = std::snprintf(buf, sizeof(buf), "%.17g", d);
-        if (n <= 0)
-            return;
-    }
-    out.append(buf, static_cast<size_t>(n));
 }
 template <typename T>
 inline void appendInteger(std::string &out, T v)
