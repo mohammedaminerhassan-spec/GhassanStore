@@ -370,6 +370,69 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     }
     return false;
 }
+bool MediaCleanup::isSafePublicMediaPath(const std::string& u) {
+    if (u.empty() || u.size() > 2048) return false;
+
+    const auto schemeEnd = u.find("://");
+    const auto pathStart = schemeEnd == std::string::npos ? std::size_t{0}
+                                                           : u.find('/', schemeEnd + 3);
+    // An absolute URL with no path has no local route to escape.
+    if (pathStart == std::string::npos) return true;
+
+    const auto pathEnd = u.find_first_of("?#", pathStart);
+    const std::string rawPath = u.substr(
+        pathStart, pathEnd == std::string::npos ? std::string::npos : pathEnd - pathStart);
+
+    // Decode percent-encoded bytes before checking route prefixes and path
+    // segments. Proxies such as Nginx normalize these escapes before routing.
+    // Reject malformed escapes, encoded separators only if they form a dot
+    // segment, and backslashes/control bytes which can change path parsing.
+    auto hexValue = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::string decoded;
+    decoded.reserve(rawPath.size());
+    for (std::size_t i = 0; i < rawPath.size(); ++i) {
+        unsigned char value = static_cast<unsigned char>(rawPath[i]);
+        if (rawPath[i] == '%') {
+            if (i + 2 >= rawPath.size()) return false;
+            const int hi = hexValue(rawPath[i + 1]);
+            const int lo = hexValue(rawPath[i + 2]);
+            if (hi < 0 || lo < 0) return false;
+            value = static_cast<unsigned char>((hi << 4) | lo);
+            i += 2;
+        }
+        if (value < 0x20 || value == 0x7f || value == '\\') return false;
+        decoded.push_back(static_cast<char>(value));
+    }
+
+    auto matchesPrivatePrefix = [&](const char* prefix) {
+        const std::string p(prefix);
+        const std::string withoutSlash = p.empty() || p.back() != '/' ? p : p.substr(0, p.size() - 1);
+        return decoded == withoutSlash || decoded.rfind(p, 0) == 0;
+    };
+    if (matchesPrivatePrefix("/api/v1/media/private/") ||
+        matchesPrivatePrefix("/uploads/private/") ||
+        matchesPrivatePrefix("/uploads/tmp/")) return false;
+
+    std::size_t start = 0;
+    while (start <= decoded.size()) {
+        const std::size_t slash = decoded.find('/', start);
+        const std::string segment = decoded.substr(
+            start, slash == std::string::npos ? std::string::npos : slash - start);
+        if (segment == "." || segment == "..") return false;
+        if (slash == std::string::npos) break;
+        start = slash + 1;
+    }
+    return true;
+}
+bool MediaCleanup::isAllowedPublicMediaUrl(const std::string& u, bool allowEmpty) {
+    if (u.empty()) return allowEmpty;
+    return isAllowedMediaUrl(u, false) && isSafePublicMediaPath(u);
+}
 bool MediaCleanup::validateRemoteFileSignature(const std::string& ext, long long fileSize,
                                                const std::string& headerBytes,
                                                const std::string& tailBytes) {
