@@ -41,6 +41,13 @@ public:
         constexpr std::size_t kMaxTrackedCallers = 25000;
         if (calls_.find(caller) == calls_.end() && calls_.size() >= kMaxTrackedCallers)
             return false;
+        // Keep this fallback limiter's key cardinality bounded even when
+        // callers are high-cardinality. The periodic sweep above frees stale
+        // keys; while the map is full, reject new callers rather than growing
+        // memory without limit.
+        constexpr std::size_t kMaxLocalCallers = 25000;
+        if (calls_.find(caller) == calls_.end() && calls_.size() >= kMaxLocalCallers)
+            return false;
         auto& vec = calls_[caller];
         vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const auto& t) { return now - t > std::chrono::seconds(60); }), vec.end());
         if (vec.size() >= 10) return false;
