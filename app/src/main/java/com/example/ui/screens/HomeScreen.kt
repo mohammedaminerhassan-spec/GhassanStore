@@ -153,8 +153,7 @@ fun HomeScreen(
         activeCategory,
         searchQuery,
         showOnlyFavorites,
-        serverPageRevision,
-        emptyCategoryPageBurst
+        serverPageRevision
     ) {
         if (nearEndOfFeed && usePagedFeed) {
             if (activeCategory == "الكل" || emptyCategoryPageBurst < 3) {
