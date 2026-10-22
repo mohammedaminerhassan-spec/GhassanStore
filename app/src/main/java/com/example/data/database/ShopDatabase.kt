@@ -261,6 +261,8 @@ interface ShopDao {
     fun observeProductById(id: String): Flow<ProductEntity?>
     @Query("SELECT * FROM products WHERE id IN (:ids)")
     suspend fun getProductsByIds(ids: List<String>): List<ProductEntity>
+    @Query("SELECT * FROM products WHERE id IN (:ids) ORDER BY dateAdded DESC LIMIT 500")
+    fun observeProductsByIds(ids: List<String>): Flow<List<ProductEntity>>
     @Query("SELECT * FROM products WHERE merchantId = :merchantId ORDER BY dateAdded DESC")
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>>
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -277,6 +279,8 @@ interface ShopDao {
     suspend fun getReelById(id: String): ReelEntity?
     @Query("SELECT * FROM reels WHERE id = :id LIMIT 1")
     fun observeReelById(id: String): Flow<ReelEntity?>
+    @Query("SELECT * FROM reels WHERE id IN (:ids) ORDER BY dateAdded DESC LIMIT 500")
+    fun observeReelsByIds(ids: List<String>): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT 1")
     fun observeFirstVisibleReel(): Flow<ReelEntity?>
     @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT :limit")

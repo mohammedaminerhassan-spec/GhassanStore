@@ -169,6 +169,20 @@ class ShopViewModel @Inject constructor(
     val favoriteProductIds: StateFlow<Set<String>> = engagementRepository.favoriteProductIds
     val likedReelIds: StateFlow<Set<String>> = engagementRepository.likedReelIds
     val savedReelIds: StateFlow<Set<String>> = engagementRepository.savedReelIds
+    val favoriteProducts: StateFlow<List<ProductEntity>> = favoriteProductIds
+        .map { it.take(500).toList() }
+        .distinctUntilChanged()
+        .flatMapLatest { ids ->
+            if (ids.isEmpty()) flowOf(emptyList()) else repository.observeProductsByIds(ids)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val savedReels: StateFlow<List<ReelEntity>> = savedReelIds
+        .map { it.take(500).toList() }
+        .distinctUntilChanged()
+        .flatMapLatest { ids ->
+            if (ids.isEmpty()) flowOf(emptyList()) else repository.observeReelsByIds(ids)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val likedCategories: StateFlow<Map<String, Int>> = engagementRepository.likedCategories
     val reelReactions: StateFlow<Map<String, String>> = engagementRepository.reelReactions
     private val _reelCategoryMap = MutableStateFlow<Map<String, String>>(emptyMap())

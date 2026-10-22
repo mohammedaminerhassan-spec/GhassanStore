@@ -75,6 +75,8 @@ class ShopRepository @Inject constructor(
     fun getPagedLocalProducts(category: String): Flow<androidx.paging.PagingData<ProductEntity>> =
         products.getPagedProducts(category)
     fun observeProductById(id: String): Flow<ProductEntity?> = shopDao.observeProductById(id)
+    fun observeProductsByIds(ids: List<String>): Flow<List<ProductEntity>> = shopDao.observeProductsByIds(ids)
+    fun observeReelsByIds(ids: List<String>): Flow<List<ReelEntity>> = shopDao.observeReelsByIds(ids)
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>> =
         products.getProductsByMerchant(merchantId)
     suspend fun addProduct(

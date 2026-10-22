@@ -41,12 +41,8 @@ fun FavoritesScreen(
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
-    val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
-    val favoriteProductIds by viewModel.favoriteProductIds.collectAsStateWithLifecycle()
-    val allReels by viewModel.allReels.collectAsStateWithLifecycle()
-    val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
-    val favoriteProducts = allProducts.filter { it.id in favoriteProductIds }
-    val savedReels = allReels.filter { it.id in savedReelIds }
+    val favoriteProducts by viewModel.favoriteProducts.collectAsStateWithLifecycle()
+    val savedReels by viewModel.savedReels.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableIntStateOf(0) }
     var shimmerDone by remember { mutableStateOf(false) }
     LaunchedEffect(favoriteProductIds.size, savedReelIds.size) {
