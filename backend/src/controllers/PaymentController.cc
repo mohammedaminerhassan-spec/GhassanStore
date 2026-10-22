@@ -433,6 +433,11 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             if (!trx) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             try {
                 trx->execSqlSync("SET LOCAL statement_timeout='30s'");
+                // Serialize capture and webhook transitions for one PayPal order.
+                // Both paths use the same transaction-scoped lock key.
+                trx->execSqlSync(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+                    orderId);
                 const auto paymentWrite = trx->execSqlSync(
                     "INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_order_id) "
                     "VALUES ($1,$2,$3,$4,'paypal','completed',$5) "
@@ -620,6 +625,13 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
             auto trx = db->newTransaction();
             if (!trx) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
+            if (!orderId.empty()) {
+                // Use the same transaction lock as the capture endpoint so
+                // late/out-of-order events cannot race the payment state transition.
+                trx->execSqlSync(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+                    orderId);
+            }
             const auto already = trx->execSqlSync("SELECT id FROM payments WHERE paypal_event_id=$1", eventId);
             if (!already.empty()) { try { trx->rollback(); } catch (...) {} return drogon::HttpResponse::newHttpResponse(); }
             std::string userId, planId;
