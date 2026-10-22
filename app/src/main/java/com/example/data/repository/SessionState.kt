@@ -132,7 +132,10 @@ class SessionState(
         pendingLocalClear = scope.launch(Dispatchers.IO) { try { shopDao.clearAllData() } catch (_: Exception) {} }
         try { draftRepository.clear() } catch (_: Exception) {}
         try { engagementRepository.clearForLogout() } catch (_: Exception) {}
-        try { ordersRepository.clearAll() } catch (_: Exception) {}
+        // Orders are stored under the current account's ownerKey. Do not erase
+        // that durable offline queue on logout: switchAccount(null) below clears
+        // the in-memory view, and the next account loads only its own key. This
+        // preserves pending offline orders without exposing them to another user.
         try {
             val wm = androidx.work.WorkManager.getInstance(context)
             wm.cancelAllWorkByTag("periodic_sync")
