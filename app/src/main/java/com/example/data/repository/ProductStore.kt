@@ -48,7 +48,10 @@ class ProductStore(
                 enablePlaceholders = false,
                 maxSize = 180
             ),
-            pagingSourceFactory = { shopDao.getPagedProducts(category) }
+            pagingSourceFactory = {
+                if (category.isBlank()) shopDao.getPagedAllProducts()
+                else shopDao.getPagedProductsByCategory(category)
+            }
         ).flow
 
     fun getAllProducts(): Flow<List<ProductEntity>> = shopDao.getAllProducts()
