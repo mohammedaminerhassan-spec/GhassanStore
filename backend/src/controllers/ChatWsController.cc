@@ -138,20 +138,34 @@ bool isWsBannedCached(const std::string& userId, bool& known) {
 // A slow database must not turn incoming WebSocket traffic into an unbounded
 // per-user heap queue. Excess frames fail closed by disconnecting that sender.
 constexpr std::size_t kMaxWsBanWaitersPerUser = 4;
+// The per-user cap alone is insufficient when many authenticated clients
+// arrive while the database is slow. Count callbacks until the event-loop
+// dispatcher releases their captured frames, with a hard global heap bound.
+constexpr std::size_t kMaxWsBanWaitersGlobal = 256;
 struct WsBanInFlightState {
     std::mutex mutex;
     std::unordered_map<std::string, std::vector<std::function<void(bool)>>> waiters;
+    std::size_t pendingCount{0};
 };
 WsBanInFlightState& wsBanInFlightState() {
     static WsBanInFlightState state;
     return state;
 }
-void dispatchWsBanWaiters(std::vector<std::function<void(bool)>> waiters, bool banned) {
+void releaseWsBanWaiters(std::size_t count) {
+    if (count == 0) return;
+    auto& state = wsBanInFlightState();
+    std::lock_guard<std::mutex> lk(state.mutex);
+    state.pendingCount = count >= state.pendingCount ? 0 : state.pendingCount - count;
+}
+void dispatchWsBanWaiters(std::vector<std::function<void(bool)>> waiters, bool banned,
+                          bool counted = true) {
+    const std::size_t count = counted ? waiters.size() : 0;
     if (auto* loop = drogon::app().getLoop()) {
-        loop->queueInLoop([waiters = std::move(waiters), banned]() mutable {
+        loop->queueInLoop([waiters = std::move(waiters), banned, count]() mutable {
             for (auto& waiter : waiters) {
                 try { if (waiter) waiter(banned); } catch (...) {}
             }
+            releaseWsBanWaiters(count);
         });
     } else {
         // Without an event loop, fail closed and do not re-enter message
@@ -159,6 +173,7 @@ void dispatchWsBanWaiters(std::vector<std::function<void(bool)>> waiters, bool b
         for (auto& waiter : waiters) {
             try { if (waiter) waiter(true); } catch (...) {}
         }
+        releaseWsBanWaiters(count);
     }
 }
 void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> completion) {
