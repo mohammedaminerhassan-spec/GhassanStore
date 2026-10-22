@@ -96,7 +96,7 @@ class SyncWorker @AssistedInject constructor(
         // requested by the UI when the user scrolls to the end of the list.
         if (!isSignedIn()) return
         val ok = try {
-            shopRepository.syncProductsFromServer(maxPages = 1)
+            shopRepository.syncProductsFromServer(maxPages = 1, preserveCursor = true)
         } catch (e: Exception) {
             Timber.e(e, "syncProducts failed")
             throw e
@@ -107,7 +107,7 @@ class SyncWorker @AssistedInject constructor(
     private suspend fun syncReels() {
         if (!isSignedIn()) return
         val ok = try {
-            shopRepository.syncReelsFromServer(maxPages = 1)
+            shopRepository.syncReelsFromServer(maxPages = 1, preserveCursor = true)
         } catch (e: Exception) {
             Timber.e(e, "syncReels failed")
             throw e

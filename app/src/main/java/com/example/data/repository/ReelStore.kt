@@ -183,8 +183,13 @@ class ReelStore(
             throw e
         } catch (_: Exception) { false }
     }
-    suspend fun syncReelsFromServer(maxPages: Int = 1 ): Boolean = withContext(Dispatchers.IO) {
+    suspend fun syncReelsFromServer(
+        maxPages: Int = 1,
+        preserveCursor: Boolean = false
+    ): Boolean = withContext(Dispatchers.IO) {
         try {
+            // Do not rewind the reel pager during periodic background refreshes.
+            val preserveExistingCursor = preserveCursor && session.hasCursorState("reels")
             var cursor: String? = null
             var pageCount = 0
             var hasMore = true
@@ -198,12 +203,15 @@ class ReelStore(
                     return@withContext false
                 }
                 val serverReels = response.body() ?: break
-                if (serverReels.isEmpty()) break
+                if (serverReels.isEmpty()) {
+                    if (!preserveExistingCursor) session.storeCursor("reels", null)
+                    break
+                }
                 upsertReelPage(serverReels)
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
                 cursor = nextCursor
                 hasMore = more && cursor != null && serverReels.isNotEmpty()
-                session.storeCursor("reels", cursor)
+                if (!preserveExistingCursor) session.storeCursor("reels", if (hasMore) cursor else null)
                 if (!hasMore) break
                 kotlinx.coroutines.delay(50)
             }
