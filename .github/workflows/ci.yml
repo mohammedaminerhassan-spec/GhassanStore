@@ -58,6 +58,9 @@ jobs:
           }
           JSON
 
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
       - name: Compile debug variant
         env:
           # Release signing is not used by this debug-only CI task.
