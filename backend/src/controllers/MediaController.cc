@@ -188,7 +188,10 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     if (!assetKindOk(typeParam)) {
         Json::Value e; e["error"]="invalid media type"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    const bool isPrivate = (typeParam == "private");
+    // Chat attachments use the private media route too. Treating "chat"
+    // as public stored the bytes under /uploads/products and returned a
+    // publicly reachable URL even though the asset registry said kind=chat.
+    const bool isPrivate = (typeParam == "private" || typeParam == "chat");
     ::utils::AssetKind assetKind = ::utils::AssetKind::Product;
     if (typeParam == "reel") assetKind = ::utils::AssetKind::Reel;
     else if (typeParam == "avatar") assetKind = ::utils::AssetKind::Avatar;
@@ -369,10 +372,13 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
         return;
     }
     const std::string type = (*j).get("type", "product").asString();
-    if (type != "product") {
-        // Private media keeps going through the backend: it needs the per
-        // conversation access check, and the object store would have to
-        // serve it through a signed GET.
+    const auto isPublicKind = [](const std::string& value) {
+        return value == "product" || value == "reel" ||
+               value == "avatar" || value == "comment";
+    };
+    if (!isPublicKind(type)) {
+        // Private/chat attachments must pass through the backend's private
+        // path, where each download is authorized against conversation membership.
         Json::Value e;
         e["error"] = "unsupported_type";
         auto r = ::utils::jsonResponse(e);
@@ -380,8 +386,17 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
         cb(r);
         return;
     }
-    std::string kind = (*j).get("kind", "product").asString();
-    if (!assetKindOk(kind)) kind = "product";
+    const std::string kind = (*j).get("kind", type).asString();
+    if (!isPublicKind(kind)) {
+        // A presigned URL always targets the public object base, so it must
+        // never be issued for a private/chat media asset.
+        Json::Value e;
+        e["error"] = "unsupported_media_kind";
+        auto r = ::utils::jsonResponse(e);
+        r->setStatusCode(k400BadRequest);
+        cb(r);
+        return;
+    }
     const std::string contentType = (*j).get("content_type", "").asString();
     const std::string ext = extForContentType(contentType);
     if (ext.empty()) {
