@@ -73,4 +73,9 @@ private:
     static void startHeartbeatOnce();
     static void completeConnection(const WebSocketConnectionPtr& wsConn, const std::string& userId, bool isAnalytics);
     bool checkRateLimit(const std::string& userId);
+    void handleNewMessageImpl(const WebSocketConnectionPtr& wsConn,
+                              std::string&& message,
+                              const WebSocketMessageType& type,
+                              bool rateLimitAlreadyChecked,
+                              bool banAlreadyChecked);
 };
