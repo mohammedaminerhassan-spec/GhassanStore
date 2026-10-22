@@ -128,11 +128,9 @@ class ProductStore(
             val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
             if (!token.isNullOrEmpty()) {
                 val remoteLogo = if (persistentLogoUri.isNotBlank()) media.uploadToCdn(persistentLogoUri) else ""
-                val remoteImages = if (persistentImages.isNotBlank()) {
-                    persistentImages.split(",").filter { it.isNotBlank() }
-                        .map { media.uploadToCdn(it) }
-                        .joinToString(",")
-                } else ""
+                val sourceImages = persistentImages.split(",").filter { it.isNotBlank() }
+                val uploadedImages = sourceImages.map { media.uploadToCdn(it) }
+                val remoteImages = uploadedImages.joinToString(",")
                 val remoteBarcode = if (persistentBarcodeUri.isNotBlank()) media.uploadToCdn(persistentBarcodeUri) else ""
                 fun isServerUrl(u: String): Boolean {
                     if (u.isBlank()) return false
@@ -140,7 +138,9 @@ class ProductStore(
                         u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
                 }
                 val logoOk = persistentLogoUri.isBlank() || isServerUrl(remoteLogo)
-                val imagesOk = remoteImages.isBlank() || remoteImages.split(",").filter { it.isNotBlank() }.all { isServerUrl(it) }
+                // Do not treat an entirely/partially failed gallery upload as an optional empty gallery.
+                val imagesOk = sourceImages.isEmpty() || uploadedImages.size == sourceImages.size &&
+                    uploadedImages.all { isServerUrl(it) }
                 val barcodeOk = persistentBarcodeUri.isBlank() || isServerUrl(remoteBarcode)
                 if (logoOk && imagesOk && barcodeOk) {
                     val resp = aiApiService.createProductOnServer(
