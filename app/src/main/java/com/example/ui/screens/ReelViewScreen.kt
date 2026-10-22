@@ -36,8 +36,8 @@ fun ReelViewScreen(
     onNavigateToProfile: (String) -> Unit,
     onProductClick: (String) -> Unit
 ) {
-    val reels by viewModel.sortedReels.collectAsStateWithLifecycle()
-    val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
+    val reelFlow = remember(reelId) { viewModel.observeReelById(reelId) }
+    val reel by reelFlow.collectAsStateWithLifecycle(initialValue = null)
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
     val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
@@ -48,7 +48,8 @@ fun ReelViewScreen(
         if (reel == null) {
             isLoadingReel = true
             try {
-                viewModel.fetchReelById(reelId)
+                val fetched = viewModel.fetchReelById(reelId)
+                if (!fetched) android.util.Log.w("ReelViewScreen", "could not fetch reel=$reelId")
             } catch (e: Exception) {
                 android.util.Log.e("ReelViewScreen", "fetchReelById error", e)
             } finally {
@@ -60,7 +61,6 @@ fun ReelViewScreen(
         if (reel != null) {
             ReelFullScreenItem(
                 reel = reel,
-                allProducts = allProducts,
                 isActive = !showComments,
                 isLiked = likedReelIds.contains(reel.id),
                 onLikeToggle = { viewModel.toggleReelLike(reel.id, reel.productId) },

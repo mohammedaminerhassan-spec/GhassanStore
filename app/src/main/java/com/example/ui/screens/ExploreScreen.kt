@@ -60,6 +60,7 @@ import com.example.ui.viewmodel.ShopViewModel
 import androidx.compose.ui.graphics.StrokeCap
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.compose.collectAsLazyPagingItems
 private fun formatCount(count: Int): String = when {
     count >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fم", count / 1_000_000.0)
     count >= 1_000 -> String.format(java.util.Locale.US, "%.1fك", count / 1_000.0)
@@ -108,8 +109,7 @@ fun ExploreScreen(
     }
     val fallbackLang by viewModel.appLanguage.collectAsStateWithLifecycle()
     val effectiveLang = lang ?: fallbackLang
-    val reels by viewModel.sortedReels.collectAsStateWithLifecycle()
-    val allProducts by viewModel.allProducts.collectAsStateWithLifecycle()
+    val reels = viewModel.pagedReels.collectAsLazyPagingItems()
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
     val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val reelReactions by viewModel.reelReactions.collectAsStateWithLifecycle()
@@ -130,7 +130,7 @@ fun ExploreScreen(
     }
     // Hoisted to the Box scope: the header shows the position in the feed,
     // which lives outside the `when` branch that owns the pager.
-    val reelCount = reels.size
+    val reelCount = reels.itemCount
     val pagerState = rememberPagerState(
         initialPage = 0,
         pageCount = { reelCount.coerceAtLeast(1) }
@@ -157,10 +157,8 @@ fun ExploreScreen(
                 ReelsEmptyState(onRefresh = { viewModel.refreshReels() })
             }
             else -> {
-                val activeReelId = remember(reels, activePage) {
-                    if (reels.isNotEmpty() && activePage < reels.size) {
-                        reels[activePage].id
-                    } else ""
+                val activeReelId = remember(reelCount, activePage) {
+                    if (reelCount > 0 && activePage < reelCount) reels.peek(activePage)?.id ?: "" else ""
                 }
                 // The repository returns a NEW Room Flow on every call, so
                 // collecting it directly restarted the query on every
@@ -185,11 +183,10 @@ fun ExploreScreen(
                     // blindly threw IndexOutOfBoundsException and killed the
                     // app - online only, because offline the table never
                     // changes.
-                    val reel = reels.getOrNull(pageIndex) ?: return@VerticalPager
+                    val reel = reels[pageIndex] ?: return@VerticalPager
                     key(reel.id) {
                         ReelFullScreenItem(
                             reel = reel,
-                            allProducts = allProducts,
                             isActive = activePage == pageIndex,
                             isLiked = likedReelIds.contains(reel.id),
                             onLikeToggle = { viewModel.toggleReelLike(reel.id, reel.productId) },
@@ -427,7 +424,6 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
 @Composable
 fun ReelFullScreenItem(
     reel: com.example.data.database.ReelEntity,
-    allProducts: List<com.example.data.database.ProductEntity>,
     isActive: Boolean,
     isLiked: Boolean,
     onLikeToggle: () -> Unit,
@@ -442,12 +438,12 @@ fun ReelFullScreenItem(
     onSaveToggle: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    // A linear scan over the whole catalogue for every visible reel page.
-    // The index is built once per catalogue version and shared by all pages.
-    val productIndex = remember(allProducts) { allProducts.associateBy { it.id } }
-    val associatedProduct = remember(reel.productId, productIndex) {
-        productIndex[reel.productId]
+    // Observe only this reel's linked product by primary key. Do not hold the
+    // entire product catalogue in memory just to render one compact product card.
+    val associatedProductFlow = remember(reel.productId) {
+        viewModel.observeProductById(reel.productId)
     }
+    val associatedProduct by associatedProductFlow.collectAsStateWithLifecycle(initialValue = null)
     val rawPhone = associatedProduct?.merchantPhone ?: "212785726415"
     val merchantPhone = remember(rawPhone) {
         rawPhone.replace("\\s|-|\\+".toRegex(), "").let {
