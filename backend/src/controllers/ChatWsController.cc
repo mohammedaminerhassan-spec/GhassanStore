@@ -204,11 +204,17 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
         }
     }
     if (waiterOverflow) {
-        LOG_WARN << "WS ban lookup waiter capacity reached; dropping connection frame for user " << userId;
-        std::vector<std::function<void(bool)>> overflow;
-        overflow.push_back(std::move(completion));
-        // This frame was rejected before it entered pendingCount.
-        dispatchWsBanWaiters(std::move(overflow), true, false);
+        // This function is entered from the WebSocket event-loop callback.
+        // Close synchronously instead of queueing another lambda that retains
+        // the rejected frame; otherwise an attacker could turn overflow into
+        // a second, unbounded event-loop queue.
+        static std::atomic<unsigned long long> overflowEvents{0};
+        const auto eventNo = overflowEvents.fetch_add(1, std::memory_order_relaxed) + 1;
+        if ((eventNo & 0xffULL) == 1ULL) {
+            LOG_WARN << "WS ban lookup waiter capacity reached; rejecting excess frames (events="
+                     << eventNo << ")";
+        }
+        try { if (completion) completion(true); } catch (...) {}
         return;
     }
     if (!startLookup) return;
