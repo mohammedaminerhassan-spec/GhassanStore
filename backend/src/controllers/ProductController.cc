@@ -103,7 +103,7 @@ std::string toJsonbArrayLiteral(const std::vector<std::string>& v) {
 bool singleMediaUrlOk(const std::string& u, bool allowEmpty) {
     if (u.empty()) return allowEmpty;
     if (u.rfind("data:", 0) == 0) return false;
-    return ::utils::MediaCleanup::isAllowedMediaUrl(u, allowEmpty);
+    return ::utils::MediaCleanup::isAllowedPublicMediaUrl(u, false);
 }
 
 // ---------------------------------------------------------------------------
