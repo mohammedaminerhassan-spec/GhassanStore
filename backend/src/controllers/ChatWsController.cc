@@ -395,9 +395,9 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
                         try { const std::string s = r[0]["is_banned"].as<std::string>(); banned = (s == "t" || s == "true" || s == "1"); }
                         catch (...) { banned = false; }
                     }
-                } else {
-                    banned = false;
-                }
+                } // A missing merchant row remains banned (fail closed).
+            } else {
+                throw std::runtime_error("database unavailable");
             }
         } catch (const std::exception& e) {
             LOG_ERROR << "WS ban check failed for " << userId << ": " << e.what();
