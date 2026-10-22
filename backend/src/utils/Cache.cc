@@ -39,6 +39,18 @@ static std::string decodeRedisUrlCredential(const std::string& raw) {
     }
     return out;
 }
+static bool redisUrlHasCredentials() {
+    const char* url = std::getenv("REDIS_URL");
+    if (!url) return false;
+    const std::string u = url;
+    const auto proto = u.find("://");
+    if (proto == std::string::npos) return false;
+    const auto start = proto + 3;
+    const auto at = u.find('@', start);
+    const auto slash = u.find('/', start);
+    return at != std::string::npos && at > start &&
+           (slash == std::string::npos || at < slash);
+}
 constexpr long kSubscriberIdleTimeoutSec = 60;
 static bool subscriberIdleTimeout(redisContext* c){
     if (!c || c->err != REDIS_ERR_IO) return false;
@@ -64,9 +76,9 @@ static bool redisAuthIfNeeded(redisContext* c) {
         const auto colon = userinfo.find(':');
         if (colon != std::string::npos) {
             username = decodeRedisUrlCredential(userinfo.substr(0, colon));
-            if (password.empty() || password == "dev_only_change_me" || password == "replace_me")
+            if (password.empty() || password == "dev_only_change_me" || (password == "replace_me" && redisUrlHasCredentials()))
                 password = decodeRedisUrlCredential(userinfo.substr(colon + 1));
-        } else if (!userinfo.empty() && (password.empty() || password == "dev_only_change_me" || password == "replace_me")) {
+        } else if (!userinfo.empty() && (password.empty() || password == "dev_only_change_me" || (password == "replace_me" && redisUrlHasCredentials()))) {
             // redis-plus-plus also accepts redis://password@host for the
             // default user, even though ACL URLs usually spell default:pass.
             password = decodeRedisUrlCredential(userinfo);
@@ -230,7 +242,7 @@ std::string resolveRedisUsername() {
 std::string resolveRedisPassword() {
     if (const char* p = std::getenv("REDIS_PASSWORD")) {
         std::string v = p;
-        if (!v.empty() && v != "dev_only_change_me" && v != "replace_me") return v;
+        if (!v.empty() && v != "dev_only_change_me" && !(v == "replace_me" && redisUrlHasCredentials())) return v;
     }
     if (const char* url = std::getenv("REDIS_URL")) {
         const std::string u = url;
