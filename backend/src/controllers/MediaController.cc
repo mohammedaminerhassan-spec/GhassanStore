@@ -595,7 +595,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         // The pre-sign row binds the object key and the exact size reserved
         // before the client received its signed URL.
         auto res = db->execSqlSync(
-            "SELECT id, byte_size FROM media_assets WHERE storage_kind='object' AND object_key=$1 AND owner_id=$2",
+            "SELECT id, byte_size FROM media_assets WHERE storage_kind='object' AND object_key=$1 AND owner_id=$2 AND deleted_at IS NULL",
             objectKey, uid);
         if (res.empty()) {
             Json::Value e;
@@ -647,6 +647,47 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             r->setStatusCode(k400BadRequest);
             cb(r);
             return;
+        }
+
+        // Content-Length and Content-Type are client-controlled at upload time.
+        // Verify a small signed GET range so bogus extensions cannot bypass
+        // local-upload signature checks; the full media body never enters RAM.
+        std::string getUrl;
+        if (!presigner.presignGet(objectKey, getUrl, signError)) {
+            Json::Value e; e["error"] = "storage_signature_check_unavailable";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        }
+        const long long headerEnd = std::min<long long>(127, size - 1);
+        const auto headerRange = http.getRange(getUrl, 0, headerEnd, 8);
+        if (headerRange.code != 206 ||
+            headerRange.body.size() != static_cast<std::size_t>(headerEnd + 1)) {
+            Json::Value e; e["error"] = "storage_signature_check_unavailable";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        }
+        const std::string ext = ::utils::MediaCleanup::extensionOf(objectKey);
+        std::string tailBytes;
+        if (ext == ".jpg" || ext == ".jpeg" || ext == ".pdf") {
+            const long long tailStart = std::max<long long>(0, size - 128);
+            const auto tailRange = http.getRange(getUrl, tailStart, size - 1, 8);
+            if (tailRange.code != 206 ||
+                tailRange.body.size() != static_cast<std::size_t>(size - tailStart)) {
+                Json::Value e; e["error"] = "storage_signature_check_unavailable";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            }
+            tailBytes = tailRange.body;
+        }
+        if (!::utils::MediaCleanup::validateRemoteFileSignature(ext, size, headerRange.body, tailBytes)) {
+            try {
+                db->execSqlSync(
+                    "UPDATE media_assets SET deleted_at=NOW() "
+                    "WHERE storage_kind='object' AND object_key=$1 AND owner_id=$2 AND deleted_at IS NULL",
+                    objectKey, uid);
+                db->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size));
+            } catch (const std::exception& e) {
+                LOG_WARN << "media complete: could not release rejected upload reservation: " << e.what();
+            } catch (...) {}
+            Json::Value e; e["error"] = "invalid_file_signature";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k415UnsupportedMediaType); cb(r); return;
         }
         bool assetUpdated = false;
         try {
