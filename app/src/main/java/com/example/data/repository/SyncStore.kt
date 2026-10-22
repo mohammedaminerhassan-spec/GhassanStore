@@ -54,8 +54,20 @@ class SyncStore(
                     if (!resp.isSuccessful && resp.code() != 409) { ok = false; continue }
                     shopDao.deleteProductById(localId)
                     if (resp.isSuccessful) {
+                        val created = resp.body()
+                        val createdStatus = created?.moderationStatus?.trim()?.lowercase()
+                            ?.takeIf { it == "approved" || it == "pending" || it == "rejected" }
+                        val stateKnown = created != null && created.id == serverId && createdStatus != null
+                        val isVisible = stateKnown && created!!.isVisible && createdStatus == "approved"
                         shopDao.insertProduct(
-                            p.copy(id = serverId, logoUri = remoteLogo, imagesUris = remoteImages, barcodeImageUri = remoteBarcode)
+                            p.copy(
+                                id = serverId,
+                                logoUri = remoteLogo,
+                                imagesUris = remoteImages,
+                                barcodeImageUri = remoteBarcode,
+                                isVisible = isVisible,
+                                moderationStatus = if (stateKnown) createdStatus!! else "unknown"
+                            )
                         )
                     } else {
                         val serverDto = runCatching { aiApiService.getProductById(serverId).body() }.getOrNull()
@@ -75,12 +87,23 @@ class SyncStore(
                                     instagramLink = serverDto.instagramLink, whatsappNumber = serverDto.whatsappNumber,
                                     barcodeValue = serverDto.barcodeValue,
                                     barcodeImageUri = remoteBarcode.ifBlank { serverDto.barcodeImageUri },
-                                    barcodeType = serverDto.barcodeType
+                                    barcodeType = serverDto.barcodeType,
+                                    isVisible = serverDto.isVisible && serverDto.moderationStatus == "approved",
+                                    moderationStatus = serverDto.moderationStatus
+                                        .takeIf { it == "approved" || it == "pending" || it == "rejected" }
+                                        ?: "unknown"
                                 ).resolved()
                             )
                         } else {
                             shopDao.insertProduct(
-                                p.copy(id = serverId, logoUri = remoteLogo, imagesUris = remoteImages, barcodeImageUri = remoteBarcode)
+                                p.copy(
+                                    id = serverId,
+                                    logoUri = remoteLogo,
+                                    imagesUris = remoteImages,
+                                    barcodeImageUri = remoteBarcode,
+                                    isVisible = false,
+                                    moderationStatus = "unknown"
+                                )
                             )
                         }
                     }

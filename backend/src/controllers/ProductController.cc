@@ -634,12 +634,13 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 j.strField("barcode_type", row, "barcode_type");
                 j.optI64Field("date_added", row, "date_added");
                 j.optStrField("created_at", row, "created_at");
-                if (ownView) {
-                    j.strField("moderation_status", row, "moderation_status", "approved");
-                    bool productVisible = true;
-                    try { productVisible = row["is_visible"].as<bool>(); } catch (...) {}
-                    j.boolField("is_visible", productVisible);
-                }
+                // The public query is already restricted to approved/visible
+                // products; emit the state for every response so Android can
+                // validate the local cache instead of assuming missing means approved.
+                j.strField("moderation_status", row, "moderation_status", "approved");
+                bool productVisible = true;
+                try { productVisible = row["is_visible"].as<bool>(); } catch (...) {}
+                j.boolField("is_visible", productVisible);
                 j.endObject();
                 ++emitted;
             }
@@ -989,10 +990,11 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
         try { if (!row["rating"].isNull()) p["rating"]=row["rating"].as<double>(); else p["rating"]=4.8; } catch (...) { p["rating"]=4.8; }
         try { if (!row["date_added"].isNull()) p["date_added"]=Json::Int64(row["date_added"].as<long long>()); } catch (...) {}
         try { if (!row["created_at"].isNull()) p["created_at"]=row["created_at"].as<std::string>(); } catch (...) {}
-        if (ownerView) {
-            p["moderation_status"]=rowStatus;
-            p["is_visible"]=rowVisible;
-        }
+        // Hidden products have already been rejected above for non-owners.
+        // Returning explicit state prevents stale/default Android DTO values
+        // from being mistaken for an approval decision.
+        p["moderation_status"]=rowStatus;
+        p["is_visible"]=rowVisible;
         // utils::jsonString is the same writer the rest of the backend uses;
         // it is several times faster than jsoncpp's own serialiser.
         const std::string body = ::utils::jsonString(p);

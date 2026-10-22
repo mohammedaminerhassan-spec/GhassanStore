@@ -47,8 +47,8 @@ data class ProductEntity(
     val barcodeValue: String = "",
     val barcodeImageUri: String = "",
     val barcodeType: String = "",
-    @ColumnInfo(defaultValue = "1") val isVisible: Boolean = true,
-    @ColumnInfo(defaultValue = "'approved'") val moderationStatus: String = "approved"
+    @ColumnInfo(defaultValue = "0") val isVisible: Boolean = true,
+    @ColumnInfo(defaultValue = "'unknown'") val moderationStatus: String = "approved"
 ) {
     fun resolved() = copy(
         logoUri = MediaUtils.resolveMediaUrl(logoUri),
@@ -702,7 +702,9 @@ val MIGRATION_18_19 = object : Migration(18, 19) {
 
 val MIGRATION_19_20 = object : Migration(19, 20) {
     override fun migrate(db: SupportSQLiteDatabase) {
-        db.execSQL("ALTER TABLE `products` ADD COLUMN `isVisible` INTEGER NOT NULL DEFAULT 1")
-        db.execSQL("ALTER TABLE `products` ADD COLUMN `moderationStatus` TEXT NOT NULL DEFAULT 'approved'")
+        // Older Room rows carry no trustworthy moderation state. Keep them
+        // hidden until a server feed/detail response confirms the current state.
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `isVisible` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `moderationStatus` TEXT NOT NULL DEFAULT 'unknown'")
     }
 }
