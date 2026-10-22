@@ -616,6 +616,25 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             return;
         }
 
+        // Retire/refund only a terminally failed upload that is still unattached.
+        // This avoids both quota leakage and deleting media already linked to content.
+        auto releaseUnattachedReservation = [&]() {
+            try {
+                const auto retired = db->execSqlSync(
+                    "UPDATE media_assets SET deleted_at=NOW(), purged_at=NULL "
+                    "WHERE storage_kind='object' AND object_key=$1 AND owner_id=$2 "
+                    "AND ref_table='' AND ref_id='' AND deleted_at IS NULL RETURNING id",
+                    objectKey, uid);
+                if (!retired.empty()) {
+                    db->execSqlSync(
+                        "SELECT release_upload_bytes($1,$2::bigint)",
+                        uid, std::to_string(reservedSize));
+                }
+            } catch (const std::exception& e) {
+                LOG_WARN << "media complete: could not release failed upload reservation: " << e.what();
+            } catch (...) {}
+        };
+
         // The completion callback is untrusted: HEAD the signed object URL
         // and compare the provider's actual Content-Length with the reserved
         // size. Missing or mismatched objects must not look like successful
@@ -633,6 +652,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         ::utils::HttpClient http;
         const auto remote = http.head(headUrl, 8);
         if (remote.code < 200 || remote.code >= 300) {
+            if (remote.code == 404) releaseUnattachedReservation();
             Json::Value e;
             e["error"] = remote.code == 404 ? "upload_not_found" : "storage_verification_failed";
             auto r = ::utils::jsonResponse(e);
@@ -640,7 +660,13 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             cb(r);
             return;
         }
-        if (remote.contentLength < 0 || remote.contentLength != size) {
+        // Missing Content-Length is inconclusive, so keep the reservation for retry.
+        if (remote.contentLength < 0) {
+            Json::Value e; e["error"] = "storage_verification_failed";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        }
+        if (remote.contentLength != size) {
+            releaseUnattachedReservation();
             Json::Value e;
             e["error"] = "size_mismatch";
             auto r = ::utils::jsonResponse(e);
@@ -677,15 +703,8 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             tailBytes = tailRange.body;
         }
         if (!::utils::MediaCleanup::validateRemoteFileSignature(ext, size, headerRange.body, tailBytes)) {
-            try {
-                db->execSqlSync(
-                    "UPDATE media_assets SET deleted_at=NOW() "
-                    "WHERE storage_kind='object' AND object_key=$1 AND owner_id=$2 AND deleted_at IS NULL",
-                    objectKey, uid);
-                db->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size));
-            } catch (const std::exception& e) {
-                LOG_WARN << "media complete: could not release rejected upload reservation: " << e.what();
-            } catch (...) {}
+            // Never mark attached media deleted from a delayed completion callback.
+            releaseUnattachedReservation();
             Json::Value e; e["error"] = "invalid_file_signature";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k415UnsupportedMediaType); cb(r); return;
         }
