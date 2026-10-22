@@ -131,7 +131,14 @@ bool isWsBannedCached(const std::string& userId, bool& known) {
     // Same cache key as the HTTP path (utils::AuthGuard.h) so that a ban is
     // only looked up once and invalidated by a single delete.
     const std::string key = ::utils::banCacheKey(userId);
-    if (auto c = ::utils::LruCache::instance().get(key)) { known = true; return *c == "1"; }
+    if (auto c = ::utils::LruCache::instance().get(key)) {
+        // Authorization cache values must be canonical. A malformed entry is
+        // unknown, not an implicit "not banned" result; the caller will use
+        // the coalesced asynchronous Redis/DB verification path.
+        if (*c == "1") { known = true; return true; }
+        if (*c == "0") { known = true; return false; }
+        try { ::utils::LruCache::instance().del(key); } catch (...) {}
+    }
     return false;
 }
 // Each waiter retains its original frame until the ban lookup completes.
