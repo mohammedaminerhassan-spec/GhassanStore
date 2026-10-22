@@ -92,6 +92,32 @@ HttpClient::Response HttpClient::deleteObject(const std::string& url, long timeo
     return perform(curl, std::move(res));
 }
 
+HttpClient::Response HttpClient::deleteWithBasicAuthAndBody(const std::string& url,
+                                                            const std::string& username,
+                                                            const std::string& password,
+                                                            const std::string& body,
+                                                            long timeoutSec) {
+    Response res;
+    CURL* curl = getThreadCurl();
+    if (!curl) { res.error = "curl init failed"; return res; }
+    struct curl_slist* headers = nullptr;
+    auto hdrGuard = std::unique_ptr<struct curl_slist, decltype(&curl_slist_free_all)>(nullptr, &curl_slist_free_all);
+    headers = curl_slist_append(headers, "Content-Type: application/x-www-form-urlencoded");
+    hdrGuard.reset(headers);
+    res.body.reserve(1024);
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
+    curl_easy_setopt(curl, CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
+    curl_easy_setopt(curl, CURLOPT_USERNAME, username.c_str());
+    curl_easy_setopt(curl, CURLOPT_PASSWORD, password.c_str());
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
+    applyCommon(curl, timeoutSec);
+    return perform(curl, std::move(res));
+}
 HttpClient::Response HttpClient::postJson(const std::string& url, const std::string& jsonBody,
                                            const std::string& bearerOrKey, bool isBearer, long timeoutSec) {
     Response res;

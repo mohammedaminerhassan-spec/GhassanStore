@@ -19,6 +19,11 @@ public:
     };
     Response head(const std::string& url, long timeoutSec = 8L);
     Response deleteObject(const std::string& url, long timeoutSec = 8L);
+    Response deleteWithBasicAuthAndBody(const std::string& url,
+                                        const std::string& username,
+                                        const std::string& password,
+                                        const std::string& body,
+                                        long timeoutSec = 8L);
     Response postJson(const std::string& url, const std::string& jsonBody,
                       const std::string& bearerOrKey, bool isBearer = true, long timeoutSec = 8L);
     Response postJsonWithHeaders(const std::string& url, const std::string& jsonBody,
