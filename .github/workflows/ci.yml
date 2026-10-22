@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android compile and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      # The production Firebase configuration is intentionally not committed.
+      # This syntactically valid placeholder is only for compile/unit-test jobs;
+      # it must never be used to build or distribute a release APK.
+      - name: Create CI-only Firebase config
+        shell: bash
+        run: |
+          cat > app/google-services.json <<'JSON'
+          {
+            "project_info": {
+              "project_number": "123456789012",
+              "project_id": "ghassanstore-ci",
+              "storage_bucket": "ghassanstore-ci.appspot.com"
+            },
+            "client": [{
+              "client_info": {
+                "mobilesdk_app_id": "1:123456789012:android:0000000000000000000000",
+                "android_client_info": {
+                  "package_name": "com.example.ghassanstore"
+                }
+              },
+              "api_key": [{"current_key": "ci-only-placeholder-key"}],
+              "services": {
+                "appinvite_service": {"other_platform_oauth_client": []}
+              }
+            }],
+            "configuration_version": "1"
+          }
+          JSON
+
+      - name: Compile debug variant
+        env:
+          # Release signing is not used by this debug-only CI task.
+          CI: "false"
+        run: ./gradlew :app:compileDebugKotlin --no-daemon -PKEYSTORE_PATH=/tmp/ci-not-used.jks
+
+      - name: Run unit tests
+        env:
+          CI: "false"
+        run: ./gradlew :app:testDebugUnitTest --no-daemon -PKEYSTORE_PATH=/tmp/ci-not-used.jks
+
+  backend:
+    name: Backend Docker build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build production image
+        run: docker build --file backend/Dockerfile --tag ghassanstore-backend:ci --build-arg BUILD_JOBS=2 backend
