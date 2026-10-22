@@ -214,9 +214,20 @@ class ShopViewModel @Inject constructor(
         _appLanguage.value = matchedLang
         viewModelScope.launch {
             try {
-                kotlinx.coroutines.withTimeout(3000) {
-                    repository.observeVisibleReelCount().first { it > 0 }
+                // Room is the read cache. Only an empty cache causes one small
+                // initial server page; revisiting the feed does not refetch reels.
+                val localCount = kotlinx.coroutines.withTimeoutOrNull(1500L) {
+                    repository.observeVisibleReelCount().first()
+                } ?: 0
+                if (localCount == 0) {
+                    val token = secureStorage.getString(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN, null)
+                    val online = com.example.core.util.ConnectivityUtil.isOnline(getApplication())
+                    if (online && !token.isNullOrBlank()) {
+                        repository.syncReelsFromServer(maxPages = 1)
+                    }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) { }
             _reelsLoading.value = false
         }

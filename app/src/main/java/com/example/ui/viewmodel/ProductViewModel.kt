@@ -25,6 +25,7 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import com.example.data.repository.ServerProductPagingSource
 @HiltViewModel
 class ProductViewModel @Inject constructor(
@@ -107,6 +108,20 @@ class ProductViewModel @Inject constructor(
     private var merchantJob: Job? = null
     init {
         loadAllProducts()
+        // First install / empty local cache: fetch exactly one server page.
+        // Existing cached catalogues never trigger a startup re-download.
+        viewModelScope.launch {
+            try {
+                val cached = repository.getRecentProducts(1).first()
+                val token = secureStorage.getString(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN, null)
+                val online = com.example.core.util.ConnectivityUtil.isOnline(getApplication())
+                if (cached.isEmpty() && online && !token.isNullOrBlank()) {
+                    repository.syncProductsFromServer(maxPages = 1)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) { }
+        }
     }
     fun loadAllProducts() {
         loadJob?.cancel()
