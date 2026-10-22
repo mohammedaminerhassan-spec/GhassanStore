@@ -15,6 +15,29 @@
 namespace utils {
 namespace {
 #ifdef HAVE_HIREDIS
+static std::string decodeRedisUrlCredential(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '%' && i + 2 < raw.size()) {
+            const int hi = hex(raw[i + 1]);
+            const int lo = hex(raw[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(raw[i]);
+    }
+    return out;
+}
 constexpr long kSubscriberIdleTimeoutSec = 60;
 static bool subscriberIdleTimeout(redisContext* c){
     if (!c || c->err != REDIS_ERR_IO) return false;
@@ -38,8 +61,9 @@ static bool redisAuthIfNeeded(redisContext* c) {
         if (at != std::string::npos && proto != std::string::npos && at > proto + 3) {
             std::string userinfo = u.substr(proto + 3, at - (proto + 3));
             auto colon = userinfo.find(':');
-            if (colon != std::string::npos) password = userinfo.substr(colon + 1);
-            else if (!userinfo.empty() && userinfo.find('/') == std::string::npos) password = userinfo;
+            if (colon != std::string::npos) password = decodeRedisUrlCredential(userinfo.substr(colon + 1));
+            else if (!userinfo.empty() && userinfo.find('/') == std::string::npos)
+                password = decodeRedisUrlCredential(userinfo);
         }
     }
     if (password.empty()) return true;
@@ -194,7 +218,7 @@ std::string resolveRedisPassword() {
             std::string creds = u.substr(0, at);
             auto colon = creds.rfind(':');
             std::string pass = (colon == std::string::npos) ? creds : creds.substr(colon + 1);
-            if (!pass.empty()) return pass;
+            if (!pass.empty()) return decodeRedisUrlCredential(pass);
         }
     }
     return {};
@@ -267,8 +291,14 @@ RedisCache::RedisCache(){
     std::string u = url?url:"redis://redis:6379";
     auto p = u.find("://");
     std::string hp = (p==std::string::npos)?u:u.substr(p+3);
-    auto colon = hp.find(':'); auto slash = hp.find('/');
-    std::string h = hp.substr(0, colon==std::string::npos? slash : colon);
+    // Strip optional URI credentials before parsing host:port. Without this,
+    // redis://user:password@host:6379 was incorrectly parsed with host="user".
+    const auto at = hp.rfind('@');
+    if (at != std::string::npos) hp = hp.substr(at + 1);
+    const auto slash = hp.find('/');
+    const auto colon = hp.find(':');
+    const auto hostEnd = colon == std::string::npos ? slash : (slash == std::string::npos ? colon : std::min(colon, slash));
+    std::string h = hp.substr(0, hostEnd);
     if (!h.empty()) host_=h;
     if (colon!=std::string::npos) {
         std::string ps = hp.substr(colon+1, (slash==std::string::npos? std::string::npos : slash-colon-1));
