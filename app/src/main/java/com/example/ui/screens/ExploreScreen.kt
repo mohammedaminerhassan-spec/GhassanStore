@@ -456,14 +456,16 @@ fun ReelFullScreenItem(
             else it
         }
     }
-    var isLocalPlaying by remember(isActive) { mutableStateOf(isActive) }
+    // VerticalPager recycles composition slots. Key playback state by reel so a
+    // paused or failed previous reel cannot poison the next reel in the same slot.
+    var isLocalPlaying by remember(reel.id, isActive) { mutableStateOf(isActive) }
     val isPlaying = isActive && isLocalPlaying
     // Keyed by the reel: VerticalPager reuses the composition slot, so an
     // unkeyed remember carried the mute state from one reel to the next.
     var isMuted by remember(reel.id) { mutableStateOf(false) }
-    var videoError by remember { mutableStateOf(false) }
-    var budgetRetry by remember { mutableIntStateOf(0) }
-    var waitingForBudget by remember { mutableStateOf(false) }
+    var videoError by remember(reel.id, reel.videoUri) { mutableStateOf(false) }
+    var budgetRetry by remember(reel.id) { mutableIntStateOf(0) }
+    var waitingForBudget by remember(reel.id) { mutableStateOf(false) }
     LaunchedEffect(isActive, reel.id) {
         if (!isActive) return@LaunchedEffect
         kotlinx.coroutines.delay(3000)
@@ -471,14 +473,16 @@ fun ReelFullScreenItem(
         try { viewModel.reportReelViewOncePerDay(reel.id) } catch (_: Exception) {}
     }
     var exoPlayer by remember { mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null) }
-    var isPrepared by remember { mutableStateOf(false) }
-    var currentPosition by remember { mutableFloatStateOf(0f) }
-    var duration by remember { mutableFloatStateOf(1f) }
-    var videoAspectRatio by remember { mutableFloatStateOf(0f) }
+    var isPrepared by remember(reel.id, reel.videoUri) { mutableStateOf(false) }
+    var currentPosition by remember(reel.id, reel.videoUri) { mutableFloatStateOf(0f) }
+    var duration by remember(reel.id, reel.videoUri) { mutableFloatStateOf(1f) }
+    var videoAspectRatio by remember(reel.id, reel.videoUri) { mutableFloatStateOf(0f) }
     val hasValidVideo = remember(reel.videoUri) {
         reel.videoUri.isNotBlank() && !reel.videoUri.equals("null", ignoreCase = true)
     }
-    DisposableEffect(reel.videoUri, budgetRetry) {
+    // A fatal player error changes videoError, which must dispose the old
+    // ExoPlayer and return its global permit immediately.
+    DisposableEffect(reel.videoUri, budgetRetry, videoError) {
         var player: androidx.media3.exoplayer.ExoPlayer? = null
         var holdsBudget = false
         if (hasValidVideo && !videoError) {
