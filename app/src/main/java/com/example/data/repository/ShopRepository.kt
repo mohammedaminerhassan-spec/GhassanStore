@@ -71,6 +71,9 @@ class ShopRepository @Inject constructor(
     suspend fun verifyPasswordResetCode(email: String, code: String): Boolean =
         auth.verifyPasswordResetCode(email, code)
     fun getAllProducts(): Flow<List<ProductEntity>> = products.getAllProducts()
+    fun getRecentProducts(limit: Int = 300): Flow<List<ProductEntity>> = products.getRecentProducts(limit)
+    fun getPagedLocalProducts(category: String): Flow<androidx.paging.PagingData<ProductEntity>> =
+        products.getPagedProducts(category)
     fun observeProductById(id: String): Flow<ProductEntity?> = shopDao.observeProductById(id)
     fun getProductsByMerchant(merchantId: String): Flow<List<ProductEntity>> =
         products.getProductsByMerchant(merchantId)
