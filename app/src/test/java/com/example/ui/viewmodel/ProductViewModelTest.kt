@@ -40,7 +40,8 @@ class ProductViewModelTest {
     @Before
     fun setup() {
         Dispatchers.setMain(dispatcher)
-        whenever(repository.getAllProducts()).thenReturn(flowOf(emptyList()))
+        whenever(repository.getRecentProducts(300)).thenReturn(flowOf(emptyList()))
+        whenever(repository.getRecentProducts(1)).thenReturn(flowOf(emptyList()))
         whenever(engagementRepository.favoriteProductIds).thenReturn(favoriteIds)
         whenever(engagementRepository.searchHistory).thenReturn(MutableStateFlow(emptyList()))
         viewModel = ProductViewModel(
@@ -74,7 +75,7 @@ class ProductViewModelTest {
                 merchantPhone = "212"
             )
         )
-        whenever(repository.getAllProducts()).thenReturn(flowOf(products))
+        whenever(repository.getRecentProducts(300)).thenReturn(flowOf(products))
         viewModel.loadAllProducts()
         assert(viewModel.products.value == products)
     }

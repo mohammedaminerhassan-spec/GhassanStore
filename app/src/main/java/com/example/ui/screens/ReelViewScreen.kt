@@ -39,12 +39,14 @@ fun ReelViewScreen(
 ) {
     val reelFlow = remember(reelId) { viewModel.observeReelById(reelId) }
     val reel by reelFlow.collectAsStateWithLifecycle(initialValue = null)
+    // Delegated Compose state cannot be smart-cast reliably across property reads.
+    // A local immutable snapshot is stable for this recomposition.
+    val currentReel = reel
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
     val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
-    val reel = reels.find { it.id == reelId }
     var showComments by remember { mutableStateOf(false) }
-    var isLoadingReel by remember { mutableStateOf(reel == null) }
+    var isLoadingReel by remember { mutableStateOf(currentReel == null) }
     LaunchedEffect(reelId) {
         if (reel == null) {
             isLoadingReel = true
@@ -52,7 +54,7 @@ fun ReelViewScreen(
                 // Let Room's first query resolve before hitting the network. A reel
                 // already cached on-device should open without another server request.
                 val cached = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
-                    reelFlow.first()
+                    reelFlow.first { it != null }
                 }
                 if (cached == null) {
                     val fetched = viewModel.fetchReelById(reelId)
@@ -68,17 +70,17 @@ fun ReelViewScreen(
         }
     }
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        if (reel != null) {
+        if (currentReel != null) {
             ReelFullScreenItem(
-                reel = reel,
+                reel = currentReel,
                 isActive = !showComments,
-                isLiked = likedReelIds.contains(reel.id),
-                onLikeToggle = { viewModel.toggleReelLike(reel.id, reel.productId) },
-                isSaved = savedReelIds.contains(reel.id),
-                onSaveToggle = { viewModel.toggleSavedReel(reel.id) },
+                isLiked = likedReelIds.contains(currentReel.id),
+                onLikeToggle = { viewModel.toggleReelLike(currentReel.id, currentReel.productId) },
+                isSaved = savedReelIds.contains(currentReel.id),
+                onSaveToggle = { viewModel.toggleSavedReel(currentReel.id) },
                 lang = lang,
                 viewModel = viewModel,
-                isFollowingMerchant = reel.merchantId in followingIds,
+                isFollowingMerchant = currentReel.merchantId in followingIds,
                 onCommentsClick = { showComments = true },
                 onNavigateToProfile = onNavigateToProfile,
                 onProductClick = onProductClick
@@ -117,9 +119,9 @@ fun ReelViewScreen(
                 tint = Color.White
             )
         }
-        if (showComments && reel != null) {
+        if (showComments && currentReel != null) {
             ReelCommentsSheet(
-                reelId = reel.id,
+                reelId = currentReel.id,
                 viewModel = viewModel,
                 onDismiss = { showComments = false }
             )

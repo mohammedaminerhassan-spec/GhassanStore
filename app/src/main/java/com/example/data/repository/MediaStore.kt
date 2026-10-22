@@ -40,6 +40,11 @@ class MediaStore(
         onProgress: ((Float) -> Unit)? = null
     ): String? = withContext(Dispatchers.IO) {
         var tempPath: String? = null
+        fun discardTemp() {
+            val path = tempPath ?: return
+            try { java.io.File(path).delete() } catch (_: Exception) {}
+            tempPath = null
+        }
         try {
             // The direct path: the backend signs a URL and the bytes go
             // straight to the object store. The server never receives them,
