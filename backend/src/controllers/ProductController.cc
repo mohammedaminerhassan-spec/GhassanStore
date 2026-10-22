@@ -114,7 +114,7 @@ bool singleMediaUrlOk(const std::string& u, bool allowEmpty) {
 // (a disagreement would serve one viewer's page to another).
 // ---------------------------------------------------------------------------
 struct ListQuery {
-    int limit = 50;
+    int limit = 20;
     std::string merchantId;
     std::string category;
     std::string search;      // raw, untrimmed
@@ -135,11 +135,11 @@ std::string viewerUidOf(const HttpRequestPtr& req) {
 }
 
 bool parseListQuery(const HttpRequestPtr& req, ListQuery& q) {
-    int limit = 50;
+    int limit = 20;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
     } catch (...) {}
-    q.limit = std::clamp(limit, 1, 100);
+    q.limit = std::clamp(limit, 1, 40);
 
     q.merchantId = req->getParameter("merchant_id");
     if (q.merchantId.empty()) q.merchantId = req->getParameter("merchantId");

@@ -187,7 +187,7 @@ int readBoundedInt(const Json::Value& j, const char* key, int lo, int hi, int de
 // Reel feed query parsing / caching
 // ---------------------------------------------------------------------------
 struct ReelListQuery {
-    int limit = 50;
+    int limit = 20;
     std::string merchantId;
     std::string cursor;
     bool hasCursor = false;
@@ -197,9 +197,9 @@ struct ReelListQuery {
 };
 
 bool parseReelListQuery(const drogon::HttpRequestPtr& req, ReelListQuery& q) {
-    int limit = 50;
+    int limit = 20;
     try { if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit")); } catch (...) {}
-    q.limit = std::clamp(limit, 1, 100);
+    q.limit = std::clamp(limit, 1, 40);
 
     q.merchantId = req->getParameter("merchant_id");
     if (q.merchantId.empty()) q.merchantId = req->getParameter("merchantId");

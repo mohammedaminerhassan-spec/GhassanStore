@@ -72,6 +72,8 @@ CREATE INDEX IF NOT EXISTS idx_products_location ON products(latitude, longitude
 CREATE INDEX IF NOT EXISTS idx_products_merchant_active_date ON products(merchant_id, date_added DESC) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_category_active_date ON products(category, date_added DESC) WHERE is_deleted=false;
 CREATE INDEX IF NOT EXISTS idx_products_active_cursor ON products(date_added DESC, id DESC) WHERE is_deleted=false;
+CREATE INDEX IF NOT EXISTS idx_products_public_feed_cursor ON products(date_added DESC, id DESC)
+    WHERE is_deleted=false AND is_visible=true AND moderation_status='approved';
 CREATE INDEX IF NOT EXISTS idx_products_created ON products(created_at) WHERE is_deleted=false;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='products' AND column_name='is_visible') THEN
