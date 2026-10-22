@@ -54,9 +54,8 @@ class ReelRepositoryImpl(
     override suspend fun softDeleteReel(reelId: String) {
         shopRepository.softDeleteReel(reelId)
     }
-    override suspend fun updateReelDescription(reelId: String, newDescription: String) {
+    override suspend fun updateReelDescription(reelId: String, newDescription: String): Boolean =
         shopRepository.updateReelDescription(reelId, newDescription)
-    }
     override suspend fun retryReelUpload(reelId: String) {
         shopRepository.retryReelUpload(reelId)
     }
