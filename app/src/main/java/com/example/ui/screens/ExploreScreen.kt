@@ -98,8 +98,8 @@ fun ExploreScreen(
     val reelsLoading by viewModel.reelsLoading.collectAsStateWithLifecycle()
     var showCommentsForReelId by remember { mutableStateOf<String?>(null) }
     var skeletonTimeout by remember { mutableStateOf(false) }
-    LaunchedEffect(reelsLoading, reels.size) {
-        if (reelsLoading && reels.isEmpty()) {
+    LaunchedEffect(reelsLoading, reels.itemCount) {
+        if (reelsLoading && reels.itemCount == 0) {
             // Reset first: the flag was only ever set to true, so once the
             // skeleton timed out it never appeared again for the rest of the
             // screen's life.
@@ -152,10 +152,10 @@ fun ExploreScreen(
             }
         }
         when {
-            reels.isEmpty() && reelsLoading && !skeletonTimeout -> {
+            reels.itemCount == 0 && reelsLoading && !skeletonTimeout -> {
                 ReelSkeletonLoader()
             }
-            reels.isEmpty() -> {
+            reels.itemCount == 0 -> {
                 ReelsEmptyState(onRefresh = { viewModel.refreshReels() })
             }
             else -> {
@@ -174,7 +174,7 @@ fun ExploreScreen(
                 VerticalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
-                    key = { pageIndex -> reels.getOrNull(pageIndex)?.id ?: pageIndex },
+                    key = { pageIndex -> reels.peek(pageIndex)?.id ?: pageIndex },
                     beyondViewportPageCount = 1,
                     pageSpacing = 0.dp
                 ) { pageIndex ->
@@ -206,7 +206,7 @@ fun ExploreScreen(
                 }
             }
         }
-        if (reels.isNotEmpty() && reelsLoading) {
+        if (reels.itemCount > 0 && reelsLoading) {
             LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -445,7 +445,9 @@ fun ReelFullScreenItem(
     val associatedProductFlow = remember(reel.productId) {
         viewModel.observeProductById(reel.productId)
     }
-    val associatedProduct by associatedProductFlow.collectAsStateWithLifecycle(initialValue = null)
+    val observedProduct by associatedProductFlow.collectAsStateWithLifecycle(initialValue = null)
+    // A stable local snapshot permits Kotlin's smart-cast inside click lambdas.
+    val associatedProduct = observedProduct
     val rawPhone = associatedProduct?.merchantPhone ?: "212785726415"
     val merchantPhone = remember(rawPhone) {
         rawPhone.replace("\\s|-|\\+".toRegex(), "").let {

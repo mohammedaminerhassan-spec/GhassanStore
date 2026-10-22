@@ -42,7 +42,6 @@ fun ReelViewScreen(
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
     val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
-    val reel = reels.find { it.id == reelId }
     var showComments by remember { mutableStateOf(false) }
     var isLoadingReel by remember { mutableStateOf(reel == null) }
     LaunchedEffect(reelId) {
@@ -52,7 +51,7 @@ fun ReelViewScreen(
                 // Let Room's first query resolve before hitting the network. A reel
                 // already cached on-device should open without another server request.
                 val cached = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
-                    reelFlow.first()
+                    reelFlow.first { it != null }
                 }
                 if (cached == null) {
                     val fetched = viewModel.fetchReelById(reelId)
