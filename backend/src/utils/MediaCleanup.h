@@ -32,6 +32,8 @@ public:
     static std::string objectKeyOf(const std::string& url);
     static bool isAllowedMediaUrl(const std::string& u, bool allowEmpty);
     static bool validateFileSignature(const std::string& path, const std::string& ext, long long fileSize);
+    static bool validateRemoteFileSignature(const std::string& ext, long long fileSize,
+                                            const std::string& headerBytes, const std::string& tailBytes);
     static std::string extensionOf(const std::string& url);
     static bool registerUpload(const drogon::orm::DbClientPtr& db,
                                StorageKind storage,

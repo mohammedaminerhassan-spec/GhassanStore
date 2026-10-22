@@ -370,6 +370,52 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     }
     return false;
 }
+bool MediaCleanup::validateRemoteFileSignature(const std::string& ext, long long fileSize,
+                                               const std::string& headerBytes,
+                                               const std::string& tailBytes) {
+    if (fileSize <= 0 || headerBytes.size() < 4) return false;
+    const std::string e = lowerAscii(ext);
+    const bool isAudio = (e == ".mp3" || e == ".aac" || e == ".m4a" || e == ".ogg" ||
+                          e == ".oga" || e == ".opus" || e == ".wav");
+    const bool isVideo = (e == ".mp4" || e == ".3gp" || e == ".3g2" || e == ".m4v" || e == ".mov");
+    if (isAudio && fileSize < 1024) return false;
+    if (isVideo && fileSize < 4096) return false;
+    const std::vector<unsigned char> h(headerBytes.begin(), headerBytes.end());
+    if (e == ".jpg" || e == ".jpeg")
+        return h.size() >= 3 && h[0] == 0xFF && h[1] == 0xD8 && h[2] == 0xFF &&
+               tailBytes.size() >= 2 &&
+               static_cast<unsigned char>(tailBytes[tailBytes.size() - 2]) == 0xFF &&
+               static_cast<unsigned char>(tailBytes.back()) == 0xD9;
+    if (e == ".png") {
+        static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+        if (h.size() < 16) return false;
+        for (int i = 0; i < 8; ++i) if (h[i] != sig[i]) return false;
+        return h[12] == 'I' && h[13] == 'H' && h[14] == 'D' && h[15] == 'R';
+    }
+    if (e == ".webp")
+        return h.size() >= 12 && h[0] == 'R' && h[1] == 'I' && h[2] == 'F' && h[3] == 'F' &&
+               h[8] == 'W' && h[9] == 'E' && h[10] == 'B' && h[11] == 'P';
+    if (e == ".pdf")
+        return headerBytes.rfind("%PDF-", 0) == 0 && tailBytes.find("%%EOF") != std::string::npos;
+    if (isVideo) return hasFtyp(h);
+    if (e == ".webm" || e == ".mkv")
+        return fileSize >= 1024 && h.size() >= 4 && h[0] == 0x1A && h[1] == 0x45 && h[2] == 0xDF && h[3] == 0xA3;
+    if (e == ".gif")
+        return h.size() >= 6 && h[0] == 'G' && h[1] == 'I' && h[2] == 'F' && h[3] == '8' &&
+               (h[4] == '7' || h[4] == '9') && h[5] == 'a';
+    if (e == ".mp3")
+        return (h[0] == 'I' && h[1] == 'D' && h[2] == '3') ||
+               (h[0] == 0xFF && (h[1] & 0xE0) == 0xE0);
+    if (e == ".aac") return h[0] == 0xFF && (h[1] & 0xF6) == 0xF0;
+    if (e == ".m4a") return hasFtyp(h);
+    if (e == ".ogg" || e == ".oga" || e == ".opus")
+        return h[0] == 'O' && h[1] == 'g' && h[2] == 'g' && h[3] == 'S';
+    if (e == ".wav")
+        return h.size() >= 12 && h[0] == 'R' && h[1] == 'I' && h[2] == 'F' && h[3] == 'F' &&
+               h[8] == 'W' && h[9] == 'A' && h[10] == 'V' && h[11] == 'E';
+    return false;
+}
+
 bool MediaCleanup::validateFileSignature(const std::string& path, const std::string& ext, long long fileSize) {
     if (fileSize <= 0) return false;
     const std::string e = lowerAscii(ext);
