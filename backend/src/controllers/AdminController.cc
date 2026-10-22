@@ -23,9 +23,9 @@ std::string AdminController::checkAdmin(const HttpRequestPtr& req){
         // ban state is not evidence that an account is safe to administer.
         auto parsePgBool = [](const auto& field) -> int {
             if (field.isNull()) return -1;
-            try { return field.as<bool>() ? 1 : 0; } catch (...) {}
+            try { return field.template as<bool>() ? 1 : 0; } catch (...) {}
             try {
-                const std::string value = field.as<std::string>();
+                const std::string value = field.template as<std::string>();
                 if (value == "t" || value == "true" || value == "1") return 1;
                 if (value == "f" || value == "false" || value == "0") return 0;
             } catch (...) {}
