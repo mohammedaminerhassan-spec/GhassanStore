@@ -19,6 +19,7 @@
 #include "../utils/JsonWrite.h"
 #include "../utils/RowJson.h"
 #include "../utils/Coalescer.h"
+#include "../utils/ReelViewBatcher.h"
 using namespace drogon;
 namespace {
 const char* const kReelSelect =
@@ -963,21 +964,31 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
         const std::string debounceKey = "view:" + uid + ":" + id;
         bool redisAvailable = false;
         bool deduped = false;
-        {
-            std::string probe;
-            if (::utils::RedisCache::instance().get(debounceKey, probe)) {
-                redisAvailable = true;
-                deduped = true;
-            }
+        bool inserted = false;
+        if (::utils::RedisCache::instance().setIfAbsentWithTtl(debounceKey, "1", 86400, inserted)) {
+            redisAvailable = true;
+            deduped = !inserted;
+        } else {
+            deduped = ::utils::LruCache::viewInstance().get(debounceKey).has_value();
+            if (!deduped) ::utils::LruCache::viewInstance().put(debounceKey, "1", 86400);
         }
-        if (!redisAvailable) {
-            long long n = 0;
-            if (::utils::RedisCache::instance().incrWithTtl(debounceKey, 86400, n)) {
-                redisAvailable = true;
-                deduped = (n > 1);
-            }
+        if (deduped) {
+            Json::Value out;
+            out["deduped"] = true;
+            out["queued"] = false;
+            out["message"] = "view_already_counted";
+            cb(::utils::jsonResponse(out));
+            return;
         }
-        if (!redisAvailable) deduped = ::utils::LruCache::viewInstance().get(debounceKey).has_value();
+        if (::utils::ReelViewBatcher::instance().record(id)) {
+            Json::Value out;
+            out["deduped"] = false;
+            out["queued"] = true;
+            out["message"] = "view_count_queued";
+            cb(::utils::jsonResponse(out));
+            return;
+        }
+        if (redisAvailable) LOG_WARN << "reel-view batch at capacity; using direct SQL for id=" << id;
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         const std::string countKey = "reel:vc:" + id;
