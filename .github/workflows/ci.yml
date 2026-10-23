@@ -19,6 +19,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      # Checkout initializes an empty Git repository before fetching. Set the
+      # runner's default branch explicitly so Git does not print its master-name
+      # hint in every fresh job. This changes no project branch or source code.
+      - name: Set Git default branch
+        run: git config --global init.defaultBranch main
+
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -82,6 +88,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
+      # Each job uses a fresh runner, so configure Git separately in this job.
+      - name: Set Git default branch
+        run: git config --global init.defaultBranch main
+
       - name: Checkout
         uses: actions/checkout@v7
 
