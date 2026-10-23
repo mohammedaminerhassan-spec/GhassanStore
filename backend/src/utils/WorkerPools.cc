@@ -94,12 +94,9 @@ void WorkerPools::startAll() {
     }
     if (effCores > 16) effCores = 16;
     const int poolCeiling = std::max(2, static_cast<int>(effCores) * 4);
-    // Worker pools are I/O-bound (DB, Redis, HTTPS), not CPU-bound: threads spend
-    // their time parked, so thread count is bounded by connection pools and fds,
-    // not by cores. Sizing the budget off cores starves every pool to a single
-    // thread on a small box, which turns one slow provider call into a full stall
-    // of that endpoint category. The budget exists only as a guard rail against
-    // absurd misconfiguration, so keep it well above the shipped profile.
+    // Reserve a small, explicit thread budget for the host. Each logical pool
+    // retains one worker for isolation, while lower-priority queues give up extra
+    // threads first when a small VM cannot support the configured totals.
     const int totalBudget = std::max(18, static_cast<int>(effCores) * 5);
     // The read pool is the only pool whose throughput is bounded by the
     // DATABASE connection pool: every cache miss performs a blocking
