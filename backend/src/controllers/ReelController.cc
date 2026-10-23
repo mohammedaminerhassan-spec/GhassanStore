@@ -240,14 +240,22 @@ void scheduleReelModeration(const std::string& id,
                             const std::string& expectedTitle,
                             const std::string& expectedCategory,
                             const std::string& expectedDescription,
-                            bool visibleAfterApproval) {
+                            bool visibleAfterApproval,
+                            int attempt = 0) {
     const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
-        [id, expectedTitle, expectedCategory, expectedDescription, visibleAfterApproval]() {
+        [id, expectedTitle, expectedCategory, expectedDescription, visibleAfterApproval, attempt]() {
+            const auto retryLater = [&]() {
+                if (attempt >= 3) return;
+                scheduleReelModeration(id, expectedTitle, expectedCategory, expectedDescription,
+                                       visibleAfterApproval, attempt + 1);
+            };
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 const auto moderator = g_groq;
                 if (!db || !moderator) {
-                    LOG_WARN << "reel-moderation: service unavailable; leaving pending id=" << id;
+                    LOG_WARN << "reel-moderation: service unavailable; leaving pending id=" << id
+                             << " attempt=" << (attempt + 1);
+                    retryLater();
                     return;
                 }
                 auto rows = db->execSqlSync(
@@ -280,7 +288,9 @@ void scheduleReelModeration(const std::string& id,
                 const auto textResult = moderator->moderate(expectedTitle, expectedCategory,
                                                              expectedDescription, "ar", 6L);
                 if (textResult.providerFailed) {
-                    LOG_WARN << "reel-moderation: text provider failed; leaving pending id=" << id;
+                    LOG_WARN << "reel-moderation: text provider failed; leaving pending id=" << id
+                             << " attempt=" << (attempt + 1);
+                    retryLater();
                     return;
                 }
                 bool safe = textResult.isSafe;
@@ -289,7 +299,9 @@ void scheduleReelModeration(const std::string& id,
                     const auto visualResult = moderator->moderateImages(
                         frames, expectedTitle, expectedCategory, expectedDescription, "ar", 8L);
                     if (visualResult.providerFailed) {
-                        LOG_WARN << "reel-moderation: vision provider failed; leaving pending id=" << id;
+                        LOG_WARN << "reel-moderation: vision provider failed; leaving pending id=" << id
+                                 << " attempt=" << (attempt + 1);
+                        retryLater();
                         return;
                     }
                     safe = visualResult.isSafe;
@@ -319,12 +331,27 @@ void scheduleReelModeration(const std::string& id,
                 if (safe) LOG_INFO << "reel-moderation: text + three frames passed id=" << id;
                 else LOG_WARN << "reel-moderation: rejected id=" << id << " reason=" << reason;
             } catch (const std::exception& e) {
-                LOG_WARN << "reel-moderation: failed; leaving pending id=" << id << " error=" << e.what();
+                LOG_WARN << "reel-moderation: failed; leaving pending id=" << id
+                         << " attempt=" << (attempt + 1) << " error=" << e.what();
+                retryLater();
             } catch (...) {
                 LOG_WARN << "reel-moderation: unknown failure; leaving pending id=" << id;
+                retryLater();
             }
         });
-    if (!queued) LOG_WARN << "reel-moderation: moderation pool saturated; leaving pending id=" << id;
+    if (!queued) {
+        LOG_WARN << "reel-moderation: moderation pool saturated; leaving pending id=" << id
+                 << " attempt=" << (attempt + 1);
+        if (attempt < 3) {
+            if (auto* loop = drogon::app().getLoop()) {
+                loop->runAfter(5.0 * static_cast<double>(attempt + 1),
+                    [id, expectedTitle, expectedCategory, expectedDescription, visibleAfterApproval, attempt]() {
+                        scheduleReelModeration(id, expectedTitle, expectedCategory,
+                                               expectedDescription, visibleAfterApproval, attempt + 1);
+                    });
+            }
+        }
+    }
 }
 }
 void ReelController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
