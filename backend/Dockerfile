@@ -12,7 +12,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 # man pages only in this throwaway builder stage. The final runtime stage uses
 # a fresh Ubuntu base, so this does not increase the shipped runtime image.
 RUN set -eu; \
-    rm -f /etc/dpkg/dpkg.cfg.d/docker; \
+    rm -f /etc/dpkg/dpkg.cfg.d/excludes /etc/dpkg/dpkg.cfg.d/docker; \
+    if grep -Rqs 'path-exclude=/usr/share/man' /etc/dpkg/dpkg.cfg /etc/dpkg/dpkg.cfg.d 2>/dev/null; then echo "ERROR: dpkg still excludes man pages" >&2; exit 1; fi; \
     apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host || apt-get update --fix-missing; \
     apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host manpages-dev; \
     install_ok=0; \
