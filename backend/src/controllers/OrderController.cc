@@ -194,12 +194,17 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             bool visible = false;
             std::string moderationStatus;
             try {
-                deleted = !prow[0]["is_deleted"].isNull() && prow[0]["is_deleted"].as<bool>();
-                visible = !prow[0]["is_visible"].isNull() && prow[0]["is_visible"].as<bool>();
-                moderationStatus = prow[0]["moderation_status"].as<std::string>();
+                if (!prow[0]["is_deleted"].isNull())
+                    deleted = prow[0]["is_deleted"].as<bool>();
+                if (!prow[0]["is_visible"].isNull())
+                    visible = prow[0]["is_visible"].as<bool>();
+                if (!prow[0]["moderation_status"].isNull())
+                    moderationStatus = prow[0]["moderation_status"].as<std::string>();
             } catch (...) {
                 // Unknown visibility/moderation state must fail closed.
                 deleted = true;
+                visible = false;
+                moderationStatus.clear();
             }
             if (deleted || !visible || moderationStatus != "approved") {
                 try { trx->rollback(); } catch (...) {}
