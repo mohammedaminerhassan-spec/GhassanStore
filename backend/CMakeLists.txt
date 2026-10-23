@@ -134,13 +134,13 @@ if(GS_BUILD_TESTS)
         src/controllers
         src/services
         src/utils
-        \${JSONCPP_INCLUDE_DIRS}
+        ${JSONCPP_INCLUDE_DIRS}
     )
     target_link_libraries(ghassanstore_backend_unit_tests PRIVATE
         Drogon::Drogon
-        \${JSONCPP_LIBRARIES}
+        ${JSONCPP_LIBRARIES}
         OpenSSL::SSL OpenSSL::Crypto
-        \${SIMDJSON_LIB}
+        ${SIMDJSON_LIB}
         Threads::Threads
     )
     add_test(NAME backend_unit_tests COMMAND ghassanstore_backend_unit_tests)
