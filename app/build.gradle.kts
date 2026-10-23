@@ -355,7 +355,24 @@ dependencies {
   implementation(libs.profileinstaller)
 }
 tasks.withType<JavaCompile>().configureEach {
-  if (!name.startsWith("hiltJavaCompile")) {
+  if (name.startsWith("hiltJavaCompile")) {
+    // Hilt mirrors KSP dependencies onto its Javac processor path. Moshi's
+    // codegen artifact ships both KSP and JSR-269 processors, so Javac loads
+    // the unused JSR-269 processor here and emits a false KAPT-deprecation
+    // warning even though Moshi code generation runs via KSP.
+    //
+    // Remove only that unused processor from Hilt's Javac path. Keep the
+    // dependency on the KSP configuration above so Moshi adapters are still
+    // generated normally by KSP.
+    val hiltProcessorPath = options.annotationProcessorPath
+    if (hiltProcessorPath != null) {
+      options.annotationProcessorPath = files(
+        hiltProcessorPath.filterNot { processor ->
+          processor.name.startsWith("moshi-kotlin-codegen-")
+        }
+      )
+    }
+  } else {
     options.compilerArgs.add("-proc:none")
   }
 }
