@@ -21,6 +21,7 @@
 #include "controllers/ChatWsController.h"
 #include "controllers/MediaController.h"
 #include "controllers/CallController.h"
+#include "controllers/ReelController.h"
 #include <memory>
 #include <cstdlib>
 #include <chrono>
@@ -537,6 +538,10 @@ int main() {
                         // analytics_events_daily was dropped in migration 31_drop_dead_objects.sql
                     }))
                     LOG_WARN << "main: 6h retention job skipped (analytics queue full)";
+            });
+            // Resume a bounded batch of pending moderation jobs left by a restart.
+            drogon::app().getLoop()->runAfter(2.0, [] {
+                ReelController::recoverPendingModeration();
             });
         } catch (...) {}
     });
