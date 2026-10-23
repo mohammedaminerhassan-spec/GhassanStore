@@ -115,3 +115,38 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     ${CMAKE_BINARY_DIR}/compile_commands.json
     ${CMAKE_SOURCE_DIR}/compile_commands.json
 )
+
+
+# Unit tests are opt-in for normal production builds. CI enables this option in
+# the app-builder stage and runs CTest before constructing the runtime image.
+option(GS_BUILD_TESTS "Build backend unit tests" OFF)
+if(GS_BUILD_TESTS)
+    enable_testing()
+    add_executable(ghassanstore_backend_unit_tests
+        tests/BackendUnitTests.cc
+        src/utils/FastJson.cc
+        src/utils/JwtUtil.cc
+        src/utils/ReelViewBatcher.cc
+        src/services/PasswordService.cc
+    )
+    target_include_directories(ghassanstore_backend_unit_tests PRIVATE
+        src
+        src/controllers
+        src/services
+        src/utils
+        \${JSONCPP_INCLUDE_DIRS}
+    )
+    target_link_libraries(ghassanstore_backend_unit_tests PRIVATE
+        Drogon::Drogon
+        \${JSONCPP_LIBRARIES}
+        OpenSSL::SSL OpenSSL::Crypto
+        \${SIMDJSON_LIB}
+        Threads::Threads
+    )
+    add_test(NAME backend_unit_tests COMMAND ghassanstore_backend_unit_tests)
+    # Run the real PBKDF2 implementation with a test-only iteration count so
+    # the suite checks password verification without making CI needlessly slow.
+    set_tests_properties(backend_unit_tests PROPERTIES
+        ENVIRONMENT "PBKDF2_ITERATIONS=100000"
+    )
+endif()
