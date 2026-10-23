@@ -394,6 +394,7 @@ void ReelController::recoverPendingModeration() {
                 "SELECT id, COALESCE(title,'') AS title, COALESCE(category,'') AS category, "
                 "COALESCE(description,'') AS description, moderation_publish_intent FROM reels "
                 "WHERE is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                "AND (moderation_claimed_at IS NULL OR moderation_claimed_at < NOW() - INTERVAL '10 minutes') "
                 "ORDER BY created_at ASC LIMIT 200");
             for (const auto& row : rows) {
                 scheduleReelModeration(row["id"].as<std::string>(),
@@ -1015,7 +1016,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             // visible while the text+frame verdict is still running asynchronously.
             pushSet("is_visible", "false", "::boolean");
             pushSet("moderation_status", "pending");
-            pushSet("moderation_claimed_at", "", "::timestamptz");
+            sets.push_back("moderation_claimed_at=NULL");
             pushSet("moderation_publish_intent", visibleAfterModeration ? "true" : "false", "::boolean");
             responseVisible = false;
             responseModerationStatus = "pending";
