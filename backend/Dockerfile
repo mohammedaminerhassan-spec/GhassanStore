@@ -45,6 +45,7 @@ FROM drogon-builder AS app-builder
 WORKDIR /app
 ARG REDIS_PLUS_PLUS_VERSION
 ARG BUILD_JOBS
+ARG BUILD_TESTS=OFF
 RUN git clone --depth 1 --branch ${REDIS_PLUS_PLUS_VERSION} https://github.com/sewenew/redis-plus-plus.git /tmp/redis-plus-plus \
  || git clone --depth 1 https://github.com/sewenew/redis-plus-plus.git /tmp/redis-plus-plus \
  && cd /tmp/redis-plus-plus \
@@ -57,7 +58,11 @@ RUN cp config.json.template config.json
 ARG CACHEBUST=1
 ARG USE_MIMALLOC=ON
 COPY src ./src
-RUN mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" && strip ghassanstore_backend
+RUN mkdir build && cd build \
+ && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} -DGS_BUILD_TESTS=${BUILD_TESTS} \
+ && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" \
+ && if [ "${BUILD_TESTS}" = "ON" ]; then ctest --output-on-failure; fi \
+ && strip ghassanstore_backend
 FROM ubuntu:24.04
 # Carry the build-time allocator choice into the runtime entrypoint. Linking
 # mimalloc alone does not interpose malloc/free when --as-needed drops the
