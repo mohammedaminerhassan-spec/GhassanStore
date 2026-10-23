@@ -148,7 +148,7 @@ class ReelUploadWorker @AssistedInject constructor(
             try {
                 for (frame in sampledFrames) {
                     val frameUrl = try {
-                        shopRepository.uploadToCdn(frame.absolutePath)
+                        shopRepository.uploadToCdn(android.net.Uri.fromFile(frame).toString())
                     } finally {
                         runCatching { frame.delete() }
                     }
