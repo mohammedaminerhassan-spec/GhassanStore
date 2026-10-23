@@ -1,0 +1,49 @@
+diff --git a/lib/src/HttpUtils.cc b/lib/src/HttpUtils.cc
+--- a/lib/src/HttpUtils.cc
++++ b/lib/src/HttpUtils.cc
+@@ -22,5 +22,15 @@ namespace drogon
+ {
+ static std::unordered_map<std::string, std::string> customMime;
+ 
++// CT_APPLICATION_X_JAVASCRIPT is retained in the public enum for ABI
++// compatibility, but using the deprecated identifier in Drogon's own source
++// produces a deprecation warning. In v1.9.14 it is the enum value immediately
++// preceding CT_TEXT_JAVASCRIPT. Preserve that legacy value without referencing
++// the deprecated identifier so other deprecation warnings remain visible.
++static constexpr ContentType kLegacyApplicationXJavascript =
++    static_cast<ContentType>(CT_TEXT_JAVASCRIPT - 1);
++static_assert(static_cast<int>(kLegacyApplicationXJavascript) == 5,
++              "Drogon ContentType enum changed; update this compatibility patch.");
++
+ // https://en.wikipedia.org/wiki/List_of_file_formats
+@@ -59,9 +69,9 @@ static const std::unordered_map<
+         {CT_APPLICATION_X_BZIP, {{"application/x-bzip"}, ""}},
+         {CT_APPLICATION_X_BZIP2, {{"application/x-bzip2"}, ""}},
+         {CT_APPLICATION_X_7Z, {{"application/x-7z-compressed"}, ""}},
+         {CT_APPLICATION_X_HTTPD_PHP, {{"application/x-httpd-php"}, ""}},
+-        {CT_APPLICATION_X_JAVASCRIPT,
++        {kLegacyApplicationXJavascript,
+          {{"application/x-javascript"},
+           "application/x-javascript; charset=utf-8"}},
+         {CT_APPLICATION_X_FONT_OPENTYPE,
+@@ -730,8 +740,8 @@ const std::vector<std::string_view> &getFileExtensions(ContentType contentType)
+         for (const auto &e : fileTypeDatabase_)
+             if (!e.first.empty())
+                 extensionMap_[e.second.second].push_back(e.first);
+         // Add deprecated
+-        extensionMap_[CT_APPLICATION_X_JAVASCRIPT] =
++        extensionMap_[kLegacyApplicationXJavascript] =
+             extensionMap_[CT_TEXT_JAVASCRIPT];
+         extensionMap_[CT_TEXT_XML] = extensionMap_[CT_APPLICATION_XML];
+     });
+diff --git a/lib/tests/unittests/FileTypeTest.cc b/lib/tests/unittests/FileTypeTest.cc
+--- a/lib/tests/unittests/FileTypeTest.cc
++++ b/lib/tests/unittests/FileTypeTest.cc
+@@ -43,8 +43,8 @@
+                 auto dummyFile{std::string("dummy.").append(ext)};
+                 // Handle multiple mime types by setting the default ContentType
+-                if (contentType == CT_APPLICATION_X_JAVASCRIPT)
++                if (contentType == static_cast<ContentType>(CT_TEXT_JAVASCRIPT - 1))
+                     contentType = CT_TEXT_JAVASCRIPT;
+                 if (contentType == CT_TEXT_XML)
+                     contentType = CT_APPLICATION_XML;
