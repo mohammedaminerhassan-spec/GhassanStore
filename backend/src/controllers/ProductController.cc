@@ -317,7 +317,7 @@ void scheduleProductVisualModeration(const std::string& id,
                         "COALESCE(p.category,'') AS category,"
                         "md5(COALESCE(p.logo_uri,'') || '|' || COALESCE(p.images_uris_json::text,'') || '|' || COALESCE(p.images_uris,'')) AS image_digest,"
                         "v.url "
-                        "FROM products p CROSS JOIN LATERAL ("
+                        "FROM products p LEFT JOIN LATERAL ("
                         " SELECT NULLIF(p.logo_uri,'') AS url "
                         " UNION ALL "
                         " SELECT NULLIF(img.url,'') AS url FROM jsonb_array_elements_text("
@@ -333,9 +333,33 @@ void scheduleProductVisualModeration(const std::string& id,
                         id, expectedTitle, expectedDescription, expectedCategory);
                     if (rows.empty()) return;
 
+                    // Text classification also runs off the request path. The specialized
+                    // safeguard model returns only a policy verdict; it does not rewrite copy.
+                    const auto textResult = vision->moderate(
+                        expectedTitle, expectedCategory, expectedDescription, "ar", 6L);
+                    if (textResult.providerFailed) {
+                        LOG_WARN << "product-moderation: text provider failed; product remains pending id=" << id;
+                        return;
+                    }
+                    const std::string imageDigestAtCheck = rows[0]["image_digest"].as<std::string>();
+                    if (!textResult.isSafe) {
+                        const auto rejected = db->execSqlSync(
+                            "UPDATE products SET is_visible=false,moderation_status='rejected' "
+                            "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                            "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
+                            "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,''))=$5 RETURNING id",
+                            id, expectedTitle, expectedDescription, expectedCategory, imageDigestAtCheck);
+                        if (!rejected.empty()) {
+                            invalidateProductModerationCaches(id);
+                            LOG_WARN << "product-moderation: text rejected id=" << id;
+                        }
+                        return;
+                    }
+
                     std::string imageDigest;
                     std::vector<std::string> imageUrls;
                     bool invalidUrl = false;
+                    bool hasStoredMedia = false;
                     auto appendPublicUrl = [&](std::string url) {
                         const auto first = url.find_first_not_of(" \t\r\n");
                         if (first == std::string::npos) return;
@@ -367,11 +391,16 @@ void scheduleProductVisualModeration(const std::string& id,
 
                     for (const auto& row : rows) {
                         if (imageDigest.empty()) imageDigest = row["image_digest"].as<std::string>();
-                        appendPublicUrl(row["url"].as<std::string>());
+                        if (!row["url"].isNull()) {
+                            const std::string rawUrl = row["url"].as<std::string>();
+                            if (!rawUrl.empty() && rawUrl != "default_logo") hasStoredMedia = true;
+                            appendPublicUrl(rawUrl);
+                        }
                     }
-                    // Never auto-approve if a stored media URL cannot be
-                    // safely and publicly inspected by the vision provider.
-                    if (invalidUrl || imageUrls.empty() || imageUrls.size() > 13 || imageDigest.empty()) {
+                    // With no actual media, a successful text verdict is enough.
+                    // If media exists but cannot be inspected, keep the item hidden.
+                    if (invalidUrl || (hasStoredMedia && imageUrls.empty()) ||
+                        imageUrls.size() > 13 || imageDigest.empty()) {
                         LOG_WARN << "product-vision: invalid/empty media set; product remains pending id=" << id;
                         return;
                     }
