@@ -136,6 +136,33 @@ class ReelUploadWorker @AssistedInject constructor(
             } catch (e: Exception) {
                 Log.w(TAG, "Thumbnail gen/upload failed for reel=$reelId: ${e.message}")
             }
+            val videoUri = android.net.Uri.parse(outbox.localVideoUri)
+            val durationMs = FFmpegEngine.probeVideo(workerContext, videoUri)
+                .getOrNull()?.durationMs ?: 0L
+            val sampledFrames = FFmpegEngine.generateModerationFrames(
+                workerContext, videoUri, durationMs / 1000f
+            ).getOrElse {
+                throw IllegalStateException("moderation frame extraction failed: ${it.message}")
+            }
+            val moderationFrameUrls = mutableListOf<String>()
+            try {
+                for (frame in sampledFrames) {
+                    val frameUrl = try {
+                        shopRepository.uploadToCdn(frame.absolutePath)
+                    } finally {
+                        runCatching { frame.delete() }
+                    }
+                    if (frameUrl.isBlank()) {
+                        throw IllegalStateException("moderation frame upload returned an empty URL")
+                    }
+                    moderationFrameUrls += frameUrl
+                }
+            } finally {
+                sampledFrames.forEach { runCatching { it.delete() } }
+            }
+            if (moderationFrameUrls.size != 3) {
+                throw IllegalStateException("three moderation frames are required")
+            }
             val ownerBeforePublish = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
             if (ownerBeforePublish.isNullOrBlank() || ownerBeforePublish != outbox.merchantId) {
                 shopDao.updateReelOutboxStatus(reelId, "PENDING")
@@ -150,7 +177,8 @@ class ReelUploadWorker @AssistedInject constructor(
                     thumbnailUri = remoteThumbnail,
                     description = outbox.description,
                     merchantId = outbox.merchantId,
-                    merchantName = outbox.merchantName
+                    merchantName = outbox.merchantName,
+                    moderationFrameUrls = moderationFrameUrls
                 )
             )
             val body = resp.body()
