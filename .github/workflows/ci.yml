@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-\${{ github.workflow }}-\${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -20,8 +20,7 @@ jobs:
     timeout-minutes: 45
     steps:
       # Checkout initializes an empty Git repository before fetching. Set the
-      # runner's default branch explicitly so Git does not print its master-name
-      # hint in every fresh job. This changes no project branch or source code.
+      # runner's default branch explicitly to avoid Git's master-name hint.
       - name: Set Git default branch
         run: git config --global init.defaultBranch main
 
@@ -84,16 +83,74 @@ jobs:
         run: ./gradlew :app:testDebugUnitTest --no-daemon --warning-mode=all -PKEYSTORE_PATH=/tmp/ci-not-used.jks
 
   backend:
-    name: Backend Docker build
+    name: Backend unit, compose validation, and runtime smoke tests
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: postgres:15.7-alpine
+        env:
+          POSTGRES_DB: ghassanstore
+          POSTGRES_USER: ghassan
+          POSTGRES_PASSWORD: ci-test-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ghassan -d ghassanstore"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping | grep PONG"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
-      # Each job uses a fresh runner, so configure Git separately in this job.
       - name: Set Git default branch
         run: git config --global init.defaultBranch main
 
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Build production image
-        run: docker build --file backend/Dockerfile --tag ghassanstore-backend:ci --build-arg BUILD_JOBS=2 backend
+      - name: Validate Docker Compose configuration
+        env:
+          # Dummy CI-only values satisfy required Compose interpolation; no
+          # service is deployed with these values.
+          DATABASE_URL: postgresql://ghassan:ci-placeholder@db:5432/ghassanstore?sslmode=disable
+          REDIS_PASSWORD: ci-placeholder
+          JWT_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        run: docker compose --project-directory backend -f backend/docker-compose.yml config --quiet
+
+      - name: Build production image and run backend unit tests
+        run: docker build --file backend/Dockerfile --tag ghassanstore-backend:ci --build-arg BUILD_JOBS=2 --build-arg BUILD_TESTS=ON backend
+
+      - name: Run backend runtime smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="ghassanstore-backend-smoke"
+          cleanup() {
+            docker logs "$container" 2>&1 || true
+            docker rm -f "$container" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run --detach --name "$container" --network host \
+            --env ENV=staging \
+            --env "DATABASE_URL=postgresql://ghassan:ci-test-password@127.0.0.1:5432/ghassanstore?sslmode=disable" \
+            --env REDIS_URL=redis://127.0.0.1:6379 \
+            --env REDIS_PASSWORD= \
+            --env JWT_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+            --env DB_CONNS=2 \
+            --env REDIS_POOL_SIZE=2 \
+            --env DROGON_THREADS=2 \
+            --env USE_MIMALLOC=OFF \
+            --env STORAGE_MODE=local \
+            --env LRU_CACHE_MB=8 \
+            ghassanstore-backend:ci
+
+          bash backend/tests/smoke.sh http://127.0.0.1:8080
