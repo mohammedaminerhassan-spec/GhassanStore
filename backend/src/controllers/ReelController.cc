@@ -244,7 +244,21 @@ void scheduleReelModeration(const std::string& id,
                             int attempt = 0) {
     const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
         [id, expectedTitle, expectedCategory, expectedDescription, visibleAfterApproval, attempt]() {
+            bool claimed = false;
+            const auto releaseClaim = [&]() {
+                if (!claimed) return;
+                try {
+                    auto releaseDb = g_db ? g_db : drogon::app().getDbClient();
+                    if (releaseDb) releaseDb->execSqlSync(
+                        "UPDATE reels SET moderation_claimed_at=NULL WHERE id=$1 AND is_deleted=false "
+                        "AND moderation_status='pending' AND COALESCE(title,'')=$2 "
+                        "AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4",
+                        id, expectedTitle, expectedCategory, expectedDescription);
+                } catch (...) {}
+                claimed = false;
+            };
             const auto retryLater = [&]() {
+                releaseClaim();
                 if (attempt >= 3) return;
                 auto* loop = ::utils::reactorLoop();
                 if (!loop) return;
@@ -267,11 +281,14 @@ void scheduleReelModeration(const std::string& id,
                     return;
                 }
                 auto rows = db->execSqlSync(
-                    "SELECT moderation_frame_urls::text AS frame_json FROM reels "
+                    "UPDATE reels SET moderation_claimed_at=NOW() "
                     "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
-                    "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4",
+                    "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
+                    "AND (moderation_claimed_at IS NULL OR moderation_claimed_at < NOW() - INTERVAL '10 minutes') "
+                    "RETURNING moderation_frame_urls::text AS frame_json",
                     id, expectedTitle, expectedCategory, expectedDescription);
-                if (rows.empty()) return; // changed, deleted, or manually moderated
+                if (rows.empty()) return; // already claimed, changed, deleted, or manually moderated
+                claimed = true;
                 const std::string frameJson = rows[0]["frame_json"].as<std::string>();
                 Json::Value frameValue;
                 if (!::utils::parseFast(frameJson, frameValue) || !frameValue.isArray() || frameValue.size() != 3) {
@@ -998,6 +1015,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             // visible while the text+frame verdict is still running asynchronously.
             pushSet("is_visible", "false", "::boolean");
             pushSet("moderation_status", "pending");
+            pushSet("moderation_claimed_at", "", "::timestamptz");
             pushSet("moderation_publish_intent", visibleAfterModeration ? "true" : "false", "::boolean");
             responseVisible = false;
             responseModerationStatus = "pending";
