@@ -733,7 +733,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                                    id, product_id, video_uri, thumb, audio, finalDesc, title, cat, lang,
                                    mediaType, mimeType, std::to_string(fileSize),
                                    std::to_string(duration), std::to_string(width), std::to_string(height),
-                                   merchant_id, merchant_name, merchant_avatar, moderationFramesJson, visibleStr, moderationStatus);
+                                   merchant_id, merchant_name, merchant_avatar, moderationFramesJson, visibleStr, moderationStatus, "true");
         }
         if (ins.empty()) {
             try { trx->rollback(); } catch (...) {}
