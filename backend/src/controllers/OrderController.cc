@@ -187,10 +187,21 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             if (!trx) return err(k503ServiceUnavailable, "database_unavailable");
             try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
             auto prow = trx->execSqlSync(
-                "SELECT id,merchant_id,title,price,currency,quantity,is_deleted "
+                "SELECT id,merchant_id,title,price,currency,quantity,is_deleted,is_visible,moderation_status "
                 "FROM products WHERE id=$1 FOR UPDATE", productId);
             if (prow.empty()) { try { trx->rollback(); } catch (...) {} return err(k404NotFound, "product_not_found"); }
-            if (!prow[0]["is_deleted"].isNull() && prow[0]["is_deleted"].as<bool>()) {
+            bool deleted = true;
+            bool visible = false;
+            std::string moderationStatus;
+            try {
+                deleted = !prow[0]["is_deleted"].isNull() && prow[0]["is_deleted"].as<bool>();
+                visible = !prow[0]["is_visible"].isNull() && prow[0]["is_visible"].as<bool>();
+                moderationStatus = prow[0]["moderation_status"].as<std::string>();
+            } catch (...) {
+                // Unknown visibility/moderation state must fail closed.
+                deleted = true;
+            }
+            if (deleted || !visible || moderationStatus != "approved") {
                 try { trx->rollback(); } catch (...) {}
                 return err(k404NotFound, "product_not_found");
             }
