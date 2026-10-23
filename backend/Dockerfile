@@ -58,6 +58,7 @@ RUN cp config.json.template config.json
 ARG CACHEBUST=1
 ARG USE_MIMALLOC=ON
 COPY src ./src
+COPY tests ./tests
 RUN mkdir build && cd build \
  && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} -DGS_BUILD_TESTS=${BUILD_TESTS} \
  && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" \
