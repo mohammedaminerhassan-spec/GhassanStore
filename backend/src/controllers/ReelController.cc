@@ -575,6 +575,10 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                     moderationFrameUrls.push_back(frameUrl);
             }
         }
+        if (!moderationFrameUrls.empty() && moderationFrameUrls.size() != 3) {
+            Json::Value e; e["error"]="exactly_three_unique_moderation_frames_required";
+            auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        }
         Json::Value frameArray(Json::arrayValue);
         for (const auto& frameUrl : moderationFrameUrls) frameArray.append(frameUrl);
         const std::string moderationFramesJson = ::utils::jsonString(frameArray);
@@ -635,6 +639,20 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             return true;
         };
         if (respondExisting()) return;
+        // Sampled frame URLs must refer to unclaimed media assets uploaded by this
+        // same owner. A public URL alone is not sufficient authorization.
+        if (moderationFrameUrls.size() == 3) {
+            for (const auto& frameUrl : moderationFrameUrls) {
+                const auto ownedFrame = db->execSqlSync(
+                    "SELECT 1 FROM media_assets WHERE owner_id=$1 AND public_url=$2 "
+                    "AND deleted_at IS NULL AND COALESCE(ref_table,'')='' AND COALESCE(ref_id,'')='' LIMIT 1",
+                    uid, frameUrl);
+                if (ownedFrame.empty()) {
+                    Json::Value e; e["error"]="moderation_frame_not_owned_or_already_attached";
+                    auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+                }
+            }
+        }
         if (!product_id.empty()) {
             auto prow = db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND is_deleted=false", product_id);
             if (prow.empty()) {
