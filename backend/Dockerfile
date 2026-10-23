@@ -19,7 +19,7 @@ RUN set -eu; \
       if apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host \
          git g++ cmake make pkg-config libjsoncpp-dev libcurl4-openssl-dev libssl-dev \
          libpq-dev uuid-dev libhiredis-dev zlib1g-dev ca-certificates \
-         libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev; then \
+         libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev manpages-dev; then \
         install_ok=1; \
         break; \
       else \
