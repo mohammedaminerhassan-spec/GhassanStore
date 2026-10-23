@@ -270,7 +270,7 @@ fun ReelEditorScreen(
                 viewModel.repository.cancelScheduledReelUpload(reelId)
                 var remoteVideoForError = ""
                 if (online) {
-                    val serverOk = withContext(Dispatchers.IO) {
+                    val (serverOk, serverVisible) = withContext(Dispatchers.IO) {
                         val rv = viewModel.repository.uploadToCdn(persistentVideo) { p ->
                             viewModel.updateReelUploadProgress(reelId, 0.5f + p * 0.3f)
                         }
@@ -338,7 +338,7 @@ fun ReelEditorScreen(
                         }
                         kotlinx.coroutines.delay(50)
                         viewModel.updateReelUploadProgress(reelId, 0.95f)
-                        ok
+                        ok to serverVisible
                     }
                     if (!serverOk) throw IllegalStateException("server rejected reel ($remoteVideoForError)")
                     viewModel.finishReelUpload()
