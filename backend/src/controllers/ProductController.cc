@@ -287,8 +287,8 @@ void invalidateProductModerationCaches(const std::string& id) {
     ::utils::LruCache::incrementProductVersion();
 }
 
-// Product text checks remain on the request path, but any product with public
-// images stays hidden until each image has passed visual moderation. This task
+// Product text and image checks run asynchronously after the write. Public
+// media stays hidden until text and every stored image have passed moderation. This task
 // only carries media URLs and small text fields; image bytes never enter backend
 // memory. The snapshot/hash predicates prevent an older asynchronous result from
 // approving content that the merchant edited while the provider was processing.
@@ -325,11 +325,10 @@ void scheduleProductVisualModeration(const std::string& id,
                         "     CASE WHEN jsonb_array_length(p.images_uris_json)>0 THEN p.images_uris_json "
                         "          ELSE to_jsonb(string_to_array(COALESCE(p.images_uris,''), ',')) END "
                         "   ELSE to_jsonb(string_to_array(COALESCE(p.images_uris,''), ',')) END) AS img(url)"
-                        ") v "
+                        ") v ON true "
                         "WHERE p.id=$1 AND p.is_deleted=false AND p.is_visible=false "
                         "AND p.moderation_status='pending' AND p.title=$2 "
-                        "AND COALESCE(p.description,'')=$3 AND COALESCE(p.category,'')=$4 "
-                        "AND v.url IS NOT NULL",
+                        "AND COALESCE(p.description,'')=$3 AND COALESCE(p.category,'')=$4",
                         id, expectedTitle, expectedDescription, expectedCategory);
                     if (rows.empty()) return;
 
