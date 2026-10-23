@@ -1068,8 +1068,6 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             releaseClaim();
             throw;
         }
-        auto res = db->execSqlSync(
-            "UPDATE reels SET views_count=views_count+1 WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
         if (res.empty()) {
             releaseClaim();
             Json::Value e; e["error"] = "not_found";
