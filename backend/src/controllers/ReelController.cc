@@ -246,8 +246,16 @@ void scheduleReelModeration(const std::string& id,
         [id, expectedTitle, expectedCategory, expectedDescription, visibleAfterApproval, attempt]() {
             const auto retryLater = [&]() {
                 if (attempt >= 3) return;
-                scheduleReelModeration(id, expectedTitle, expectedCategory, expectedDescription,
-                                       visibleAfterApproval, attempt + 1);
+                auto* loop = ::utils::reactorLoop();
+                if (!loop) return;
+                const int nextAttempt = attempt + 1;
+                const double delaySeconds = 5.0 * static_cast<double>(nextAttempt);
+                loop->runAfter(delaySeconds,
+                    [id, expectedTitle, expectedCategory, expectedDescription,
+                     visibleAfterApproval, nextAttempt]() {
+                        scheduleReelModeration(id, expectedTitle, expectedCategory,
+                                               expectedDescription, visibleAfterApproval, nextAttempt);
+                    });
             };
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
