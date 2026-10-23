@@ -247,7 +247,7 @@ void testReelViewBatcher() {
     constexpr int incrementsPerThread = 500;
     std::vector<std::thread> writers;
     for (int t = 0; t < threadCount; ++t) {
-        writers.emplace_back([] {
+        writers.emplace_back([&batcher] {
             for (int i = 0; i < incrementsPerThread; ++i) {
                 (void)batcher.record("reel-concurrent");
             }
