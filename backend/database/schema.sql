@@ -125,6 +125,7 @@ CREATE TABLE IF NOT EXISTS reels (
     product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
     video_uri TEXT NOT NULL,
     thumbnail_uri TEXT NOT NULL DEFAULT '',
+    moderation_frame_urls JSONB NOT NULL DEFAULT '[]'::jsonb,
     audio_uri TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL DEFAULT '',
@@ -162,6 +163,7 @@ ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS duration_seconds INTEGER NO
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS width INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS height INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
+ALTER TABLE IF EXISTS reels ADD COLUMN IF NOT EXISTS moderation_frame_urls JSONB NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_reels_media_metadata ON reels(media_type, duration_seconds) WHERE is_deleted=false AND is_visible=true;
 CREATE INDEX IF NOT EXISTS idx_reels_moderation_status ON reels(moderation_status) WHERE is_deleted=false;
 CREATE TABLE IF NOT EXISTS followers (
