@@ -715,7 +715,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::boolean,$21,$22::boolean) ON CONFLICT (id) DO NOTHING RETURNING id";
         const std::string sqlWithoutProduct =
             "INSERT INTO reels (id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
-            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,moderation_frame_urls,is_visible,moderation_status) "
+            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,moderation_frame_urls,is_visible,moderation_status,moderation_publish_intent) "
             "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::boolean,$20,$21::boolean) ON CONFLICT (id) DO NOTHING RETURNING id";
         auto trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
