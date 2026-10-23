@@ -177,6 +177,12 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            // Mockito/Byte Buddy appends instrumentation classes to the bootstrap
+            // class path in test workers. Disable CDS in test JVMs rather than
+            // emitting a startup warning about a feature that cannot be used.
+            all {
+                it.jvmArgs("-Xshare:off")
+            }
         }
     }
 }
