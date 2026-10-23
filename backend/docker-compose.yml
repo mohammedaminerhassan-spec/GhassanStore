@@ -63,6 +63,7 @@ services:
       - ./database/41_drop_dead_delivery_tables.sql:/docker-entrypoint-initdb.d/41-drop-dead-delivery-tables.sql:ro
       - ./database/42_reel_moderation_frames.sql:/docker-entrypoint-initdb.d/42-reel-moderation-frames.sql:ro
       - ./database/43_reel_moderation_publish_intent.sql:/docker-entrypoint-initdb.d/43-reel-moderation-publish-intent.sql:ro
+      - ./database/44_reel_moderation_claim_lease.sql:/docker-entrypoint-initdb.d/44-reel-moderation-claim-lease.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
