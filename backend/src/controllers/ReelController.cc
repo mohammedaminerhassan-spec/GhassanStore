@@ -643,10 +643,13 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         // same owner. A public URL alone is not sufficient authorization.
         if (moderationFrameUrls.size() == 3) {
             for (const auto& frameUrl : moderationFrameUrls) {
+                const std::string localFramePath = ::utils::MediaCleanup::localRelativePath(frameUrl);
                 const auto ownedFrame = db->execSqlSync(
-                    "SELECT 1 FROM media_assets WHERE owner_id=$1 AND public_url=$2 "
-                    "AND deleted_at IS NULL AND COALESCE(ref_table,'')='' AND COALESCE(ref_id,'')='' LIMIT 1",
-                    uid, frameUrl);
+                    "SELECT 1 FROM media_assets WHERE owner_id=$1 AND deleted_at IS NULL "
+                    "AND COALESCE(ref_table,'')='' AND COALESCE(ref_id,'')='' "
+                    "AND ((storage_kind='object' AND public_url=$2) "
+                    "OR (storage_kind='local' AND local_path=$3)) LIMIT 1",
+                    uid, frameUrl, localFramePath);
                 if (ownedFrame.empty()) {
                     Json::Value e; e["error"]="moderation_frame_not_owned_or_already_attached";
                     auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
