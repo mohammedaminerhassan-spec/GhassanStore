@@ -362,6 +362,39 @@ void scheduleReelModeration(const std::string& id,
     }
 }
 }
+
+// Recover a bounded batch of interrupted moderation jobs after process startup.
+// Recovered reels stay hidden until text + frame moderation completes.
+void ReelController::recoverPendingModeration() {
+    if (!::utils::WorkerPools::analyticsPool().enqueue([] {
+        try {
+            auto db = g_db ? g_db : drogon::app().getDbClient();
+            if (!db) {
+                LOG_WARN << "reel-moderation recovery skipped: database unavailable";
+                return;
+            }
+            const auto rows = db->execSqlSync(
+                "SELECT id, COALESCE(title,'') AS title, COALESCE(category,'') AS category, "
+                "COALESCE(description,'') AS description FROM reels "
+                "WHERE is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                "ORDER BY created_at ASC LIMIT 200");
+            for (const auto& row : rows) {
+                scheduleReelModeration(row["id"].as<std::string>(),
+                    row["title"].as<std::string>(), row["category"].as<std::string>(),
+                    row["description"].as<std::string>(), false);
+            }
+            if (!rows.empty()) LOG_INFO << "reel-moderation recovery queued " << rows.size()
+                                        << " pending reels (startup batch limit 200)";
+        } catch (const std::exception& e) {
+            LOG_WARN << "reel-moderation recovery failed: " << e.what();
+        } catch (...) {
+            LOG_WARN << "reel-moderation recovery failed: unknown error";
+        }
+    })) {
+        LOG_WARN << "reel-moderation recovery skipped: analytics pool saturated";
+    }
+}
+
 void ReelController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     // Fast path: a feed page that is already in the in-process L1 map is
     // answered straight from the I/O thread.
