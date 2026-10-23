@@ -542,6 +542,38 @@ bool RedisCache::del(const std::string& key){
     return false;
 #endif
 }
+bool RedisCache::setIfAbsentWithTtl(const std::string& key, const std::string& value,
+                                       int ttlSec, bool& inserted) {
+#ifdef HAVE_HIREDIS
+    if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
+    if (!available_.load() && !probe()) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
+    bool borrowed = false;
+    try {
+        static const std::string script =
+            "local r = redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', ARGV[2]) "
+            "if r then return 1 else return 0 end";
+        std::vector<std::string> keys{key};
+        std::vector<std::string> args{value, std::to_string(ttlSec)};
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
+        borrowed = true;
+        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
+        auto reply = conn.recv();
+        if (!reply || reply->type != REDIS_REPLY_INTEGER) { recordFailure(); return false; }
+        inserted = reply->integer == 1;
+        recordSuccess();
+        return true;
+    } catch (...) {
+        if (borrowed) recordFailure();
+        return false;
+    }
+#else
+    (void)key; (void)value; (void)ttlSec; (void)inserted;
+    return false;
+#endif
+}
 bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out){
 #ifdef HAVE_HIREDIS
     if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
