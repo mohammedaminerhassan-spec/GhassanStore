@@ -302,7 +302,7 @@ void scheduleProductVisualModeration(const std::string& id,
         return;
     }
     loop->runAfter(5.0, [id, expectedTitle, expectedDescription, expectedCategory]() {
-        const bool queued = ::utils::WorkerPools::aiPool().enqueue(
+        const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
             [id, expectedTitle, expectedDescription, expectedCategory]() {
                 try {
                     auto db = g_db ? g_db : drogon::app().getDbClient();
