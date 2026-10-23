@@ -85,7 +85,9 @@ data class ConversationReadDto(
     @Json(name = "unreadCount") val unreadCount: Int = 0,
     @Json(name = "unread_count") val unreadCountSnake: Int = 0
 ) {
-    val count: Int get() = unreadCount + unreadCountSnake
+    // The backend emits either camelCase or snake_case depending on the
+    // code path, never both. Summing them doubles the real count.
+    val count: Int get() = maxOf(unreadCount, unreadCountSnake)
 }
 @JsonClass(generateAdapter = true)
 data class ModerationCheckRequest(

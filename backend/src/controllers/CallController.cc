@@ -53,13 +53,8 @@ private:
     std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> calls_;
 } callInitiateLimiter;
 static std::atomic<int> s_activeRingingCalls{0};
-static std::atomic<bool> s_ringingCountInitialized{false};
 }
 void CallController::expireStaleRingingCalls() noexcept {
-    // The first sweep after restart must expire persisted ringing calls and rebuild
-    // the counter. Later empty sweeps can skip a DB round-trip and let Neon sleep.
-    if (s_ringingCountInitialized.load(std::memory_order_relaxed) &&
-        s_activeRingingCalls.load(std::memory_order_relaxed) <= 0) return;
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) return;
@@ -82,7 +77,7 @@ void CallController::expireStaleRingingCalls() noexcept {
                 ChatWsController::sendToUser(calleeId, ws);
             LOG_INFO << "call_missed: expired call id=" << callId;
         }
-        if (!stale.empty() && s_ringingCountInitialized.load(std::memory_order_relaxed)) {
+        if (!stale.empty()) {
             int current = s_activeRingingCalls.load(std::memory_order_relaxed);
             while (current > 0) {
                 const int next = std::max(0, current - static_cast<int>(stale.size()));
@@ -90,17 +85,15 @@ void CallController::expireStaleRingingCalls() noexcept {
                         std::memory_order_relaxed, std::memory_order_relaxed)) break;
             }
         }
-        if (!s_ringingCountInitialized.load(std::memory_order_relaxed)) {
-            try {
-                auto active = db->execSqlSync(
-                    "SELECT COUNT(*) AS active_count FROM calls WHERE status='ringing' "
-                    "AND ring_expires_at IS NOT NULL AND ring_expires_at > NOW()");
-                if (!active.empty()) {
-                    s_activeRingingCalls.store(active[0]["active_count"].as<int>(), std::memory_order_relaxed);
-                    s_ringingCountInitialized.store(true, std::memory_order_relaxed);
-                }
-            } catch (...) {}
-        }
+        // Periodic reconciliation: rebuild counter from DB to correct any drift
+        try {
+            auto active = db->execSqlSync(
+                "SELECT COUNT(*) AS active_count FROM calls WHERE status='ringing' "
+                "AND ring_expires_at IS NOT NULL AND ring_expires_at > NOW()");
+            if (!active.empty()) {
+                s_activeRingingCalls.store(active[0]["active_count"].as<int>(), std::memory_order_relaxed);
+            }
+        } catch (...) {}
     } catch (...) {}
 }
 void CallController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {

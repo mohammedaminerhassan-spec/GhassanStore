@@ -42,14 +42,24 @@ public:
     bool allow(const std::string& key, int cap, std::chrono::seconds window) {
         const auto now = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lk(mtx_);
-        if (++sweep_ >= 64) {
+        // Sweep every 32 calls (not 64) to bound memory under high concurrency.
+        if (++sweep_ >= 32) {
             sweep_ = 0;
+            // Erase entries whose last activity is older than the window + 60s
+            // grace. This covers BOTH inactive users (old last_hit) AND active
+            // users whose sliding window has fully expired (all timestamps are
+            // old). Previously only entries idle for > 5 min were evicted, so
+            // an active user with an expired window was never cleaned up.
             for (auto it = hits_.begin(); it != hits_.end();) {
-                if (!it->second.empty() && now - it->second.back() > std::chrono::minutes(5))
+                const auto& v = it->second;
+                const bool allExpired = v.empty() ||
+                    (now - v.back() > window + std::chrono::seconds(60));
+                if (allExpired)
                     it = hits_.erase(it);
                 else
                     ++it;
             }
+            // Hard cap: evict the 25% stalest entries when map is full.
             if (hits_.size() >= kMaxKeys) {
                 std::vector<std::pair<steady_time, std::string>> ages;
                 ages.reserve(hits_.size());
@@ -65,6 +75,8 @@ public:
             }
         }
         auto& v = hits_[key];
+        // Always prune expired timestamps on access — not only during sweep —
+        // so per-entry vectors do not grow unbounded between sweep cycles.
         v.erase(std::remove_if(v.begin(), v.end(),
             [&](const auto& t) { return now - t > window; }), v.end());
         if (static_cast<int>(v.size()) >= cap) return false;
@@ -72,7 +84,9 @@ public:
         return true;
     }
 private:
-    static constexpr size_t kMaxKeys = 20000;
+    // Lower than the old 20 000: each entry holds a vector<steady_time> plus
+    // an unordered_map node (~80 B + vector data). 5 000 active keys ≈ 2-4 MB.
+    static constexpr size_t kMaxKeys = 5000;
     std::mutex mtx_;
     unsigned sweep_ = 0;
     std::unordered_map<std::string, std::vector<steady_time>> hits_;

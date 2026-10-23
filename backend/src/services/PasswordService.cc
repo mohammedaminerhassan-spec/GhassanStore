@@ -73,11 +73,10 @@ std::string PasswordService::dummyHash() {
     // leaked whether an account existed. 64 base64 characters decode to
     // exactly 48 bytes, so the burn actually happens now.
     //
-    // The iteration count is never lower than the historical default, so the
-    // "unknown account" path stays at least as expensive as a verification
-    // against a normally hashed account.
-    const int iters = configuredIterations() > kIterations ? configuredIterations() : kIterations;
-    return std::string("PBKDF2$") + std::to_string(iters) + "$" + std::string(64, 'A');
+    // Always use the fixed kIterations (600k) to prevent timing attacks when
+    // PBKDF2_ITERATIONS is lowered. The dummy hash must always be at least as
+    // expensive as the strongest configured hash.
+    return std::string("PBKDF2$") + std::to_string(kIterations) + "$" + std::string(64, 'A');
 }
 bool PasswordService::hashPbkdf2(const std::string& password, std::string& outHash) {
     if (password.empty() || password.size() > kMaxPasswordBytes) return false;

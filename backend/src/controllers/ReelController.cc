@@ -29,10 +29,10 @@ const char* const kReelSelect =
     "COALESCE(r.file_size,0) AS file_size,COALESCE(r.duration_seconds,0) AS duration_seconds,"
     "COALESCE(r.width,0) AS width,COALESCE(r.height,0) AS height,"
     "r.views_count,r.likes_count,r.comments_count,r.merchant_id,r.merchant_name,"
-    "COALESCE(NULLIF(r.merchant_avatar,''),COALESCE(m.avatar_uri,'')) AS merchant_avatar,"
+    "COALESCE(r.merchant_avatar,'') AS merchant_avatar,"
     "COALESCE(r.moderation_status,'approved') AS moderation_status,"
     "r.date_added,r.created_at "
-    "FROM reels r LEFT JOIN merchants m ON m.id = r.merchant_id ";
+    "FROM reels r ";
 const char* const kReelDetailCols =
     "SELECT id,COALESCE(product_id::text,'') AS product_id,video_uri,thumbnail_uri,"
     "COALESCE(audio_uri,'') AS audio_uri,COALESCE(description,'') AS description,"
@@ -189,34 +189,35 @@ std::string packReelListCache(const std::string& nextCursor, bool hasMore, std::
 }
 
 HttpResponsePtr reelListResponseFromCache(const std::string& cached, const char* hitVal) {
-    std::string cursorOut, bodyOut, hasMoreOut = "false", totalOut;
-    if (!cached.empty() && cached[0] != '[') {
-        const size_t p1 = cached.find('\n');
-        const size_t p2 = p1 == std::string::npos ? std::string::npos : cached.find('\n', p1 + 1);
-        const size_t p3 = p2 == std::string::npos ? std::string::npos : cached.find('\n', p2 + 1);
-        if (p1 != std::string::npos && p2 != std::string::npos && p3 != std::string::npos) {
-            cursorOut = cached.substr(0, p1);
-            hasMoreOut = cached.substr(p1 + 1, p2 - p1 - 1) == "1" ? "true" : "false";
-            totalOut = cached.substr(p2 + 1, p3 - p2 - 1);
-            bodyOut = cached.substr(p3 + 1);
-        } else {
-            bodyOut = cached;
+    std::string_view sv(cached);
+    std::string_view cursorOut;
+    std::string_view hasMoreOut = "false";
+    std::string_view totalOut;
+    std::string_view bodyOut = sv;
+
+    if (!sv.empty() && sv.front() != '[') {
+        const size_t p1 = sv.find('\n');
+        const size_t p2 = p1 == std::string_view::npos ? std::string_view::npos : sv.find('\n', p1 + 1);
+        const size_t p3 = p2 == std::string_view::npos ? std::string_view::npos : sv.find('\n', p2 + 1);
+        if (p1 != std::string_view::npos && p2 != std::string_view::npos && p3 != std::string_view::npos) {
+            cursorOut = sv.substr(0, p1);
+            hasMoreOut = (sv.substr(p1 + 1, p2 - p1 - 1) == "1") ? "true" : "false";
+            totalOut = sv.substr(p2 + 1, p3 - p2 - 1);
+            bodyOut = sv.substr(p3 + 1);
         }
-    } else {
-        bodyOut = cached;
     }
     auto r = HttpResponse::newHttpResponse();
-    // Move instead of copy: the reel feed payload is tens of kilobytes.
-    r->setBody(std::move(bodyOut));
+    r->setBody(std::string(bodyOut.data(), bodyOut.size()));
     ::utils::markJson(r);
     r->addHeader("X-Cache", hitVal);
     r->addHeader("Cache-Control", "public, max-age=10, stale-while-revalidate=30");
-    r->addHeader("X-Has-More", hasMoreOut);
+    r->addHeader("X-Has-More", std::string(hasMoreOut));
     if (!cursorOut.empty()) {
-        r->addHeader("X-Next-Cursor", cursorOut);
-        r->addHeader("X-Prefetch-Next", cursorOut);
+        std::string c(cursorOut);
+        r->addHeader("X-Next-Cursor", c);
+        r->addHeader("X-Prefetch-Next", c);
     }
-    if (!totalOut.empty()) r->addHeader("X-Total-Count", totalOut);
+    if (!totalOut.empty()) r->addHeader("X-Total-Count", std::string(totalOut));
     return r;
 }
 
@@ -310,7 +311,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return; }
         drogon::orm::Result res{nullptr};
         if (hasCursor) {
-            const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND COALESCE(r.moderation_status,'approved')='approved' AND (r.date_added < $1 OR (r.date_added = $1 AND r.id < $2))";
+            const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND r.moderation_status='approved' AND (r.date_added < $1 OR (r.date_added = $1 AND r.id < $2))";
             if (!merchantId.empty()) {
                 res = db->execSqlSync(
                     std::string(kReelSelect) + boundary + " AND r.merchant_id=$3" +
@@ -323,7 +324,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
                     cursorDate, cursorId);
             }
         } else {
-            const std::string baseWhere = " WHERE r.is_deleted=false AND r.is_visible=true AND COALESCE(r.moderation_status,'approved')='approved'";
+            const std::string baseWhere = " WHERE r.is_deleted=false AND r.is_visible=true AND r.moderation_status='approved'";
             if (!merchantId.empty()) {
                 res = db->execSqlSync(
                     std::string(kReelSelect) + baseWhere + " AND r.merchant_id=$1" +

@@ -260,7 +260,9 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             auto created = ::utils::jsonResponse(out);
             created->setStatusCode(k201Created);
             trx.reset();
-            notifyStatusChange(db, merchantId, finalId, "pending");
+            if (!duplicate) {
+                notifyStatusChange(db, merchantId, finalId, "pending");
+            }
             return created;
         } catch (const drogon::orm::DrogonDbException& e) {
             if (trx) { try { trx->rollback(); } catch (...) {} }

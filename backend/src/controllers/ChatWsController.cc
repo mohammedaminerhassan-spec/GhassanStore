@@ -84,6 +84,7 @@ public:
     }
     ~HeartbeatExecutor() { stop(); }
     void submit(std::vector<WsSnapshot> toPing, std::vector<WsSnapshot> toClose, std::string pingStr) {
+        startOnce();
         {
             std::lock_guard<std::mutex> lk(mtx_);
             // "Latest snapshot wins". The previous implementation kept a
@@ -131,7 +132,7 @@ bool isWsBannedCached(const std::string& userId, bool& known) {
     // Same cache key as the HTTP path (utils::AuthGuard.h) so that a ban is
     // only looked up once and invalidated by a single delete.
     const std::string key = ::utils::banCacheKey(userId);
-    if (auto c = ::utils::LruCache::instance().get(key)) {
+    if (auto c = ::utils::LruCache::instance().getShared(key)) {
         // Authorization cache values must be canonical. A malformed entry is
         // unknown, not an implicit "not banned" result; the caller will use
         // the coalesced asynchronous Redis/DB verification path.
@@ -309,19 +310,9 @@ void ChatWsController::periodicCleanup() {
     try {
         for (auto& sh : shards_) {
             std::lock_guard<std::mutex> lk(sh.mtx);
-            for (auto it = sh.msgCount.begin(); it != sh.msgCount.end();) {
-                if (sh.conns.find(it->first) == sh.conns.end())
-                    it = sh.msgCount.erase(it);
-                else ++it;
-            }
-            for (auto it = sh.lastMsgTime.begin(); it != sh.lastMsgTime.end();) {
-                if (sh.conns.find(it->first) == sh.conns.end())
-                    it = sh.lastMsgTime.erase(it);
-                else ++it;
-            }
-            for (auto it = sh.lastSeen.begin(); it != sh.lastSeen.end();) {
-                if (sh.conns.find(it->first) == sh.conns.end())
-                    it = sh.lastSeen.erase(it);
+            for (auto it = sh.users.begin(); it != sh.users.end();) {
+                if (it->second.conns.empty())
+                    it = sh.users.erase(it);
                 else ++it;
             }
         }
@@ -331,31 +322,30 @@ bool ChatWsController::checkRateLimit(const std::string& userId){
     const auto now = std::chrono::steady_clock::now();
     auto& s = shards_[shardIdx(userId)];
     std::lock_guard<std::mutex> lk(s.mtx);
-    if (s.lastMsgTime.size() > 5000) {
-        for (auto it = s.lastMsgTime.begin(); it != s.lastMsgTime.end();) {
-            const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
+    if (s.users.size() > 5000) {
+        for (auto it = s.users.begin(); it != s.users.end();) {
+            const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second.lastMsgTime).count();
             if (age > 120) {
-                s.msgCount.erase(it->first);
-                it = s.lastMsgTime.erase(it);
+                it = s.users.erase(it);
             } else {
                 ++it;
             }
         }
     }
-    auto it = s.lastMsgTime.find(userId);
-    if (it == s.lastMsgTime.end()) {
-        s.lastMsgTime[userId] = now;
-        s.msgCount[userId] = 1;
+    auto& ud = s.users[userId];
+    if (ud.lastMsgTime.time_since_epoch().count() == 0) {
+        ud.lastMsgTime = now;
+        ud.msgCount = 1;
         return true;
     }
-    const auto diff = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
+    const auto diff = std::chrono::duration_cast<std::chrono::seconds>(now - ud.lastMsgTime).count();
     if (diff >= 1) {
-        it->second = now;
-        s.msgCount[userId] = 1;
+        ud.lastMsgTime = now;
+        ud.msgCount = 1;
         return true;
     }
-    if (s.msgCount[userId] >= 20) return false;
-    ++s.msgCount[userId];
+    if (ud.msgCount >= 20) return false;
+    ++ud.msgCount;
     return true;
 }
 void ChatWsController::startHeartbeatOnce() {
@@ -371,11 +361,10 @@ void ChatWsController::startHeartbeatOnce() {
             std::vector<WsSnapshot> toClose;
             for (auto& sh : shards_) {
                 std::lock_guard<std::mutex> lk(sh.mtx);
-                for (auto& [uid, set] : sh.conns) {
-                    auto seenIt = sh.lastSeen.find(uid);
-                    bool idle = (seenIt != sh.lastSeen.end() &&
-                                 std::chrono::duration_cast<std::chrono::seconds>(now - seenIt->second).count() > kIdleTimeoutSec);
-                    for (auto& c : set) {
+                for (auto& [uid, ud] : sh.users) {
+                    bool idle = (ud.lastSeen.time_since_epoch().count() != 0 &&
+                                 std::chrono::duration_cast<std::chrono::seconds>(now - ud.lastSeen).count() > kIdleTimeoutSec);
+                    for (auto& c : ud.conns) {
                         if (!c) continue;
                         if (idle) toClose.push_back({c, uid, true});
                         else toPing.push_back({c, uid, false});
@@ -401,9 +390,9 @@ void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, 
     {
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);
-        s.conns[userId].insert(wsConn);
+        s.users[userId].conns.insert(wsConn);
         const auto now = std::chrono::steady_clock::now();
-        s.lastSeen[userId] = now;
+        s.users[userId].lastSeen = now;
     }
     g_liveConns.fetch_add(1, std::memory_order_relaxed);
     startHeartbeatOnce();
@@ -411,12 +400,11 @@ void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, 
     if (overCapacity) {
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);
-        auto it = s.conns.find(userId);
-        if (it != s.conns.end()) {
-            it->second.erase(wsConn);
-            if (it->second.empty()) {
-                s.conns.erase(it);
-                s.lastSeen.erase(userId);
+        auto it = s.users.find(userId);
+        if (it != s.users.end()) {
+            it->second.conns.erase(wsConn);
+            if (it->second.conns.empty()) {
+                s.users.erase(it);
             }
         }
         g_liveConns.fetch_sub(1, std::memory_order_relaxed);
@@ -587,7 +575,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
     {
         auto& s = shards_[shardIdx(senderId)];
         std::lock_guard<std::mutex> lk(s.mtx);
-        s.lastSeen[senderId] = std::chrono::steady_clock::now();
+        s.users[senderId].lastSeen = std::chrono::steady_clock::now();
     }
     const std::string msgType = j.get("type", "").asString();
     if (ctx && ctx->analytics && msgType != "pong" && msgType != "ping") {
@@ -1110,17 +1098,12 @@ void ChatWsController::handleConnectionClosed(const WebSocketConnectionPtr& wsCo
         bool removed = false;
         auto& s = shards_[shardIdx(uid)];
         std::lock_guard<std::mutex> lk(s.mtx);
-        auto it = s.conns.find(uid);
-        if (it != s.conns.end()) {
-            removed = it->second.erase(wsConn) > 0;
-            if (it->second.empty()) {
-                s.conns.erase(it);
-                s.lastSeen.erase(uid);
+        auto it = s.users.find(uid);
+        if (it != s.users.end()) {
+            removed = it->second.conns.erase(wsConn) > 0;
+            if (it->second.conns.empty()) {
+                s.users.erase(it);
             }
-        }
-        if (s.conns.find(uid) == s.conns.end()) {
-            s.msgCount.erase(uid);
-            s.lastMsgTime.erase(uid);
         }
         if (removed && g_liveConns.load(std::memory_order_relaxed) > 0)
             g_liveConns.fetch_sub(1, std::memory_order_relaxed);
@@ -1130,9 +1113,9 @@ void ChatWsController::handleConnectionClosed(const WebSocketConnectionPtr& wsCo
 bool ChatWsController::isUserConnected(const std::string& userId) {
     auto& s = shards_[shardIdx(userId)];
     std::lock_guard<std::mutex> lk(s.mtx);
-    auto it = s.conns.find(userId);
-    if (it == s.conns.end()) return false;
-    for (auto& c : it->second) {
+    auto it = s.users.find(userId);
+    if (it == s.users.end()) return false;
+    for (auto& c : it->second.conns) {
         try { if (c && c->connected()) return true; } catch (...) {}
     }
     return false;
@@ -1142,10 +1125,10 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
     {
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);
-        auto it = s.conns.find(userId);
-        if (it != s.conns.end() && !it->second.empty()) {
-            targets.reserve(it->second.size());
-            for (auto& c : it->second) {
+        auto it = s.users.find(userId);
+        if (it != s.users.end() && !it->second.conns.empty()) {
+            targets.reserve(it->second.conns.size());
+            for (auto& c : it->second.conns) {
                 try { if (c && c->connected()) targets.push_back(c); } catch (...) {}
             }
         }
@@ -1237,9 +1220,9 @@ bool ChatWsController::sendToUserOnLoop(const std::string& userId, const std::st
     {
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);
-        auto it = s.conns.find(userId);
-        if (it == s.conns.end() || it->second.empty()) return false;
-        for (auto& c : it->second) {
+        auto it = s.users.find(userId);
+        if (it == s.users.end() || it->second.conns.empty()) return false;
+        for (auto& c : it->second.conns) {
             try { if (c && c->connected()) targets.push_back(c); } catch (...) {}
         }
         if (targets.empty()) return false;

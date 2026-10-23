@@ -204,7 +204,7 @@ interface AiApiService {
     @GET("api/v1/reels/{id}/comments")
     suspend fun getReelComments(
         @Path("id") reelId: String,
-        @Query("limit") limit: Int = 200,
+        @Query("limit") limit: Int = 30,   // 200 was too heavy on device RAM and backend
         @Query("offset") offset: Int = 0
     ): Response<CommentListResponseDto>
     @POST("api/v1/reels/{id}/comments")

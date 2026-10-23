@@ -10,12 +10,12 @@ data class RankingSignalRequestDto(
 )
 @JsonClass(generateAdapter = true)
 data class RankedFeedRequestDto(
-    val product_ids: List<String>,
-    val user_id: String?,
-    val section: String,
-    val page: Int,
-    val page_size: Int,
-    val user_interests: List<String>?
+    @Json(name = "product_ids") val product_ids: List<String>,
+    @Json(name = "user_id") val user_id: String?,
+    @Json(name = "section") val section: String,
+    @Json(name = "page") val page: Int,
+    @Json(name = "page_size") val page_size: Int,
+    @Json(name = "user_interests") val user_interests: List<String>?
 )
 @JsonClass(generateAdapter = true)
 data class RankedFeedResponseDto(
@@ -42,16 +42,16 @@ data class RankedProductDto(
 )
 @JsonClass(generateAdapter = true)
 data class SearchRequestDto(
-    val query: String,
-    val page: Int,
-    val page_size: Int,
-    val category: String?,
-    val min_price: Double?,
-    val max_price: Double?,
-    val sort_by: String,
-    val typo_correction: Boolean,
-    val synonyms: Boolean,
-    val lang: String
+    @Json(name = "query") val query: String,
+    @Json(name = "page") val page: Int,
+    @Json(name = "page_size") val page_size: Int,
+    @Json(name = "category") val category: String?,
+    @Json(name = "min_price") val min_price: Double?,
+    @Json(name = "max_price") val max_price: Double?,
+    @Json(name = "sort_by") val sort_by: String,
+    @Json(name = "typo_correction") val typo_correction: Boolean,
+    @Json(name = "synonyms") val synonyms: Boolean,
+    @Json(name = "lang") val lang: String
 )
 @JsonClass(generateAdapter = true)
 data class SearchResponseDto(
@@ -90,12 +90,12 @@ data class SuggestionDto(
 )
 @JsonClass(generateAdapter = true)
 data class RecommendationRequestDto(
-    val user_id: String?,
-    val viewed_product_ids: List<String>,
-    val favorite_product_ids: List<String>,
-    val category_interests: List<String>,
-    val types: List<String>,
-    val limit_per_section: Int
+    @Json(name = "user_id") val user_id: String?,
+    @Json(name = "viewed_product_ids") val viewed_product_ids: List<String>,
+    @Json(name = "favorite_product_ids") val favorite_product_ids: List<String>,
+    @Json(name = "category_interests") val category_interests: List<String>,
+    @Json(name = "types") val types: List<String>,
+    @Json(name = "limit_per_section") val limit_per_section: Int
 )
 @JsonClass(generateAdapter = true)
 data class RecommendationResponseDto(

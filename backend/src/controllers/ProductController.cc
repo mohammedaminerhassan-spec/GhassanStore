@@ -27,7 +27,7 @@ using namespace drogon;
 namespace {
 std::string escapeLike(const std::string& s) {
     std::string o; o.reserve(s.size());
-    for (char c : s) { if (c == '%' || c == '_' || c == '\\') o.push_back('\\'); o.push_back(c); }
+    for (char c : s) { if (c == '%' || c == '_' || c == '!') o.push_back('!'); o.push_back(c); }
     return o;
 }
 constexpr size_t kMaxProductImages = 12;
@@ -221,28 +221,27 @@ void applyListHeaders(const HttpResponsePtr& resp, const std::string& cursorOut,
 }
 
 HttpResponsePtr listResponseFromCache(const std::string& cached, const char* hitVal, bool isPrivate) {
-    std::string cursorOut, bodyOut, hasMoreOut = "false", totalOut;
-    if (!cached.empty() && cached[0] != '[') {
-        const size_t p1 = cached.find('\n');
-        const size_t p2 = p1 == std::string::npos ? std::string::npos : cached.find('\n', p1 + 1);
-        const size_t p3 = p2 == std::string::npos ? std::string::npos : cached.find('\n', p2 + 1);
-        if (p1 != std::string::npos && p2 != std::string::npos && p3 != std::string::npos) {
-            cursorOut = cached.substr(0, p1);
-            hasMoreOut = cached.substr(p1 + 1, p2 - p1 - 1) == "1" ? "true" : "false";
-            totalOut = cached.substr(p2 + 1, p3 - p2 - 1);
-            bodyOut = cached.substr(p3 + 1);
-        } else {
-            bodyOut = cached;
+    std::string_view sv(cached);
+    std::string_view cursorOut;
+    std::string_view hasMoreOut = "false";
+    std::string_view totalOut;
+    std::string_view bodyOut = sv;
+
+    if (!sv.empty() && sv.front() != '[') {
+        const size_t p1 = sv.find('\n');
+        const size_t p2 = p1 == std::string_view::npos ? std::string_view::npos : sv.find('\n', p1 + 1);
+        const size_t p3 = p2 == std::string_view::npos ? std::string_view::npos : sv.find('\n', p2 + 1);
+        if (p1 != std::string_view::npos && p2 != std::string_view::npos && p3 != std::string_view::npos) {
+            cursorOut = sv.substr(0, p1);
+            hasMoreOut = (sv.substr(p1 + 1, p2 - p1 - 1) == "1") ? "true" : "false";
+            totalOut = sv.substr(p2 + 1, p3 - p2 - 1);
+            bodyOut = sv.substr(p3 + 1);
         }
-    } else {
-        bodyOut = cached;
     }
     auto resp = HttpResponse::newHttpResponse();
-    // Move the body instead of copying it: the feed payload is tens of
-    // kilobytes and this is the hottest response in the product.
-    resp->setBody(std::move(bodyOut));
+    resp->setBody(std::string(bodyOut.data(), bodyOut.size()));
     ::utils::markJson(resp);
-    applyListHeaders(resp, cursorOut, hasMoreOut, totalOut, hitVal, isPrivate);
+    applyListHeaders(resp, std::string(cursorOut), std::string(hasMoreOut), std::string(totalOut), hitVal, isPrivate);
     return resp;
 }
 
@@ -543,7 +542,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
             } else {
                 std::string pat = "%" + escapeLike(search) + "%";
                 const std::string ph = std::to_string(args.size() + argBase);
-                cond += " AND (title ILIKE $" + ph + " ESCAPE '\\' OR description ILIKE $" + ph + " ESCAPE '\\')";
+                cond += " AND (title ILIKE $" + ph + " ESCAPE '!' OR description ILIKE $" + ph + " ESCAPE '!')";
                 args.push_back(pat);
             }
         }
@@ -572,7 +571,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 if (!category.empty()) { likeCond += " AND category=$" + std::to_string(likeArgs.size() + argBase); likeArgs.push_back(category); }
                 const std::string pat = "%" + escapeLike(search) + "%";
                 const std::string ph = std::to_string(likeArgs.size() + argBase);
-                likeCond += " AND (title ILIKE $" + ph + " ESCAPE '\\' OR description ILIKE $" + ph + " ESCAPE '\\')"; 
+                likeCond += " AND (title ILIKE $" + ph + " ESCAPE '!' OR description ILIKE $" + ph + " ESCAPE '!')"; 
                 likeArgs.push_back(pat);
                 res = execWithArgs(likeCond, likeArgs);
             } catch (...) {}

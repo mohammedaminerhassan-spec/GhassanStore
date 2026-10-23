@@ -15,6 +15,8 @@ build/
 *.keystore
 google-services.json
 firebase-service-account.json
+backend/fcm-service.json
+fcm-service.json
 backend/.env
 app/firebase-service-account.json
 app/ghassanstor-*.json
@@ -75,9 +77,8 @@ backend/logs/
 *.log
 *.exe
 *.md
-# The engineering documents are part of the deliverable and are tracked.
-!ARCHITECTURE_REVIEW.md
-!PERFORMANCE_AND_SCALING.md
+*.tar
+
 # The forensic audit of the 2026-10-21 recordings stays on the disk only.
 audit-output/
 # The screen recordings are 30 MB of evidence: they stay on the disk and are

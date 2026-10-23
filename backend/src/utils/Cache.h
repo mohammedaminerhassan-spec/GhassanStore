@@ -16,6 +16,9 @@
 # define GS_HAVE_XXHASH 1
 # endif
 #endif
+#ifdef HAVE_HIREDIS
+#include <hiredis/hiredis.h>
+#endif
 namespace utils {
 class LruCache {
 public:

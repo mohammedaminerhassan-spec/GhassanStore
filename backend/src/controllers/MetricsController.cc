@@ -8,6 +8,7 @@
 #include "../utils/Governor.h"
 #include "../utils/Coalescer.h"
 #include "../utils/Presign.h"
+#include "../utils/MimallocStats.h"
 #include <chrono>
 #include <atomic>
 #include <cstdio>
@@ -221,6 +222,10 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
         line("# HELP ghassanstore_max_rss_kb Peak resident set size in KiB (Linux only).");
         line("# TYPE ghassanstore_max_rss_kb gauge");
         line("ghassanstore_max_rss_kb " + std::to_string(rss));
+    }
+    // mimalloc stats
+    if (::utils::MimallocStats::isEnabled()) {
+        ::utils::MimallocStats::appendToMetrics(out);
     }
     auto resp = HttpResponse::newHttpResponse();
     resp->setBody(std::move(out));

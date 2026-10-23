@@ -15,6 +15,7 @@
 #include "utils/Presign.h"
 #include "utils/FastJson.h"
 #include "utils/Governor.h"
+#include "utils/MemoryManager.h"
 #include "controllers/AuthController.h"
 #include "controllers/ChatWsController.h"
 #include "controllers/MediaController.h"
@@ -481,6 +482,7 @@ int main() {
             drogon::app().getLoop()->runEvery(30, [] {
                 if (!::utils::WorkerPools::callPool().enqueue([] { CallController::expireStaleRingingCalls(); }))
                     LOG_WARN << "main: call expiry sweep skipped (call queue full)";
+                ::utils::MemoryManager::trim(false);
             });
             drogon::app().getLoop()->runEvery(600, [] {
                 if (!::utils::WorkerPools::mediaPool().enqueue([] { sweepStaleUploadTmp(); }))

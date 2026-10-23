@@ -45,7 +45,7 @@ inline std::string escapeLike(const std::string& s) {
     std::string o;
     o.reserve(s.size());
     for (char c : s) {
-        if (c == '%' || c == '_' || c == '\\') o.push_back('\\');
+        if (c == '%' || c == '_' || c == '!') o.push_back('!');
         o.push_back(c);
     }
     return o;

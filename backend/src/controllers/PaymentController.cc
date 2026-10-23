@@ -27,7 +27,7 @@ using namespace drogon;
 namespace {
 std::string env(const char* k, const std::string& fallback = {}) {
     const char* v = std::getenv(k);
-    return v ? std::string(v) : fallback;
+    return (v && *v) ? std::string(v) : fallback;
 }
 drogon::orm::DbClientPtr dbClient() {
     if (g_db) return g_db;

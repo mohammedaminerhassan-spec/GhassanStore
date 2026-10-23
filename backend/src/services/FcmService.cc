@@ -239,39 +239,65 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
     std::string access = getAccessToken();
     if (access.empty()) return false;
     const std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
-    static constexpr size_t kChunk = 100;
     size_t delivered = 0;
     bool anyOk = false;
     std::vector<std::string> hdrs = {"Content-Type: application/json",
                                       "Authorization: Bearer " + access};
     const std::string authPrefix = "Authorization: Bearer ";
     bool didRefresh = false;
-    for (size_t offset = 0; offset < tokens.size(); offset += kChunk) {
-        const size_t end = std::min(offset + kChunk, tokens.size());
-        for (size_t i = offset; i < end; ++i) {
-            const std::string& t = tokens[i];
-            if (t.empty() || t.size() > 4096) continue;
-            Json::Value msg = buildMessage(t, title, body, type, extraJson);
-            thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
-            const std::string bodyStr = Json::writeString(wb, msg);
-            for (int attempt = 0; attempt < 2; ++attempt) {
-                auto resp = http_->postJsonWithHeaders(url, bodyStr, hdrs, 8L);
-                if (resp.code == 200) { anyOk = true; ++delivered; break; }
-                if (resp.code == 404 || resp.code == 410) {
-                    pruneStaleToken(t);
-                    break;
-                }
-                if (resp.code == 401 && !didRefresh) {
-                    didRefresh = true;
-                    { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
-                    access = getAccessToken();
-                    if (access.empty()) return anyOk;
-                    hdrs[1] = authPrefix + access;
-                    continue;
-                }
-                if (resp.code == 0 || resp.code >= 500) continue;
+
+    std::vector<std::string> validTokens;
+    validTokens.reserve(tokens.size());
+    for (const auto& t : tokens) {
+        if (!t.empty() && t.size() <= 4096) {
+            validTokens.push_back(t);
+        }
+    }
+    if (validTokens.empty()) return false;
+
+    // FCM HTTP v1 requires per-message token targeting.
+    // Build the shared payload once and reuse across tokens.
+    Json::Value baseMsg;
+    baseMsg["message"]["notification"]["title"] = ::utils::truncateUtf8(title, 200);
+    baseMsg["message"]["notification"]["body"] = ::utils::truncateUtf8(body, 500);
+    baseMsg["message"]["data"]["type"] = ::utils::truncateUtf8(type, 64);
+    flattenExtraData(extraJson, baseMsg["message"]["data"]);
+    baseMsg["message"]["android"]["priority"] = "HIGH";
+    baseMsg["message"]["android"]["notification"]["channel_id"] = channelIdFor(type);
+    const char* clickAction = clickActionFor(type);
+    if (clickAction && *clickAction) {
+        baseMsg["message"]["android"]["notification"]["click_action"] = clickAction;
+    }
+
+    thread_local Json::StreamWriterBuilder wb;
+    wb["indentation"] = "";
+
+    for (const auto& t : validTokens) {
+        Json::Value msg = baseMsg;
+        msg["message"]["token"] = t;
+        const std::string bodyStr = Json::writeString(wb, msg);
+
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            auto resp = http_->postJsonWithHeaders(url, bodyStr, hdrs, 8L);
+            if (resp.code == 200) {
+                ++delivered;
+                anyOk = true;
                 break;
             }
+            if (resp.code == 404 || resp.code == 410) {
+                pruneStaleToken(t);
+                break;
+            }
+            if (resp.code == 401 && !didRefresh) {
+                didRefresh = true;
+                { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
+                access = getAccessToken();
+                if (access.empty()) return anyOk;
+                hdrs[1] = authPrefix + access;
+                continue;
+            }
+            if (resp.code == 0 || resp.code >= 500) continue;
+            break;
         }
     }
     if (delivered) LOG_DEBUG << "FCM batch delivered " << delivered << "/" << tokens.size();

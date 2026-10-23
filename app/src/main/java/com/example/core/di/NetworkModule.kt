@@ -6,7 +6,6 @@ import com.example.data.ai.remote.AuthApiService
 import com.example.data.ai.remote.PayPalApiService
 import com.example.core.security.SecureStorage
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import com.example.BuildConfig
 import org.json.JSONObject
 import dagger.Module
@@ -123,7 +122,10 @@ object NetworkModule {
     @Singleton
     fun provideMoshi(): Moshi = Moshi.Builder()
         .add(FlexibleStringAdapter())
-        .add(KotlinJsonAdapterFactory())
+        // All DTOs carry @JsonClass(generateAdapter = true) so Moshi uses the
+        // generated adapter directly. KotlinJsonAdapterFactory (reflection) is
+        // intentionally omitted: it would prevent R8 from stripping reflection
+        // call sites, inflate the APK, and slow down the first parse.
         .build()
     @Provides
     @Singleton

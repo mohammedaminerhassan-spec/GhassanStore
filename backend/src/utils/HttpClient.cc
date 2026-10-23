@@ -5,7 +5,7 @@ std::once_flag HttpClient::initFlag_;
 size_t HttpClient::writeCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
     auto* str = static_cast<std::string*>(userdata);
     size_t chunk = size * nmemb;
-    constexpr size_t MAX_BODY = 2*1024*1024;
+    constexpr size_t MAX_BODY = 16*1024*1024;
     if (str->size() + chunk > MAX_BODY) return 0;
     if (str->empty() && str->capacity() < 4096) str->reserve(4096);
     str->append(ptr, chunk);

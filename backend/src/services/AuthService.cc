@@ -911,14 +911,14 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             const bool familyCol = hasRefreshFamilyColumn();
             if (familyCol) {
                 locked = trx->execSqlSync(
-                    "SELECT user_id, expires_at, family_id FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE",
+                    "SELECT user_id, expires_at, family_id FROM refresh_tokens WHERE token_hash=$1 AND expires_at > NOW() FOR UPDATE",
                     hash);
                 if (!locked.empty()) {
                     try { lockedFamily = locked[0]["family_id"].as<std::string>(); } catch (...) {}
                 }
             } else {
                 locked = trx->execSqlSync(
-                    "SELECT user_id, expires_at FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE",
+                    "SELECT user_id, expires_at FROM refresh_tokens WHERE token_hash=$1 AND expires_at > NOW() FOR UPDATE",
                     hash);
             }
             if (locked.empty()) {
@@ -971,18 +971,6 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
                 } else {
                     LOG_WARN << "Refresh token not found (race or expired) for user " << userId;
                 }
-                return out;
-            }
-            try {
-                auto expRow = trx->execSqlSync(
-                    "SELECT 1 WHERE EXISTS (SELECT 1 FROM refresh_tokens WHERE token_hash=$1 AND expires_at > NOW())",
-                    hash);
-                if (expRow.empty()) {
-                    try { trx->rollback(); } catch (...) {}
-                    return out;
-                }
-            } catch (...) {
-                try { trx->rollback(); } catch (...) {}
                 return out;
             }
             std::string newRefresh = jwt_->generateRefreshToken(userId);
@@ -1074,7 +1062,23 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
             LOG_FATAL << "GOOGLE_CLIENT_ID must be configured — fail-closed";
             return false;
         }
-        if (aud != expectedAud) {
+        bool audMatched = false;
+        std::string_view expView(expectedAud);
+        size_t start = 0;
+        while (start < expView.size()) {
+            size_t comma = expView.find_first_of(", ", start);
+            size_t len = (comma == std::string_view::npos) ? expView.size() - start : comma - start;
+            if (len > 0) {
+                std::string_view candidate = expView.substr(start, len);
+                if (candidate == aud) {
+                    audMatched = true;
+                    break;
+                }
+            }
+            if (comma == std::string_view::npos) break;
+            start = comma + 1;
+        }
+        if (!audMatched) {
             LOG_WARN << "Google aud mismatch: got " << aud << " expected " << expectedAud;
             return false;
         }

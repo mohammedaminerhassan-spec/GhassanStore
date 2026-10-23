@@ -208,9 +208,9 @@ void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
         return;
     }
     s.lru.push_front(key);
-    Entry e; e.value = std::move(shared); e.expiry = std::chrono::steady_clock::now()+std::chrono::seconds(ttlSec); e.lruIt = s.lru.begin();
+    auto [newIt, inserted] = s.map.emplace(key, Entry{std::move(shared), std::chrono::steady_clock::now()+std::chrono::seconds(ttlSec), {}});
+    newIt->second.lruIt = s.lru.begin();
     s.bytes += entryBytes;
-    s.map.emplace(key, std::move(e));
     s.evictIfNeeded();
 }
 void LruCache::del(const std::string& key) {
@@ -264,8 +264,13 @@ std::string resolveRedisPassword() {
 #ifdef HAVE_HIREDIS
 struct RedisCache::Pool {
     std::shared_ptr<sw::redis::ConnectionPool> conns;
+    std::string host_;
+    int port_;
+    std::mutex healthCtxMtx_;
+    std::unique_ptr<redisContext, void(*)(redisContext*)> healthCtx_{nullptr, redisFree};
     Pool(const std::string& host, int port, const std::string& user,
-         const std::string& pass, size_t size) {
+         const std::string& pass, size_t size)
+        : host_(host), port_(port) {
         sw::redis::ConnectionPoolOptions poolOpts;
         poolOpts.size = size;
         poolOpts.wait_timeout = std::chrono::milliseconds(500);
@@ -304,8 +309,37 @@ struct RedisCache::Pool {
         std::shared_ptr<sw::redis::ConnectionPool> pool_;
         sw::redis::Connection conn_;
     };
+    bool initHealthContext() {
+        std::lock_guard<std::mutex> lk(healthCtxMtx_);
+        if (healthCtx_ && healthCtx_->err == 0) return true;
+        struct timeval ctv{2, 0};
+        redisContext* ctx = redisConnectWithTimeout(host_.c_str(), port_, ctv);
+        if (!ctx || ctx->err) {
+            if (ctx) redisFree(ctx);
+            return false;
+        }
+        if (!redisAuthIfNeeded(ctx)) {
+            redisFree(ctx);
+            return false;
+        }
+        healthCtx_.reset(ctx);
+        return true;
+    }
     bool alive() {
         if (!conns) return false;
+        // Use dedicated health context to avoid pool serialization
+        if (initHealthContext()) {
+            std::lock_guard<std::mutex> lk(healthCtxMtx_);
+            if (healthCtx_ && healthCtx_->err == 0) {
+                redisReply* reply = static_cast<redisReply*>(redisCommand(healthCtx_.get(), "PING"));
+                if (reply) {
+                    bool ok = reply->type == REDIS_REPLY_STATUS;
+                    freeReplyObject(reply);
+                    return ok;
+                }
+            }
+        }
+        // Fallback to pool-based check
         try {
             Lease lease(conns);
             sw::redis::cmd::ping(lease.conn());

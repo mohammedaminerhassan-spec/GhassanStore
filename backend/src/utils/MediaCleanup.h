@@ -12,7 +12,7 @@ namespace utils {
 enum class AssetKind { Product, Reel, Private, Comment, Avatar, Chat };
 // The object store is a third kind of storage: the bytes live in an S3
 // compatible bucket and the backend only keeps the coordinates.
-enum class StorageKind { Local, Cloudinary, Object };
+enum class StorageKind { Local, Object };
 class MediaCleanup {
 public:
     static std::string storageMode();
@@ -26,7 +26,6 @@ public:
     static std::string localRelativePath(const std::string& url);
     static bool deleteLocalFile(const std::string& urlOrPath);
     static long long fileSizeOf(const std::string& url);
-    static std::string cloudinaryPublicId(const std::string& url);
     // The object key of a URL that belongs to the configured object store.
     // Empty for every other URL.
     static std::string objectKeyOf(const std::string& url);
@@ -114,12 +113,10 @@ public:
         if (ownerId.empty() || ownerId.size() > 128) return;
         const std::string local = localRelativePath(url);
         const bool localHit = !local.empty();
-        const std::string publicId = localHit ? std::string() : cloudinaryPublicId(url);
-        const std::string objectKey = (localHit || !publicId.empty()) ? std::string() : objectKeyOf(url);
-        if (!localHit && publicId.empty() && objectKey.empty()) return;
+        const std::string objectKey = localHit ? std::string() : objectKeyOf(url);
+        if (!localHit && objectKey.empty()) return;
         const std::string storage = storageKindName(
-            localHit ? StorageKind::Local
-                     : (publicId.empty() ? StorageKind::Object : StorageKind::Cloudinary));
+            localHit ? StorageKind::Local : StorageKind::Object);
         const long long size = fileSizeOf(url);
         const std::string mime = mimeForExtension(extensionOf(url));
         const std::string kindName = assetKindName(kind);
@@ -131,7 +128,7 @@ public:
                 "WHERE storage_kind=$7 AND local_path=$8 AND remote_public_id=$9 AND object_key=$11 "
                 "AND ref_table='' AND ref_id=''",
                 refTable, refId, kindName, ownerId, std::to_string(size), mime,
-                storage, local, publicId, url, objectKey)) {
+                storage, local, "", url, objectKey)) {
                 if (!bound.empty()) return;
             }
         }
@@ -141,7 +138,7 @@ public:
             "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
             "deleted_at=NULL, purged_at=NULL, byte_size=EXCLUDED.byte_size, "
             "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
-            storage, local, publicId, objectKey, url, ownerId, kindName,
+            storage, local, "", objectKey, url, ownerId, kindName,
             refTable, refId, std::to_string(size), mime);
     }
 
@@ -187,13 +184,11 @@ public:
             if (url.empty() || url.size() > 2048) continue;
             const std::string local = localRelativePath(url);
             const bool localHit = !local.empty();
-            const std::string publicId = localHit ? std::string() : cloudinaryPublicId(url);
-            const std::string objectKey = (localHit || !publicId.empty()) ? std::string() : objectKeyOf(url);
-            if (!localHit && publicId.empty() && objectKey.empty()) continue;
+            const std::string objectKey = localHit ? std::string() : objectKeyOf(url);
+            if (!localHit && objectKey.empty()) continue;
             const std::string storage = storageKindName(
-                localHit ? StorageKind::Local
-                         : (publicId.empty() ? StorageKind::Object : StorageKind::Cloudinary));
-            const std::string key = storage + "\x1f" + local + "\x1f" + publicId + "\x1f" + objectKey;
+                localHit ? StorageKind::Local : StorageKind::Object);
+            const std::string key = storage + "\x1f" + local + "\x1f" + "" + "\x1f" + objectKey;
             if (!seenKeys.insert(key).second) continue;  // already in this batch
             const long long size = fileSizeOf(url);
             const std::string mime = mimeForExtension(extensionOf(url));
@@ -204,7 +199,7 @@ public:
             batch += ",\"local_path\":";
             batch += ::utils::jsonString(Json::Value(local));
             batch += ",\"remote_public_id\":";
-            batch += ::utils::jsonString(Json::Value(publicId));
+            batch += ::utils::jsonString(Json::Value(""));
             batch += ",\"object_key\":";
             batch += ::utils::jsonString(Json::Value(objectKey));
             batch += ",\"public_url\":";

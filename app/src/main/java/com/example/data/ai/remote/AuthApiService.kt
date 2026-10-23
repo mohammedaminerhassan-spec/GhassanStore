@@ -7,83 +7,181 @@ import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
+import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
+
+@JsonClass(generateAdapter = true)
 data class LoginRequestDto(
-    @com.squareup.moshi.Json(name = "identifier") val identifier: String,
-    @com.squareup.moshi.Json(name = "password") val password: String
+    @Json(name = "identifier") val identifier: String,
+    @Json(name = "password") val password: String
 )
+
+@JsonClass(generateAdapter = true)
 data class UserDto(
-    @com.squareup.moshi.Json(name = "id") val id: String = "",
-    @com.squareup.moshi.Json(name = "email") val email: String = "",
-    @com.squareup.moshi.Json(name = "phone") val phone: String = "",
-    @com.squareup.moshi.Json(name = "name") val name: String = "",
-    @com.squareup.moshi.Json(name = "avatar_uri") val avatarUri: String = "",
-    @com.squareup.moshi.Json(name = "avatar_url") val avatarUrl: String = "",
-    @com.squareup.moshi.Json(name = "auth_provider") val authProvider: String = "",
-    @com.squareup.moshi.Json(name = "is_google_account") val isGoogleAccount: Boolean = false
+    @Json(name = "id") val id: String = "",
+    @Json(name = "email") val email: String = "",
+    @Json(name = "phone") val phone: String = "",
+    @Json(name = "name") val name: String = "",
+    @Json(name = "avatar_uri") val avatarUri: String = "",
+    @Json(name = "avatar_url") val avatarUrl: String = "",
+    @Json(name = "auth_provider") val authProvider: String = "",
+    @Json(name = "is_google_account") val isGoogleAccount: Boolean = false
 ) {
     val resolvedAvatar: String get() = avatarUri.ifBlank { avatarUrl }
 }
+
+@JsonClass(generateAdapter = true)
 data class LoginResponseDto(
-    @com.squareup.moshi.Json(name = "token") val token: String = "",
-    @com.squareup.moshi.Json(name = "refresh_token") val refreshToken: String = "",
-    @com.squareup.moshi.Json(name = "user") val user: UserDto? = null
+    @Json(name = "token") val token: String = "",
+    @Json(name = "refresh_token") val refreshToken: String = "",
+    @Json(name = "user") val user: UserDto? = null
 )
+
+@JsonClass(generateAdapter = true)
 data class RegisterRequestDto(
-    @com.squareup.moshi.Json(name = "name") val name: String = "",
-    @com.squareup.moshi.Json(name = "email") val email: String = "",
-    @com.squareup.moshi.Json(name = "phone") val phone: String = "",
-    @com.squareup.moshi.Json(name = "password") val password: String = ""
+    @Json(name = "name") val name: String = "",
+    @Json(name = "email") val email: String = "",
+    @Json(name = "phone") val phone: String = "",
+    @Json(name = "password") val password: String = ""
 )
+
+@JsonClass(generateAdapter = true)
 data class RegisterResponseDto(
-    @com.squareup.moshi.Json(name = "token") val token: String? = null,
-    @com.squareup.moshi.Json(name = "refresh_token") val refreshToken: String? = null,
-    @com.squareup.moshi.Json(name = "user") val user: UserDto? = null
+    @Json(name = "token") val token: String? = null,
+    @Json(name = "refresh_token") val refreshToken: String? = null,
+    @Json(name = "user") val user: UserDto? = null
 )
+
+@JsonClass(generateAdapter = true)
 data class GoogleLoginRequestDto(
-    val id_token: String = "",
-    val email: String = "",
-    val name: String = "",
-    val avatar: String = ""
+    @Json(name = "id_token") val id_token: String = "",
+    @Json(name = "email") val email: String = "",
+    @Json(name = "name") val name: String = "",
+    @Json(name = "avatar") val avatar: String = ""
 )
-data class FacebookLoginRequestDto(val access_token: String = "")
-data class FirebaseLoginRequestDto(val id_token: String = "")
-data class EmailExistsResponseDto(val exists: Boolean = false)
-data class PushRegisterRequestDto(val fcm_token: String = "", val platform: String = "android")
+
+@JsonClass(generateAdapter = true)
+data class FacebookLoginRequestDto(
+    @Json(name = "access_token") val access_token: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class FirebaseLoginRequestDto(
+    @Json(name = "id_token") val id_token: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class EmailExistsResponseDto(
+    @Json(name = "exists") val exists: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class PushRegisterRequestDto(
+    @Json(name = "fcm_token") val fcm_token: String = "",
+    @Json(name = "platform") val platform: String = "android"
+)
+
+@JsonClass(generateAdapter = true)
 data class AgoraTokenRequestDto(
-    @com.squareup.moshi.Json(name = "channel") val channel: String = "",
-    @com.squareup.moshi.Json(name = "channel_name") val channel_name: String = "",
-    @com.squareup.moshi.Json(name = "uid") val uid: Long = 0
+    @Json(name = "channel") val channel: String = "",
+    @Json(name = "channel_name") val channel_name: String = "",
+    @Json(name = "uid") val uid: Long = 0
 ) {
     constructor(channelName: String, uid: Long = 0) : this(channel = channelName, channel_name = channelName, uid = uid)
 }
+
+@JsonClass(generateAdapter = true)
 data class AgoraTokenResponseDto(
-    val token: String = "",
-    val app_id: String = "",
-    val channel_name: String = "",
-    val uid: Long = 0,
-    val expires_in: Int = 0
+    @Json(name = "token") val token: String = "",
+    @Json(name = "app_id") val app_id: String = "",
+    @Json(name = "channel_name") val channel_name: String = "",
+    @Json(name = "uid") val uid: Long = 0,
+    @Json(name = "expires_in") val expires_in: Int = 0
 )
-data class CallCreateRequestDto(val callee_id: String = "", val call_type: String = "voice")
+
+@JsonClass(generateAdapter = true)
+data class CallCreateRequestDto(
+    @Json(name = "callee_id") val callee_id: String = "",
+    @Json(name = "call_type") val call_type: String = "voice"
+)
+
+@JsonClass(generateAdapter = true)
 data class CallDto(
-    val id: Long = 0,
-    val channel: String = "",
-    val call_type: String = "voice",
-    val status: String = "",
-    val caller_id: String = "",
-    val callee_id: String = ""
+    @Json(name = "id") val id: Long = 0,
+    @Json(name = "channel") val channel: String = "",
+    @Json(name = "call_type") val call_type: String = "voice",
+    @Json(name = "status") val status: String = "",
+    @Json(name = "caller_id") val caller_id: String = "",
+    @Json(name = "callee_id") val callee_id: String = ""
 )
-data class CallCreateResponseDto(val call: CallDto? = null)
-data class CallRespondRequestDto(val action: String = "accept")
-data class CallStatusResponseDto(val status: String = "")
-data class CallsHistoryResponseDto(val calls: List<CallDto> = emptyList())
-data class RefreshTokenRequestDto(val refresh_token: String = "")
-data class LogoutRequestDto(val refresh_token: String = "", val push_token: String = "")
-data class RefreshTokenResponseDto(val token: String = "", val refresh_token: String = "")
-data class PasswordResetRequestDto(val email: String = "")
-data class PasswordResetResponseDto(val message: String = "", val code: String = "")
-data class VerifyResetCodeRequestDto(val email: String = "", val code: String = "")
-data class ResetPasswordRequestDto(val email: String = "", val code: String = "", val new_password: String = "")
-data class SubscriptionStatusDto(val premium: Boolean = false, val plan: String = "", val expires_at: String = "")
+
+@JsonClass(generateAdapter = true)
+data class CallCreateResponseDto(
+    @Json(name = "call") val call: CallDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class CallRespondRequestDto(
+    @Json(name = "action") val action: String = "accept"
+)
+
+@JsonClass(generateAdapter = true)
+data class CallStatusResponseDto(
+    @Json(name = "status") val status: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class CallsHistoryResponseDto(
+    @Json(name = "calls") val calls: List<CallDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class RefreshTokenRequestDto(
+    @Json(name = "refresh_token") val refresh_token: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class LogoutRequestDto(
+    @Json(name = "refresh_token") val refresh_token: String = "",
+    @Json(name = "push_token") val push_token: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class RefreshTokenResponseDto(
+    @Json(name = "token") val token: String = "",
+    @Json(name = "refresh_token") val refresh_token: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class PasswordResetRequestDto(
+    @Json(name = "email") val email: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class PasswordResetResponseDto(
+    @Json(name = "message") val message: String = "",
+    @Json(name = "code") val code: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class VerifyResetCodeRequestDto(
+    @Json(name = "email") val email: String = "",
+    @Json(name = "code") val code: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ResetPasswordRequestDto(
+    @Json(name = "email") val email: String = "",
+    @Json(name = "code") val code: String = "",
+    @Json(name = "new_password") val new_password: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class SubscriptionStatusDto(
+    @Json(name = "premium") val premium: Boolean = false,
+    @Json(name = "plan") val plan: String = "",
+    @Json(name = "expires_at") val expires_at: String = ""
+)
 interface AuthApiService {
     @POST("api/v1/auth/login")
     suspend fun login(@Body request: LoginRequestDto): Response<LoginResponseDto>

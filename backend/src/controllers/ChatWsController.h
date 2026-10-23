@@ -40,10 +40,13 @@ private:
     static constexpr std::size_t kShards = 16;
     struct Shard {
         std::mutex mtx;
-        std::unordered_map<std::string, std::unordered_set<WebSocketConnectionPtr>> conns;
-        std::unordered_map<std::string, std::chrono::steady_clock::time_point> lastMsgTime;
-        std::unordered_map<std::string, int> msgCount;
-        std::unordered_map<std::string, std::chrono::steady_clock::time_point> lastSeen;
+        struct UserData {
+            std::unordered_set<WebSocketConnectionPtr> conns;
+            std::chrono::steady_clock::time_point lastMsgTime{};
+            int msgCount{0};
+            std::chrono::steady_clock::time_point lastSeen{};
+        };
+        std::unordered_map<std::string, UserData> users;
     };
     static std::array<Shard, kShards> shards_;
     static inline std::size_t shardIdx(const std::string& userId) {

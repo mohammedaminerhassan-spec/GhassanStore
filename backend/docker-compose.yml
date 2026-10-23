@@ -58,6 +58,8 @@ services:
       - ./database/36_constraints_hardening.sql:/docker-entrypoint-initdb.d/36-constraints-hardening.sql:ro
       - ./database/37_query_shaping_indexes.sql:/docker-entrypoint-initdb.d/37-query-shaping-indexes.sql:ro
       - ./database/38_object_storage.sql:/docker-entrypoint-initdb.d/38-object-storage.sql:ro
+      - ./database/39_public_feed_cursor.sql:/docker-entrypoint-initdb.d/39-public-feed-cursor.sql:ro
+      - ./database/40_reels_feed_cursor.sql:/docker-entrypoint-initdb.d/40-reels-feed-cursor.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
@@ -171,7 +173,8 @@ services:
       REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
       REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in backend/.env}"
       JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET (64 hex chars) in backend/.env}"
-      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      NEON_REALTIME_API_URL: "${NEON_REALTIME_API_URL:-}"
+      NEON_REALTIME_SECRET: "${NEON_REALTIME_SECRET:-}"
       GROQ_API_KEY: "${GROQ_API_KEY:-}"
       AGORA_APP_ID: "${AGORA_APP_ID:-}"
       AGORA_APP_CERTIFICATE: "${AGORA_APP_CERTIFICATE:-}"
@@ -181,9 +184,7 @@ services:
       PAYPAL_SECRET: "${PAYPAL_SECRET:-}"
       PAYPAL_MODE: "${PAYPAL_MODE:-sandbox}"
       PAYPAL_WEBHOOK_ID: "${PAYPAL_WEBHOOK_ID:-}"
-      PAYPAL_BASE_URL: "${PAYPAL_BASE_URL:-https://api-m.sandbox.paypal.com}"
-      FACEBOOK_APP_ID: "${FACEBOOK_APP_ID:-}"
-      FACEBOOK_APP_SECRET: "${FACEBOOK_APP_SECRET:-}"
+      PAYPAL_BASE_URL: "${PAYPAL_BASE_URL:-}"
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
       RESEND_API_KEY: "${RESEND_API_KEY:-}"
       RESEND_FROM_EMAIL: "${RESEND_FROM_EMAIL:-}"
@@ -191,9 +192,6 @@ services:
       BASE_URL: "${BASE_URL:-https://api.ghassanstore.ma/}"
       CDN_BASE_URL: "${CDN_BASE_URL:-}"
       STORAGE_MODE: "${STORAGE_MODE:-local}"
-      CLOUDINARY_CLOUD_NAME: "${CLOUDINARY_CLOUD_NAME:-}"
-      CLOUDINARY_API_KEY: "${CLOUDINARY_API_KEY:-}"
-      CLOUDINARY_API_SECRET: "${CLOUDINARY_API_SECRET:-}"
       STORAGE_PUBLIC_HOSTS: "${STORAGE_PUBLIC_HOSTS:-}"
       # Direct to object storage uploads. When these are set the device
       # uploads the media straight to the bucket and the backend only signs
@@ -202,7 +200,6 @@ services:
       STORAGE_UPLOAD_ENDPOINT: "${STORAGE_UPLOAD_ENDPOINT:-}"
       STORAGE_UPLOAD_BUCKET: "${STORAGE_UPLOAD_BUCKET:-}"
       STORAGE_UPLOAD_REGION: "${STORAGE_UPLOAD_REGION:-auto}"
-      STORAGE_UPLOAD_SERVICE: "${STORAGE_UPLOAD_SERVICE:-s3}"
       STORAGE_UPLOAD_ACCESS_KEY_ID: "${STORAGE_UPLOAD_ACCESS_KEY_ID:-}"
       STORAGE_UPLOAD_SECRET_ACCESS_KEY: "${STORAGE_UPLOAD_SECRET_ACCESS_KEY:-}"
       STORAGE_UPLOAD_PUBLIC_BASE: "${STORAGE_UPLOAD_PUBLIC_BASE:-}"
@@ -222,25 +219,23 @@ services:
       # with .env.example. Benchmark login latency on the target VM before overriding.
       PBKDF2_ITERATIONS: "${PBKDF2_ITERATIONS:-600000}"
       CPU_THREADS: "${CPU_THREADS:-2}"
-      CRITICAL_THREADS: "${CRITICAL_THREADS:-2}"
+      CRITICAL_THREADS: "${CRITICAL_THREADS:-3}"
       CALL_THREADS: "${CALL_THREADS:-1}"
       ADMIN_THREADS: "${ADMIN_THREADS:-1}"
       HEALTH_THREADS: "${HEALTH_THREADS:-1}"
       READ_THREADS: "${READ_THREADS:-4}"
       CHAT_THREADS: "${CHAT_THREADS:-2}"
-      NOTIF_THREADS: "${NOTIF_THREADS:-1}"
+      NOTIF_THREADS: "${NOTIF_THREADS:-2}"
       MEDIA_THREADS: "${MEDIA_THREADS:-1}"
       WEBHOOK_THREADS: "${WEBHOOK_THREADS:-1}"
-      AI_THREADS: "${AI_THREADS:-1}"
-      MODERATION_THREADS: "${MODERATION_THREADS:-1}"
+      AI_THREADS: "${AI_THREADS:-2}"
+      MODERATION_THREADS: "${MODERATION_THREADS:-2}"
       AUTH_THREADS: "${AUTH_THREADS:-2}"
       ANALYTICS_THREADS: "${ANALYTICS_THREADS:-1}"
-      METRICS_THREADS: "${METRICS_THREADS:-1}"
-      DB_CONNS: "${DB_CONNS:-10}"
+      DB_CONNS: "${DB_CONNS:-8}"
       UPLOAD_DAILY_QUOTA_MB: "${UPLOAD_DAILY_QUOTA_MB:-512}"
       MEDIA_PURGE_RETAIN_DAYS: "${MEDIA_PURGE_RETAIN_DAYS:-7}"
       MEDIA_ORPHAN_GRACE_DAYS: "${MEDIA_ORPHAN_GRACE_DAYS:-1}"
-      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.8-flash}"
       GROQ_CHAT_MODEL: "${GROQ_CHAT_MODEL:-qwen/qwen3.8-27b}"
       GROQ_VISION_MODEL: "${GROQ_VISION_MODEL:-qwen/qwen3.8-27b}"
       GROQ_MODERATION_MODEL: "${GROQ_MODERATION_MODEL:-openai/gpt-oss-20b}"
@@ -276,10 +271,8 @@ services:
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
+      - ./fcm-service.json:/app/fcm-service.json:ro
     restart: unless-stopped
-    mem_limit: 2G
-    memswap_limit: 2500M
-    cpus: 1.5
     ulimits:
       nofile:
         soft: 65536

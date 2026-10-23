@@ -100,7 +100,7 @@ void WorkerPools::startAll() {
     // thread on a small box, which turns one slow provider call into a full stall
     // of that endpoint category. The budget exists only as a guard rail against
     // absurd misconfiguration, so keep it well above the shipped profile.
-    const int totalBudget = std::max(48, static_cast<int>(effCores) * 24);
+    const int totalBudget = std::max(16, static_cast<int>(effCores) * 8);
     // The read pool is the only pool whose throughput is bounded by the
     // DATABASE connection pool: every cache miss performs a blocking
     // execSqlSync, so a read thread can only ever have one query in flight.

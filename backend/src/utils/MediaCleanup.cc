@@ -34,43 +34,7 @@ std::string trimSlashRight(std::string s) {
     while (!s.empty() && s.back() == '/') s.pop_back();
     return s;
 }
-std::string formEncode(const std::string& value) {
-    static constexpr char hex[] = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(value.size() * 3);
-    for (unsigned char c : value) {
-        const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                          (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-                          c == '.' || c == '~';
-        if (safe) out.push_back(static_cast<char>(c));
-        else {
-            out.push_back('%');
-            out.push_back(hex[(c >> 4) & 0x0F]);
-            out.push_back(hex[c & 0x0F]);
-        }
-    }
-    return out;
-}
-bool cloudinaryResourceDetails(const std::string& url, std::string& cloudName, std::string& resourceType) {
-    const std::string prefix = "https://res.cloudinary.com/";
-    if (url.rfind(prefix, 0) != 0) return false;
-    const std::string rest = url.substr(prefix.size());
-    const auto firstSlash = rest.find('/');
-    if (firstSlash == std::string::npos) return false;
-    cloudName = rest.substr(0, firstSlash);
-    if (cloudName.empty() || cloudName.size() > 128) return false;
-    for (unsigned char c : cloudName) {
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
-    }
-    const std::string path = rest.substr(firstSlash + 1);
-    const auto typeSlash = path.find('/');
-    if (typeSlash == std::string::npos) return false;
-    resourceType = path.substr(0, typeSlash);
-    if (resourceType != "image" && resourceType != "video" && resourceType != "raw") return false;
-    if (path.find("/upload/") == std::string::npos) return false;
-    return true;
-}
+
 bool startsWith(const std::string& s, const char* p) {
     const std::size_t n = std::strlen(p);
     return s.size() >= n && s.compare(0, n, p) == 0;
@@ -163,7 +127,6 @@ const char* MediaCleanup::assetKindName(AssetKind k) {
 const char* MediaCleanup::storageKindName(StorageKind k) {
     switch (k) {
         case StorageKind::Local: return "local";
-        case StorageKind::Cloudinary: return "cloudinary";
         case StorageKind::Object: return "object";
     }
     return "local";
@@ -262,37 +225,6 @@ bool MediaCleanup::deleteLocalFile(const std::string& urlOrPath) {
         return false;
     }
 }
-std::string MediaCleanup::cloudinaryPublicId(const std::string& url) {
-    const std::string marker = "res.cloudinary.com";
-    const auto m = url.find(marker);
-    if (m == std::string::npos) return {};
-    std::string rest = url.substr(m + marker.size());
-    const auto slash = rest.find('/');
-    if (slash == std::string::npos) return {};
-    rest = rest.substr(slash + 1);
-    const auto up = rest.find("/upload/");
-    if (up == std::string::npos) return {};
-    rest = rest.substr(up + 8);
-    if (rest.empty() || rest.size() > 512) return {};
-    if (rest[0] == '/') return {};
-    if (rest.find("..") != std::string::npos) return {};
-    std::string pub = rest;
-    if (!pub.empty() && pub[0] == 'v') {
-        bool digits = pub.size() > 1;
-        for (std::size_t i = 1; i < pub.size() && digits; ++i) {
-            if (pub[i] < '0' || pub[i] > '9') digits = false;
-        }
-        const auto sl = pub.find('/');
-        if (digits && sl != std::string::npos && sl < 24) pub = pub.substr(sl + 1);
-    }
-    const auto dot = pub.rfind('.');
-    if (dot != std::string::npos && pub.find('/', dot) == std::string::npos) pub = pub.substr(0, dot);
-    if (pub.empty() || pub.size() > 255) return {};
-    for (unsigned char c : pub) {
-        if (c <= 0x20 || c == 0x7f) return {};
-    }
-    return pub;
-}
 bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     if (u.empty()) return allowEmpty;
     if (u.size() > 2048) return false;
@@ -324,8 +256,6 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     if (endsWith("oraclecloud.com")) return true;
     if (endsWith("supabase.co") || endsWith("supabase.in")) return true;
     if (endsWith("r2.cloudflarestorage.com")) return true;
-    if (endsWith("cloudinary.com")) return true;
-    if (host == "res.cloudinary.com") return true;
     auto hostOfBase = [](const std::string& raw) {
         std::string hh = raw;
         const auto p = hh.find("://");
@@ -577,7 +507,7 @@ bool MediaCleanup::registerUpload(const drogon::orm::DbClientPtr& db,
                                   const std::string& mimeType) {
     if (!db) return false;
     if (storage == StorageKind::Local && localPath.empty()) return false;
-    if (storage == StorageKind::Cloudinary && remotePublicId.empty()) return false;
+    if (storage == StorageKind::Object && remotePublicId.empty()) return false;
     if (ownerId.empty() || ownerId.size() > 128) return false;
     try {
         db->execSqlSync(
@@ -629,90 +559,28 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
             "        AND created_at < NOW() - make_interval(days => $2::int) ) "
             "   OR ( (ref_table <> '' OR ref_id <> '') "
             "        AND deleted_at < NOW() - make_interval(days => $1::int) ) ) "
-            "ORDER BY (storage_kind = 'cloudinary') ASC, deleted_at ASC "
+            "ORDER BY deleted_at ASC "
             "LIMIT " + std::to_string(batch),
             retain, grace);
     } catch (...) {
         return;
     }
     if (rows.empty()) return;
-    int localRemoved = 0, objectRemoved = 0, cloudinaryRemoved = 0, remotePending = 0, failed = 0, abandoned = 0;
+    int localRemoved = 0, objectRemoved = 0, failed = 0, abandoned = 0;
     // Object-store DELETEs are synchronous and this cleanup currently runs on
     // a worker pool also used by media operations. Bound remote calls per run
     // so a large backlog or a slow provider cannot occupy that worker for
     // minutes; the next scheduled sweep continues with the remaining rows.
     constexpr int kMaxObjectDeletesPerSweep = 4;
-    constexpr int kMaxCloudinaryDeletesPerSweep = 4;
     int objectDeleteAttempts = 0;
-    int cloudinaryDeleteAttempts = 0;
     for (const auto& row : rows) {
         const std::string id = row["id"].as<std::string>();
         const std::string storage = row["storage_kind"].isNull() ? "" : row["storage_kind"].as<std::string>();
         const std::string localPath = row["local_path"].isNull() ? "" : row["local_path"].as<std::string>();
-        const std::string publicId = row["remote_public_id"].isNull() ? "" : row["remote_public_id"].as<std::string>();
         const std::string objectKey = row["object_key"].isNull() ? "" : row["object_key"].as<std::string>();
-        const std::string publicUrl = row["public_url"].isNull() ? "" : row["public_url"].as<std::string>();
         const int attempts = row["purge_attempts"].isNull() ? 0 : row["purge_attempts"].as<int>();
         bool done = false;
-        if (storage == "cloudinary") {
-            if (publicId.empty()) {
-                // Keep this row available for repair; marking it purged would hide
-                // a remote object that we cannot identify or actually delete.
-                ++remotePending;
-                LOG_ERROR << "MediaCleanup: Cloudinary asset has no public_id; manual repair required, id=" << id;
-                continue;
-            } else {
-                const char* apiKey = std::getenv("CLOUDINARY_API_KEY");
-                const char* apiSecret = std::getenv("CLOUDINARY_API_SECRET");
-                std::string cloudName, resourceType;
-                const char* configuredCloud = std::getenv("CLOUDINARY_CLOUD_NAME");
-                const bool urlKnown = cloudinaryResourceDetails(publicUrl, cloudName, resourceType);
-                if (configuredCloud && *configuredCloud) {
-                    const std::string candidate = configuredCloud;
-                    const bool validCloudName = candidate.size() <= 128 &&
-                        std::all_of(candidate.begin(), candidate.end(), [](unsigned char c) {
-                            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                                   (c >= '0' && c <= '9') || c == '-' || c == '_';
-                        });
-                    if (validCloudName) cloudName = candidate;
-                    else {
-                        ++remotePending;
-                        LOG_ERROR << "MediaCleanup: invalid CLOUDINARY_CLOUD_NAME configuration";
-                        continue;
-                    }
-                }
-                if (!apiKey || !*apiKey || !apiSecret || !*apiSecret ||
-                    cloudName.empty() || !urlKnown || resourceType.empty()) {
-                    ++remotePending;
-                    // A missing credential/configuration is not a transient network
-                    // failure; keep the row eligible so adding credentials can repair it.
-                    continue;
-                }
-                if (cloudinaryDeleteAttempts >= kMaxCloudinaryDeletesPerSweep) {
-                    // Defer remaining remote objects to a later sweep without
-                    // charging a retry or monopolizing the media pool on a large backlog.
-                    continue;
-                }
-                ++cloudinaryDeleteAttempts;
-                const std::string endpoint = "https://api.cloudinary.com/v1_1/" +
-                    cloudName + "/resources/" + resourceType + "/upload";
-                const std::string body = "public_ids%5B%5D=" + formEncode(publicId);
-                ::utils::HttpClient http;
-                const auto response = http.deleteWithBasicAuthAndBody(endpoint, apiKey, apiSecret, body, 8);
-                if ((response.code >= 200 && response.code < 300) || response.code == 404) {
-                    done = true;
-                    ++cloudinaryRemoved;
-                } else if (response.code == 401 || response.code == 403) {
-                    ++remotePending;
-                    LOG_ERROR << "MediaCleanup: Cloudinary rejected configured credentials/permissions id=" << id
-                              << " HTTP=" << response.code;
-                    continue;
-                } else {
-                    LOG_WARN << "MediaCleanup: Cloudinary delete failed id=" << id
-                             << " HTTP=" << response.code << " err=" << response.error;
-                }
-            }
-        } else if (storage == "object") {
+        if (storage == "object") {
             if (objectDeleteAttempts >= kMaxObjectDeletesPerSweep) {
                 // Do not age out or increment the retry counter for rows that
                 // were simply deferred to the next sweep.
@@ -762,11 +630,9 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
             db->execSqlSync("UPDATE media_assets SET purged_at = NOW(), purge_attempts = 0 WHERE id=$1", id);
         } catch (...) { ++failed; }
     }
-    if (localRemoved > 0 || objectRemoved > 0 || cloudinaryRemoved > 0 || remotePending > 0 || failed > 0 || abandoned > 0) {
+    if (localRemoved > 0 || objectRemoved > 0 || failed > 0 || abandoned > 0) {
         LOG_INFO << "MediaCleanup sweep: local_removed=" << localRemoved
                  << " object_removed=" << objectRemoved
-                 << " cloudinary_removed=" << cloudinaryRemoved
-                 << " cloudinary_pending=" << remotePending
                  << " abandoned=" << abandoned
                  << " failed=" << failed;
     }
