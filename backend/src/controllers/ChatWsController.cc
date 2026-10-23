@@ -114,7 +114,7 @@ private:
                 try { if (s.conn && s.conn->connected()) s.conn->send(t.pingStr); } catch (...) {}
             }
             for (auto& s : t.toClose) {
-                try { if (s.conn && s.conn->connected()) s.conn->shutdown(); } catch (...) {}
+                try { if (s.conn && s.conn->connected()) s.conn->forceClose(); } catch (...) {}
             }
         }
     }
@@ -418,12 +418,19 @@ void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, 
 }
 void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) {
     std::string auth = req->getHeader("Authorization");
+    std::string token;
+    if (auth.rfind("Bearer ", 0) == 0) {
+        token = auth.substr(7);
+    } else {
+        token = req->getParameter("token");
+        if (token.empty()) token = req->getParameter("access_token");
+    }
     std::string userId;
-    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) {
-        userId = g_jwt->verifyAccessToken(auth.substr(7));
+    if (!token.empty() && g_jwt) {
+        userId = g_jwt->verifyAccessToken(token);
     }
     if (userId.empty()) {
-        wsConn->shutdown();
+        try { if (wsConn && wsConn->connected()) wsConn->forceClose(); } catch (...) {}
         return;
     }
     const bool isAnalytics = req->getPath().find("analytics") != std::string::npos;
@@ -471,10 +478,10 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
                 if (wsConn && wsConn->connected()) {
                     if (auto* loop = drogon::app().getLoop()) {
                         loop->queueInLoop([wsConn]() {
-                            try { if (wsConn && wsConn->connected()) wsConn->shutdown(); } catch (...) {}
+                            try { if (wsConn && wsConn->connected()) wsConn->forceClose(); } catch (...) {}
                         });
                     } else {
-                        wsConn->shutdown();
+                        try { wsConn->forceClose(); } catch (...) {}
                     }
                 }
             } catch (...) {}
@@ -535,7 +542,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
     if (!wsReader->parse(message.data(), message.data() + message.size(), &j, &errs)) { sendWsError("invalid_json"); return; }
     const auto ctx = wsConn->getContext<WsCtx>();
     const std::string senderId = ctx ? ctx->userId : std::string{};
-    if (senderId.empty()) { wsConn->shutdown(); return; }
+    if (senderId.empty()) { try { if (wsConn && wsConn->connected()) wsConn->forceClose(); } catch (...) {} return; }
     if (!rateLimitAlreadyChecked && !checkRateLimit(senderId)) return;
     if (!banAlreadyChecked) {
         bool banKnown = false;

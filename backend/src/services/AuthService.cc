@@ -126,6 +126,9 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
         Json::Value u;
         u["id"]=uid; u["email"]=row["email"].as<std::string>(); u["name"]=row["name"].as<std::string>();
         u["phone"]=row["phone"].as<std::string>(); u["avatar_uri"]=row["avatar_uri"].as<std::string>();
+        u["avatar_url"]=row["avatar_uri"].as<std::string>();
+        u["is_google_account"]=false;
+        u["auth_provider"]="local";
         return buildSuccess(uid, u);
     } catch (const std::exception& e) {
         return {false,"","","","internal_error",{}};
@@ -275,6 +278,9 @@ AuthResult AuthService::loginGoogle(const std::string& idToken, const std::strin
             } catch (...) {}
         }
         Json::Value u; u["id"]=id; u["email"]=verifiedEmail; u["name"]=name; u["avatar_uri"]=avatar;
+        u["avatar_url"]=avatar;
+        u["is_google_account"]=true;
+        u["auth_provider"]="google";
         return buildSuccess(id, u);
     } catch (const std::exception& e) {
         return {false,"","","","internal_error",{}};
@@ -1059,7 +1065,7 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
         if (aud.empty()) return false;
         const char* expectedAud = std::getenv("GOOGLE_CLIENT_ID");
         if (!expectedAud || std::string(expectedAud).size() < 5) {
-            LOG_FATAL << "GOOGLE_CLIENT_ID must be configured — fail-closed";
+            LOG_ERROR << "GOOGLE_CLIENT_ID must be configured — fail-closed";
             return false;
         }
         bool audMatched = false;

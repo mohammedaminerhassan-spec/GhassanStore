@@ -447,7 +447,8 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
         try {
             auto res = db->execSqlSync(
                 "SELECT id,email,name,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
-                " COALESCE(cover_uri,'') AS cover_uri,is_verified,has_subscription,is_banned"
+                " COALESCE(cover_uri,'') AS cover_uri,is_verified,has_subscription,is_banned,"
+                " COALESCE(is_google_account,false) AS is_google_account"
                 " FROM merchants WHERE id=$1", userId);
             if (res.empty()) {
                 Json::Value e; e["error"] = "not_found";
@@ -460,10 +461,13 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
             try { u["name"] = row["name"].as<std::string>(); } catch (...) {}
             try { u["phone"] = row["phone"].as<std::string>(); } catch (...) {}
             try { u["avatar_uri"] = row["avatar_uri"].as<std::string>(); } catch (...) {}
+            u["avatar_url"] = u.get("avatar_uri", "").asString();
             try { u["cover_uri"] = row["cover_uri"].as<std::string>(); } catch (...) {}
             try { u["is_verified"] = !row["is_verified"].isNull() && row["is_verified"].as<bool>(); } catch (...) { u["is_verified"] = false; }
             try { u["has_subscription"] = !row["has_subscription"].isNull() && row["has_subscription"].as<bool>(); } catch (...) { u["has_subscription"] = false; }
             try { u["is_banned"] = !row["is_banned"].isNull() && row["is_banned"].as<bool>(); } catch (...) { u["is_banned"] = false; }
+            try { u["is_google_account"] = !row["is_google_account"].isNull() && row["is_google_account"].as<bool>(); } catch (...) { u["is_google_account"] = false; }
+            u["auth_provider"] = u.get("is_google_account", false).asBool() ? "google" : "local";
             if (u.get("is_banned", false).asBool()) {
                 Json::Value out; out["error"] = "Account suspended"; out["user"] = u;
                 auto r = ::utils::jsonResponse(out);
@@ -863,14 +867,23 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
     if (channel.empty()) channel = req->getParameter("channel_name");
     if (channel.empty()) channel = req->getParameter("channelName");
     if (channel.empty() || channel.size() > 64) { Json::Value e; e["error"]="invalid_channel"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-    unsigned char uidBytes[4] = {0, 0, 0, 0};
-    if (RAND_bytes(uidBytes, sizeof(uidBytes)) != 1) {
-        Json::Value e; e["error"]="agora_token_unavailable";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+    int uid = 0;
+    if (json && (*json).isMember("uid") && (*json)["uid"].isNumeric()) {
+        uid = (*json)["uid"].asInt();
     }
-    uint32_t raw = (static_cast<uint32_t>(uidBytes[0]) << 24) | (static_cast<uint32_t>(uidBytes[1]) << 16) |
-                   (static_cast<uint32_t>(uidBytes[2]) << 8) | static_cast<uint32_t>(uidBytes[3]);
-    int uid = static_cast<int>((raw % 2000000000u) + 1u);
+    if (uid <= 0 && !req->getParameter("uid").empty()) {
+        try { uid = std::stoi(req->getParameter("uid")); } catch (...) {}
+    }
+    if (uid <= 0) {
+        unsigned char uidBytes[4] = {0, 0, 0, 0};
+        if (RAND_bytes(uidBytes, sizeof(uidBytes)) != 1) {
+            Json::Value e; e["error"]="agora_token_unavailable";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        }
+        uint32_t raw = (static_cast<uint32_t>(uidBytes[0]) << 24) | (static_cast<uint32_t>(uidBytes[1]) << 16) |
+                       (static_cast<uint32_t>(uidBytes[2]) << 8) | static_cast<uint32_t>(uidBytes[3]);
+        uid = static_cast<int>((raw % 2000000000u) + 1u);
+    }
     ::utils::offloadResponse(::utils::WorkerPools::callPool(), [ip, uidStr, channel, uid]() {
         if (!::utils::callerActive(uidStr)) return ::utils::accountSuspendedResponse();
         if (rateLimitedIp(ip, agoraLimiter)) return tooManyRequests();
