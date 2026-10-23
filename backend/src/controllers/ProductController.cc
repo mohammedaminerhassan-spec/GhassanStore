@@ -787,42 +787,12 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         if (chk.empty()) { Json::Value e; e["error"]="merchant not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
         const std::string merchantPhone = chk[0]["phone"].isNull() ? "" : chk[0]["phone"].as<std::string>();
         if (merchant_name == merchant_id) merchant_name = chk[0]["name"].as<std::string>();
-        bool isVisible = false;
-        std::string moderationStatus = "pending";
-        bool scheduleVisionScan = false;
-        const bool hasVisionImages = !imageList.empty() ||
-            (!logo_uri.empty() && logo_uri != "default_logo");
-        if (g_groq) {
-            try {
-                services::ModerationResult mod = ::utils::moderateOnPool(title, category, description, "ar", 6, 8);
-                if (mod.providerFailed) {
-                    isVisible = false;
-                    moderationStatus = "pending";
-                    LOG_WARN << "product-moderation: provider unavailable, pending id=" << id;
-                } else if (!mod.isSafe) {
-                    Json::Value err;
-                    err["error"] = "content_policy_violation";
-                    err["reason"] = mod.reason.empty() ? "content violated community safety guidelines" : mod.reason;
-                    auto r = ::utils::jsonResponse(err);
-                    r->setStatusCode(k422UnprocessableEntity);
-                    cb(r);
-                    return;
-                } else if (hasVisionImages) {
-                    // Keep image-bearing products hidden until the async visual
-                    // check has inspected the final media set.
-                    isVisible = false;
-                    moderationStatus = "pending";
-                    scheduleVisionScan = true;
-                } else {
-                    isVisible = true;
-                    moderationStatus = "approved";
-                }
-            } catch (const std::exception& e) {
-                isVisible = false;
-                moderationStatus = "pending";
-                LOG_WARN << "product-moderation: error, pending id=" << id << ": " << e.what();
-            }
-        }
+        // Moderation is queued after the row is committed. Never hold the create
+        // request open for a provider call; all public products stay hidden until
+        // async text (and, when present, image) checks have completed.
+        const bool isVisible = false;
+        const std::string moderationStatus = "pending";
+        const bool scheduleVisionScan = true;
         auto trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         const std::string visibleStr = isVisible ? "true" : "false";
@@ -1172,36 +1142,11 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                     visualContextChanged;
             }
         }
-        bool modPending = false;
-        bool modApproved = false;
-        if (contentChanged && g_groq) {
-            try {
-                services::ModerationResult mod = ::utils::moderateOnPool(modTitle, modCategory, modDesc, "ar", 6, 8);
-                if (mod.providerFailed) {
-                    modPending = true;
-                    LOG_WARN << "product-moderation: provider unavailable, pending id=" << id;
-                } else if (!mod.isSafe) {
-                    Json::Value err;
-                    err["error"] = "content_policy_violation";
-                    err["reason"] = mod.reason.empty() ? "content violated community safety guidelines" : mod.reason;
-                    auto r = ::utils::jsonResponse(err);
-                    r->setStatusCode(k422UnprocessableEntity);
-                    cb(r);
-                    return;
-                } else if (visionReviewRequested) {
-                    modPending = true;
-                    scheduleVisionScan = true;
-                } else {
-                    modApproved = true;
-                }
-            } catch (const std::exception& e) {
-                modPending = true;
-                LOG_WARN << "product-moderation: error, pending id=" << id << ": " << e.what();
-            }
-        }
-        // No moderation service means edited text/media cannot be approved.
-        if (contentChanged && !g_groq)
-            modPending = true;
+        // Save edits immediately, but keep the public listing hidden until the
+        // independent moderation job has checked the final merged content.
+        const bool modPending = contentChanged || visionReviewRequested;
+        const bool scheduleAsyncModeration = modPending;
+        if (scheduleAsyncModeration) scheduleVisionScan = true;
         if (sets.size() > 10) {
             // Reject before touching the database: the moderation state used
             // to be flipped BEFORE this check, so an over-sized edit left the
@@ -1276,10 +1221,8 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                     ::utils::MediaCleanup::attachUrls(trx, ::utils::AssetKind::Product, uid, "products", id, mediaToAttach);
                 }
                 }
-                if (contentChanged && modPending) {
+                if (scheduleAsyncModeration) {
                     trx->execSqlSync("UPDATE products SET is_visible=false, moderation_status='pending' WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", id, uid);
-                } else if (contentChanged && modApproved) {
-                    trx->execSqlSync("UPDATE products SET is_visible=true, moderation_status='approved' WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", id, uid);
                 }
                 trx->setCommitCallback([id](bool ok) {
                     if (!ok) {
@@ -1300,9 +1243,9 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
         ::utils::RedisCache::instance().del("product_own:" + id);
         ::utils::LruCache::incrementProductVersion();
         Json::Value out; out["id"]=id; out["message"]="updated";
-        if (contentChanged) {
-            out["moderation_status"] = modPending ? "pending" : "approved";
-            out["is_visible"] = !modPending;
+        if (scheduleAsyncModeration) {
+            out["moderation_status"] = "pending";
+            out["is_visible"] = false;
         }
         if (scheduleVisionScan)
             scheduleProductVisualModeration(id, modTitle, modDesc, modCategory);
