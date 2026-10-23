@@ -663,10 +663,13 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             for (const auto& frameUrl : moderationFrameUrls) mediaUrls.push_back(frameUrl);
             ::utils::MediaCleanup::attachUrls(trx, ::utils::AssetKind::Reel, uid, kindRef, id, mediaUrls);
         }
-        trx->setCommitCallback([id](bool ok) {
+        trx->setCommitCallback([id, title, cat, finalDesc](bool ok) {
             if (!ok) {
                 LOG_ERROR << "reel create commit FAILED, reel " << id << " was NOT saved";
+                return;
             }
+            // Queue moderation only after PostgreSQL confirms that the row committed.
+            scheduleReelModeration(id, title, cat, finalDesc, true);
         });
         trx.reset();
         ::utils::LruCache::incrementReelVersion();
@@ -692,7 +695,6 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         cb(::utils::jsonResponse(out));
         ::utils::LruCache::instance().del("reel:" + id);
         ::utils::RedisCache::instance().del("reel:" + id);
-        scheduleReelModeration(id, title, cat, finalDesc, true);
         return;
     } catch (const std::exception& e) {
         Json::Value err; err["error"] = "internal";
