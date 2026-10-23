@@ -78,10 +78,11 @@ struct NeonRealtimeConfig {
     std::string secret;
 };
 struct GroqConfig {
-    std::string apiKey;
+    std::string assistantApiKey;
+    std::string moderationApiKey;
     std::string chatModel = "qwen/qwen3.8-27b";
     std::string visionModel = "qwen/qwen3.8-27b";
-    std::string moderationModel = "openai/gpt-oss-20b";
+    std::string moderationModel = "openai/gpt-oss-safeguard-20b";
 };
 struct PayPalConfig {
     std::string clientId;

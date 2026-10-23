@@ -429,6 +429,53 @@ object FFmpegEngine {
             }
         }
     }
+    /**
+     * Extract three lightweight frames from different parts of a reel for server-side
+     * policy review. Every frame must succeed: publishing with a partial sample is unsafe.
+     */
+    suspend fun generateModerationFrames(
+        context: Context,
+        inputUri: Uri,
+        durationSeconds: Float
+    ): Result<List<File>> = withContext(Dispatchers.IO) {
+        if (!durationSeconds.isFinite() || durationSeconds < 0.5f) {
+            return@withContext Result.failure(Exception("Reel is too short to sample for moderation"))
+        }
+        val last = (durationSeconds - 0.1f).coerceAtLeast(0f)
+        val times = listOf(0.05f, 0.5f, 0.9f).map { fraction ->
+            (durationSeconds * fraction).coerceIn(0f, last)
+        }.distinct()
+        if (times.size != 3) {
+            return@withContext Result.failure(Exception("Could not select three distinct moderation frames"))
+        }
+        val frames = mutableListOf<File>()
+        try {
+            for (time in times) {
+                val result = generateThumbnailSmall(context, inputUri, time)
+                if (result.isFailure) {
+                    frames.forEach { runCatching { it.delete() } }
+                    return@withContext Result.failure(
+                        result.exceptionOrNull() ?: Exception("Moderation frame extraction failed")
+                    )
+                }
+                val frame = result.getOrThrow()
+                if (!frame.isFile || frame.length() <= 0L) {
+                    frames.forEach { runCatching { it.delete() } }
+                    runCatching { frame.delete() }
+                    return@withContext Result.failure(Exception("Empty moderation frame"))
+                }
+                frames += frame
+            }
+            Result.success(frames)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            frames.forEach { runCatching { it.delete() } }
+            throw e
+        } catch (t: Throwable) {
+            frames.forEach { runCatching { it.delete() } }
+            Result.failure(Exception("Moderation frame extraction failed", t))
+        }
+    }
+
     suspend fun generateThumbnailSmall(
         context: Context,
         inputUri: android.net.Uri,

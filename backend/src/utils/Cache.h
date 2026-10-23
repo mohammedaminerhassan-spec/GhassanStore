@@ -81,6 +81,7 @@ public:
     bool set(const std::string& key, const std::string& val, int ttlSec);
     bool del(const std::string& key);
     bool incrWithTtl(const std::string& key, int ttlSec, long long& out);
+    bool setIfAbsentWithTtl(const std::string& key, const std::string& value, int ttlSec, bool& inserted);
     bool isAvailable() const { return available_.load(); }
     bool probe();
     bool publish(const std::string& channel, const std::string& msg);

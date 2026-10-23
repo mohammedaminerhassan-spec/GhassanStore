@@ -16,6 +16,7 @@
 #include "utils/FastJson.h"
 #include "utils/Governor.h"
 #include "utils/MemoryManager.h"
+#include "utils/ReelViewBatcher.h"
 #include "controllers/AuthController.h"
 #include "controllers/ChatWsController.h"
 #include "controllers/MediaController.h"
@@ -246,7 +247,12 @@ int main() {
         LOG_FATAL << "JWT_SECRET missing or <32 chars — aborting (set 64 hex: openssl rand -hex 32)";
         return 1;
     }
-    const char* eGroq = std::getenv("GROQ_API_KEY"); std::string groqKey = eGroq ? eGroq : "";
+    const char* eGroqAssistant = std::getenv("GROQ_ASSISTANT_API_KEY");
+    const char* eGroqModeration = std::getenv("GROQ_MODERATION_API_KEY");
+    const std::string groqAssistantKey = eGroqAssistant ? eGroqAssistant : "";
+    const std::string groqModerationKey = eGroqModeration ? eGroqModeration : "";
+    if (groqAssistantKey.empty()) LOG_WARN << "GROQ_ASSISTANT_API_KEY not set — assistant is disabled";
+    if (groqModerationKey.empty()) LOG_WARN << "GROQ_MODERATION_API_KEY not set — content remains pending until moderation is configured";
     // The direct upload path is optional. When it is configured the device
     // uploads the bytes straight to the object store and the backend only
     // handles the metadata.
@@ -327,7 +333,7 @@ int main() {
         LOG_INFO << "PayPal configured (" << paypalMode << ", webhook " << (paypalWebhookId.empty()?"none":"set") << ")";
     }
     g_jwt = std::make_shared<::utils::JwtUtil>(jwtSecret);
-    g_groq = std::make_shared<services::GroqService>(groqKey);
+    g_groq = std::make_shared<services::GroqService>(groqAssistantKey, groqModerationKey);
     g_agora = std::make_shared<services::AgoraService>(agoraId, agoraCert);
     g_fcm = std::make_shared<services::FcmService>(fcmProject, fcmJson);
     try {
@@ -483,6 +489,38 @@ int main() {
                 if (!::utils::WorkerPools::callPool().enqueue([] { CallController::expireStaleRingingCalls(); }))
                     LOG_WARN << "main: call expiry sweep skipped (call queue full)";
                 ::utils::MemoryManager::trim(false);
+            });
+            drogon::app().getLoop()->runEvery(1.0, [] {
+                static std::atomic<bool> flushQueued{false};
+                bool expected = false;
+                if (!flushQueued.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
+                const bool accepted = ::utils::WorkerPools::analyticsPool().enqueue([] {
+                    try {
+                        auto db = g_db ? g_db : drogon::app().getDbClient();
+                        const auto batch = ::utils::ReelViewBatcher::instance().snapshot(200);
+                        if (db && !batch.empty()) {
+                            Json::Value payload(Json::arrayValue);
+                            for (const auto& item : batch) {
+                                Json::Value entry(Json::objectValue);
+                                entry["reel_id"] = item.reelId;
+                                entry["delta"] = Json::Int64(item.delta);
+                                payload.append(std::move(entry));
+                            }
+                            db->execSqlSync(
+                                "WITH deltas AS (SELECT reel_id,delta FROM jsonb_to_recordset($1::jsonb) AS x(reel_id text,delta bigint)) "
+                                "UPDATE reels AS r SET views_count=LEAST(2147483647::bigint,COALESCE(r.views_count,0)::bigint+d.delta)::integer "
+                                "FROM deltas d WHERE r.id=d.reel_id AND r.is_deleted=false",
+                                ::utils::jsonString(payload));
+                            ::utils::ReelViewBatcher::instance().acknowledge(batch);
+                        }
+                    } catch (const std::exception& e) {
+                        LOG_WARN << "reel-view batch flush failed; counts retained for retry: " << e.what();
+                    } catch (...) {
+                        LOG_WARN << "reel-view batch flush failed; counts retained for retry";
+                    }
+                    flushQueued.store(false, std::memory_order_release);
+                });
+                if (!accepted) flushQueued.store(false, std::memory_order_release);
             });
             drogon::app().getLoop()->runEvery(600, [] {
                 if (!::utils::WorkerPools::mediaPool().enqueue([] { sweepStaleUploadTmp(); }))

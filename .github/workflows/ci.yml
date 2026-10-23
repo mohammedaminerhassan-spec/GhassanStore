@@ -20,10 +20,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
@@ -70,12 +70,12 @@ jobs:
         env:
           # Release signing is not used by this debug-only CI task.
           CI: "false"
-        run: ./gradlew :app:compileDebugKotlin --no-daemon -PKEYSTORE_PATH=/tmp/ci-not-used.jks
+        run: ./gradlew :app:compileDebugKotlin --no-daemon --warning-mode=all -PKEYSTORE_PATH=/tmp/ci-not-used.jks
 
       - name: Run unit tests
         env:
           CI: "false"
-        run: ./gradlew :app:testDebugUnitTest --no-daemon -PKEYSTORE_PATH=/tmp/ci-not-used.jks
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --warning-mode=all -PKEYSTORE_PATH=/tmp/ci-not-used.jks
 
   backend:
     name: Backend Docker build
@@ -83,7 +83,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build production image
         run: docker build --file backend/Dockerfile --tag ghassanstore-backend:ci --build-arg BUILD_JOBS=2 backend

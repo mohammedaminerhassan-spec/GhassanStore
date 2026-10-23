@@ -86,7 +86,8 @@ apply "37/41" "37_query_shaping_indexes.sql"           "SELECT count(*) FROM pg_
 apply "38/41" "38_object_storage.sql"                  "SELECT count(*) FROM information_schema.columns WHERE table_name='media_assets' AND column_name='object_key'" "1"
 apply "39/41" "39_public_feed_cursor.sql"              "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_public_feed_cursor'" "1"
 apply "40/41" "40_reels_feed_cursor.sql"                "SELECT count(*) FROM pg_indexes WHERE indexname='idx_reels_public_feed_cursor'" "1"
-apply "41/41" "41_drop_dead_delivery_tables.sql"       "SELECT count(*) FROM information_schema.tables WHERE table_name='delivery_companies'" "0"
-echo "[migrate] ALL DONE ($STAMP). Orders table + cleanup + money type + architecture fixes + analytics + backend P0 indexes + refresh family + FTS backfill + reels feed cover + chat/order/payment hardening + media_assets + object storage + reuse family + phone unique + performance/correctness + call ring_expires_at + product moderation + cursor indexes + dead tables dropped verified."
+apply "41/42" "41_drop_dead_delivery_tables.sql"       "SELECT count(*) FROM information_schema.tables WHERE table_name='delivery_companies'" "0"
+apply "42/42" "42_reel_moderation_frames.sql"          "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name='moderation_frame_urls' AND data_type='jsonb'" "1"
+echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 42, including persisted Reel moderation frames."
 
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"

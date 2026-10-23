@@ -94,13 +94,10 @@ void WorkerPools::startAll() {
     }
     if (effCores > 16) effCores = 16;
     const int poolCeiling = std::max(2, static_cast<int>(effCores) * 4);
-    // Worker pools are I/O-bound (DB, Redis, HTTPS), not CPU-bound: threads spend
-    // their time parked, so thread count is bounded by connection pools and fds,
-    // not by cores. Sizing the budget off cores starves every pool to a single
-    // thread on a small box, which turns one slow provider call into a full stall
-    // of that endpoint category. The budget exists only as a guard rail against
-    // absurd misconfiguration, so keep it well above the shipped profile.
-    const int totalBudget = std::max(16, static_cast<int>(effCores) * 8);
+    // Reserve a small, explicit thread budget for the host. Each logical pool
+    // retains one worker for isolation, while lower-priority queues give up extra
+    // threads first when a small VM cannot support the configured totals.
+    const int totalBudget = std::max(18, static_cast<int>(effCores) * 5);
     // The read pool is the only pool whose throughput is bounded by the
     // DATABASE connection pool: every cache miss performs a blocking
     // execSqlSync, so a read thread can only ever have one query in flight.
@@ -124,37 +121,23 @@ void WorkerPools::startAll() {
         envThreads("ANALYTICS_THREADS", 1, poolCeiling),
         envThreads("METRICS_THREADS", 1, poolCeiling),
     };
-    // Pools whose tasks can block on an external provider (Groq moderation,
-    // FCM fan-out, Agora, PayPal) must never run with a single thread: one slow
-    // provider call would then stall that entire endpoint category, because the
-    // caller waits on the provider result. This floor is enforced in code so a
-    // too-small environment variable cannot reintroduce that failure mode.
-    {
-        constexpr int kProviderFloor = 2;
-        // indices: 1 critical, 2 call, 6 chat, 8 media, 9 webhook, 10 moderation, 11 ai
-        constexpr int kProviderPools[] = {1, 2, 6, 8, 9, 10, 11};
-        for (const int idx : kProviderPools) {
-            if (t[idx] < kProviderFloor) {
-                LOG_WARN << "[WorkerPools] pool #" << idx << " configured with " << t[idx]
-                         << " thread(s); raising to " << kProviderFloor
-                         << " because its tasks block on external providers";
-                t[idx] = kProviderFloor;
-            }
-        }
-    }
+    // Keep one worker per logical queue and bound aggregate threads. Forcing
+    // two in every pool created 30+ workers even on the 2-vCPU free VM.
     int total = 0;
     for (const int v : t) total += v;
     if (total > totalBudget) {
-        LOG_WARN << "[WorkerPools] worker thread total " << total << " exceeds budget "
-                  << totalBudget << " for " << hw << " cores - scaling all pools down proportionally";
-        // Never crush a pool to a single thread: a 1-thread pool means one slow
-        // blocking call (LLM, Redis, HTTP) stalls that whole endpoint category.
-        constexpr int kMinPool = 2;
-        int scaled = 0;
-        for (int& v : t) { v = std::max(kMinPool, (v * totalBudget) / total); scaled += v; }
-        total = scaled;
-        LOG_WARN << "[WorkerPools] after downscale total = " << total
-                 << " (floor " << kMinPool << " thread/pool)";
+        LOG_WARN << "[WorkerPools] worker thread total " << total
+                 << " exceeds budget " << totalBudget << " for " << hw
+                 << " cores; scaling low-priority pools first";
+        constexpr int kReductionOrder[] = {14, 13, 4, 3, 12, 7, 9, 2, 8, 10, 11, 6, 0, 1, 5};
+        while (total > totalBudget) {
+            bool reduced = false;
+            for (const int idx : kReductionOrder) {
+                if (t[idx] > 1) { --t[idx]; --total; reduced = true; break; }
+            }
+            if (!reduced) break;
+        }
+        LOG_INFO << "[WorkerPools] bounded worker total = " << total;
     }
     LOG_INFO << "[WorkerPools] total worker threads = " << total << " (hw_cores=" << hw
              << ", cgroup_quota=" << quota << ", effective_cores=" << effCores

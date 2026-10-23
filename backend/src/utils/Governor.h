@@ -63,10 +63,10 @@ class Governor
 
     struct Limits
     {
-        int light{2048};
-        int normal{128};
-        int heavy{12};
-        int bulk{2};
+        int light{256};
+        int normal{64};
+        int heavy{4};
+        int bulk{1};
     };
 
     struct Stats

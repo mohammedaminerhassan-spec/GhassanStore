@@ -270,7 +270,7 @@ fun ReelEditorScreen(
                 viewModel.repository.cancelScheduledReelUpload(reelId)
                 var remoteVideoForError = ""
                 if (online) {
-                    val serverOk = withContext(Dispatchers.IO) {
+                    val (serverOk, serverVisible) = withContext(Dispatchers.IO) {
                         val rv = viewModel.repository.uploadToCdn(persistentVideo) { p ->
                             viewModel.updateReelUploadProgress(reelId, 0.5f + p * 0.3f)
                         }
@@ -286,16 +286,45 @@ fun ReelEditorScreen(
                         val ra = if (persistentAudio.isNotBlank()) {
                             viewModel.repository.uploadToCdn(persistentAudio)
                         } else ""
+                        // Sample three points of the compressed video on-device so the
+                        // server can moderate actual frames without decoding a large video
+                        // on the small Oracle VM.
+                        viewModel.updateReelUploadProgress(reelId, 0.91f)
+                        val sampledFrames = FFmpegEngine.generateModerationFrames(
+                            context = context,
+                            inputUri = Uri.parse(persistentVideo),
+                            durationSeconds = prep.durationMs / 1000f
+                        ).getOrElse { throw IllegalStateException("فشل استخراج إطارات المراجعة: ${it.message}") }
+                        val moderationFrameUrls = mutableListOf<String>()
+                        try {
+                            for (frame in sampledFrames) {
+                                val frameUrl = try {
+                                    viewModel.repository.uploadToCdn(Uri.fromFile(frame).toString())
+                                } finally {
+                                    runCatching { frame.delete() }
+                                }
+                                if (frameUrl.isBlank()) {
+                                    throw IllegalStateException("فشل رفع إحدى صور مراجعة الفيديو")
+                                }
+                                moderationFrameUrls += frameUrl
+                            }
+                        } finally {
+                            sampledFrames.forEach { runCatching { it.delete() } }
+                        }
+                        if (moderationFrameUrls.size != 3) {
+                            throw IllegalStateException("خاص ثلاث إطارات صالحة لمراجعة الفيديو")
+                        }
                         val (code, body) = viewModel.repository.createReelOnServerDetailed(
                             reelId = reelId,
                             productId = linkedProductId,
                             videoUrl = rv,
                             description = "$finalDescription\n$hashtagsSuffix".trim(),
                             thumbnailUrl = rt.ifBlank { rv },
-                            audioUrl = ra
+                            audioUrl = ra,
+                            moderationFrameUrls = moderationFrameUrls
                         )
-                        val ok = code == 409 || (code in 200..299)
-                        val serverVisible = body?.isVisible ?: true
+                        val ok = code in 200..299
+                        val serverVisible = body?.isVisible ?: false
                         if (ok) {
                             viewModel.repository.refreshReelRemoteUrls(
                                 reelId,
@@ -309,14 +338,14 @@ fun ReelEditorScreen(
                         }
                         kotlinx.coroutines.delay(50)
                         viewModel.updateReelUploadProgress(reelId, 0.95f)
-                        ok
+                        ok to serverVisible
                     }
                     if (!serverOk) throw IllegalStateException("server rejected reel ($remoteVideoForError)")
                     viewModel.finishReelUpload()
                     viewModel.setDraftVideoUri(null)
                     delay(300)
                     isPublishing = false
-                    Toast.makeText(context, "تم رفع الريلز بنجاح! ✓", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, if (serverVisible) "تم نشر الريلز بنجاح! ✓" else "تم رفع الريلز، في انتظار مراجعة المحتوى", Toast.LENGTH_LONG).show()
                     onPublishSuccess(reelId)
                 } else {
                     viewModel.updateReelUploadProgress(reelId, 1f)

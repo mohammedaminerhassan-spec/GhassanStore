@@ -286,15 +286,19 @@ class MediaStore(
         videoUrl: String,
         description: String,
         thumbnailUrl: String = videoUrl,
-        audioUrl: String = ""
-    ): Boolean = createReelOnServerDetailed(reelId, productId, videoUrl, description, thumbnailUrl, audioUrl).first in 200..299
+        audioUrl: String = "",
+        moderationFrameUrls: List<String> = emptyList()
+    ): Boolean = createReelOnServerDetailed(
+        reelId, productId, videoUrl, description, thumbnailUrl, audioUrl, moderationFrameUrls
+    ).first in 200..299
     suspend fun createReelOnServerDetailed(
         reelId: String,
         productId: String,
         videoUrl: String,
         description: String,
         thumbnailUrl: String = videoUrl,
-        audioUrl: String = ""
+        audioUrl: String = "",
+        moderationFrameUrls: List<String> = emptyList()
     ): Pair<Int, com.example.data.ai.dto.CreateReelResponseDto?> = withContext(Dispatchers.IO) {
         if (reelId.isBlank() || videoUrl.isBlank()) return@withContext (400 to null)
         try {
@@ -308,7 +312,8 @@ class MediaStore(
                     audioUri = audioUrl,
                     description = description,
                     merchantId = user?.id ?: "",
-                    merchantName = user?.name ?: ""
+                    merchantName = user?.name ?: "",
+                    moderationFrameUrls = moderationFrameUrls.take(3)
                 )
             )
             resp.code() to resp.body()
