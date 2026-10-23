@@ -396,7 +396,8 @@ data class CreateReelRequest(
     @Json(name = "audio_uri") val audioUri: String = "",
     @Json(name = "description") val description: String = "",
     @Json(name = "merchant_id") val merchantId: String = "",
-    @Json(name = "merchant_name") val merchantName: String = ""
+    @Json(name = "merchant_name") val merchantName: String = "",
+    @Json(name = "moderation_frame_urls") val moderationFrameUrls: List<String> = emptyList()
 )
 @JsonClass(generateAdapter = true)
 data class CreateProductResponse(
