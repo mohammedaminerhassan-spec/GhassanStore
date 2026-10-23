@@ -26,7 +26,7 @@ diff --git a/lib/src/HttpUtils.cc b/lib/src/HttpUtils.cc
           {{"application/x-javascript"},
            "application/x-javascript; charset=utf-8"}},
          {CT_APPLICATION_X_FONT_OPENTYPE,
-@@ -730,7 +740,7 @@ const std::vector<std::string_view> &getFileExtensions(ContentType contentType)
+@@ -730,8 +740,8 @@ const std::vector<std::string_view> &getFileExtensions(ContentType contentType)
          for (const auto &e : fileTypeDatabase_)
              if (!e.first.empty())
                  extensionMap_[e.second.second].push_back(e.first);
@@ -39,7 +39,7 @@ diff --git a/lib/src/HttpUtils.cc b/lib/src/HttpUtils.cc
 diff --git a/lib/tests/unittests/FileTypeTest.cc b/lib/tests/unittests/FileTypeTest.cc
 --- a/lib/tests/unittests/FileTypeTest.cc
 +++ b/lib/tests/unittests/FileTypeTest.cc
-@@ -43,7 +43,7 @@
+@@ -43,8 +43,8 @@
                  auto dummyFile{std::string("dummy.").append(ext)};
                  // Handle multiple mime types by setting the default ContentType
 -                if (contentType == CT_APPLICATION_X_JAVASCRIPT)
