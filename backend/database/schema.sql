@@ -1,5 +1,12 @@
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+-- The local Docker bootstrap applies numbered migrations immediately after this file.
+-- Create the migration ledger here so early migrations can safely record themselves.
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 CREATE TABLE IF NOT EXISTS merchants (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
