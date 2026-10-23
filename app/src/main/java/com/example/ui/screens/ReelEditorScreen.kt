@@ -299,7 +299,7 @@ fun ReelEditorScreen(
                         try {
                             for (frame in sampledFrames) {
                                 val frameUrl = try {
-                                    viewModel.repository.uploadToCdn(frame.absolutePath)
+                                    viewModel.repository.uploadToCdn(Uri.fromFile(frame).toString())
                                 } finally {
                                     runCatching { frame.delete() }
                                 }
