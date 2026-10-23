@@ -6,6 +6,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_set>
+#include <vector>
 #include <trantor/utils/Logger.h>
 #ifdef HAVE_HIREDIS
 #include <sw/redis++/redis++.h>
