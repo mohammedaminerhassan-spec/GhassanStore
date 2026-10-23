@@ -1,7 +1,7 @@
 diff --git a/lib/src/HttpUtils.cc b/lib/src/HttpUtils.cc
 --- a/lib/src/HttpUtils.cc
 +++ b/lib/src/HttpUtils.cc
-@@ -18,3 +18,13 @@ namespace drogon
+@@ -18,3 +18,11 @@ namespace drogon
  {
  static std::unordered_map<std::string, std::string> customMime;
  
