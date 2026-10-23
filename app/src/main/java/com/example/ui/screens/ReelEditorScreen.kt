@@ -345,7 +345,7 @@ fun ReelEditorScreen(
                     viewModel.setDraftVideoUri(null)
                     delay(300)
                     isPublishing = false
-                    Toast.makeText(context, "تم رفع الريلز بنجاح! ✓", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, if (serverVisible) "تم نشر الريلز بنجاح! ✓" else "تم رفع الريلز، في انتظار مراجعة المحتوى", Toast.LENGTH_LONG).show()
                     onPublishSuccess(reelId)
                 } else {
                     viewModel.updateReelUploadProgress(reelId, 1f)
