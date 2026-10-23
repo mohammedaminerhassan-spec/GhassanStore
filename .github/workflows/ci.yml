@@ -125,6 +125,38 @@ jobs:
           JWT_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         run: docker compose --project-directory backend -f backend/docker-compose.yml config --quiet
 
+      - name: Initialize PostgreSQL schema and apply migrations
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_id="$(docker ps --filter 'ancestor=postgres:15.7-alpine' --format '{{.ID}}' | head -n 1)"
+          if [[ -z "$db_id" ]]; then
+            docker ps --all
+            echo "PostgreSQL service container not found" >&2
+            exit 1
+          fi
+          for sql_file in backend/database/schema.sql backend/database/[0-9][0-9]_*.sql; do
+            echo "[db-test] applying $sql_file"
+            docker exec -i "$db_id" psql -X -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore < "$sql_file" > /dev/null
+          done
+          docker exec -i "$db_id" psql -X -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore <<'SQL'
+          INSERT INTO merchants (id, name, phone, email, password_hash, is_banned, is_verified)
+          VALUES ('ci-seller', 'CI Seller', '+212600000001', 'ci-seller@example.test', '', false, true)
+          ON CONFLICT (id) DO NOTHING;
+
+          INSERT INTO products
+            (id, title, description, category, price, currency, quantity, merchant_id,
+             merchant_name, is_deleted, is_visible, moderation_status)
+          VALUES
+            ('ci-approved-product', 'CI Approved Product', 'Catalog smoke fixture', 'CI',
+             12.50, 'MAD', 10, 'ci-seller', 'CI Seller', false, true, 'approved'),
+            ('ci-pending-product', 'CI Pending Product', 'Must stay hidden', 'CI',
+             10.00, 'MAD', 10, 'ci-seller', 'CI Seller', false, false, 'pending'),
+            ('ci-low-stock-product', 'CI Low Stock Product', 'Limited stock fixture', 'CI',
+             3.25, 'MAD', 1, 'ci-seller', 'CI Seller', false, true, 'approved')
+          ON CONFLICT (id) DO NOTHING;
+          SQL
+
       - name: Build production image and run backend unit tests
         run: docker build --file backend/Dockerfile --tag ghassanstore-backend:ci --build-arg BUILD_JOBS=2 --build-arg BUILD_TESTS=ON backend
 
@@ -154,3 +186,28 @@ jobs:
             ghassanstore-backend:ci
 
           bash backend/tests/smoke.sh http://127.0.0.1:8080
+
+      - name: Verify order state and stock invariants
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_id="$(docker ps --filter 'ancestor=postgres:15.7-alpine' --format '{{.ID}}' | head -n 1)"
+          [[ -n "$db_id" ]] || { echo "PostgreSQL service container not found" >&2; exit 1; }
+
+          query() {
+            docker exec "$db_id" psql -X -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -At -c "$1"
+          }
+          approved_stock="$(query "SELECT quantity FROM products WHERE id='ci-approved-product'")"
+          pending_stock="$(query "SELECT quantity FROM products WHERE id='ci-pending-product'")"
+          low_stock="$(query "SELECT quantity FROM products WHERE id='ci-low-stock-product'")"
+          idem_count="$(query "SELECT count(*) FROM orders WHERE idempotency_key='ci-order-idempotency-001'")"
+          pending_order_count="$(query "SELECT count(*) FROM orders WHERE product_id='ci-pending-product'")"
+          low_stock_order_count="$(query "SELECT count(*) FROM orders WHERE product_id='ci-low-stock-product'")"
+
+          [[ "$approved_stock" == "8" ]] || { echo "approved stock should be 8 after one idempotent order; got $approved_stock" >&2; exit 1; }
+          [[ "$pending_stock" == "10" ]] || { echo "pending product stock was modified; got $pending_stock" >&2; exit 1; }
+          [[ "$low_stock" == "1" ]] || { echo "low-stock product should remain at 1; got $low_stock" >&2; exit 1; }
+          [[ "$idem_count" == "1" ]] || { echo "idempotent order should be inserted exactly once; got $idem_count rows" >&2; exit 1; }
+          [[ "$pending_order_count" == "0" ]] || { echo "pending moderation product unexpectedly has orders" >&2; exit 1; }
+          [[ "$low_stock_order_count" == "0" ]] || { echo "insufficient-stock request unexpectedly created an order" >&2; exit 1; }
+          echo "Database order/stock invariants passed."
