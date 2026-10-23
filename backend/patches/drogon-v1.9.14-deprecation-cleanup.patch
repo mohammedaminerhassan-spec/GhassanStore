@@ -1,0 +1,37 @@
+diff --git a/lib/src/HttpUtils.cc b/lib/src/HttpUtils.cc
+--- a/lib/src/HttpUtils.cc
++++ b/lib/src/HttpUtils.cc
+@@ -22,5 +22,13 @@ namespace drogon
+ namespace drogon
+ {
+ static std::unordered_map<std::string, std::string> customMime;
+ 
++// CT_APPLICATION_X_JAVASCRIPT remains in the public enum for compatibility,
++// but Drogon's implementation should not reference the deprecated identifier.
++// In v1.9.14 its legacy numeric value immediately precedes CT_TEXT_JAVASCRIPT.
++static constexpr ContentType kLegacyApplicationXJavascript =
++    static_cast<ContentType>(CT_TEXT_JAVASCRIPT - 1);
++static_assert(static_cast<int>(kLegacyApplicationXJavascript) == 5,
++              "Drogon ContentType enum changed; update this compatibility patch.");
++
+ // https://en.wikipedia.org/wiki/List_of_file_formats
+@@ -61,4 +69,4 @@
+         {CT_APPLICATION_X_HTTPD_PHP, {{"application/x-httpd-php"}, ""}},
+-        {CT_APPLICATION_X_JAVASCRIPT,
++        {kLegacyApplicationXJavascript,
+          {{"application/x-javascript"},
+           "application/x-javascript; charset=utf-8"}},
+@@ -732,3 +740,3 @@ const std::vector<std::string_view> &getFileExtensions(ContentType contentType)
+         // Add deprecated
+-        extensionMap_[CT_APPLICATION_X_JAVASCRIPT] =
++        extensionMap_[kLegacyApplicationXJavascript] =
+             extensionMap_[CT_TEXT_JAVASCRIPT];
+diff --git a/lib/tests/unittests/FileTypeTest.cc b/lib/tests/unittests/FileTypeTest.cc
+--- a/lib/tests/unittests/FileTypeTest.cc
++++ b/lib/tests/unittests/FileTypeTest.cc
+@@ -44,4 +44,4 @@
+                 auto dummyFile{std::string("dummy.").append(ext)};
+                 // Handle multiple mime types by setting the default ContentType
+-                if (contentType == CT_APPLICATION_X_JAVASCRIPT)
++                if (contentType == static_cast<ContentType>(CT_TEXT_JAVASCRIPT - 1))
+                     contentType = CT_TEXT_JAVASCRIPT;

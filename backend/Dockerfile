@@ -1,4 +1,4 @@
-ARG DROGON_VERSION=v1.9.13
+ARG DROGON_VERSION=v1.9.14
 ARG USE_MIMALLOC=ON
 ARG BUILD_JOBS=2
 ARG REDIS_PLUS_PLUS_VERSION=1.3.15
@@ -7,38 +7,39 @@ ARG DROGON_VERSION
 ARG USE_MIMALLOC
 ARG BUILD_JOBS
 ENV DEBIAN_FRONTEND=noninteractive
-# Ubuntu's g++ package ships a broken man-page alternative, so dpkg prints
-# "update-alternatives: warning: skip creation of .../c++.1.gz" on every
-# install. It is an Ubuntu packaging defect, not a problem with this image, but
-# it pollutes the build log. Filter exactly that one line and nothing else:
-# apt's own exit code still decides success, and the unfiltered log is printed
-# if it fails.
+# Ubuntu's base image excludes man pages by default, which prevents dpkg from
+# creating the c++ man-page alternative during the builder install. Restore
+# man pages only in this throwaway builder stage. The final runtime stage uses
+# a fresh Ubuntu base, so this does not increase the shipped runtime image.
 RUN set -eu; \
+    rm -f /etc/dpkg/dpkg.cfg.d/excludes /etc/dpkg/dpkg.cfg.d/docker; \
+    if grep -Rqs 'path-exclude=/usr/share/man' /etc/dpkg/dpkg.cfg /etc/dpkg/dpkg.cfg.d 2>/dev/null; then echo "ERROR: dpkg still excludes man pages" >&2; exit 1; fi; \
     apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host || apt-get update --fix-missing; \
+    apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host manpages-dev; \
+    install_ok=0; \
     for i in 1 2 3; do \
       if apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host \
          git g++ cmake make pkg-config libjsoncpp-dev libcurl4-openssl-dev libssl-dev \
          libpq-dev uuid-dev libhiredis-dev zlib1g-dev ca-certificates \
-         libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev > /tmp/apt.log 2>&1; then \
-        grep -v -F 'update-alternatives: warning: skip creation of' /tmp/apt.log || true; \
-        rm -f /tmp/apt.log; \
+         libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev; then \
+        install_ok=1; \
         break; \
       else \
-        cat /tmp/apt.log; \
-        rm -f /tmp/apt.log; \
         apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host || true; \
       fi; \
     done; \
+    if [ "$install_ok" -ne 1 ]; then echo "ERROR: builder package install failed after 3 attempts" >&2; exit 1; fi; \
     command -v git; \
     command -v cmake; \
     rm -rf /var/lib/apt/lists/*
-# Drogon v1.9.13 still uses the deprecated CT_APPLICATION_X_JAVASCRIPT constant
-# in its own sources. Silence the deprecation for the upstream build only -
-# this project code is still compiled with -Wall -Wextra and every warning it
-# produces stays visible.
+# Patch only Drogon's internal references to a deprecated legacy enum. The public
+# enum and behavior remain unchanged; compiler warnings are not globally disabled.
+COPY patches/drogon-v1.9.14-deprecation-cleanup.patch /tmp/drogon-v1.9.14-deprecation-cleanup.patch
 RUN git clone --depth 1 --branch ${DROGON_VERSION} https://github.com/drogonframework/drogon.git /tmp/drogon \
  && cd /tmp/drogon && git submodule update --init \
- && mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Wno-deprecated-declarations" \
+ && git apply /tmp/drogon-v1.9.14-deprecation-cleanup.patch \
+ && rm -f /tmp/drogon-v1.9.14-deprecation-cleanup.patch \
+ && mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release \
  && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" && make install && ldconfig
 FROM drogon-builder AS app-builder
 WORKDIR /app
