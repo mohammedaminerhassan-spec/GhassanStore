@@ -7,6 +7,7 @@
 #include "../utils/RequestOffload.h"
 #include "../utils/Governor.h"
 #include "../utils/Coalescer.h"
+#include "../utils/ReelViewBatcher.h"
 #include "../utils/Presign.h"
 #include "../utils/MimallocStats.h"
 #include <chrono>
@@ -210,7 +211,10 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
         line("# TYPE ghassanstore_coalescer_waiters gauge");
         line("ghassanstore_coalescer_waiters " + std::to_string(::utils::Coalescer::waiters()));
     }
-    // Direct object storage uploads.
+    line("# HELP ghassanstore_reel_view_pending Distinct reel IDs with unflushed view deltas.");
+    line("# TYPE ghassanstore_reel_view_pending gauge");
+    line("ghassanstore_reel_view_pending " + std::to_string(::utils::ReelViewBatcher::instance().pendingReels()));
+    // Direct object storage uploads;
     {
         line("# HELP ghassanstore_direct_upload_enabled 1 when the backend signs uploads to an object store.");
         line("# TYPE ghassanstore_direct_upload_enabled gauge");
