@@ -295,20 +295,29 @@ void invalidateProductModerationCaches(const std::string& id) {
 void scheduleProductVisualModeration(const std::string& id,
                                     const std::string& expectedTitle,
                                     const std::string& expectedDescription,
-                                    const std::string& expectedCategory) {
+                                    const std::string& expectedCategory,
+                                    int attempt = 0) {
     auto* loop = ::utils::reactorLoop();
     if (!loop) {
         LOG_ERROR << "product-vision: no reactor loop; product remains pending id=" << id;
         return;
     }
-    loop->runAfter(5.0, [id, expectedTitle, expectedDescription, expectedCategory]() {
+    const double delaySeconds = attempt == 0 ? 1.0 : 5.0 * static_cast<double>(attempt);
+    loop->runAfter(delaySeconds, [id, expectedTitle, expectedDescription, expectedCategory, attempt, loop]() {
         const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
-            [id, expectedTitle, expectedDescription, expectedCategory]() {
+            [id, expectedTitle, expectedDescription, expectedCategory, attempt, loop]() {
+                const auto retryLater = [&]() {
+                    if (attempt < 3)
+                        scheduleProductVisualModeration(id, expectedTitle, expectedDescription,
+                                                        expectedCategory, attempt + 1);
+                };
                 try {
                     auto db = g_db ? g_db : drogon::app().getDbClient();
                     const auto vision = g_groq;
                     if (!db || !vision) {
-                        LOG_WARN << "product-vision: provider/database unavailable; product remains pending id=" << id;
+                        LOG_WARN << "product-vision: provider/database unavailable; product remains pending id=" << id
+                                 << " attempt=" << (attempt + 1);
+                        retryLater();
                         return;
                     }
 
@@ -337,7 +346,9 @@ void scheduleProductVisualModeration(const std::string& id,
                     const auto textResult = vision->moderate(
                         expectedTitle, expectedCategory, expectedDescription, "ar", 6L);
                     if (textResult.providerFailed) {
-                        LOG_WARN << "product-moderation: text provider failed; product remains pending id=" << id;
+                        LOG_WARN << "product-moderation: text provider failed; product remains pending id=" << id
+                                 << " attempt=" << (attempt + 1);
+                        retryLater();
                         return;
                     }
                     const std::string imageDigestAtCheck = rows[0]["image_digest"].as<std::string>();
@@ -414,7 +425,9 @@ void scheduleProductVisualModeration(const std::string& id,
                         const auto result = vision->moderateImages(
                             batch, expectedTitle, expectedCategory, expectedDescription, "ar", 8L);
                         if (result.providerFailed) {
-                            LOG_WARN << "product-vision: provider failed; product remains pending id=" << id;
+                            LOG_WARN << "product-vision: provider failed; product remains pending id=" << id
+                                     << " attempt=" << (attempt + 1);
+                            retryLater();
                             return;
                         }
                         allSafe = allSafe && result.isSafe;
@@ -446,13 +459,24 @@ void scheduleProductVisualModeration(const std::string& id,
                     }
                 } catch (const std::exception& e) {
                     LOG_WARN << "product-vision: check failed; product remains pending id=" << id
-                             << " error=" << e.what();
+                             << " attempt=" << (attempt + 1) << " error=" << e.what();
+                    retryLater();
                 } catch (...) {
                     LOG_WARN << "product-vision: unknown failure; product remains pending id=" << id;
+                    retryLater();
                 }
             });
-        if (!queued)
-            LOG_WARN << "product-vision: AI pool saturated; product remains pending for review id=" << id;
+        if (!queued) {
+            LOG_WARN << "product-vision: moderation pool saturated; product remains pending id=" << id
+                     << " attempt=" << (attempt + 1);
+            if (attempt < 3) {
+                loop->runAfter(5.0 * static_cast<double>(attempt + 1),
+                    [id, expectedTitle, expectedDescription, expectedCategory, attempt]() {
+                        scheduleProductVisualModeration(id, expectedTitle, expectedDescription,
+                                                        expectedCategory, attempt + 1);
+                    });
+            }
+        }
     });
 }
 
