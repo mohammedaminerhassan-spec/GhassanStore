@@ -543,6 +543,12 @@ int main() {
             drogon::app().getLoop()->runAfter(2.0, [] {
                 ReelController::recoverPendingModeration();
             });
+            // Re-scan periodically so a large backlog and transient provider/pool
+            // failures recover without requiring another process restart. Database
+            // leases prevent duplicate provider work across overlapping scans.
+            drogon::app().getLoop()->runEvery(60.0, [] {
+                ReelController::recoverPendingModeration();
+            });
         } catch (...) {}
     });
     LOG_INFO << "WorkerPools effective capacity cpu=" << ::utils::WorkerPools::cpuPool().capacity()
