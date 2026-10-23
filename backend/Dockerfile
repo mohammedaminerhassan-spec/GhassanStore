@@ -14,12 +14,13 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN set -eu; \
     rm -f /etc/dpkg/dpkg.cfg.d/docker; \
     apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host || apt-get update --fix-missing; \
+    apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host manpages-dev; \
     install_ok=0; \
     for i in 1 2 3; do \
       if apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host \
          git g++ cmake make pkg-config libjsoncpp-dev libcurl4-openssl-dev libssl-dev \
          libpq-dev uuid-dev libhiredis-dev zlib1g-dev ca-certificates \
-         libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev manpages-dev; then \
+         libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev; then \
         install_ok=1; \
         break; \
       else \
