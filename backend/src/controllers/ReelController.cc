@@ -899,7 +899,6 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
                                     nextCategory != oldCategory ||
                                     nextDescription != oldDescription;
         const bool visibleAfterModeration = hasVisibilityField ? requestedVisibility : oldIsVisible;
-        bool moderationPending = contentChanged;
         bool responseVisible = oldIsVisible;
         std::string responseModerationStatus = oldModerationStatus;
         if (contentChanged) {
