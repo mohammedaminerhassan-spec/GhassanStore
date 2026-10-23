@@ -354,6 +354,18 @@ dependencies {
   debugImplementation(libs.leakcanary)
   implementation(libs.profileinstaller)
 }
+// Hilt creates a separate hiltAnnotationProcessor<Variant> configuration
+// that inherits both KAPT and KSP dependencies so SPI processors can inspect
+// them. Moshi ships its old JSR-269 processor inside the same artifact as its
+// KSP processor; exclude it from Hilt's processor configuration only. The
+// regular KSP configuration remains unchanged, so Moshi adapters are still
+// generated normally by KSP.
+configurations.configureEach {
+  if (name.startsWith("hiltAnnotationProcessor")) {
+    exclude(mapOf("group" to "com.squareup.moshi", "module" to "moshi-kotlin-codegen"))
+  }
+}
+
 tasks.withType<JavaCompile>().configureEach {
   if (!name.startsWith("hiltJavaCompile")) {
     options.compilerArgs.add("-proc:none")
