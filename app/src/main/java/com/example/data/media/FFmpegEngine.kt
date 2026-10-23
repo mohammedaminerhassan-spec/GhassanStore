@@ -467,6 +467,9 @@ object FFmpegEngine {
                 frames += frame
             }
             Result.success(frames)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            frames.forEach { runCatching { it.delete() } }
+            throw e
         } catch (t: Throwable) {
             frames.forEach { runCatching { it.delete() } }
             Result.failure(Exception("Moderation frame extraction failed", t))
