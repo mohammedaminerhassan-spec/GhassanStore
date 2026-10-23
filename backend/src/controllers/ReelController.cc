@@ -375,13 +375,14 @@ void ReelController::recoverPendingModeration() {
             }
             const auto rows = db->execSqlSync(
                 "SELECT id, COALESCE(title,'') AS title, COALESCE(category,'') AS category, "
-                "COALESCE(description,'') AS description FROM reels "
+                "COALESCE(description,'') AS description, moderation_publish_intent FROM reels "
                 "WHERE is_deleted=false AND is_visible=false AND moderation_status='pending' "
                 "ORDER BY created_at ASC LIMIT 200");
             for (const auto& row : rows) {
                 scheduleReelModeration(row["id"].as<std::string>(),
                     row["title"].as<std::string>(), row["category"].as<std::string>(),
-                    row["description"].as<std::string>(), false);
+                    row["description"].as<std::string>(),
+                    !row["moderation_publish_intent"].isNull() && row["moderation_publish_intent"].as<bool>());
             }
             if (!rows.empty()) LOG_INFO << "reel-moderation recovery queued " << rows.size()
                                         << " pending reels (startup batch limit 200)";
@@ -710,12 +711,12 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         const std::string finalDesc = desc;
         const std::string sqlWithProduct =
             "INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
-            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,moderation_frame_urls,is_visible,moderation_status) "
-            "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::boolean,$21) ON CONFLICT (id) DO NOTHING RETURNING id";
+            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,moderation_frame_urls,is_visible,moderation_status,moderation_publish_intent) "
+            "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::boolean,$21,$22::boolean) ON CONFLICT (id) DO NOTHING RETURNING id";
         const std::string sqlWithoutProduct =
             "INSERT INTO reels (id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
             "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,moderation_frame_urls,is_visible,moderation_status) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::boolean,$20) ON CONFLICT (id) DO NOTHING RETURNING id";
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::boolean,$20,$21::boolean) ON CONFLICT (id) DO NOTHING RETURNING id";
         auto trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         drogon::orm::Result ins{nullptr};
@@ -726,7 +727,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                                    id, video_uri, thumb, audio, finalDesc, title, cat, lang,
                                    mediaType, mimeType, std::to_string(fileSize),
                                    std::to_string(duration), std::to_string(width), std::to_string(height),
-                                   merchant_id, merchant_name, merchant_avatar, moderationFramesJson, visibleStr, moderationStatus);
+                                   merchant_id, merchant_name, merchant_avatar, moderationFramesJson, visibleStr, moderationStatus, "true");
         } else {
             ins = trx->execSqlSync(sqlWithProduct,
                                    id, product_id, video_uri, thumb, audio, finalDesc, title, cat, lang,
@@ -931,7 +932,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         auto chk = db->execSqlSync(
             "SELECT merchant_id, COALESCE(moderation_status,'approved') AS moderation_status, "
             "COALESCE(title,'') AS title, COALESCE(category,'') AS category, "
-            "COALESCE(description,'') AS description, is_visible "
+            "COALESCE(description,'') AS description, is_visible, moderation_publish_intent "
             "FROM reels WHERE id=$1 AND is_deleted=false", id);
         if (chk.empty()) {
             Json::Value e; e["error"]="not_found";
@@ -946,6 +947,8 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         const std::string oldDescription = chk[0]["description"].as<std::string>();
         const std::string oldModerationStatus = chk[0]["moderation_status"].as<std::string>();
         const bool oldIsVisible = !chk[0]["is_visible"].isNull() && chk[0]["is_visible"].as<bool>();
+        const bool oldPublishIntent = !chk[0]["moderation_publish_intent"].isNull()
+            ? chk[0]["moderation_publish_intent"].as<bool>() : oldIsVisible;
         const bool hasVisibilityField = j->isMember("is_visible") || j->isMember("isVisible");
         const bool requestedVisibility = j->isMember("is_visible")
             ? j->get("is_visible", true).asBool()
@@ -987,7 +990,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         const bool contentChanged = nextTitle != oldTitle ||
                                     nextCategory != oldCategory ||
                                     nextDescription != oldDescription;
-        const bool visibleAfterModeration = hasVisibilityField ? requestedVisibility : oldIsVisible;
+        const bool visibleAfterModeration = hasVisibilityField ? requestedVisibility : oldPublishIntent;
         bool responseVisible = oldIsVisible;
         std::string responseModerationStatus = oldModerationStatus;
         if (contentChanged) {
@@ -995,6 +998,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             // visible while the text+frame verdict is still running asynchronously.
             pushSet("is_visible", "false", "::boolean");
             pushSet("moderation_status", "pending");
+            pushSet("moderation_publish_intent", visibleAfterModeration ? "true" : "false", "::boolean");
             responseVisible = false;
             responseModerationStatus = "pending";
         } else if (hasVisibilityField) {
@@ -1004,6 +1008,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             }
             responseVisible = requestedVisibility;
             pushSet("is_visible", requestedVisibility ? "true" : "false", "::boolean");
+            pushSet("moderation_publish_intent", requestedVisibility ? "true" : "false", "::boolean");
         }
         if (sets.empty()) {
             Json::Value out; out["id"]=id; out["message"]="updated";
@@ -1025,15 +1030,17 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         const std::string p2 = vals.size() > 2 ? vals[2] : id;
         const std::string p3 = vals.size() > 3 ? vals[3] : id;
         const std::string p4 = vals.size() > 4 ? vals[4] : id;
+        const std::string p5 = vals.size() > 5 ? vals[5] : id;
         switch (n) {
             case 1: upd = db->execSqlSync(sql, p0, id, uid); break;
             case 2: upd = db->execSqlSync(sql, p0, p1, id, uid); break;
             case 3: upd = db->execSqlSync(sql, p0, p1, p2, id, uid); break;
             case 4: upd = db->execSqlSync(sql, p0, p1, p2, p3, id, uid); break;
             case 5: upd = db->execSqlSync(sql, p0, p1, p2, p3, p4, id, uid); break;
+            case 6: upd = db->execSqlSync(sql, p0, p1, p2, p3, p4, p5, id, uid); break;
             default: break;
         }
-        if (n > 5) {
+        if (n > 6) {
             Json::Value e; e["error"]="too many fields";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
         }
