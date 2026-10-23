@@ -1047,46 +1047,31 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             return;
         }
         if (redisAvailable) LOG_WARN << "reel-view batch at capacity; using direct SQL for id=" << id;
+        const auto releaseClaim = [&]() {
+            if (redisAvailable) ::utils::RedisCache::instance().del(debounceKey);
+            else ::utils::LruCache::viewInstance().del(debounceKey);
+        };
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) {
+            releaseClaim();
+            Json::Value e; e["error"]="service_unavailable";
+            auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        }
         const std::string countKey = "reel:vc:" + id;
-        if (deduped) {
-            std::string cachedVc;
-            if (redisAvailable && ::utils::RedisCache::instance().get(countKey, cachedVc)) {
-                try {
-                    int c = std::stoi(cachedVc);
-                    Json::Value out;
-                    out["views_count"] = c;
-                    out["deduped"] = true;
-                    cb(::utils::jsonResponse(out));
-                    return;
-                } catch (...) {}
-            }
-            auto optVc = ::utils::LruCache::viewInstance().get(countKey);
-            if (optVc.has_value()) {
-                try {
-                    int c = std::stoi(*optVc);
-                    Json::Value out;
-                    out["views_count"] = c;
-                    out["deduped"] = true;
-                    cb(::utils::jsonResponse(out));
-                    return;
-                } catch (...) {}
-            }
-            auto cur = db->execSqlSync("SELECT views_count FROM reels WHERE id=$1 AND is_deleted=false", id);
-            int vc = cur.empty() ? 0 : cur[0]["views_count"].as<int>();
-            if (redisAvailable) ::utils::RedisCache::instance().set(countKey, std::to_string(vc), 300);
-            ::utils::LruCache::viewInstance().put(countKey, std::to_string(vc), 300);
-            Json::Value out;
-            out["views_count"] = vc;
-            out["deduped"] = true;
-            cb(::utils::jsonResponse(out));
-            return;
+        drogon::orm::Result res{nullptr};
+        try {
+            res = db->execSqlSync(
+                "UPDATE reels SET views_count=views_count+1 WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
+        } catch (...) {
+            // Do not leave the de-duplication marker behind when the only durable
+            // write path failed; the client must be allowed to retry the view.
+            releaseClaim();
+            throw;
         }
         auto res = db->execSqlSync(
             "UPDATE reels SET views_count=views_count+1 WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
         if (res.empty()) {
-            if (redisAvailable) ::utils::RedisCache::instance().del(debounceKey);
+            releaseClaim();
             Json::Value e; e["error"] = "not_found";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
         }
