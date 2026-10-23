@@ -381,7 +381,7 @@ void ReelController::recoverPendingModeration() {
             for (const auto& row : rows) {
                 scheduleReelModeration(row["id"].as<std::string>(),
                     row["title"].as<std::string>(), row["category"].as<std::string>(),
-                    row["description"].as<std::string>(), false);
+                    row["description"].as<std::string>(), true);
             }
             if (!rows.empty()) LOG_INFO << "reel-moderation recovery queued " << rows.size()
                                         << " pending reels (startup batch limit 200)";
