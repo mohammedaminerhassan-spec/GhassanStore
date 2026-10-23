@@ -13,7 +13,7 @@ diff --git a/lib/src/HttpUtils.cc b/lib/src/HttpUtils.cc
 +static_assert(static_cast<int>(kLegacyApplicationXJavascript) == 5,
 +              "Drogon ContentType enum changed; update this compatibility patch.");
 +
-@@ -59,4 +69,4 @@
+@@ -59,5 +69,5 @@
          {CT_APPLICATION_X_7Z, {{"application/x-7z-compressed"}, ""}},
          {CT_APPLICATION_X_HTTPD_PHP, {{"application/x-httpd-php"}, ""}},
 -        {CT_APPLICATION_X_JAVASCRIPT,
