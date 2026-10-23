@@ -70,10 +70,11 @@ void Config::loadFromEnv() {
     c.agora.appCertificate = getEnv("AGORA_APP_CERTIFICATE", "");
     c.neonRealtime.apiUrl = getEnv("NEON_REALTIME_API_URL", "");
     c.neonRealtime.secret = getEnv("NEON_REALTIME_SECRET", "");
-    c.groq.apiKey = getEnv("GROQ_API_KEY", "");
+    c.groq.assistantApiKey = getEnv("GROQ_ASSISTANT_API_KEY", "");
+    c.groq.moderationApiKey = getEnv("GROQ_MODERATION_API_KEY", "");
     c.groq.chatModel = getEnv("GROQ_CHAT_MODEL", "qwen/qwen3.8-27b");
     c.groq.visionModel = getEnv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b");
-    c.groq.moderationModel = getEnv("GROQ_MODERATION_MODEL", "openai/gpt-oss-20b");
+    c.groq.moderationModel = getEnv("GROQ_MODERATION_MODEL", "openai/gpt-oss-safeguard-20b");
     c.paypal.clientId = getEnv("PAYPAL_CLIENT_ID", "");
     c.paypal.secret = getEnv("PAYPAL_SECRET", "");
     c.paypal.mode = getEnv("PAYPAL_MODE", "sandbox");
@@ -159,8 +160,8 @@ void Config::validate() const {
     if (c.fcm.projectId.empty() && c.isProd()) {
         throw std::runtime_error("FCM_PROJECT_ID required in production");
     }
-    if (c.groq.apiKey.empty() && c.isProd()) {
-        throw std::runtime_error("GROQ_API_KEY required in production");
+    if (c.groq.moderationApiKey.empty() && c.isProd()) {
+        throw std::runtime_error("GROQ_MODERATION_API_KEY required in production");
     }
     if (c.paypal.clientId.empty() || c.paypal.secret.empty()) {
         throw std::runtime_error("PayPal credentials incomplete");
