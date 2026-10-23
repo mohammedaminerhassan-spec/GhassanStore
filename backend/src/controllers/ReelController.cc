@@ -896,51 +896,17 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         const bool contentChanged = nextTitle != oldTitle ||
                                     nextCategory != oldCategory ||
                                     nextDescription != oldDescription;
-        bool moderationPending = false;
+        const bool visibleAfterModeration = hasVisibilityField ? requestedVisibility : oldIsVisible;
+        bool moderationPending = contentChanged;
         bool responseVisible = oldIsVisible;
         std::string responseModerationStatus = oldModerationStatus;
         if (contentChanged) {
-            bool approved = false;
-            if (g_groq) {
-                try {
-                    const auto mod = ::utils::moderateOnPool(
-                        nextTitle, nextCategory, nextDescription, "ar", 6, 8);
-                    if (mod.providerFailed) {
-                        moderationPending = true;
-                    } else if (!mod.isSafe) {
-                        Json::Value e; e["error"]="content_policy_violation";
-                        e["reason"] = mod.reason.empty()
-                            ? "content violated community safety guidelines" : mod.reason;
-                        auto r = ::utils::jsonResponse(e);
-                        r->setStatusCode(k422UnprocessableEntity);
-                        cb(r);
-                        return;
-                    } else {
-                        approved = true;
-                    }
-                } catch (const std::exception& e) {
-                    LOG_WARN << "reel-update moderation unavailable; keeping updated content hidden for id="
-                             << id << ": " << e.what();
-                    moderationPending = true;
-                } catch (...) {
-                    moderationPending = true;
-                }
-            } else {
-                moderationPending = true;
-            }
-
-            if (moderationPending) {
-                // Save the owner's edit but never leave unmoderated text public.
-                pushSet("is_visible", "false", "::boolean");
-                pushSet("moderation_status", "pending");
-                responseVisible = false;
-                responseModerationStatus = "pending";
-            } else if (approved) {
-                responseVisible = hasVisibilityField ? requestedVisibility : oldIsVisible;
-                pushSet("is_visible", responseVisible ? "true" : "false", "::boolean");
-                pushSet("moderation_status", "approved");
-                responseModerationStatus = "approved";
-            }
+            // Persist text edits immediately but never leave changed public content
+            // visible while the text+frame verdict is still running asynchronously.
+            pushSet("is_visible", "false", "::boolean");
+            pushSet("moderation_status", "pending");
+            responseVisible = false;
+            responseModerationStatus = "pending";
         } else if (hasVisibilityField) {
             if (requestedVisibility && oldModerationStatus != "approved") {
                 Json::Value e; e["error"]="reel_not_approved";
@@ -994,6 +960,9 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         if (contentChanged) {
             out["moderation_status"] = responseModerationStatus;
             out["is_visible"] = responseVisible;
+        }
+        if (contentChanged) {
+            scheduleReelModeration(id, nextTitle, nextCategory, nextDescription, visibleAfterModeration);
         }
         cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
