@@ -337,30 +337,6 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
-void SocialController::notificationsById(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
-        [this, req, id](auto&& workerCb) {
-            this->notificationsByIdBlocking(req, std::move(workerCb), id);
-        },
-        std::move(cb));
-}
-void SocialController::notificationsByIdBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    const std::string me = extractUserId(req);
-    if (me.empty()) { unauthorized(cb); return; }
-    if (id.empty() || id.size() > 128) {
-        Json::Value e; e["error"]="invalid_id";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
-    }
-    if (id != me) {
-        Json::Value e; e["error"]="forbidden";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
-    }
-    if (!socialActionAllowed(me, "notifications", 120, 60)) {
-        Json::Value e; e["error"]="rate_limited";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
-    }
-    listNotificationsFor(req, cb);
-}
 void SocialController::notificationsList(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req](auto&& workerCb) {

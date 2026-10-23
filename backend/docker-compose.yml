@@ -60,6 +60,7 @@ services:
       - ./database/38_object_storage.sql:/docker-entrypoint-initdb.d/38-object-storage.sql:ro
       - ./database/39_public_feed_cursor.sql:/docker-entrypoint-initdb.d/39-public-feed-cursor.sql:ro
       - ./database/40_reels_feed_cursor.sql:/docker-entrypoint-initdb.d/40-reels-feed-cursor.sql:ro
+      - ./database/41_drop_dead_delivery_tables.sql:/docker-entrypoint-initdb.d/41-drop-dead-delivery-tables.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s

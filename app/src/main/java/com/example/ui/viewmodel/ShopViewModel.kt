@@ -17,6 +17,7 @@ import com.example.data.ai.remote.AiApiService
 import com.example.domain.usecase.ai.GetSalesCoachResponseUseCase
 import com.example.domain.repository.PayPalRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -173,6 +174,7 @@ class ShopViewModel @Inject constructor(
     val favoriteProductIds: StateFlow<Set<String>> = engagementRepository.favoriteProductIds
     val likedReelIds: StateFlow<Set<String>> = engagementRepository.likedReelIds
     val savedReelIds: StateFlow<Set<String>> = engagementRepository.savedReelIds
+    @OptIn(ExperimentalCoroutinesApi::class)
     val favoriteProducts: StateFlow<List<ProductEntity>> = favoriteProductIds
         .map { it.take(500).toList() }
         .distinctUntilChanged()
@@ -180,6 +182,7 @@ class ShopViewModel @Inject constructor(
             if (ids.isEmpty()) flowOf(emptyList()) else repository.observeProductsByIds(ids)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    @OptIn(ExperimentalCoroutinesApi::class)
     val savedReels: StateFlow<List<ReelEntity>> = savedReelIds
         .map { it.take(500).toList() }
         .distinctUntilChanged()

@@ -723,7 +723,4 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
             } catch (...) { done(errorResp(k503ServiceUnavailable, "conversation_create_failed")); }
         }, std::move(cb));
 }
-void ConversationController::legacyMessages(const drogon::HttpRequestPtr& req,
-                                             std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
-    list(req, std::move(cb));
-}
+
