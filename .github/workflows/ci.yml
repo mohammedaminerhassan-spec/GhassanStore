@@ -29,6 +29,25 @@ jobs:
         run: |
           bash -n backend/tests/run-runtime-smoke.sh
           sh -n backend/database/migrate-prod.sh
+          # The production migration guard must reject local URLs even when no
+          # username/password is present in the authority section.
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          for url in \
+            'postgresql://localhost:5432/ghassanstore' \
+            'postgresql://127.0.0.1:5432/ghassanstore' \
+            'postgresql://db:5432/ghassanstore' \
+            'postgresql://[::1]:5432/ghassanstore'; do
+            if DATABASE_URL="$url" sh backend/database/migrate-prod.sh --no-backup >"$tmp/output" 2>&1; then
+              echo "Local DATABASE_URL was not rejected: $url" >&2
+              exit 1
+            fi
+            if ! grep -q 'looks like a LOCAL database' "$tmp/output"; then
+              cat "$tmp/output" >&2
+              echo "Migration guard failed to reject: $url" >&2
+              exit 1
+            fi
+          done
 
   android:
     name: Android compile and unit tests
