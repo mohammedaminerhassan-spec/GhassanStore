@@ -624,6 +624,13 @@ ReelViewRecordResult RedisCache::recordReelViewIfNew(
     bool commandAttempted = false;
     try {
         static const std::string script =
+            "if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end; "
+            "local queued = redis.call('SISMEMBER', KEYS[3], ARGV[2]) == 1 "
+            "or redis.call('SISMEMBER', KEYS[4], ARGV[2]) == 1; "
+            "if not queued then "
+            "  local total = redis.call('SCARD', KEYS[3]) + redis.call('SCARD', KEYS[4]); "
+            "  if total >= tonumber(ARGV[3]) then return -1 end; "
+            "end; "
             "local claimed = redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]); "
             "if not claimed then return 0 end; "
             "redis.call('INCR', KEYS[2]); "
@@ -631,8 +638,14 @@ ReelViewRecordResult RedisCache::recordReelViewIfNew(
             "return 1";
         const std::string pendingKey = "reel:views:pending:" + reelId;
         const std::string pendingIndex = "reel:views:pending:index";
-        std::vector<std::string> keys{debounceKey, pendingKey, pendingIndex};
-        std::vector<std::string> args{std::to_string(ttlSec), reelId};
+        const std::string inflightIndex = "reel:views:inflight:index";
+        std::vector<std::string> keys{debounceKey, pendingKey, pendingIndex, inflightIndex};
+        // Bound the number of distinct pending/in-flight Reel IDs if PostgreSQL
+        // is down for a long time; excess requests fall back to a direct SQL write.
+        constexpr long long kMaxQueuedReelIds = 20000;
+        std::vector<std::string> args{
+            std::to_string(ttlSec), reelId, std::to_string(kMaxQueuedReelIds)
+        };
         Pool::Lease lease(livePool->conns);
         auto& conn = lease.conn();
         commandAttempted = true;
@@ -640,9 +653,9 @@ ReelViewRecordResult RedisCache::recordReelViewIfNew(
         auto reply = conn.recv();
         if (reply && reply->type == REDIS_REPLY_INTEGER) {
             recordSuccess();
-            return reply->integer == 1
-                ? ReelViewRecordResult::Recorded
-                : ReelViewRecordResult::Duplicate;
+            if (reply->integer == 1) return ReelViewRecordResult::Recorded;
+            if (reply->integer == 0) return ReelViewRecordResult::Duplicate;
+            if (reply->integer == -1) return ReelViewRecordResult::Unavailable;
         }
         recordFailure();
         return ReelViewRecordResult::Indeterminate;
