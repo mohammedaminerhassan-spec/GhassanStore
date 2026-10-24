@@ -175,7 +175,7 @@ def psycopg_sql(cpp_sql: str) -> str:
     return re.sub(r"\$[0-9]+", "%s", cpp_sql)
 
 
-def test_moderation_lease_and_recovery(conn: psycopg.Connection) -> None:
+def test_moderation_lease_and_recovery(conn: psycopg.Connection, database_url: str) -> None:
     start = REEL_SOURCE.index("void scheduleReelModeration(")
     claim_sql = psycopg_sql(extract_cpp_sql(
         "auto rows = db->execSqlSync(",
@@ -223,7 +223,7 @@ def test_moderation_lease_and_recovery(conn: psycopg.Connection) -> None:
     conn.commit()
 
     # A concurrent/overlapping worker must not get a valid lease or invoke the provider.
-    second_conn = psycopg.connect(conn.info.dsn, connect_timeout=5)
+    second_conn = psycopg.connect(database_url, connect_timeout=5)
     try:
         with second_conn.cursor() as cursor:
             cursor.execute(claim_sql, params)
@@ -452,7 +452,7 @@ def main() -> None:
 
         # Exercise lease claim/recovery/worker-fencing using the SQL extracted
         # from the actual ReelController C++ source.
-        test_moderation_lease_and_recovery(conn)
+        test_moderation_lease_and_recovery(conn, database_url)
 
         # Queue capacity must reserve the viewer debounce key atomically so the
         # controller may safely fall back to a direct SQL write.
