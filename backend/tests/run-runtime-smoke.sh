@@ -90,6 +90,13 @@ schema_ledger_count="$(docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d g
 }
 echo "Migration ledger is present before applying numbered migrations"
 
+# Seed >2 batches of invalid legacy metadata before migration 25. This catches
+# cursor resets that repeatedly revisit the first batch instead of progressing.
+docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -q -c \
+  "INSERT INTO merchants (id,name,phone,email) VALUES ('ci-jsonb-migration-user','CI migration fixture','', 'ci-jsonb-migration-user@ci.invalid') ON CONFLICT (id) DO NOTHING"
+docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -q -c \
+  "INSERT INTO notifications (id,user_id,title,body,metadata_json) SELECT 'ci-jsonb-' || lpad(n::text,4,'0'), 'ci-jsonb-migration-user', 'migration-test', 'migration-test', '{invalid-json' FROM generate_series(1,1200) AS n"
+
 for migration in "$ROOT"/database/[0-9][0-9]_*.sql; do
   [[ -f "$migration" ]] || continue
   echo "Applying $(basename "$migration")"
@@ -102,6 +109,15 @@ migration_count="$(docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghass
   echo "expected migrations 43-45 to be recorded; got '$migration_count'" >&2
   exit 1
 }
+repaired_metadata_count="$(docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -tAX \
+  -c "SELECT count(*) FROM notifications WHERE id LIKE 'ci-jsonb-%' AND metadata_json = '{}'::jsonb")"
+quarantined_metadata_count="$(docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -tAX \
+  -c "SELECT count(*) FROM notifications_metadata_json_quarantine WHERE notification_id LIKE 'ci-jsonb-%'")"
+[[ "$repaired_metadata_count" == "1200" && "$quarantined_metadata_count" == "1200" ]] || {
+  echo "notification metadata migration failed to progress through 1200 invalid rows: repaired=$repaired_metadata_count quarantined=$quarantined_metadata_count" >&2
+  exit 1
+}
+echo "Notification JSONB migration processed 1200 invalid rows across multiple batches"
 required_column_count="$(docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -tAX \
   -c "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name IN ('moderation_publish_intent','moderation_claimed_at','moderation_claim_token','views_last_batch_seq')")"
 [[ "$required_column_count" == "4" ]] || {
