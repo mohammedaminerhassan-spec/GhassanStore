@@ -547,7 +547,8 @@ void AuthController::updateMe(const HttpRequestPtr& req, std::function<void(cons
                     }
                 }
                 const auto rows = db->execSqlSync(
-                    "UPDATE merchants SET name=$2, phone=$3, avatar_uri=$4, cover_uri=$5 "
+                    "UPDATE merchants SET name=$2, phone=$3, avatar_uri=$4, cover_uri=$5, "
+                    "updated_at=(EXTRACT(EPOCH FROM NOW()) * 1000)::bigint "
                     "WHERE id=$1 RETURNING id,email,name,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
                     "COALESCE(cover_uri,'') AS cover_uri,COALESCE(is_google_account,false) AS is_google_account",
                     userId, name, phone, avatar, cover);
