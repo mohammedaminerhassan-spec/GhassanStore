@@ -118,9 +118,12 @@ class MerchantRepositoryImpl(
         return if (merchant != null) Result.Success(merchant) else Result.Error(com.example.core.domain.AppError.Unknown(Exception("Merchant not found")))
     }
     override suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String): Result<MerchantEntity> {
-        shopRepository.updateProfile(name, phone, avatar, cover)
+        val saved = shopRepository.updateProfile(name, phone, avatar, cover)
+        if (!saved) {
+            return Result.Error(com.example.core.domain.AppError.Unknown(Exception("Profile update failed on server")))
+        }
         val updated = shopRepository.currentUser.value
-        return if (updated != null) Result.Success(updated) else Result.Error(com.example.core.domain.AppError.Unknown(Exception("Update failed")))
+        return if (updated != null) Result.Success(updated) else Result.Error(com.example.core.domain.AppError.Unknown(Exception("Updated profile was not available locally")))
     }
     override suspend fun logout() = shopRepository.logout()
     override fun isLoggedIn(): Boolean = shopRepository.currentUser.value != null
