@@ -1145,22 +1145,31 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             return;
         }
 
-        // Redis is unavailable before the queue command was sent. Use a local
-        // de-duplication guard and a direct durable SQL update instead of
-        // accepting a view that exists only in process memory.
+        // Redis is unavailable before the queue command was sent, or the
+        // bounded durable queue has reached its distinct-Reel limit. In the
+        // latter case Redis has already reserved the debounce key atomically;
+        // otherwise use the local fallback guard while writing directly to SQL.
+        const bool redisDebounceClaimed =
+            recordResult == ::utils::ReelViewRecordResult::CapacityReached;
         auto& localViewCache = ::utils::LruCache::viewInstance();
-        if (localViewCache.get(debounceKey).has_value()) {
-            Json::Value out;
-            out["deduped"] = true;
-            out["queued"] = false;
-            out["message"] = "view_already_counted";
-            cb(::utils::jsonResponse(out));
-            return;
+        if (!redisDebounceClaimed) {
+            if (localViewCache.get(debounceKey).has_value()) {
+                Json::Value out;
+                out["deduped"] = true;
+                out["queued"] = false;
+                out["message"] = "view_already_counted";
+                cb(::utils::jsonResponse(out));
+                return;
+            }
+            localViewCache.put(debounceKey, "1", 86400);
         }
-        localViewCache.put(debounceKey, "1", 86400);
+        const auto releaseDebounceClaim = [&]() {
+            if (redisDebounceClaimed) ::utils::RedisCache::instance().del(debounceKey);
+            else localViewCache.del(debounceKey);
+        };
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
-            localViewCache.del(debounceKey);
+            releaseDebounceClaim();
             Json::Value e; e["error"]="service_unavailable";
             auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
@@ -1171,13 +1180,13 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
                 "COALESCE(views_count,0)::bigint+1)::integer "
                 "WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
         } catch (...) {
-            // Do not poison the local debounce key if the only durable write
-            // path failed; allow the client to retry.
-            localViewCache.del(debounceKey);
+            // Release the reservation if the direct durable write fails, so the
+            // client can retry rather than being stuck behind a stale marker.
+            releaseDebounceClaim();
             throw;
         }
         if (res.empty()) {
-            localViewCache.del(debounceKey);
+            releaseDebounceClaim();
             Json::Value e; e["error"] = "not_found";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
         }
