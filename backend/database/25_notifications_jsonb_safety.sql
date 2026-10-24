@@ -19,7 +19,7 @@ BEGIN
         v_pass := v_pass + 1;
         EXIT WHEN v_pass > 1000000;
         v_seen := 0;
-        v_cursor := NULL;
+        -- Keep the last ctid across batches; resetting it repeats the first batch forever.
         FOR r IN
             SELECT n.ctid AS rid, n.id AS notification_id, n.user_id AS user_id, n.metadata_json AS metadata_json
               FROM notifications n
