@@ -106,8 +106,15 @@ jobs:
       - name: Install runtime-test dependencies
         run: python -m pip install "psycopg[binary]==3.2.9" "websockets==14.2"
 
-      - name: Build production image
-        run: docker build --file backend/Dockerfile --tag ghassanstore-backend:ci --build-arg BUILD_JOBS=2 backend
+      - name: Validate Docker Compose configuration
+        env:
+          DATABASE_URL: postgresql://ghassan:ci-placeholder@db:5432/ghassanstore?sslmode=disable
+          REDIS_PASSWORD: ci-placeholder
+          JWT_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        run: docker compose --project-directory backend -f backend/docker-compose.yml config --quiet
+
+      - name: Build production image and run C++ unit tests
+        run: docker build --file backend/Dockerfile --tag ghassanstore-backend:ci --build-arg BUILD_JOBS=2 --build-arg BUILD_TESTS=ON backend
 
       - name: Runtime smoke, per-endpoint latency benchmark, and bounded feed load
         env:

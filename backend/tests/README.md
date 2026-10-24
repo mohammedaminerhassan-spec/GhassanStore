@@ -4,13 +4,14 @@ These scripts are intended for a **disposable local Docker environment or CI onl
 
 ## What CI runs
 
-1. Executes the production Redis Lua scripts against a real Redis service and tests the durable PostgreSQL batch protocol, duplicate replay, queue capacity reservation, migrations 43–45, moderation leases, competing workers, expired-lease recovery, stale-token fencing, and malformed-frame rejection.
-2. Builds the backend Docker image.
-3. Starts a fresh PostgreSQL instance, applies database/schema.sql plus the ordered numbered migrations, seeds only ci-* fixtures, and starts the built backend with backend/.env.test.example.
-4. Sweeps every HTTP route declared in controller headers. Each route records status counts, response size, mean latency and p50/p95/p99/max latency. Reads use a few repeated requests; write routes in the broad sweep are deliberately unauthenticated so that an accidentally reachable mutation cannot modify fixtures.
-5. Runs dedicated authenticated workflows against disposable fixtures: auth/me, product and Reel detail, comments read, admin stats, public payment plans, follow/unfollow persistence, like/unlike persistence, call initiation/accept/end, order creation, idempotent order retry, stock accounting and buyer cancellation.
-6. Verifies Reel-view deduplication and asynchronous count persistence, keyless moderation fails closed, local Agora token generation, PayPal returns an explicit unavailable result without credentials, local media upload fallback, authenticated WebSocket handshake, and the Redis-outage view counter guard.
-7. Runs 100 read-only product-feed and 100 read-only Reel-feed requests at concurrency 8, then captures container resource snapshots.
+1. Validates the Docker Compose YAML/interpolation and runs opt-in C++ utility tests for UTF-8 truncation, JSON parsing/writing, JWT verification, PBKDF2 hashing/verification, Governor admission/RAII release, and CircuitBreaker cooldown. The removed in-memory ReelViewBatcher is intentionally not unit-tested; its replacement is covered by the Redis/PostgreSQL integration tests.
+2. Executes the production Redis Lua scripts against a real Redis service and tests the durable PostgreSQL batch protocol, duplicate replay, queue capacity reservation, migrations 43–45, moderation leases, competing workers, expired-lease recovery, stale-token fencing, and malformed-frame rejection.
+3. Builds the backend Docker image and runs the C++ unit-test target in the build stage.
+4. Starts a fresh PostgreSQL instance, applies database/schema.sql plus the ordered numbered migrations, seeds only ci-* fixtures, and starts the built backend with backend/.env.test.example.
+5. Sweeps every HTTP route declared in controller headers. Each route records status counts, response size, mean latency and p50/p95/p99/max latency. Reads use a few repeated requests; write routes in the broad sweep are deliberately unauthenticated so that an accidentally reachable mutation cannot modify fixtures.
+6. Runs dedicated authenticated workflows against disposable fixtures: auth/me, product and Reel detail, comments read, admin stats, public payment plans, follow/unfollow persistence, like/unlike persistence, call initiation/accept/end, order creation, idempotent order retry, stock accounting and buyer cancellation.
+7. Verifies Reel-view deduplication and asynchronous count persistence, keyless moderation fails closed, local Agora token generation, PayPal returns an explicit unavailable result without credentials, local media upload fallback, authenticated WebSocket handshake, and the Redis-outage view counter guard.
+8. Runs 100 read-only product-feed and 100 read-only Reel-feed requests at concurrency 8, then captures container resource snapshots.
 
 Artifacts include backend-endpoint-benchmark.json, a human-readable benchmark summary, the feed-load outputs, the Redis outage report, readiness, container logs, a docker stats snapshot, and a per-second container resource timeseries (CPU, memory, network/block I/O). Use per-endpoint samples and status counts, not only the overall mean, when comparing changes.
 
