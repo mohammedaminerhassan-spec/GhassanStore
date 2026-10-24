@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "../utils/JsonWrite.h"
+#include "../utils/ApiUtil.h"
 using namespace drogon;
 namespace {
 std::string verifyBearer(const std::string& bearer) {
@@ -65,19 +66,7 @@ bool isoTimestampShape(const std::string& s) {
     return true;
 }
 long long parseCents(const std::string& v) {
-    if (v.empty() || v.size() > 32) return -1;
-    const size_t dot = v.find('.');
-    try {
-        if (dot == std::string::npos) return std::stoll(v) * 100;
-        std::string whole = v.substr(0, dot);
-        std::string frac = v.substr(dot + 1);
-        if (frac.size() > 2) return -1;
-        while (frac.size() < 2) frac.push_back('0');
-        const long long w = whole.empty() ? 0 : std::stoll(whole);
-        const long long f = std::stoll(frac);
-        if (w < 0 || f < 0 || f > 99) return -1;
-        return w * 100 + f;
-    } catch (...) { return -1; }
+    return ::utils::parseCents(v);
 }
 std::string centsToStr(long long c) {
     if (c < 0) c = 0;
