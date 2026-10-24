@@ -97,3 +97,48 @@ jobs:
 
       - name: Build production image
         run: docker build --file backend/Dockerfile --tag ghassanstore-backend:ci --build-arg BUILD_JOBS=2 backend
+
+  durable-reel-views:
+    name: Durable Reel view integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+      postgres:
+        image: postgres:15.7-alpine
+        env:
+          POSTGRES_DB: ghassanstore
+          POSTGRES_USER: ghassan
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ghassan -d ghassanstore"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install integration-test dependencies
+        run: python -m pip install "psycopg[binary]==3.2.9" "redis==5.2.1"
+
+      - name: Test production Redis queue and PostgreSQL replay safety
+        env:
+          REDIS_URL: redis://localhost:6379/0
+          DATABASE_URL: postgresql://ghassan:postgres@localhost:5432/ghassanstore
+        run: python backend/tests/test_durable_reel_views.py
