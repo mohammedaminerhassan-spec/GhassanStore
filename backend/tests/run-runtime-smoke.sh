@@ -90,15 +90,17 @@ schema_ledger_count="$(docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d g
 }
 echo "Migration ledger is present before applying numbered migrations"
 
-# Seed >2 batches of invalid legacy metadata before migration 25. This catches
-# cursor resets that repeatedly revisit the first batch instead of progressing.
-docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -q -c \
-  "INSERT INTO merchants (id,name,phone,email) VALUES ('ci-jsonb-migration-user','CI migration fixture','', 'ci-jsonb-migration-user@ci.invalid') ON CONFLICT (id) DO NOTHING"
-docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -q -c \
-  "INSERT INTO notifications (id,user_id,title,body,metadata_json) SELECT 'ci-jsonb-' || lpad(n::text,4,'0'), 'ci-jsonb-migration-user', 'migration-test', 'migration-test', '{invalid-json' FROM generate_series(1,1200) AS n"
-
 for migration in "$ROOT"/database/[0-9][0-9]_*.sql; do
   [[ -f "$migration" ]] || continue
+  # Seed >2 batches of invalid legacy metadata immediately before migration
+  # 25; migration 21 intentionally refuses dirty rows and instructs operators
+  # to let migration 25 quarantine them first.
+  if [[ "$(basename "$migration")" == "25_notifications_jsonb_safety.sql" ]]; then
+    docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -q -c \
+      "INSERT INTO merchants (id,name,phone,email) VALUES ('ci-jsonb-migration-user','CI migration fixture','', 'ci-jsonb-migration-user@ci.invalid') ON CONFLICT (id) DO NOTHING"
+    docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -q -c \
+      "INSERT INTO notifications (id,user_id,title,body,metadata_json) SELECT 'ci-jsonb-' || lpad(n::text,4,'0'), 'ci-jsonb-migration-user', 'migration-test', 'migration-test', '{invalid-json' FROM generate_series(1,1200) AS n"
+  fi
   echo "Applying $(basename "$migration")"
   docker exec -i "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore \
     < "$migration"
