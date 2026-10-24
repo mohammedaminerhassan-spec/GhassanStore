@@ -21,6 +21,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   IMAGE_NAME: ghcr.io/mohammedaminerhassan-spec/jdm-ghassanstore-e-commerce
@@ -30,9 +31,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-manual-source:
+    name: Verify dispatch commit has successful main CI
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require a successful CI run for this exact commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          runs="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&per_page=100")"
+          if ! jq -e --arg sha "$SOURCE_SHA" '.workflow_runs | any(.head_sha == $sha and .event == "push" and .conclusion == "success")' <<<"$runs" >/dev/null; then
+            echo "::error::Refusing to build/deploy: no successful push-triggered CI run exists for commit $SOURCE_SHA on main."
+            exit 1
+          fi
+          echo "Verified successful CI for $SOURCE_SHA"
+
   package:
+    needs: [verify-manual-source]
     name: Build and publish multi-architecture backend
-    if: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+    if: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.verify-manual-source.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
