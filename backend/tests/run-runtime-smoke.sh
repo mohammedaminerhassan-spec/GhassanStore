@@ -79,6 +79,17 @@ wait_healthy "$REDIS" 30
 echo "== apply disposable schema and ordered production migrations =="
 docker exec -i "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore \
   < "$ROOT/database/schema.sql"
+
+# Regression guard: the migration ledger must exist after the baseline schema,
+# before any numbered migration (including 06_cleanup.sql) is executed.
+schema_ledger_count="$(docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -tAX \
+  -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='schema_migrations'")"
+[[ "$schema_ledger_count" == "1" ]] || {
+  echo "schema.sql must create public.schema_migrations before numbered migrations; got '$schema_ledger_count'" >&2
+  exit 1
+}
+echo "Migration ledger is present before applying numbered migrations"
+
 for migration in "$ROOT"/database/[0-9][0-9]_*.sql; do
   [[ -f "$migration" ]] || continue
   echo "Applying $(basename "$migration")"
