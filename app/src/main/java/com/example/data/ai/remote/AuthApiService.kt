@@ -5,6 +5,7 @@ import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 import com.squareup.moshi.Json
@@ -24,11 +25,20 @@ data class UserDto(
     @Json(name = "name") val name: String = "",
     @Json(name = "avatar_uri") val avatarUri: String = "",
     @Json(name = "avatar_url") val avatarUrl: String = "",
+    @Json(name = "cover_uri") val coverUri: String = "",
     @Json(name = "auth_provider") val authProvider: String = "",
     @Json(name = "is_google_account") val isGoogleAccount: Boolean = false
 ) {
     val resolvedAvatar: String get() = avatarUri.ifBlank { avatarUrl }
 }
+
+@JsonClass(generateAdapter = true)
+data class ProfileUpdateRequestDto(
+    @Json(name = "name") val name: String,
+    @Json(name = "phone") val phone: String,
+    @Json(name = "avatar_uri") val avatarUri: String,
+    @Json(name = "cover_uri") val coverUri: String
+)
 
 @JsonClass(generateAdapter = true)
 data class LoginResponseDto(
@@ -195,6 +205,11 @@ interface AuthApiService {
     suspend fun firebaseLogin(@Body request: FirebaseLoginRequestDto): Response<LoginResponseDto>
     @GET("api/v1/auth/me")
     suspend fun getMe(@Header("Authorization") auth: String): Response<LoginResponseDto>
+    @PUT("api/v1/auth/me")
+    suspend fun updateMe(
+        @Header("Authorization") auth: String,
+        @Body request: ProfileUpdateRequestDto
+    ): Response<LoginResponseDto>
     @POST("api/v1/auth/logout")
     suspend fun logout(
         @Header("Authorization") auth: String,
