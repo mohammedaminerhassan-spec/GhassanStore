@@ -16,11 +16,11 @@ std::string Config::getEnv(const std::string& key, const std::string& defaultVal
 namespace {
 template <typename T>
 T parseEnvInteger(const char* value, T defaultValue) {
-    if (value == nullptr || *value == '\\0') return defaultValue;
+    if (value == nullptr || *value == '\0') return defaultValue;
     const std::string_view input(value);
     T parsed{};
     const auto result = std::from_chars(input.data(), input.data() + input.size(), parsed, 10);
-    // Reject trailing junk, whitespace, signs unsupported by from_chars, and overflow.
+    // Require the complete value to be decimal digits (or a leading minus for signed types); reject whitespace, trailing junk, a leading plus, and overflow.
     if (result.ec != std::errc{} || result.ptr != input.data() + input.size()) return defaultValue;
     return parsed;
 }
