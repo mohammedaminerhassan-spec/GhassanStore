@@ -29,52 +29,66 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_buyer_status
     ON orders(buyer_id, status, created_at DESC);
 DO $$
 DECLARE
-    bad_row RECORD;
-    v_bad_count BIGINT;
-BEGIN
-    -- Must scan every row, not LIMIT 1. Sampling one row let a table with any
-    -- number of malformed values pass the pre-flight and then fail hard inside
-    -- the ALTER below, aborting the whole migration run before 25's quarantine
-    -- step could clean them up.
-    SELECT count(*) INTO v_bad_count
-    FROM notifications
-    WHERE metadata_json IS NOT NULL
-      AND metadata_json <> ''
-      AND NOT (metadata_json ~ '^\s*[\[{]');
-    IF v_bad_count > 0 THEN
-        RAISE EXCEPTION
-            'notifications.metadata_json has % non-object row(s); run 25_notifications_jsonb_safety.sql first to quarantine them', v_bad_count;
-    END IF;
-END $$;
-DO $$
-DECLARE
     current_type TEXT;
-    v_bad BIGINT;
+    v_bad BIGINT := 0;
+    r RECORD;
+    v_parsed JSONB;
 BEGIN
-    SELECT count(*) INTO v_bad
-    FROM notifications
-    WHERE metadata_json IS NOT NULL
-      AND metadata_json <> ''
-      AND NOT (metadata_json ~ '^\s*[\[{]');
     SELECT data_type INTO current_type
     FROM information_schema.columns
-    WHERE table_name = 'notifications' AND column_name = 'metadata_json';
-    -- Only convert when the table is actually clean. If it is not, leave the
-    -- column as TEXT and let 25_notifications_jsonb_safety.sql quarantine the
-    -- bad rows and perform the cast.
-    IF v_bad = 0 AND current_type IS DISTINCT FROM 'jsonb' THEN
-        ALTER TABLE notifications ALTER COLUMN metadata_json DROP DEFAULT;
-        ALTER TABLE notifications ALTER COLUMN metadata_json TYPE jsonb
-            USING COALESCE(NULLIF(metadata_json, ''), '{}')::jsonb;
-        ALTER TABLE notifications ALTER COLUMN metadata_json SET DEFAULT '{}'::jsonb;
+    WHERE table_schema = 'public'
+      AND table_name = 'notifications'
+      AND column_name = 'metadata_json';
+
+    IF current_type IS DISTINCT FROM 'jsonb' THEN
+        -- Do not cast the entire column until every legacy value has been
+        -- checked safely. Bad JSON and valid JSON scalars are left as TEXT
+        -- for migration 25 to quarantine and repair.
+        FOR r IN
+            SELECT metadata_json
+            FROM notifications
+            WHERE metadata_json IS NOT NULL
+              AND metadata_json <> ''
+        LOOP
+            BEGIN
+                v_parsed := r.metadata_json::jsonb;
+                IF jsonb_typeof(v_parsed) NOT IN ('object', 'array') THEN
+                    v_bad := v_bad + 1;
+                END IF;
+            EXCEPTION WHEN others THEN
+                v_bad := v_bad + 1;
+            END;
+        END LOOP;
+
+        IF v_bad = 0 THEN
+            ALTER TABLE notifications ALTER COLUMN metadata_json DROP DEFAULT;
+            ALTER TABLE notifications ALTER COLUMN metadata_json TYPE jsonb
+                USING COALESCE(NULLIF(metadata_json, ''), '{}')::jsonb;
+            ALTER TABLE notifications ALTER COLUMN metadata_json SET DEFAULT '{}'::jsonb;
+        ELSE
+            RAISE NOTICE
+                'notifications.metadata_json has % invalid/non-object row(s); leaving TEXT for 25_notifications_jsonb_safety.sql',
+                v_bad;
+        END IF;
+    ELSE
+        -- Re-running this migration against an already-jsonb column must not
+        -- compare jsonb values to a TEXT empty-string literal.
+        SELECT count(*) INTO v_bad
+        FROM notifications
+        WHERE metadata_json IS NOT NULL
+          AND jsonb_typeof(metadata_json) NOT IN ('object', 'array');
+        IF v_bad > 0 THEN
+            RAISE NOTICE
+                'notifications.metadata_json has % scalar row(s); migration 25 will quarantine them',
+                v_bad;
+        END IF;
     END IF;
 END $$;
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_messages_conversation_unread
     ON messages(conversation_id, conversation_seq)
     WHERE sender_id IS NOT NULL;
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_notifications_actor
-    ON notifications USING gin (metadata_json jsonb_ops)
-    WHERE type = 'follow';
+-- idx_notifications_actor is created by migration 25 after metadata_json
+-- has been safely converted to jsonb (whether or not legacy rows need repair).
 CREATE OR REPLACE FUNCTION sync_reel_comments_count() RETURNS TRIGGER AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
