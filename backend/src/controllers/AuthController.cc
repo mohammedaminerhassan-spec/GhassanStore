@@ -508,7 +508,10 @@ void AuthController::updateMe(const HttpRequestPtr& req, std::function<void(cons
     const std::string cover = ::utils::trimAscii((*json).get("cover_uri", "").asString());
     const auto validPublicMediaUrl = [](const std::string& value) {
         if (value.empty()) return true;
-        if (value.rfind("https://", 0) != 0 && value.rfind("http://", 0) != 0) return false;
+        const bool absoluteHttp = value.rfind("https://", 0) == 0 || value.rfind("http://", 0) == 0;
+        const bool localPublicUpload = value.rfind("/uploads/", 0) == 0 &&
+                                       value.find("..") == std::string::npos;
+        if (!absoluteHttp && !localPublicUpload) return false;
         for (unsigned char ch : value) {
             if (ch <= 0x20 || ch == 0x7f) return false;
         }
