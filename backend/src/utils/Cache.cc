@@ -679,7 +679,165 @@ bool RedisCache::claimPendingReelViews(
             "for _, id in ipairs(existing) do "
             "  local raw = redis.call('GET', ARGV[3] .. id); "
             "  if raw then "
-            "    local seq, delta = string.match(raw, '^([0-9]+)|([0-9]+)
+            "    local sep = string.find(raw, '|', 1, true); "
+            "    if sep then "
+            "      local seq = string.sub(raw, 1, sep - 1); "
+            "      local delta = string.sub(raw, sep + 1); "
+            "      if tonumber(seq) and tonumber(delta) and tonumber(seq) > 0 and tonumber(delta) > 0 then "
+            "        table.insert(out, {id, seq, delta}); "
+            "      end; "
+            "    end; "
+            "  else redis.call('SREM', KEYS[2], id); end; "
+            "end; "
+            "local remaining = limit - #out; "
+            "if remaining > 0 then "
+            "  local candidates = redis.call('SRANDMEMBER', KEYS[1], remaining); "
+            "  for _, id in ipairs(candidates) do "
+            "    if #out >= limit then break end; "
+            "    local pendingKey = ARGV[2] .. id; "
+            "    local inflightKey = ARGV[3] .. id; "
+            "    if not redis.call('EXISTS', inflightKey) then "
+            "      local delta = redis.call('GET', pendingKey); "
+            "      if delta and tonumber(delta) and tonumber(delta) > 0 then "
+            "        local seq = redis.call('INCR', KEYS[3]); "
+            "        redis.call('SET', inflightKey, tostring(seq) .. '|' .. delta); "
+            "        redis.call('SADD', KEYS[2], id); "
+            "        redis.call('DEL', pendingKey); "
+            "        redis.call('SREM', KEYS[1], id); "
+            "        table.insert(out, {id, tostring(seq), delta}); "
+            "      elseif not delta then redis.call('SREM', KEYS[1], id); end; "
+            "    end; "
+            "  end; "
+            "end; return out";
+        const std::string pendingIndex = "reel:views:pending:index";
+        const std::string inflightIndex = "reel:views:inflight:index";
+        const std::string pendingPrefix = "reel:views:pending:";
+        const std::string inflightPrefix = "reel:views:inflight:";
+        const std::string sequenceKey = "reel:views:batch:sequence";
+        std::vector<std::string> keys{pendingIndex, inflightIndex, sequenceKey};
+        std::vector<std::string> args{
+            std::to_string(maxItems), pendingPrefix, inflightPrefix
+        };
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
+        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
+        auto reply = conn.recv();
+        if (!reply || reply->type != REDIS_REPLY_ARRAY) {
+            recordFailure();
+            return false;
+        }
+        if (reply->elements == 1 && reply->element[0] &&
+            reply->element[0]->type == REDIS_REPLY_STRING &&
+            std::string(reply->element[0]->str, reply->element[0]->len) ==
+                "__REEL_SEQUENCE_INIT_REQUIRED__") {
+            sequenceNeedsInitialization = true;
+            recordSuccess();
+            return false;
+        }
+        out.reserve(std::min(maxItems, static_cast<std::size_t>(reply->elements)));
+        for (std::size_t i = 0; i < reply->elements; ++i) {
+            const redisReply* row = reply->element[i];
+            if (!row || row->type != REDIS_REPLY_ARRAY || row->elements != 3) continue;
+            const redisReply* id = row->element[0];
+            const redisReply* seq = row->element[1];
+            const redisReply* delta = row->element[2];
+            if (!id || !seq || !delta || id->type != REDIS_REPLY_STRING) continue;
+            if ((seq->type != REDIS_REPLY_STRING && seq->type != REDIS_REPLY_INTEGER) ||
+                (delta->type != REDIS_REPLY_STRING && delta->type != REDIS_REPLY_INTEGER)) continue;
+            const std::string idValue(id->str, id->len);
+            const std::string seqValue = seq->type == REDIS_REPLY_STRING
+                ? std::string(seq->str, seq->len) : std::to_string(seq->integer);
+            const std::string deltaValue = delta->type == REDIS_REPLY_STRING
+                ? std::string(delta->str, delta->len) : std::to_string(delta->integer);
+            char* seqEnd = nullptr;
+            char* deltaEnd = nullptr;
+            const long long batchSequence = std::strtoll(seqValue.c_str(), &seqEnd, 10);
+            const long long batchDelta = std::strtoll(deltaValue.c_str(), &deltaEnd, 10);
+            if (idValue.empty() || idValue.size() > 128 ||
+                seqEnd == seqValue.c_str() || *seqEnd != '\0' || batchSequence <= 0 ||
+                deltaEnd == deltaValue.c_str() || *deltaEnd != '\0' || batchDelta <= 0) continue;
+            out.push_back(DurablePendingReelView{idValue, batchDelta, batchSequence});
+        }
+        recordSuccess();
+        return true;
+    } catch (...) {
+        recordFailure();
+        return false;
+    }
+#else
+    return false;
+#endif
+}
+
+bool RedisCache::ensureReelViewSequenceAtLeast(long long minimumSequence) {
+    if (minimumSequence < 0) minimumSequence = 0;
+#ifdef HAVE_HIREDIS
+    if (!available_.load() && !probe()) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
+    try {
+        static const std::string script =
+            "local raw = redis.call('GET', KEYS[1]); "
+            "local current = tonumber(raw or '0'); "
+            "local minimum = tonumber(ARGV[1]); "
+            "if (not raw) or current < minimum then "
+            "  redis.call('SET', KEYS[1], tostring(minimum)); return minimum; "
+            "end; return current";
+        std::vector<std::string> keys{"reel:views:batch:sequence"};
+        std::vector<std::string> args{std::to_string(minimumSequence)};
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
+        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
+        auto reply = conn.recv();
+        const bool ok = reply && reply->type == REDIS_REPLY_INTEGER && reply->integer >= minimumSequence;
+        if (ok) recordSuccess(); else recordFailure();
+        return ok;
+    } catch (...) {
+        recordFailure();
+        return false;
+    }
+#else
+    (void)minimumSequence;
+    return false;
+#endif
+}
+
+bool RedisCache::acknowledgePendingReelView(const DurablePendingReelView& item) {
+    if (item.reelId.empty() || item.reelId.size() > 128 ||
+        item.batchSequence <= 0 || item.delta <= 0) return false;
+#ifdef HAVE_HIREDIS
+    if (!available_.load() && !probe()) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
+    try {
+        static const std::string script =
+            "local raw = redis.call('GET', KEYS[1]); "
+            "if not raw then redis.call('SREM', KEYS[2], ARGV[1]); return 1 end; "
+            "if raw == ARGV[2] .. '|' .. ARGV[3] then "
+            "  redis.call('DEL', KEYS[1]); redis.call('SREM', KEYS[2], ARGV[1]); return 1 "
+            "end; return 0";
+        const std::string inflightKey = "reel:views:inflight:" + item.reelId;
+        std::vector<std::string> keys{inflightKey, "reel:views:inflight:index"};
+        std::vector<std::string> args{
+            item.reelId, std::to_string(item.batchSequence), std::to_string(item.delta)
+        };
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
+        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
+        auto reply = conn.recv();
+        const bool ok = reply && reply->type == REDIS_REPLY_INTEGER && reply->integer == 1;
+        if (ok) recordSuccess(); else recordFailure();
+        return ok;
+    } catch (...) {
+        recordFailure();
+        return false;
+    }
+#else
+    return false;
+#endif
+}
+
+bool RedisCache::publish(const std::string& channel, const std::string& msg) {
 #ifdef HAVE_HIREDIS
     if (channel.empty() || channel.size() > 256 || msg.size() > 131072) return false;
     if (!available_.load() && !probe()) return false;
