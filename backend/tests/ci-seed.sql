@@ -36,6 +36,20 @@ ON CONFLICT (id) DO UPDATE SET
     moderation_status = 'approved', moderation_publish_intent = TRUE,
     moderation_claimed_at = NULL, moderation_claim_token = NULL;
 
+INSERT INTO notifications (
+    id, user_id, title, body, type, is_read, metadata_json
+) VALUES (
+    'ci-notification', 'ci-user', 'CI notification', 'Disposable notification fixture',
+    'INFO', FALSE, '{}'::jsonb
+)
+ON CONFLICT (id) DO UPDATE SET
+    user_id = EXCLUDED.user_id,
+    title = EXCLUDED.title,
+    body = EXCLUDED.body,
+    type = EXCLUDED.type,
+    is_read = FALSE,
+    metadata_json = '{}'::jsonb;
+
 INSERT INTO products (
     id, title, description, category, quantity, price, currency,
     merchant_id, merchant_name, is_deleted, is_visible, moderation_status
