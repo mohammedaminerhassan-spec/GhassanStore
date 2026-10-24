@@ -43,6 +43,11 @@ for migration in "${ROOT}"/database/[0-9][0-9]_*.sql; do
   [[ -f "$migration" ]] || continue
   cp "$migration" "$INIT_DIR/$(basename "$migration")"
 done
+# mktemp creates a 0700 directory by default. The official PostgreSQL
+# container drops privileges before reading init scripts, so grant traversal and
+# read access to the disposable SQL files without making them writable.
+chmod 755 "$INIT_DIR"
+chmod 644 "$INIT_DIR"/*
 
 docker network create "$NETWORK" >/dev/null
 docker run -d \
