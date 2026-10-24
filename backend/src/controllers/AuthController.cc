@@ -503,7 +503,7 @@ void AuthController::updateMe(const HttpRequestPtr& req, std::function<void(cons
     }
 
     const std::string name = ::utils::trimAscii((*json).get("name", "").asString());
-    const std::string phone = ::utils::trimAscii((*json).get("phone", "").asString());
+    const std::string phone = ::utils::normalizePhone(::utils::trimAscii((*json).get("phone", "").asString()));
     const std::string avatar = ::utils::trimAscii((*json).get("avatar_uri", "").asString());
     const std::string cover = ::utils::trimAscii((*json).get("cover_uri", "").asString());
     const auto validPublicMediaUrl = [](const std::string& value) {
