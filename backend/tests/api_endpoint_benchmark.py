@@ -405,6 +405,42 @@ def run_core_endpoint_contracts(user_token: str, admin_token: str) -> dict[str, 
     if not isinstance(plans.get("plans"), list) or len(plans["plans"]) < 1:
         raise AssertionError(f"payments/plans must return a nonempty plans array: {plans}")
 
+    notifications = get_json("notifications_list", "/api/v1/notifications", user_token)
+    notification_items = notifications.get("notifications")
+    if not isinstance(notification_items, list) or not any(
+        isinstance(item, dict) and item.get("id") == "ci-notification"
+        for item in notification_items
+    ):
+        raise AssertionError(f"notifications list did not return the seeded fixture: {notifications}")
+
+    read_status, read_ms, read_text = request_json(
+        "POST", "/api/v1/notifications/ci-notification/read", {}, user_token
+    )
+    if read_status != 200:
+        raise AssertionError(f"mark notification read failed: {read_status} {read_text[:500]}")
+    with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT is_read FROM notifications WHERE id=%s", ("ci-notification",))
+            read_row = cursor.fetchone()
+        conn.commit()
+    if read_row != (True,):
+        raise AssertionError(f"mark notification read was not persisted: {read_row!r}")
+    results["notification_mark_read"] = {"status": read_status, "latency_ms": round(read_ms, 3)}
+
+    delete_status, delete_ms, delete_text = request_json(
+        "DELETE", "/api/v1/notifications/ci-notification", {}, user_token
+    )
+    if delete_status != 200:
+        raise AssertionError(f"delete notification failed: {delete_status} {delete_text[:500]}")
+    with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM notifications WHERE id=%s", ("ci-notification",))
+            deleted_row = cursor.fetchone()
+        conn.commit()
+    if deleted_row is not None:
+        raise AssertionError("delete notification returned success but row remained in PostgreSQL")
+    results["notification_delete"] = {"status": delete_status, "latency_ms": round(delete_ms, 3)}
+
     # Follow/unfollow checks both the response and the persisted relationship,
     # and always removes the fixture relationship afterward.
     follow_status, follow_ms, follow_raw = request_json(
