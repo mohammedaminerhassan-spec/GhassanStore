@@ -37,7 +37,10 @@ jobs:
             'postgresql://localhost:5432/ghassanstore' \
             'postgresql://127.0.0.1:5432/ghassanstore' \
             'postgresql://db:5432/ghassanstore' \
-            'postgresql://[::1]:5432/ghassanstore'; do
+            'postgresql://[::1]:5432/ghassanstore' \
+            'postgresql://LOCALHOST?sslmode=disable' \
+            'postgresql://db?sslmode=disable' \
+            'postgresql://localhost:5432'; do
             if DATABASE_URL="$url" sh backend/database/migrate-prod.sh --no-backup >"$tmp/output" 2>&1; then
               echo "Local DATABASE_URL was not rejected: $url" >&2
               exit 1
