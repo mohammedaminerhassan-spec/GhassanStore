@@ -1,5 +1,7 @@
 package com.example.ui.viewmodel
 import android.app.Application
+import android.net.Uri
+import java.io.File
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.domain.Result
@@ -320,19 +322,68 @@ class ProfileViewModel @Inject constructor(
         reelsJob?.cancel()
         profileJob?.cancel()
     }
-    fun updateProfile(name: String, phone: String, avatar: String, cover: String) {
+    private suspend fun uploadProfileImageIfNeeded(value: String): String? {
+        val input = value.trim()
+        if (input.isEmpty() || input.startsWith("https://") || input.startsWith("http://")) return input
+        val uri = if (input.startsWith("content://") || input.startsWith("file://")) {
+            Uri.parse(input)
+        } else {
+            Uri.fromFile(File(input))
+        }
+        val extension = uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase()
+        val fallbackMime = when (extension) {
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "heic", "heif" -> "image/heic"
+            else -> "image/jpeg"
+        }
+        val mime = try { getApplication<Application>().contentResolver.getType(uri) ?: fallbackMime }
+                    catch (_: Exception) { fallbackMime }
+        return shopRepository.uploadMedia(uri.toString(), mime, privateMedia = false)
+    }
+
+    fun updateProfile(
+        name: String,
+        phone: String,
+        avatar: String,
+        cover: String,
+        onComplete: ((Boolean) -> Unit)? = null
+    ) {
+        _error.value = null
         _isLoading.value = true
         viewModelScope.launch {
-            val result = merchantRepository.updateProfile(name, phone, avatar, cover)
-            _isLoading.value = false
-            when (result) {
-                is Result.Success -> _currentProfile.value = result.data
-                is Result.Error -> _error.value = result.error.message
-                else -> {}
+            try {
+                // Image-picker URIs are device-local; upload before sending the
+                // profile mutation so the API stores only URLs other clients can read.
+                val remoteAvatar = uploadProfileImageIfNeeded(avatar)
+                if (remoteAvatar == null) throw IllegalStateException("Avatar upload failed")
+                val remoteCover = uploadProfileImageIfNeeded(cover)
+                if (remoteCover == null) throw IllegalStateException("Cover upload failed")
+
+                when (val result = merchantRepository.updateProfile(name, phone, remoteAvatar, remoteCover)) {
+                    is Result.Success -> {
+                        _currentProfile.value = result.data
+                        onComplete?.invoke(true)
+                    }
+                    is Result.Error -> {
+                        _error.value = result.error.message
+                        onComplete?.invoke(false)
+                    }
+                    else -> onComplete?.invoke(false)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                onComplete?.invoke(false)
+                throw e
+            } catch (e: Exception) {
+                _error.value = e.message ?: "Profile update failed"
+                onComplete?.invoke(false)
+            } finally {
+                _isLoading.value = false
             }
         }
     }
-    fun createConversation(userId: String, otherUserName: String, otherUserAvatar: String, onComplete: (String?) -> Unit) {
+        fun createConversation(userId: String, otherUserName: String, otherUserAvatar: String, onComplete: (String?) -> Unit) {
         _isLoading.value = true
         viewModelScope.launch {
             val convId = shopRepository.getOrCreateConversation(userId, otherUserName, otherUserAvatar)
