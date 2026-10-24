@@ -14,6 +14,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  workflow-validation:
+    name: Validate GitHub workflows and migration scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Lint all GitHub Actions workflows
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+
+      - name: Check shell syntax
+        run: |
+          bash -n backend/tests/run-runtime-smoke.sh
+          sh -n backend/database/migrate-prod.sh
+
   android:
     name: Android compile and unit tests
     runs-on: ubuntu-latest
