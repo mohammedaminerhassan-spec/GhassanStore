@@ -25,7 +25,7 @@ data class UserDto(
     @Json(name = "name") val name: String = "",
     @Json(name = "avatar_uri") val avatarUri: String = "",
     @Json(name = "avatar_url") val avatarUrl: String = "",
-    @Json(name = "cover_uri") val coverUri: String = "",
+    @Json(name = "cover_uri") val coverUri: String? = null,
     @Json(name = "auth_provider") val authProvider: String = "",
     @Json(name = "is_google_account") val isGoogleAccount: Boolean = false
 ) {
