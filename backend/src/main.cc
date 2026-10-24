@@ -525,21 +525,35 @@ int main() {
                             }
                         }
 
-                        for (const auto& item : batch) {
-                            // A monotonic watermark stored on each Reel is enough
-                            // for idempotency: an older/stale worker can never
-                            // re-apply a sequence that was already superseded.
+                        if (!batch.empty()) {
+                            Json::Value payload(Json::arrayValue);
+                            for (const auto& item : batch) {
+                                Json::Value entry(Json::objectValue);
+                                entry["reel_id"] = item.reelId;
+                                entry["delta"] = Json::Int64(item.delta);
+                                entry["batch_sequence"] = Json::Int64(item.batchSequence);
+                                payload.append(std::move(entry));
+                            }
+                            // One bounded SQL update for up to 200 Reels. The
+                            // per-Reel sequence predicate makes replay safe even
+                            // if a previous commit succeeded but its Redis ack
+                            // was interrupted.
                             db->execSqlSync(
+                                "WITH deltas AS ("
+                                "SELECT reel_id,delta,batch_sequence "
+                                "FROM jsonb_to_recordset($1::jsonb) "
+                                "AS x(reel_id text,delta bigint,batch_sequence bigint)) "
                                 "UPDATE reels AS r "
                                 "SET views_count=LEAST(2147483647::bigint,"
-                                "COALESCE(r.views_count,0)::bigint+$2::bigint)::integer,"
-                                "views_last_batch_seq=$3::bigint "
-                                "WHERE r.id=$1 AND r.is_deleted=false "
-                                "AND r.views_last_batch_seq < $3::bigint",
-                                item.reelId, item.delta, item.batchSequence);
-                            if (!redis.acknowledgePendingReelView(item)) {
-                                LOG_WARN << "Reel view batch ack deferred for id=" << item.reelId
-                                         << " sequence=" << item.batchSequence;
+                                "COALESCE(r.views_count,0)::bigint+d.delta)::integer,"
+                                "views_last_batch_seq=d.batch_sequence "
+                                "FROM deltas d "
+                                "WHERE r.id=d.reel_id AND r.is_deleted=false "
+                                "AND r.views_last_batch_seq < d.batch_sequence",
+                                ::utils::jsonString(payload));
+                            if (!redis.acknowledgePendingReelViews(batch)) {
+                                LOG_WARN << "Reel view batch acknowledgement deferred; "
+                                         << batch.size() << " claimed items will be replayed safely";
                             }
                         }
                     } catch (const std::exception& e) {
