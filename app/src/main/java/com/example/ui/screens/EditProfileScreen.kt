@@ -80,13 +80,19 @@ fun EditProfileScreen(
                 actions = {
                     TextButton(
                         onClick = {
-                            profileViewModel.updateProfile(name, phone, avatarUri, coverUri)
-                            Toast.makeText(
-                                context,
-                                if (lang == AppLanguage.ENGLISH) "Profile updated!" else "تم تحديث الملف الشخصي!",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            onBack()
+                            profileViewModel.updateProfile(name, phone, avatarUri, coverUri) { success ->
+                                Toast.makeText(
+                                    context,
+                                    when {
+                                        success && lang == AppLanguage.ENGLISH -> "Profile updated!"
+                                        success -> "تم تحديث الملف الشخصي!"
+                                        lang == AppLanguage.ENGLISH -> "Could not update profile. Check your connection and try again."
+                                        else -> "تعذر تحديث الملف الشخصي. تحقق من الاتصال وحاول مرة أخرى."
+                                    },
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                if (success) onBack()
+                            }
                         }
                     ) {
                         Text(
