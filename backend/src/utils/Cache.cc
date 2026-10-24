@@ -438,13 +438,14 @@ void RedisCache::recordSuccess(){
         healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
 }
 void RedisCache::recordFailure(){
-    // Even a single command failure may be the first visible sign that Redis
-    // restarted and replayed an older AOF. Notify durable-sequence consumers
-    // immediately; keep the existing two-failure availability threshold to
-    // avoid flapping the general cache on one transient error.
-    healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
-    int f = consecFails_.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (f >= 2) available_.store(false, std::memory_order_release);
+    // A health epoch represents an availability transition, not each failed
+    // command. Incrementing it for every transient Redis error makes the
+    // durable-view reconciler race with unrelated cache requests and can
+    // repeatedly discard a valid sequence reconciliation.
+    const int failures = consecFails_.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (failures >= 2 && available_.exchange(false, std::memory_order_acq_rel)) {
+        healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
+    }
 }
 bool RedisCache::probe(){
 #ifdef HAVE_HIREDIS
@@ -461,7 +462,8 @@ bool RedisCache::probe(){
         return true;
     }
 
-    available_.store(false);
+    if (available_.exchange(false, std::memory_order_acq_rel))
+        healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
     {
         std::lock_guard<std::mutex> lk(initMtx_);
         if (pool_ == livePool) pool_.reset();
