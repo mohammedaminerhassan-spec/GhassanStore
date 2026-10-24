@@ -185,7 +185,7 @@ def test_moderation_lease_and_recovery(conn: psycopg.Connection) -> None:
     safe_start = REEL_SOURCE.index("if (safe) {", start)
     approve_sql = psycopg_sql(extract_cpp_sql(
         "changed = db->execSqlSync(",
-        ", id, expectedTitle, expectedCategory, expectedDescription,",
+        ",\n                        id, expectedTitle, expectedCategory, expectedDescription,",
         start_at=safe_start,
     ))
     reject_start = REEL_SOURCE.index("const auto rejectMalformedFrames", start)
