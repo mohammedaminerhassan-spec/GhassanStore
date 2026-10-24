@@ -383,7 +383,7 @@ class ProfileViewModel @Inject constructor(
             }
         }
     }
-        fun createConversation(userId: String, otherUserName: String, otherUserAvatar: String, onComplete: (String?) -> Unit) {
+    fun createConversation(userId: String, otherUserName: String, otherUserAvatar: String, onComplete: (String?) -> Unit) {
         _isLoading.value = true
         viewModelScope.launch {
             val convId = shopRepository.getOrCreateConversation(userId, otherUserName, otherUserAvatar)
