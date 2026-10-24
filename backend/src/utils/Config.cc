@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cctype>
 #include <sstream>
+#include <charconv>
+#include <string_view>
 namespace utils {
 std::string Config::getEnv(const std::string& key, const std::string& defaultValue) {
     const char* val = std::getenv(key.c_str());
@@ -11,27 +13,37 @@ std::string Config::getEnv(const std::string& key, const std::string& defaultVal
     if (s.find_first_not_of(" \t\r\n") == std::string::npos) return defaultValue;
     return s;
 }
+namespace {
+template <typename T>
+T parseEnvInteger(const char* value, T defaultValue) {
+    if (value == nullptr || *value == '\\0') return defaultValue;
+    const std::string_view input(value);
+    T parsed{};
+    const auto result = std::from_chars(input.data(), input.data() + input.size(), parsed, 10);
+    // Reject trailing junk, whitespace, signs unsupported by from_chars, and overflow.
+    if (result.ec != std::errc{} || result.ptr != input.data() + input.size()) return defaultValue;
+    return parsed;
+}
+}
 int Config::getEnvInt(const std::string& key, int defaultValue) {
-    const char* val = std::getenv(key.c_str());
-    if (!val) return defaultValue;
-    try { return std::stoi(val); } catch (...) { return defaultValue; }
+    return parseEnvInteger<int>(std::getenv(key.c_str()), defaultValue);
 }
 long long Config::getEnvLong(const std::string& key, long long defaultValue) {
-    const char* val = std::getenv(key.c_str());
-    if (!val) return defaultValue;
-    try { return std::stoll(val); } catch (...) { return defaultValue; }
+    return parseEnvInteger<long long>(std::getenv(key.c_str()), defaultValue);
 }
 bool Config::getEnvBool(const std::string& key, bool defaultValue) {
     const char* val = std::getenv(key.c_str());
     if (!val) return defaultValue;
     std::string s(val);
-    std::transform(s.begin(), s.end(), s.begin(), ::tolower);
-    return s == "1" || s == "true" || s == "yes" || s == "on";
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+    if (s == "1" || s == "true" || s == "yes" || s == "on") return true;
+    if (s == "0" || s == "false" || s == "no" || s == "off") return false;
+    return defaultValue;
 }
 size_t Config::getEnvSize(const std::string& key, size_t defaultValue) {
-    const char* val = std::getenv(key.c_str());
-    if (!val) return defaultValue;
-    try { return std::stoull(val); } catch (...) { return defaultValue; }
+    return parseEnvInteger<size_t>(std::getenv(key.c_str()), defaultValue);
 }
 template<typename T>
 static T clampValue(T value, T min, T max) {
