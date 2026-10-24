@@ -97,8 +97,8 @@ def record_view(client: redis.Redis, viewer: str, reel_id: str) -> int:
     )
 
 
-def claim_batch(client: redis.Redis, limit: int = 200) -> list[dict[str, object]]:
-    response = client.eval(
+def run_claim_script(client: redis.Redis, limit: int = 200) -> object:
+    return client.eval(
         CLAIM_LUA,
         3,
         "reel:views:pending:index",
@@ -108,6 +108,10 @@ def claim_batch(client: redis.Redis, limit: int = 200) -> list[dict[str, object]
         "reel:views:pending:",
         "reel:views:inflight:",
     )
+
+
+def claim_batch(client: redis.Redis, limit: int = 200) -> list[dict[str, object]]:
+    response = run_claim_script(client, limit)
     if isinstance(response, list) and response and response[0] == "__REEL_SEQUENCE_INIT_REQUIRED__":
         raise AssertionError("test setup must initialize the sequence watermark first")
     result: list[dict[str, object]] = []
@@ -198,8 +202,24 @@ def main() -> None:
         assert client.get("reel:views:pending:integration-reel") == "2"
         assert client.sismember("reel:views:pending:index", "integration-reel")
 
+        # A missing sequence watermark must be surfaced to the caller so it can
+        # initialize from PostgreSQL before claiming anything. In Lua, numeric
+        # zero is truthy, so EXISTS must be compared explicitly with zero.
+        client.delete("reel:views:batch:sequence")
+        missing_sequence = run_claim_script(client)
+        assert missing_sequence == ["__REEL_SEQUENCE_INIT_REQUIRED__"], (
+            f"missing sequence key must be detected, got {missing_sequence!r}"
+        )
+        assert client.get("reel:views:pending:integration-reel") == "2"
+        assert client.get("reel:views:inflight:integration-reel") is None
+        client.set("reel:views:batch:sequence", "0")
+
         first_batch = claim_batch(client)
-        assert len(first_batch) == 1
+        assert len(first_batch) == 1, (
+            f"expected one claimed Reel, got {first_batch!r}; "
+            f"pending index={sorted(client.smembers('reel:views:pending:index'))!r}; "
+            f"in-flight index={sorted(client.smembers('reel:views:inflight:index'))!r}"
+        )
         assert first_batch[0] == {
             "reel_id": "integration-reel",
             "batch_sequence": 1,

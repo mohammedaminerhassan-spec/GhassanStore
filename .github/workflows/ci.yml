@@ -85,6 +85,9 @@ jobs:
 
   backend:
     name: Backend Docker build
+    # Don't spend several minutes rebuilding the production image unless the
+    # Redis/PostgreSQL runtime invariants have passed in the integration job.
+    needs: durable-reel-views
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

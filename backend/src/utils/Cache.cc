@@ -688,7 +688,7 @@ bool RedisCache::claimPendingReelViews(
     if (!livePool) return false;
     try {
         static const std::string script =
-            "if not redis.call('EXISTS', KEYS[3]) then "
+            "if redis.call('EXISTS', KEYS[3]) == 0 then "
             "return {'__REEL_SEQUENCE_INIT_REQUIRED__'} end; "
             "local limit = tonumber(ARGV[1]); local out = {}; "
             "local existing = redis.call('SRANDMEMBER', KEYS[2], limit); "
@@ -712,7 +712,7 @@ bool RedisCache::claimPendingReelViews(
             "    if #out >= limit then break end; "
             "    local pendingKey = ARGV[2] .. id; "
             "    local inflightKey = ARGV[3] .. id; "
-            "    if not redis.call('EXISTS', inflightKey) then "
+            "    if redis.call('EXISTS', inflightKey) == 0 then "
             "      local delta = redis.call('GET', pendingKey); "
             "      if delta and tonumber(delta) and tonumber(delta) > 0 then "
             "        local seq = redis.call('INCR', KEYS[3]); "
