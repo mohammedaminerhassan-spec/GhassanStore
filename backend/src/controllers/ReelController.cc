@@ -1114,17 +1114,18 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
     }
     try {
         const std::string debounceKey = "view:" + uid + ":" + id;
-        bool redisAvailable = false;
-        bool deduped = false;
-        bool inserted = false;
-        if (::utils::RedisCache::instance().setIfAbsentWithTtl(debounceKey, "1", 86400, inserted)) {
-            redisAvailable = true;
-            deduped = !inserted;
-        } else {
-            deduped = ::utils::LruCache::viewInstance().get(debounceKey).has_value();
-            if (!deduped) ::utils::LruCache::viewInstance().put(debounceKey, "1", 86400);
+        const auto recordResult =
+            ::utils::RedisCache::instance().recordReelViewIfNew(debounceKey, id, 86400);
+        if (recordResult == ::utils::ReelViewRecordResult::Recorded) {
+            Json::Value out;
+            out["deduped"] = false;
+            out["queued"] = true;
+            out["durable"] = true;
+            out["message"] = "view_count_queued";
+            cb(::utils::jsonResponse(out));
+            return;
         }
-        if (deduped) {
+        if (recordResult == ::utils::ReelViewRecordResult::Duplicate) {
             Json::Value out;
             out["deduped"] = true;
             out["queued"] = false;
@@ -1132,48 +1133,63 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             cb(::utils::jsonResponse(out));
             return;
         }
-        if (::utils::ReelViewBatcher::instance().record(id)) {
+        if (recordResult == ::utils::ReelViewRecordResult::Indeterminate) {
+            // The Redis Lua script may have committed before its reply was lost.
+            // Never fall back to a direct SQL increment here: that could count
+            // the same view twice. A retry is safe because the dedupe marker and
+            // pending increment are created atomically by that script.
+            Json::Value e; e["error"] = "view_recording_uncertain";
+            e["retryable"] = true;
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(k503ServiceUnavailable);
+            cb(r);
+            return;
+        }
+
+        // Redis is unavailable before the queue command was sent. Use a local
+        // de-duplication guard and a direct durable SQL update instead of
+        // accepting a view that exists only in process memory.
+        auto& localViewCache = ::utils::LruCache::viewInstance();
+        if (localViewCache.get(debounceKey).has_value()) {
             Json::Value out;
-            out["deduped"] = false;
-            out["queued"] = true;
-            out["message"] = "view_count_queued";
+            out["deduped"] = true;
+            out["queued"] = false;
+            out["message"] = "view_already_counted";
             cb(::utils::jsonResponse(out));
             return;
         }
-        if (redisAvailable) LOG_WARN << "reel-view batch at capacity; using direct SQL for id=" << id;
-        const auto releaseClaim = [&]() {
-            if (redisAvailable) ::utils::RedisCache::instance().del(debounceKey);
-            else ::utils::LruCache::viewInstance().del(debounceKey);
-        };
+        localViewCache.put(debounceKey, "1", 86400);
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
-            releaseClaim();
+            localViewCache.del(debounceKey);
             Json::Value e; e["error"]="service_unavailable";
             auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
-        const std::string countKey = "reel:vc:" + id;
         drogon::orm::Result res{nullptr};
         try {
             res = db->execSqlSync(
-                "UPDATE reels SET views_count=views_count+1 WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
+                "UPDATE reels SET views_count=LEAST(2147483647::bigint,"
+                "COALESCE(views_count,0)::bigint+1)::integer "
+                "WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
         } catch (...) {
-            // Do not leave the de-duplication marker behind when the only durable
-            // write path failed; the client must be allowed to retry the view.
-            releaseClaim();
+            // Do not poison the local debounce key if the only durable write
+            // path failed; allow the client to retry.
+            localViewCache.del(debounceKey);
             throw;
         }
         if (res.empty()) {
-            releaseClaim();
+            localViewCache.del(debounceKey);
             Json::Value e; e["error"] = "not_found";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
         }
-        int newVc = res[0]["views_count"].as<int>();
-        ::utils::LruCache::viewInstance().put(debounceKey, "1", 86400);
-        if (redisAvailable) ::utils::RedisCache::instance().set(countKey, std::to_string(newVc), 300);
-        ::utils::LruCache::viewInstance().put(countKey, std::to_string(newVc), 300);
+        const int newVc = res[0]["views_count"].as<int>();
+        const std::string countKey = "reel:vc:" + id;
+        localViewCache.put(countKey, std::to_string(newVc), 300);
         Json::Value out;
         out["views_count"] = newVc;
         out["deduped"] = false;
+        out["queued"] = false;
+        out["durable"] = true;
         cb(::utils::jsonResponse(out));
     } catch (...) {
         Json::Value err; err["error"] = "internal";
