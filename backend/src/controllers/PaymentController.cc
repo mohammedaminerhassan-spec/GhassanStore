@@ -24,7 +24,6 @@
 #include <unordered_map>
 #include <vector>
 #include "../utils/JsonWrite.h"
-#include "../utils/Money.h"
 using namespace drogon;
 namespace {
 std::string env(const char* k, const std::string& fallback = {}) {
@@ -66,7 +65,7 @@ bool validPaypalOrderId(const std::string& s) {
     return true;
 }
 long long parseCents(const std::string& v) {
-    return utils::parseCents(v);
+    return ::utils::parseCents(v);
 }
 std::string centsToStr(long long c) {
     if (c < 0) c = 0;
