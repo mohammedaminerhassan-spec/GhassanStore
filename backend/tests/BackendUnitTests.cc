@@ -4,6 +4,7 @@
 #include "utils/Governor.h"
 #include "utils/JsonWrite.h"
 #include "utils/JwtUtil.h"
+#include "utils/ApiUtil.h"
 #include "utils/TextUtil.h"
 
 #include <algorithm>
@@ -131,6 +132,28 @@ void testJwtTokens() {
     CHECK(jwt.verifyAccessToken(noneHeader + "." + payloadPart + ".").empty());
 }
 
+void testCurrencyAmountParsing() {
+    CHECK(utils::parseCents("0") == 0);
+    CHECK(utils::parseCents("49") == 4900);
+    CHECK(utils::parseCents("49.0") == 4900);
+    CHECK(utils::parseCents("49.99") == 4999);
+    CHECK(utils::parseCents("0.01") == 1);
+    CHECK(utils::parseCents("92233720368547758.07") == std::numeric_limits<long long>::max());
+
+    CHECK(utils::parseCents("") == -1);
+    CHECK(utils::parseCents(".5") == -1);
+    CHECK(utils::parseCents("49.") == -1);
+    CHECK(utils::parseCents("49.999") == -1);
+    CHECK(utils::parseCents("49junk") == -1);
+    CHECK(utils::parseCents("49.9junk") == -1);
+    CHECK(utils::parseCents("1.2.3") == -1);
+    CHECK(utils::parseCents("-1") == -1);
+    CHECK(utils::parseCents("+1") == -1);
+    CHECK(utils::parseCents(" 49") == -1);
+    CHECK(utils::parseCents("92233720368547759") == -1);
+    CHECK(utils::parseCents(std::string(33, '1')) == -1);
+}
+
 void testPasswordHashing() {
     const std::string password = "GhassanStore-Test-Pass-2026";
     std::string encoded;
@@ -230,6 +253,7 @@ int main() {
     testFastJson();
     testJwtTokens();
     testPasswordHashing();
+    testCurrencyAmountParsing();
     testJsonWriterHelpers();
     testGovernorAdmissionAndTickets();
     testCircuitBreaker();

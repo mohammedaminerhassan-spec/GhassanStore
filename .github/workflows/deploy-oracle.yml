@@ -56,7 +56,9 @@ jobs:
   package:
     needs: [verify-manual-source]
     name: Build and publish multi-architecture backend
-    if: ${{ always() && ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.verify-manual-source.result == 'success')) }}
+    # Never publish an image automatically after CI. Packaging is opt-in and
+    # only runs for an explicitly requested manual deployment from main.
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy == true && needs.verify-manual-source.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
