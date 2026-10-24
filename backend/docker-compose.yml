@@ -143,6 +143,8 @@ services:
       timeout: 3s
       retries: 6
   backend:
+    # CI publishes immutable multi-architecture images; this remains the local-build default.
+    image: ${BACKEND_IMAGE:-ghassanstore-backend:local}
     build:
       context: .
       dockerfile: Dockerfile
