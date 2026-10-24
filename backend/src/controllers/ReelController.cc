@@ -19,7 +19,6 @@
 #include "../utils/JsonWrite.h"
 #include "../utils/RowJson.h"
 #include "../utils/Coalescer.h"
-#include "../utils/ReelViewBatcher.h"
 #include "../utils/FastJson.h"
 using namespace drogon;
 namespace {
