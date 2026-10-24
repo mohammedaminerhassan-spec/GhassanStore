@@ -100,7 +100,7 @@ public:
                                std::vector<DurablePendingReelView>& out,
                                bool& sequenceNeedsInitialization);
     bool ensureReelViewSequenceAtLeast(long long minimumSequence);
-    bool acknowledgePendingReelView(const DurablePendingReelView& item);
+    bool acknowledgePendingReelViews(const std::vector<DurablePendingReelView>& batch);
     bool set(const std::string& key, const std::string& val, int ttlSec);
     bool del(const std::string& key);
     bool incrWithTtl(const std::string& key, int ttlSec, long long& out);
