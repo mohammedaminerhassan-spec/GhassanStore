@@ -298,9 +298,9 @@ jobs:
         run: |
           set -euo pipefail
           target="${ORACLE_USER}@${ORACLE_HOST}"
-          ssh -i "$ORACLE_KEY_FILE" -p "$ORACLE_SSH_PORT" \\
-            -o UserKnownHostsFile="$ORACLE_KNOWN_HOSTS_FILE" \\
-            -o StrictHostKeyChecking=yes -o BatchMode=yes "$target" \\
+          ssh -i "$ORACLE_KEY_FILE" -p "$ORACLE_SSH_PORT" \
+            -o UserKnownHostsFile="$ORACLE_KNOWN_HOSTS_FILE" \
+            -o StrictHostKeyChecking=yes -o BatchMode=yes "$target" \
             'docker logout ghcr.io >/dev/null 2>&1 || true' || true
 
   # The deploy job is intentionally skipped until ORACLE_DEPLOY_ENABLED=true is
