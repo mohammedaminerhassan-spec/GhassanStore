@@ -328,6 +328,70 @@ def run_core_endpoint_contracts(user_token: str, admin_token: str) -> dict[str, 
     me = get_json("auth_me", "/api/v1/auth/me", user_token)
     if not me:
         raise AssertionError("auth/me returned an empty object for a seeded authenticated user")
+
+    # Exercise authenticated profile persistence end-to-end and restore the
+    # disposable fixture even if an assertion fails.
+    me_user = me.get("user") if isinstance(me.get("user"), dict) else {}
+    original_profile = {
+        "name": str(me_user.get("name") or "CI User"),
+        "phone": str(me_user.get("phone") or ""),
+        "avatar_uri": str(me_user.get("avatar_uri") or ""),
+        "cover_uri": str(me_user.get("cover_uri") or ""),
+    }
+    profile_payload = {
+        "name": "CI Profile Update Contract",
+        "phone": "0612345678",
+        "avatar_uri": "https://cdn.example.invalid/ci-profile-avatar.jpg",
+        "cover_uri": "https://cdn.example.invalid/ci-profile-cover.jpg",
+    }
+    try:
+        profile_status, profile_ms, profile_text = request_json(
+            "PUT", "/api/v1/auth/me", profile_payload, user_token
+        )
+        profile_response = json_body(profile_text)
+        profile_user = profile_response.get("user") if isinstance(profile_response.get("user"), dict) else {}
+        if profile_status != 200:
+            raise AssertionError(
+                f"auth_update_profile expected HTTP 200, got {profile_status}: {profile_text[:500]}"
+            )
+        expected_profile = {
+            "name": profile_payload["name"],
+            "phone": "+212612345678",
+            "avatar_uri": profile_payload["avatar_uri"],
+            "cover_uri": profile_payload["cover_uri"],
+        }
+        for key, expected in expected_profile.items():
+            if profile_user.get(key) != expected:
+                raise AssertionError(
+                    f"auth_update_profile response {key} mismatch: expected {expected!r}, got {profile_user.get(key)!r}"
+                )
+        with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT name, phone, avatar_uri, cover_uri FROM merchants WHERE id = %s",
+                    ("ci-user",),
+                )
+                row = cursor.fetchone()
+            conn.commit()
+        if row != (
+            expected_profile["name"], expected_profile["phone"],
+            expected_profile["avatar_uri"], expected_profile["cover_uri"],
+        ):
+            raise AssertionError(f"auth_update_profile was not persisted to PostgreSQL: {row!r}")
+        results["auth_update_profile"] = {
+            "status": profile_status,
+            "latency_ms": round(profile_ms, 3),
+            "phone_normalized": True,
+            "persisted": True,
+        }
+    finally:
+        restore_status, _, restore_text = request_json(
+            "PUT", "/api/v1/auth/me", original_profile, user_token
+        )
+        if restore_status != 200:
+            raise AssertionError(
+                f"auth_update_profile fixture restoration failed: {restore_status}: {restore_text[:500]}"
+            )
     product = get_json("product_detail", "/api/v1/products/ci-product", user_token)
     if not product:
         raise AssertionError("product detail returned an empty object for seeded ci-product")
