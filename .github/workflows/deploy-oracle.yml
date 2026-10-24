@@ -107,6 +107,7 @@ jobs:
           ref: ${{ needs.package.outputs.sha }}
 
       - name: Prepare pinned SSH host verification
+        id: prepare_ssh
         shell: bash
         env:
           ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
@@ -255,6 +256,21 @@ jobs:
             echo "::error::Oracle deployment failed. Check the remote Compose logs; automatic rollback was attempted if a previous backend image existed."
             exit 1
           fi
+
+      - name: Remove any leftover remote registry credentials
+        if: ${{ always() && steps.prepare_ssh.outcome == 'success' }}
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_PORT: ${{ vars.ORACLE_SSH_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          target="${ORACLE_USER}@${ORACLE_HOST}"
+          ssh -i "$ORACLE_KEY_FILE" -p "$ORACLE_SSH_PORT" \\
+            -o UserKnownHostsFile="$ORACLE_KNOWN_HOSTS_FILE" \\
+            -o StrictHostKeyChecking=yes -o BatchMode=yes "$target" \\
+            'docker logout ghcr.io >/dev/null 2>&1 || true' || true
 
   # The deploy job is intentionally skipped until ORACLE_DEPLOY_ENABLED=true is
   # configured or a maintainer manually starts a deployment with deploy=true.
