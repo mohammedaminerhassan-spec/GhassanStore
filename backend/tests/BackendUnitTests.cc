@@ -5,6 +5,7 @@
 #include "utils/JsonWrite.h"
 #include "utils/JwtUtil.h"
 #include "utils/ApiUtil.h"
+#include "utils/Config.h"
 #include "utils/TextUtil.h"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -130,6 +132,47 @@ void testJwtTokens() {
     const std::string noneHeader = utils::JwtUtil::base64UrlEncode(R"({"alg":"none","typ":"JWT"})");
     const std::string payloadPart = utils::JwtUtil::base64UrlEncode(R"({"sub":"attacker","exp":4102444800,"type":"access"})");
     CHECK(jwt.verifyAccessToken(noneHeader + "." + payloadPart + ".").empty());
+}
+
+std::optional<std::string> savedEnvironmentValue(const char* key) {
+    const char* value = std::getenv(key);
+    if (!value) return std::nullopt;
+    return std::string(value);
+}
+
+void setTestEnvironmentValue(const char* key, const char* value) {
+#ifdef _WIN32
+    (void)_putenv_s(key, value ? value : "");
+#else
+    if (value) (void)setenv(key, value, 1);
+    else (void)unsetenv(key);
+#endif
+}
+
+void restoreEnvironmentValue(const char* key, const std::optional<std::string>& value) {
+    setTestEnvironmentValue(key, value ? value->c_str() : nullptr);
+}
+
+void testStrictEnvironmentIntegerParsing() {
+    const auto oldDbConnections = savedEnvironmentValue("DB_CONNS");
+    const auto oldCpuQueue = savedEnvironmentValue("CPU_QUEUE_CAPACITY");
+
+    setTestEnvironmentValue("DB_CONNS", "8junk");
+    setTestEnvironmentValue("CPU_QUEUE_CAPACITY", "64items");
+    auto& config = utils::Config::instance();
+    config.loadFromEnv();
+    CHECK(config.get().database.maxConnections == 10); // malformed input uses the default
+    CHECK(config.get().workerPools.cpuQueueCapacity == 128);
+
+    setTestEnvironmentValue("DB_CONNS", "8");
+    setTestEnvironmentValue("CPU_QUEUE_CAPACITY", "64");
+    config.loadFromEnv();
+    CHECK(config.get().database.maxConnections == 8);
+    CHECK(config.get().workerPools.cpuQueueCapacity == 64);
+
+    restoreEnvironmentValue("DB_CONNS", oldDbConnections);
+    restoreEnvironmentValue("CPU_QUEUE_CAPACITY", oldCpuQueue);
+    config.loadFromEnv();
 }
 
 void testCurrencyAmountParsing() {
@@ -254,6 +297,7 @@ int main() {
     testJwtTokens();
     testPasswordHashing();
     testCurrencyAmountParsing();
+    testStrictEnvironmentIntegerParsing();
     testJsonWriterHelpers();
     testGovernorAdmissionAndTickets();
     testCircuitBreaker();
