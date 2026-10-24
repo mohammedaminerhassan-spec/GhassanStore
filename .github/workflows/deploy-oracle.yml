@@ -1,0 +1,307 @@
+name: Oracle Cloud backend CD
+
+on:
+  # Publish/deploy only after the trusted main-branch CI run has fully passed.
+  workflow_run:
+    workflows: ["CI"]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy the built image to the configured Oracle VM"
+        required: true
+        type: boolean
+        default: false
+      apply_migrations:
+        description: "Back up the configured database and run migrate-prod.sh (first deployment only; review DB state first)"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  IMAGE_NAME: ghcr.io/mohammedaminerhassan-spec/jdm-ghassanstore-e-commerce
+
+concurrency:
+  group: oracle-backend-production
+  cancel-in-progress: false
+
+jobs:
+  verify-manual-source:
+    name: Verify dispatch commit has successful main CI
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require a successful CI run for this exact commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          runs="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&per_page=100")"
+          if ! jq -e --arg sha "$SOURCE_SHA" '.workflow_runs | any(.head_sha == $sha and .event == "push" and .conclusion == "success")' <<<"$runs" >/dev/null; then
+            echo "::error::Refusing to build/deploy: no successful push-triggered CI run exists for commit $SOURCE_SHA on main."
+            exit 1
+          fi
+          echo "Verified successful CI for $SOURCE_SHA"
+
+  package:
+    needs: [verify-manual-source]
+    name: Build and publish multi-architecture backend
+    if: ${{ always() && ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.verify-manual-source.result == 'success')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      image: ${{ steps.source.outputs.image }}
+    steps:
+      - name: Select the CI-verified commit
+        id: source
+        env:
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
+          DISPATCH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          sha="${CI_SHA:-$DISPATCH_SHA}"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid source commit SHA"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE_NAME:$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout verified source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+
+      - name: Set up QEMU for ARM64
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish amd64 + Oracle Ampere ARM64 image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./backend
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            BUILD_JOBS=2
+            USE_MIMALLOC=ON
+          tags: |
+            ${{ steps.source.outputs.image }}
+            ${{ env.IMAGE_NAME }}:main
+          cache-from: type=gha,scope=ghassanstore-backend
+          cache-to: type=gha,mode=max,scope=ghassanstore-backend
+          provenance: true
+          sbom: true
+
+  deploy:
+    name: Deploy to Oracle Cloud
+    needs: package
+    if: ${{ needs.package.result == 'success' && ((github.event_name == 'workflow_run' && vars.ORACLE_DEPLOY_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy == true)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: oracle-production
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout the exact image source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.package.outputs.sha }}
+
+      - name: Prepare pinned SSH host verification
+        id: prepare_ssh
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_PORT: ${{ vars.ORACLE_SSH_PORT || '22' }}
+          ORACLE_APP_DIR: ${{ vars.ORACLE_APP_DIR }}
+          ORACLE_SSH_PRIVATE_KEY: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for name in ORACLE_HOST ORACLE_USER ORACLE_APP_DIR ORACLE_SSH_PRIVATE_KEY ORACLE_KNOWN_HOSTS; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing required Oracle deployment secret/variable: $name"
+              exit 1
+            fi
+          done
+          if ! [[ "$ORACLE_SSH_PORT" =~ ^[0-9]{1,5}$ ]]; then
+            echo "::error::ORACLE_SSH_PORT must be a valid TCP port"
+            exit 1
+          fi
+          if (( ORACLE_SSH_PORT <= 0 || ORACLE_SSH_PORT >= 65536 )); then
+            echo "::error::ORACLE_SSH_PORT must be between 1 and 65535"
+            exit 1
+          fi
+          [[ "$ORACLE_APP_DIR" =~ ^/[A-Za-z0-9._/-]+$ && "$ORACLE_APP_DIR" != "/" ]] || {
+            echo "::error::ORACLE_APP_DIR must be a safe absolute path such as /opt/ghassanstore/backend"; exit 1;
+          }
+
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$ORACLE_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oracle_deploy_key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$RUNNER_TEMP/oracle_known_hosts"
+          chmod 600 "$RUNNER_TEMP/oracle_deploy_key" "$RUNNER_TEMP/oracle_known_hosts"
+          known_host="$ORACLE_HOST"
+          if [[ "$ORACLE_SSH_PORT" != "22" ]]; then known_host="[$ORACLE_HOST]:$ORACLE_SSH_PORT"; fi
+          ssh-keygen -F "$known_host" -f "$RUNNER_TEMP/oracle_known_hosts" >/dev/null || {
+            echo "::error::ORACLE_KNOWN_HOSTS does not contain the configured host/port. Pin and verify the host key first."; exit 1;
+          }
+          echo "ORACLE_KEY_FILE=$RUNNER_TEMP/oracle_deploy_key" >> "$GITHUB_ENV"
+          echo "ORACLE_KNOWN_HOSTS_FILE=$RUNNER_TEMP/oracle_known_hosts" >> "$GITHUB_ENV"
+
+      - name: Deploy image, with optional backed-up migrations and health-gated rollback
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_PORT: ${{ vars.ORACLE_SSH_PORT || '22' }}
+          ORACLE_APP_DIR: ${{ vars.ORACLE_APP_DIR }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.actor }}
+          IMAGE: ${{ needs.package.outputs.image }}
+          APPLY_MIGRATIONS: ${{ github.event_name == 'workflow_dispatch' && inputs.apply_migrations == true }}
+        run: |
+          set -euo pipefail
+          target="${ORACLE_USER}@${ORACLE_HOST}"
+          ssh_opts=(-i "$ORACLE_KEY_FILE" -p "$ORACLE_SSH_PORT" -o UserKnownHostsFile="$ORACLE_KNOWN_HOSTS_FILE" -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15)
+          scp_opts=(-i "$ORACLE_KEY_FILE" -P "$ORACLE_SSH_PORT" -o UserKnownHostsFile="$ORACLE_KNOWN_HOSTS_FILE" -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15)
+
+          ssh "${ssh_opts[@]}" "$target" bash -s -- "$ORACLE_APP_DIR" <<'REMOTE_PREP'
+          set -euo pipefail
+          app_dir="$1"
+          mkdir -p "$app_dir" "$app_dir/database" "$app_dir/uploads" "$app_dir/logs"
+          if [[ ! -f "$app_dir/.env" ]]; then
+            echo "Missing $app_dir/.env. Create the production env file before running CD." >&2
+            exit 2
+          fi
+          # Compose mounts this path even when FCM is disabled. Never overwrite a real service-account key.
+          if [[ ! -e "$app_dir/fcm-service.json" ]]; then
+            printf '{}\n' > "$app_dir/fcm-service.json"
+            chmod 600 "$app_dir/fcm-service.json"
+          fi
+          REMOTE_PREP
+
+          # Update only tracked runtime configuration. The remote .env, uploads, logs,
+          # Firebase key and database backups are deliberately not overwritten.
+          scp "${scp_opts[@]}" backend/docker-compose.yml backend/nginx.conf "$target:${ORACLE_APP_DIR}/"
+
+          if [[ "$APPLY_MIGRATIONS" == "true" ]]; then
+            echo "Applying production migrations with the repository's pre-migration backup enabled."
+            scp "${scp_opts[@]}" backend/database/*.sql backend/database/migrate-prod.sh "$target:${ORACLE_APP_DIR}/database/"
+            ssh "${ssh_opts[@]}" "$target" bash -s -- "$ORACLE_APP_DIR" <<'REMOTE_MIGRATE'
+          set -euo pipefail
+          app_dir="$1"
+          test -f "$app_dir/.env"
+          test -f "$app_dir/database/migrate-prod.sh"
+          docker run --rm --env-file "$app_dir/.env" \
+            -v "$app_dir/database:/migrations" \
+            postgres:15.7-alpine sh /migrations/migrate-prod.sh
+          REMOTE_MIGRATE
+          fi
+
+          # GITHUB_TOKEN is short-lived and passed only over SSH stdin; it is never
+          # printed or stored in repository files. The remote script logs out afterward.
+          # The username is deliberately expanded locally; the token is piped to remote docker login via stdin.
+          # shellcheck disable=SC2029
+          printf '%s' "$GITHUB_TOKEN" | ssh "${ssh_opts[@]}" "$target" "docker login ghcr.io --username '$GHCR_USERNAME' --password-stdin"
+
+          if ! ssh "${ssh_opts[@]}" "$target" bash -s -- "$ORACLE_APP_DIR" "$IMAGE" <<'REMOTE_DEPLOY'
+          set -Eeuo pipefail
+          app_dir="$1"
+          image="$2"
+          cd "$app_dir"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+
+          docker compose --env-file .env config --quiet
+          previous_image_id="$(docker inspect --format '{{.Image}}' ghassanstore_backend 2>/dev/null || true)"
+
+          # Ensure the durable cache service is healthy before replacing the API container.
+          docker compose --env-file .env up -d --wait redis
+          BACKEND_IMAGE="$image" docker compose --env-file .env pull backend
+
+          rollback_backend() {
+            if [[ -n "$previous_image_id" ]]; then
+              echo "Rolling back to the previously running backend image."
+              docker image tag "$previous_image_id" ghassanstore-backend:rollback
+              BACKEND_IMAGE=ghassanstore-backend:rollback docker compose --env-file .env up -d --no-build --no-deps --wait --wait-timeout 180 backend || true
+              docker compose --env-file .env restart nginx >/dev/null 2>&1 || true
+            else
+              echo "No previous backend image exists; automatic image rollback is unavailable." >&2
+            fi
+          }
+
+          if ! BACKEND_IMAGE="$image" docker compose --env-file .env up -d --no-build --no-deps --wait --wait-timeout 180 backend; then
+            echo "New backend did not become healthy." >&2
+            rollback_backend
+            exit 1
+          fi
+
+          # Nginx resolves the backend service on startup; restart it after a container
+          # replacement so it does not retain the previous container IP.
+          if docker inspect --format '{{.State.Running}}' ghassanstore_nginx 2>/dev/null | grep -qx true; then
+            if ! docker compose --env-file .env restart nginx; then
+              rollback_backend
+              exit 1
+            fi
+          else
+            if ! BACKEND_IMAGE="$image" docker compose --env-file .env up -d --no-build --wait nginx; then
+              rollback_backend
+              exit 1
+            fi
+          fi
+
+          if grep -Eq '^[[:space:]]*DEPLOY_WITH_CLOUDFLARE_TUNNEL=1([[:space:]]|$)' .env; then
+            if ! BACKEND_IMAGE="$image" docker compose --env-file .env --profile cloudflare-tunnel up -d --no-build --wait cloudflare; then
+              rollback_backend
+              exit 1
+            fi
+          fi
+
+          docker compose --env-file .env ps backend nginx
+          echo "Backend deployment completed: $image"
+          REMOTE_DEPLOY
+          then
+            echo "::error::Oracle deployment failed. Check the remote Compose logs; automatic rollback was attempted if a previous backend image existed."
+            exit 1
+          fi
+
+      - name: Remove any leftover remote registry credentials
+        if: ${{ always() && steps.prepare_ssh.outcome == 'success' }}
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_PORT: ${{ vars.ORACLE_SSH_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          target="${ORACLE_USER}@${ORACLE_HOST}"
+          ssh -i "$ORACLE_KEY_FILE" -p "$ORACLE_SSH_PORT" \
+            -o UserKnownHostsFile="$ORACLE_KNOWN_HOSTS_FILE" \
+            -o StrictHostKeyChecking=yes -o BatchMode=yes "$target" \
+            'docker logout ghcr.io >/dev/null 2>&1 || true' || true
+
+  # The deploy job is intentionally skipped until ORACLE_DEPLOY_ENABLED=true is
+  # configured or a maintainer manually starts a deployment with deploy=true.
