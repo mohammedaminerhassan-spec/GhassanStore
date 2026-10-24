@@ -166,8 +166,9 @@ class NotificationRepositoryImpl(
 ) : NotificationRepositoryInterface {
     override suspend fun getNotifications(): Result<List<NotificationDto>> {
         return try {
-            val user = shopRepository.currentUser.value
-                ?: return Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
+            if (shopRepository.currentUser.value == null) {
+                return Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
+            }
             val response = aiApiService.getNotificationsList()
             if (response.isSuccessful) {
                 Result.Success(response.body()?.notifications ?: emptyList())
