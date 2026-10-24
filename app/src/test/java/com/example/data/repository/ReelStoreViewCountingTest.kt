@@ -14,6 +14,8 @@ import org.mockito.MockitoAnnotations
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.Response
 
 class ReelStoreViewCountingTest {
@@ -85,7 +87,7 @@ class ReelStoreViewCountingTest {
     @Test
     fun httpFailureDoesNotMutateLocalCount() = runTest {
         whenever(api.reportReelView("r1")).thenReturn(
-            Response.error(503, okhttp3.ResponseBody.create(null, "{}"))
+            Response.error(503, "{}".toResponseBody("application/json".toMediaType()))
         )
 
         assertTrue(!store.reportReelView("r1"))
