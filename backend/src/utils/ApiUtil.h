@@ -3,8 +3,10 @@
 #include "JsonWrite.h"
 #include "JwtUtil.h"
 #include <drogon/drogon.h>
+#include <algorithm>
 #include <drogon/orm/DbClient.h>
 #include <json/json.h>
+#include <limits>
 #include <string>
 namespace utils {
 inline drogon::orm::DbClientPtr resolveDb() {
@@ -65,18 +67,29 @@ inline std::string fnv1aHex(const std::string& s) {
     return out;
 }
 inline long long parseCents(const std::string& v) {
+    // Currency amounts must be a plain decimal representation. std::stoll
+    // accepts a numeric prefix (for example "49junk"), so validate every
+    // character before converting and guard the multiplication against overflow.
     if (v.empty() || v.size() > 32) return -1;
     const size_t dot = v.find('.');
+    if (dot != std::string::npos && v.find('.', dot + 1) != std::string::npos) return -1;
+    const std::string whole = dot == std::string::npos ? v : v.substr(0, dot);
+    std::string frac = dot == std::string::npos ? std::string{} : v.substr(dot + 1);
+    const auto digitsOnly = [](const std::string& s) {
+        return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char ch) {
+            return ch >= '0' && ch <= '9';
+        });
+    };
+    if (!digitsOnly(whole)) return -1;
+    if (dot != std::string::npos &&
+        (frac.empty() || !digitsOnly(frac) || frac.size() > 2)) return -1;
     try {
-        if (dot == std::string::npos) return std::stoll(v) * 100;
-        std::string whole = v.substr(0, dot);
-        std::string frac = v.substr(dot + 1);
-        if (frac.size() > 2) return -1;
+        const long long units = std::stoll(whole);
         while (frac.size() < 2) frac.push_back('0');
-        const long long w = whole.empty() ? 0 : std::stoll(whole);
-        const long long f = std::stoll(frac);
-        if (w < 0 || f < 0 || f > 99) return -1;
-        return w * 100 + f;
+        const long long minor = std::stoll(frac);
+        if (units < 0 || minor < 0 || minor > 99 ||
+            units > (std::numeric_limits<long long>::max() - minor) / 100) return -1;
+        return units * 100 + minor;
     } catch (...) {
         return -1;
     }
