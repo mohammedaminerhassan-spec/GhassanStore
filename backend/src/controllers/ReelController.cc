@@ -251,7 +251,7 @@ void scheduleReelModeration(const std::string& id,
                 try {
                     auto releaseDb = g_db ? g_db : drogon::app().getDbClient();
                     if (releaseDb) releaseDb->execSqlSync(
-                        "UPDATE reels SET moderation_claimed_at=NULL WHERE id=$1 AND is_deleted=false "
+                        "UPDATE reels SET moderation_claimed_at=NULL, moderation_claim_token=NULL WHERE id=$1 AND is_deleted=false "
                         "AND moderation_status='pending' AND COALESCE(title,'')=$2 "
                         "AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
                         "AND moderation_claim_token=$5::uuid",
