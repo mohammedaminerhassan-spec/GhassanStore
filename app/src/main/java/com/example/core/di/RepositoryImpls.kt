@@ -165,7 +165,7 @@ class NotificationRepositoryImpl(
         return try {
             val user = shopRepository.currentUser.value
                 ?: return Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
-            val response = aiApiService.getNotifications(user.id)
+            val response = aiApiService.getNotificationsList()
             if (response.isSuccessful) {
                 Result.Success(response.body()?.notifications ?: emptyList())
             } else if (response.code() == 401) {
@@ -179,20 +179,38 @@ class NotificationRepositoryImpl(
     }
     override suspend fun markAsRead(id: String): Result<Unit> {
         return try {
-            aiApiService.markNotificationRead(id)
-            Result.Success(Unit)
+            val response = aiApiService.markNotificationRead(id)
+            when {
+                response.isSuccessful -> Result.Success(Unit)
+                response.code() == 401 -> Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
+                else -> Result.Error(com.example.core.domain.AppError.Network.ServerError(response.code(), response.message()))
+            }
+        } catch (e: java.io.IOException) {
+            Result.Error(com.example.core.domain.AppError.Network.NoConnection)
         } catch (e: Exception) { Result.Error(com.example.core.domain.AppError.Unknown(e)) }
     }
     override suspend fun markAllAsRead(): Result<Unit> {
         return try {
-            aiApiService.markAllNotificationsRead()
-            Result.Success(Unit)
+            val response = aiApiService.markAllNotificationsRead()
+            when {
+                response.isSuccessful -> Result.Success(Unit)
+                response.code() == 401 -> Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
+                else -> Result.Error(com.example.core.domain.AppError.Network.ServerError(response.code(), response.message()))
+            }
+        } catch (e: java.io.IOException) {
+            Result.Error(com.example.core.domain.AppError.Network.NoConnection)
         } catch (e: Exception) { Result.Error(com.example.core.domain.AppError.Unknown(e)) }
     }
     override suspend fun deleteNotification(id: String): Result<Unit> {
         return try {
-            aiApiService.deleteNotification(id)
-            Result.Success(Unit)
+            val response = aiApiService.deleteNotification(id)
+            when {
+                response.isSuccessful -> Result.Success(Unit)
+                response.code() == 401 -> Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
+                else -> Result.Error(com.example.core.domain.AppError.Network.ServerError(response.code(), response.message()))
+            }
+        } catch (e: java.io.IOException) {
+            Result.Error(com.example.core.domain.AppError.Network.NoConnection)
         } catch (e: Exception) { Result.Error(com.example.core.domain.AppError.Unknown(e)) }
     }
 }
