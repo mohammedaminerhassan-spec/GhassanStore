@@ -324,7 +324,7 @@ class ProfileViewModel @Inject constructor(
     }
     private suspend fun uploadProfileImageIfNeeded(value: String): String? {
         val input = value.trim()
-        if (input.isEmpty() || input.startsWith("https://") || input.startsWith("http://")) return input
+        if (input.isEmpty() || input.startsWith("https://") || input.startsWith("http://") || input.startsWith("/uploads/")) return input
         val uri = if (input.startsWith("content://") || input.startsWith("file://")) {
             Uri.parse(input)
         } else {
