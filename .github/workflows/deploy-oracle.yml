@@ -148,9 +148,14 @@ jobs:
               exit 1
             fi
           done
-          [[ "$ORACLE_SSH_PORT" =~ ^[0-9]{1,5}$ ]] && (( ORACLE_SSH_PORT > 0 && ORACLE_SSH_PORT < 65536 )) || {
-            echo "::error::ORACLE_SSH_PORT must be a valid TCP port"; exit 1;
-          }
+          if ! [[ "$ORACLE_SSH_PORT" =~ ^[0-9]{1,5}$ ]]; then
+            echo "::error::ORACLE_SSH_PORT must be a valid TCP port"
+            exit 1
+          fi
+          if (( ORACLE_SSH_PORT <= 0 || ORACLE_SSH_PORT >= 65536 )); then
+            echo "::error::ORACLE_SSH_PORT must be between 1 and 65535"
+            exit 1
+          fi
           [[ "$ORACLE_APP_DIR" =~ ^/[A-Za-z0-9._/-]+$ && "$ORACLE_APP_DIR" != "/" ]] || {
             echo "::error::ORACLE_APP_DIR must be a safe absolute path such as /opt/ghassanstore/backend"; exit 1;
           }
@@ -219,6 +224,8 @@ jobs:
 
           # GITHUB_TOKEN is short-lived and passed only over SSH stdin; it is never
           # printed or stored in repository files. The remote script logs out afterward.
+          # The username is deliberately expanded locally; the token is piped to remote docker login via stdin.
+          # shellcheck disable=SC2029
           printf '%s' "$GITHUB_TOKEN" | ssh "${ssh_opts[@]}" "$target" "docker login ghcr.io --username '$GHCR_USERNAME' --password-stdin"
 
           if ! ssh "${ssh_opts[@]}" "$target" bash -s -- "$ORACLE_APP_DIR" "$IMAGE" <<'REMOTE_DEPLOY'
