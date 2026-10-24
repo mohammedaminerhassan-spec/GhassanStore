@@ -878,6 +878,38 @@ bool RedisCache::acknowledgePendingReelViews(
 #endif
 }
 
+long long RedisCache::pendingReelViewCount() {
+#ifdef HAVE_HIREDIS
+    // Do not make metrics scrapes wait for Redis reconnect/backoff.
+    if (!available_.load()) return -1;
+    auto livePool = snapshotPool();
+    if (!livePool) return -1;
+    try {
+        static const std::string script =
+            "return redis.call('SCARD', KEYS[1]) + redis.call('SCARD', KEYS[2])";
+        std::vector<std::string> keys{
+            "reel:views:pending:index", "reel:views:inflight:index"
+        };
+        std::vector<std::string> args;
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
+        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
+        auto reply = conn.recv();
+        if (reply && reply->type == REDIS_REPLY_INTEGER && reply->integer >= 0) {
+            recordSuccess();
+            return reply->integer;
+        }
+        recordFailure();
+        return -1;
+    } catch (...) {
+        recordFailure();
+        return -1;
+    }
+#else
+    return -1;
+#endif
+}
+
 bool RedisCache::publish(const std::string& channel, const std::string& msg) {
 #ifdef HAVE_HIREDIS
     if (channel.empty() || channel.size() > 256 || msg.size() > 131072) return false;

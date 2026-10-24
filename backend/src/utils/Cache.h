@@ -94,7 +94,7 @@ public:
                                              const std::string& reelId,
                                              int ttlSec = 86400);
     // Claims at most maxItems. Each claim is persisted in Redis before it is
-    // returned and remains recoverable until acknowledgePendingReelView().
+    // returned and remains recoverable until acknowledgePendingReelViews().
     // Returns false when Redis is unavailable or the sequence watermark needs
     // initialization from PostgreSQL first.
     bool claimPendingReelViews(std::size_t maxItems,
@@ -102,6 +102,8 @@ public:
                                bool& sequenceNeedsInitialization);
     bool ensureReelViewSequenceAtLeast(long long minimumSequence);
     bool acknowledgePendingReelViews(const std::vector<DurablePendingReelView>& batch);
+    // Number of distinct Reel IDs in pending/in-flight view batches; -1 if Redis is unavailable.
+    long long pendingReelViewCount();
     bool set(const std::string& key, const std::string& val, int ttlSec);
     bool del(const std::string& key);
     bool incrWithTtl(const std::string& key, int ttlSec, long long& out);
