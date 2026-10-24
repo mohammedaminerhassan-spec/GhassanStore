@@ -164,7 +164,7 @@ class AuthStore(
             secureStorage.putString(StorageKeys.LOGGED_IN_NAME, user?.name ?: "")
             secureStorage.putString(StorageKeys.LOGGED_IN_PHONE, phone)
             secureStorage.putString(StorageKeys.LOGGED_IN_AVATAR, user?.resolvedAvatar ?: "")
-            user?.coverUri?.takeIf { it.isNotBlank() }?.let {
+            user?.coverUri?.let {
                 secureStorage.putString(StorageKeys.LOGGED_IN_COVER, it)
             }
         } catch (e: Exception) {
@@ -180,7 +180,7 @@ class AuthStore(
                 name = user?.name?.takeIf { it.isNotBlank() } ?: existing.name,
                 phone = phone.ifEmpty { existing.phone },
                 avatarUri = user?.resolvedAvatar?.takeIf { it.isNotBlank() } ?: existing.avatarUri,
-                coverUri = user?.coverUri?.takeIf { it.isNotBlank() } ?: existing.coverUri,
+                coverUri = user?.coverUri ?: existing.coverUri,
                 isGoogleAccount = isGoogle
             )
         } else {
@@ -282,12 +282,14 @@ class AuthStore(
                 name = user.name,
                 phone = user.phone,
                 avatarUri = user.resolvedAvatar,
-                coverUri = user.coverUri
+                coverUri = user.coverUri ?: cover
             )
             shopDao.insertMerchant(updated)
             persistUserSession(updated)
             session.setCurrentUser(updated)
             true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             false
         }
