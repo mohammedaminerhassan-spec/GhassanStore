@@ -171,8 +171,17 @@ def extract_cpp_sql(call_marker: str, end_marker: str, *, start_at: int = 0) -> 
 
 
 def psycopg_sql(cpp_sql: str) -> str:
-    # C++/libpq uses numbered $N parameters; psycopg uses %s in parameter order.
+    # C++/libpq uses numbered $N parameters; psycopg uses %s in textual order.
     return re.sub(r"\$[0-9]+", "%s", cpp_sql)
+
+
+def psycopg_params(cpp_sql: str, params: tuple[object, ...]) -> tuple[object, ...]:
+    # $5 may occur before $1 (the production approve query does this). After
+    # rewriting placeholders to %s, arrange values in SQL-text occurrence order.
+    indexes = [int(value) for value in re.findall(r"\$([0-9]+)", cpp_sql)]
+    if any(index < 1 or index > len(params) for index in indexes):
+        raise AssertionError(f"SQL placeholder index exceeds provided parameters: {indexes}")
+    return tuple(params[index - 1] for index in indexes)
 
 
 def test_moderation_lease_and_recovery(conn: psycopg.Connection, database_url: str) -> None:
@@ -183,11 +192,12 @@ def test_moderation_lease_and_recovery(conn: psycopg.Connection, database_url: s
         start_at=start,
     ))
     safe_start = REEL_SOURCE.index("if (safe) {", start)
-    approve_sql = psycopg_sql(extract_cpp_sql(
+    approve_sql_raw = extract_cpp_sql(
         "changed = db->execSqlSync(",
         ",\n                        id, expectedTitle, expectedCategory, expectedDescription,",
         start_at=safe_start,
-    ))
+    )
+    approve_sql = psycopg_sql(approve_sql_raw)
     reject_start = REEL_SOURCE.index("const auto rejectMalformedFrames", start)
     reject_sql = psycopg_sql(extract_cpp_sql(
         "const auto rejected = rejectDb->execSqlSync(",
@@ -251,7 +261,7 @@ def test_moderation_lease_and_recovery(conn: psycopg.Connection, database_url: s
     with conn.cursor() as cursor:
         cursor.execute(
             approve_sql,
-            (*params, "true", first_frame_json, first_token),
+            psycopg_params(approve_sql_raw, (*params, "true", first_frame_json, first_token)),
         )
         assert cursor.rowcount == 0, "stale worker token must not finalize moderation"
     conn.commit()
@@ -259,7 +269,7 @@ def test_moderation_lease_and_recovery(conn: psycopg.Connection, database_url: s
     with conn.cursor() as cursor:
         cursor.execute(
             approve_sql,
-            (*params, "true", recovered_frame_json, recovered_token),
+            psycopg_params(approve_sql_raw, (*params, "true", recovered_frame_json, recovered_token)),
         )
         assert cursor.rowcount == 1, "current worker should finalize the row"
         cursor.execute(
@@ -297,7 +307,7 @@ def test_moderation_lease_and_recovery(conn: psycopg.Connection, database_url: s
     with conn.cursor() as cursor:
         cursor.execute(
             approve_sql,
-            (*edit_params, "true", claimed[0], claimed[1]),
+            psycopg_params(approve_sql_raw, (*edit_params, "true", claimed[0], claimed[1])),
         )
         assert cursor.rowcount == 0, "a worker must not approve content changed during provider work"
         cursor.execute(
