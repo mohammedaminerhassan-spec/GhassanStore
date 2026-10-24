@@ -802,30 +802,54 @@ bool RedisCache::ensureReelViewSequenceAtLeast(long long minimumSequence) {
 #endif
 }
 
-bool RedisCache::acknowledgePendingReelView(const DurablePendingReelView& item) {
-    if (item.reelId.empty() || item.reelId.size() > 128 ||
-        item.batchSequence <= 0 || item.delta <= 0) return false;
+bool RedisCache::acknowledgePendingReelViews(
+    const std::vector<DurablePendingReelView>& batch) {
+    if (batch.empty()) return true;
+    if (batch.size() > 200) return false;
+    for (const auto& item : batch) {
+        if (item.reelId.empty() || item.reelId.size() > 128 ||
+            item.batchSequence <= 0 || item.delta <= 0) return false;
+    }
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
     auto livePool = snapshotPool();
     if (!livePool) return false;
     try {
         static const std::string script =
-            "local raw = redis.call('GET', KEYS[1]); "
-            "if not raw then redis.call('SREM', KEYS[2], ARGV[1]); return 1 end; "
-            "if raw == ARGV[2] .. '|' .. ARGV[3] then "
-            "  redis.call('DEL', KEYS[1]); redis.call('SREM', KEYS[2], ARGV[1]); return 1 "
-            "end; return 0";
-        const std::string inflightKey = "reel:views:inflight:" + item.reelId;
-        std::vector<std::string> keys{inflightKey, "reel:views:inflight:index"};
-        std::vector<std::string> args{
-            item.reelId, std::to_string(item.batchSequence), std::to_string(item.delta)
-        };
+            "local count = tonumber(ARGV[1]); local settled = 0; "
+            "for i = 1, count do "
+            "  local base = 2 + (i - 1) * 3; "
+            "  local id = ARGV[base]; local seq = ARGV[base + 1]; local delta = ARGV[base + 2]; "
+            "  local raw = redis.call('GET', KEYS[i + 1]); "
+            "  if not raw then "
+            "    redis.call('SREM', KEYS[1], id); settled = settled + 1; "
+            "  elseif raw == seq .. '|' .. delta then "
+            "    redis.call('DEL', KEYS[i + 1]); redis.call('SREM', KEYS[1], id); "
+            "    settled = settled + 1; "
+            "  else "
+            "    local sep = string.find(raw, '|', 1, true); "
+            "    local currentSeq = sep and tonumber(string.sub(raw, 1, sep - 1)) or nil; "
+            "    if currentSeq and currentSeq > tonumber(seq) then settled = settled + 1 end; "
+            "  end; "
+            "end; return settled";
+        std::vector<std::string> keys;
+        std::vector<std::string> args;
+        keys.reserve(batch.size() + 1);
+        args.reserve(1 + batch.size() * 3);
+        keys.emplace_back("reel:views:inflight:index");
+        args.push_back(std::to_string(batch.size()));
+        for (const auto& item : batch) {
+            keys.push_back("reel:views:inflight:" + item.reelId);
+            args.push_back(item.reelId);
+            args.push_back(std::to_string(item.batchSequence));
+            args.push_back(std::to_string(item.delta));
+        }
         Pool::Lease lease(livePool->conns);
         auto& conn = lease.conn();
         sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
         auto reply = conn.recv();
-        const bool ok = reply && reply->type == REDIS_REPLY_INTEGER && reply->integer == 1;
+        const bool ok = reply && reply->type == REDIS_REPLY_INTEGER &&
+                        reply->integer == static_cast<long long>(batch.size());
         if (ok) recordSuccess(); else recordFailure();
         return ok;
     } catch (...) {
