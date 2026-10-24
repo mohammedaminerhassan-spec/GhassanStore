@@ -438,14 +438,13 @@ void RedisCache::recordSuccess(){
         healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
 }
 void RedisCache::recordFailure(){
-    // A health epoch represents an availability transition, not each failed
-    // command. Incrementing it for every transient Redis error makes the
-    // durable-view reconciler race with unrelated cache requests and can
-    // repeatedly discard a valid sequence reconciliation.
+    // Durable sequence repair must observe every Redis command failure: even
+    // one lost reply can coincide with a Redis restart/AOF rollback. The
+    // reconciler tolerates concurrent epoch changes by scheduling another pass
+    // instead of rejecting a successful compare-and-raise operation.
+    healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
     const int failures = consecFails_.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (failures >= 2 && available_.exchange(false, std::memory_order_acq_rel)) {
-        healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
-    }
+    if (failures >= 2) available_.store(false, std::memory_order_release);
 }
 bool RedisCache::probe(){
 #ifdef HAVE_HIREDIS

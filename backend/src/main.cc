@@ -524,11 +524,15 @@ int main() {
                             if (!redis.ensureReelViewSequenceAtLeast(minimumSequence)) {
                                 throw std::runtime_error("could not reconcile durable Reel view batch sequence");
                             }
-                            const auto postRepairEpoch = redis.healthEpoch();
-                            if (!redis.isAvailable() || postRepairEpoch != observedHealthEpoch) {
-                                throw std::runtime_error("Redis health changed during Reel sequence reconciliation");
+                            if (!redis.isAvailable()) {
+                                throw std::runtime_error("Redis became unavailable during Reel sequence reconciliation");
                             }
-                            reconciledRedisHealthEpoch.store(postRepairEpoch, std::memory_order_release);
+                            // Another pooled command may report a Redis error
+                            // concurrently with our successful sequence repair.
+                            // Store the epoch observed before repair, not the
+                            // latest value: if it changed, the next flush sees
+                            // the mismatch and performs another safe reconciliation.
+                            reconciledRedisHealthEpoch.store(observedHealthEpoch, std::memory_order_release);
                         }
 
                         bool sequenceNeedsInitialization = false;
