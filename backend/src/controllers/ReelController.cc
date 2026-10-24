@@ -245,6 +245,7 @@ void scheduleReelModeration(const std::string& id,
     const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
         [id, expectedTitle, expectedCategory, expectedDescription, visibleAfterApproval, attempt]() {
             bool claimed = false;
+            std::string claimToken;
             const auto releaseClaim = [&]() {
                 if (!claimed) return;
                 try {
@@ -252,8 +253,9 @@ void scheduleReelModeration(const std::string& id,
                     if (releaseDb) releaseDb->execSqlSync(
                         "UPDATE reels SET moderation_claimed_at=NULL WHERE id=$1 AND is_deleted=false "
                         "AND moderation_status='pending' AND COALESCE(title,'')=$2 "
-                        "AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4",
-                        id, expectedTitle, expectedCategory, expectedDescription);
+                        "AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
+                        "AND moderation_claim_token=$5::uuid",
+                        id, expectedTitle, expectedCategory, expectedDescription, claimToken);
                 } catch (...) {}
                 claimed = false;
             };
@@ -281,14 +283,15 @@ void scheduleReelModeration(const std::string& id,
                     return;
                 }
                 auto rows = db->execSqlSync(
-                    "UPDATE reels SET moderation_claimed_at=NOW() "
+                    "UPDATE reels SET moderation_claimed_at=NOW(), moderation_claim_token=gen_random_uuid() "
                     "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                     "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
                     "AND (moderation_claimed_at IS NULL OR moderation_claimed_at < NOW() - INTERVAL '10 minutes') "
-                    "RETURNING moderation_frame_urls::text AS frame_json",
+                    "RETURNING moderation_frame_urls::text AS frame_json, moderation_claim_token::text AS claim_token",
                     id, expectedTitle, expectedCategory, expectedDescription);
                 if (rows.empty()) return; // already claimed, changed, deleted, or manually moderated
                 claimed = true;
+                claimToken = rows[0]["claim_token"].as<std::string>();
                 const std::string frameJson = rows[0]["frame_json"].as<std::string>();
                 Json::Value frameValue;
                 if (!::utils::parseFast(frameJson, frameValue) || !frameValue.isArray() || frameValue.size() != 3) {
@@ -335,19 +338,21 @@ void scheduleReelModeration(const std::string& id,
                 drogon::orm::Result changed{nullptr};
                 if (safe) {
                     changed = db->execSqlSync(
-                        "UPDATE reels SET is_visible=$5::boolean,moderation_status='approved' "
+                        "UPDATE reels SET is_visible=$5::boolean,moderation_status='approved', "
+                        "moderation_claimed_at=NULL, moderation_claim_token=NULL "
                         "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                         "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
-                        "AND moderation_frame_urls=$6::jsonb RETURNING id",
+                        "AND moderation_frame_urls=$6::jsonb AND moderation_claim_token=$7::uuid RETURNING id",
                         id, expectedTitle, expectedCategory, expectedDescription,
-                        visibleAfterApproval ? "true" : "false", frameJson);
+                        visibleAfterApproval ? "true" : "false", frameJson, claimToken);
                 } else {
                     changed = db->execSqlSync(
-                        "UPDATE reels SET is_visible=false,moderation_status='rejected' "
+                        "UPDATE reels SET is_visible=false,moderation_status='rejected', "
+                        "moderation_claimed_at=NULL, moderation_claim_token=NULL "
                         "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                         "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
-                        "AND moderation_frame_urls=$5::jsonb RETURNING id",
-                        id, expectedTitle, expectedCategory, expectedDescription, frameJson);
+                        "AND moderation_frame_urls=$5::jsonb AND moderation_claim_token=$6::uuid RETURNING id",
+                        id, expectedTitle, expectedCategory, expectedDescription, frameJson, claimToken);
                 }
                 if (changed.empty()) return; // content changed while Groq was processing
                 ::utils::LruCache::instance().del("reel:" + id);
@@ -1017,6 +1022,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             pushSet("is_visible", "false", "::boolean");
             pushSet("moderation_status", "pending");
             sets.push_back("moderation_claimed_at=NULL");
+            sets.push_back("moderation_claim_token=NULL");
             pushSet("moderation_publish_intent", visibleAfterModeration ? "true" : "false", "::boolean");
             responseVisible = false;
             responseModerationStatus = "pending";
