@@ -71,9 +71,9 @@ wait_healthy() {
   for ((i=0; i<max_seconds; i++)); do
     status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$name" 2>/dev/null || true)"
     if [[ "$status" == "healthy" ]]; then echo "$name healthy after ${i}s"; return 0; fi
-    if [[ "$status" == "exited" || "$status" == "dead" ]]; then
+    if [[ "$status" == "exited" || "$status" == "dead" || "$status" == "unhealthy" ]]; then
       docker logs "$name" >&2 || true
-      echo "$name exited before becoming healthy" >&2
+      echo "$name entered terminal state '$status' before becoming healthy" >&2
       return 1
     fi
     sleep 1
