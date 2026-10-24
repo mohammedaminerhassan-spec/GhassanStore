@@ -65,29 +65,7 @@ bool validPaypalOrderId(const std::string& s) {
     return true;
 }
 long long parseCents(const std::string& v) {
-    // Payment amounts must be plain decimal digits. std::stoll accepts a
-    // valid numeric prefix (for example, "49junk"), which can otherwise make
-    // malformed provider/config values compare equal to a real price.
-    if (v.empty() || v.size() > 32) return -1;
-    const size_t dot = v.find('.');
-    if (dot != std::string::npos && v.find('.', dot + 1) != std::string::npos) return -1;
-    const std::string whole = dot == std::string::npos ? v : v.substr(0, dot);
-    std::string frac = dot == std::string::npos ? std::string{} : v.substr(dot + 1);
-    auto digitsOnly = [](const std::string& s) {
-        return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) {
-            return c >= '0' && c <= '9';
-        });
-    };
-    if (!digitsOnly(whole)) return -1;
-    if (dot != std::string::npos && (frac.empty() || !digitsOnly(frac) || frac.size() > 2)) return -1;
-    try {
-        const long long w = std::stoll(whole);
-        while (frac.size() < 2) frac.push_back('0');
-        const long long f = frac.empty() ? 0 : std::stoll(frac);
-        if (w < 0 || f < 0 || f > 99 ||
-            w > (std::numeric_limits<long long>::max() - f) / 100) return -1;
-        return w * 100 + f;
-    } catch (...) { return -1; }
+    return utils::parseCents(v);
 }
 std::string centsToStr(long long c) {
     if (c < 0) c = 0;
