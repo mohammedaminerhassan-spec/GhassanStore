@@ -262,7 +262,8 @@ class AuthStore(
         // Local Android URIs cannot be resolved by the API server. ProfileViewModel
         // must upload selected images first and pass the resulting public URL here.
         fun isRemoteOrEmpty(value: String): Boolean =
-            value.isEmpty() || value.startsWith("https://") || value.startsWith("http://")
+            value.isEmpty() || value.startsWith("https://") || value.startsWith("http://") ||
+                (value.startsWith("/uploads/") && !value.contains(".."))
         if (!isRemoteOrEmpty(avatar) || !isRemoteOrEmpty(cover)) return@withContext false
         val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) ?: return@withContext false
         try {
