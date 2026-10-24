@@ -16,8 +16,10 @@ if [ -z "$DATABASE_URL" ]; then
   echo "[migrate] FATAL: DATABASE_URL is not set — refusing to run." >&2
   exit 1
 fi
+# Reject loopback/service-container URLs both with and without URL user-info.
+# Keep this guard ahead of pg_dump/psql so a typo cannot target a local database.
 case "$DATABASE_URL" in
-  *@db:5432/*|*@localhost*|*@127.0.0.1*)
+  *://db:5432/*|*://db/*|*://localhost:*|*://localhost/*|*://127.0.0.1:*|*://127.0.0.1/*|*://\[::1\]:*|*://\[::1\]/*|*@db:5432/*|*@localhost*|*@127.0.0.1*)
     _db_shape=$(printf '%s' "$DATABASE_URL" | sed -e 's#://[^@]*@#://***@#' -e 's#?.*$##')
     echo "[migrate] FATAL: DATABASE_URL looks like a LOCAL database (${_db_shape})." >&2
     echo "[migrate] This script is for PROD (Neon/Oracle). Use docker-compose volumes for local." >&2
