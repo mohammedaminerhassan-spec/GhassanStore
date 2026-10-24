@@ -4,6 +4,7 @@
 #include <cctype>
 #include <sstream>
 #include <charconv>
+#include <system_error>
 #include <string_view>
 namespace utils {
 std::string Config::getEnv(const std::string& key, const std::string& defaultValue) {
