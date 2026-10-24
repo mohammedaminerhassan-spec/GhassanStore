@@ -52,6 +52,7 @@ app_phone_state.png
 .env
 .env.*
 !.env.example
+!backend/.env.test.example
 *.jks
 *.keystore
 *.pem

@@ -174,11 +174,24 @@ class ReelStore(
         if (reelId.isBlank()) return@withContext false
         return@withContext try {
             val resp = aiApiService.reportReelView(reelId)
-            if (resp.isSuccessful) {
-                val local = shopDao.getReelById(reelId)
-                if (local != null) shopDao.updateReelViews(reelId, local.viewsCount + 1)
-                true
-            } else false
+            if (!resp.isSuccessful) return@withContext false
+            val body = resp.body() ?: return@withContext false
+            if (!body.ok) return@withContext false
+            // The backend returns HTTP 200 for a repeat view too. Never increase
+            // the local count when Redis/PostgreSQL says this view was deduplicated.
+            if (body.deduped) return@withContext true
+            val serverCount = body.viewsCount
+            if (serverCount != null) {
+                // Server counts can lag local queued events; use MAX to avoid
+                // overwriting a higher local count with an older server snapshot.
+                shopDao.updateReelViewsAtLeast(reelId, serverCount.coerceAtLeast(0))
+            } else {
+                // Queue-backed views have no immediate server count. Atomic SQL
+                // increment avoids a read-modify-write race between concurrent
+                // view callbacks and saturates at Int.MAX_VALUE.
+                shopDao.incrementReelViews(reelId)
+            }
+            true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) { false }

@@ -258,6 +258,35 @@ void scheduleReelModeration(const std::string& id,
                 } catch (...) {}
                 claimed = false;
             };
+            const auto rejectMalformedFrames = [&](const std::string& reason) {
+                if (!claimed) return;
+                try {
+                    auto rejectDb = g_db ? g_db : drogon::app().getDbClient();
+                    if (rejectDb) {
+                        const auto rejected = rejectDb->execSqlSync(
+                            "UPDATE reels SET is_visible=false, moderation_status='rejected', "
+                            "moderation_claimed_at=NULL, moderation_claim_token=NULL "
+                            "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                            "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
+                            "AND moderation_claim_token=$5::uuid RETURNING id",
+                            id, expectedTitle, expectedCategory, expectedDescription, claimToken);
+                        if (!rejected.empty()) {
+                            ::utils::LruCache::instance().del("reel:" + id);
+                            ::utils::RedisCache::instance().del("reel:" + id);
+                            ::utils::LruCache::incrementReelVersion();
+                            LOG_WARN << "reel-moderation: malformed sampled frames; rejected id="
+                                     << id << " reason=" << reason;
+                        } else {
+                            releaseClaim();
+                        }
+                    } else {
+                        releaseClaim();
+                    }
+                } catch (...) {
+                    releaseClaim();
+                }
+                claimed = false;
+            };
             const auto retryLater = [&]() {
                 releaseClaim();
                 if (attempt >= 3) return;
@@ -294,20 +323,23 @@ void scheduleReelModeration(const std::string& id,
                 const std::string frameJson = rows[0]["frame_json"].as<std::string>();
                 Json::Value frameValue;
                 if (!::utils::parseFast(frameJson, frameValue) || !frameValue.isArray() || frameValue.size() != 3) {
-                    LOG_WARN << "reel-moderation: three sampled frames required; leaving pending id=" << id;
+                    rejectMalformedFrames("invalid_frame_array");
                     return;
                 }
                 std::vector<std::string> frames;
                 frames.reserve(3);
                 for (const auto& value : frameValue) {
-                    if (!value.isString()) return;
+                    if (!value.isString()) {
+                        rejectMalformedFrames("non_string_frame_url");
+                        return;
+                    }
                     const std::string url = value.asString();
                     const std::string ext = ::utils::MediaCleanup::extensionOf(url);
                     const bool imageExt = ext == ".jpg" || ext == ".jpeg" || ext == ".png" ||
                                           ext == ".webp" || ext == ".gif";
                     if (url.rfind("https://", 0) != 0 || !imageExt ||
                         !::utils::MediaCleanup::isAllowedPublicMediaUrl(url, false)) {
-                        LOG_WARN << "reel-moderation: invalid frame URL; leaving pending id=" << id;
+                        rejectMalformedFrames("disallowed_frame_url");
                         return;
                     }
                     frames.push_back(url);
@@ -1145,27 +1177,23 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             return;
         }
 
-        // Redis is unavailable before the queue command was sent, or the
-        // bounded durable queue has reached its distinct-Reel limit. In the
-        // latter case Redis has already reserved the debounce key atomically;
-        // otherwise use the local fallback guard while writing directly to SQL.
+        // The only safe direct-SQL fallback is a queue-capacity response: Redis
+        // has already atomically reserved the viewer/Reel debounce marker. A
+        // local LRU cannot deduplicate across backend replicas, so a Redis outage
+        // must fail closed instead of silently double-counting the same view.
         const bool redisDebounceClaimed =
             recordResult == ::utils::ReelViewRecordResult::CapacityReached;
-        auto& localViewCache = ::utils::LruCache::viewInstance();
         if (!redisDebounceClaimed) {
-            if (localViewCache.get(debounceKey).has_value()) {
-                Json::Value out;
-                out["deduped"] = true;
-                out["queued"] = false;
-                out["message"] = "view_already_counted";
-                cb(::utils::jsonResponse(out));
-                return;
-            }
-            localViewCache.put(debounceKey, "1", 86400);
+            Json::Value e; e["error"] = "view_counter_unavailable";
+            e["retryable"] = true;
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(k503ServiceUnavailable);
+            cb(r);
+            return;
         }
+        auto& localViewCache = ::utils::LruCache::viewInstance();
         const auto releaseDebounceClaim = [&]() {
-            if (redisDebounceClaimed) ::utils::RedisCache::instance().del(debounceKey);
-            else localViewCache.del(debounceKey);
+            ::utils::RedisCache::instance().del(debounceKey);
         };
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {

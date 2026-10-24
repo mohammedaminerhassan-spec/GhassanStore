@@ -84,4 +84,26 @@ class DtoParsingTest {
         assertEquals("ready", parse<HealthResponseDto>("""{"status":"ready","db":"up"}""").status)
         assertTrue(parse<VerifyEmailResponseDto>("""{"ok":true,"verified":true}""").verified)
     }
+
+    @Test
+    fun `reel view duplicate response exposes dedupe flag without incrementing by default`() {
+        val duplicate = parse<OkResponseDto>(
+            """{"deduped":true,"queued":false,"message":"view_already_counted"}"""
+        )
+        assertTrue(duplicate.deduped)
+        assertEquals(false, duplicate.queued)
+        assertNull(duplicate.viewsCount)
+
+        val queued = parse<OkResponseDto>(
+            """{"deduped":false,"queued":true,"durable":true,"message":"view_count_queued"}"""
+        )
+        assertFalse(queued.deduped)
+        assertEquals(true, queued.queued)
+        assertEquals(true, queued.durable)
+
+        val direct = parse<OkResponseDto>(
+            """{"deduped":false,"queued":false,"durable":true,"views_count":42}"""
+        )
+        assertEquals(42, direct.viewsCount)
+    }
 }

@@ -18,9 +18,16 @@ import redis
 
 ROOT = Path(__file__).resolve().parents[2]
 CACHE_SOURCE = (ROOT / "backend/src/utils/Cache.cc").read_text(encoding="utf-8")
+MIGRATION_43 = (ROOT / "backend/database/43_reel_moderation_publish_intent.sql").read_text(
+    encoding="utf-8"
+)
+MIGRATION_44 = (ROOT / "backend/database/44_reel_moderation_claim_lease.sql").read_text(
+    encoding="utf-8"
+)
 MIGRATION_45 = (ROOT / "backend/database/45_durable_reel_view_batches.sql").read_text(
     encoding="utf-8"
 )
+REEL_SOURCE = (ROOT / "backend/src/controllers/ReelController.cc").read_text(encoding="utf-8")
 
 BATCH_SQL = """
 WITH deltas AS (
@@ -154,6 +161,177 @@ def assert_views(conn: psycopg.Connection, expected_count: int, expected_sequenc
     )
 
 
+def extract_cpp_sql(call_marker: str, end_marker: str, *, start_at: int = 0) -> str:
+    start = REEL_SOURCE.index(call_marker, start_at)
+    end = REEL_SOURCE.index(end_marker, start)
+    literal_tokens = re.findall(r'"(?:\\.|[^"\\])*"', REEL_SOURCE[start:end])
+    if not literal_tokens:
+        raise AssertionError(f"Could not extract C++ SQL near {call_marker!r}")
+    return "".join(ast.literal_eval(token) for token in literal_tokens)
+
+
+def psycopg_sql(cpp_sql: str) -> str:
+    # C++/libpq uses numbered $N parameters; psycopg uses %s in parameter order.
+    return re.sub(r"\$[0-9]+", "%s", cpp_sql)
+
+
+def test_moderation_lease_and_recovery(conn: psycopg.Connection) -> None:
+    start = REEL_SOURCE.index("void scheduleReelModeration(")
+    claim_sql = psycopg_sql(extract_cpp_sql(
+        "auto rows = db->execSqlSync(",
+        "id, expectedTitle, expectedCategory, expectedDescription);",
+        start_at=start,
+    ))
+    safe_start = REEL_SOURCE.index("if (safe) {", start)
+    approve_sql = psycopg_sql(extract_cpp_sql(
+        "changed = db->execSqlSync(",
+        ", id, expectedTitle, expectedCategory, expectedDescription,",
+        start_at=safe_start,
+    ))
+    reject_start = REEL_SOURCE.index("const auto rejectMalformedFrames", start)
+    reject_sql = psycopg_sql(extract_cpp_sql(
+        "const auto rejected = rejectDb->execSqlSync(",
+        "id, expectedTitle, expectedCategory, expectedDescription, claimToken);",
+        start_at=reject_start,
+    ))
+
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT moderation_publish_intent FROM reels WHERE id = %s", ("legacy-pending",))
+        assert cursor.fetchone()[0] is False, "legacy pending Reel must fail closed"
+        cursor.execute("SELECT moderation_publish_intent FROM reels WHERE id = %s", ("legacy-approved",))
+        assert cursor.fetchone()[0] is True, "legacy visible Reel must retain publish intent"
+
+        frame_json = json.dumps([
+            "https://cdn.example.invalid/frame-1.jpg",
+            "https://cdn.example.invalid/frame-2.jpg",
+            "https://cdn.example.invalid/frame-3.jpg",
+        ])
+        cursor.execute(
+            "INSERT INTO reels (id, is_deleted, is_visible, moderation_status, title, category, "
+            "description, moderation_publish_intent, moderation_frame_urls) "
+            "VALUES (%s, false, false, 'pending', %s, %s, %s, true, %s::jsonb)",
+            ("moderation-reel", "Test title", "Test category", "Test description", frame_json),
+        )
+    conn.commit()
+
+    params = ("moderation-reel", "Test title", "Test category", "Test description")
+    with conn.cursor() as cursor:
+        cursor.execute(claim_sql, params)
+        first = cursor.fetchone()
+        assert first is not None, "first moderation worker should claim an eligible pending Reel"
+        first_frame_json, first_token = first
+    conn.commit()
+
+    # A concurrent/overlapping worker must not get a valid lease or invoke the provider.
+    second_conn = psycopg.connect(conn.info.dsn, connect_timeout=5)
+    try:
+        with second_conn.cursor() as cursor:
+            cursor.execute(claim_sql, params)
+            assert cursor.fetchone() is None, "a second worker must not claim a non-expired lease"
+        second_conn.commit()
+    finally:
+        second_conn.close()
+
+    # Simulate an abandoned process: after the 10-minute lease expires another worker can claim.
+    with conn.cursor() as cursor:
+        cursor.execute(
+            "UPDATE reels SET moderation_claimed_at = NOW() - INTERVAL '11 minutes' WHERE id = %s",
+            ("moderation-reel",),
+        )
+    conn.commit()
+    with conn.cursor() as cursor:
+        cursor.execute(claim_sql, params)
+        recovered = cursor.fetchone()
+        assert recovered is not None, "expired moderation lease must be recoverable"
+        recovered_frame_json, recovered_token = recovered
+    conn.commit()
+    assert recovered_token != first_token, "recovery must issue a new fencing token"
+
+    # A late/stale worker cannot approve after a newer worker has reclaimed the row.
+    with conn.cursor() as cursor:
+        cursor.execute(
+            approve_sql,
+            (*params, "true", first_frame_json, first_token),
+        )
+        assert cursor.rowcount == 0, "stale worker token must not finalize moderation"
+    conn.commit()
+
+    with conn.cursor() as cursor:
+        cursor.execute(
+            approve_sql,
+            (*params, "true", recovered_frame_json, recovered_token),
+        )
+        assert cursor.rowcount == 1, "current worker should finalize the row"
+        cursor.execute(
+            "SELECT is_visible, moderation_status, moderation_claimed_at, moderation_claim_token "
+            "FROM reels WHERE id = %s",
+            ("moderation-reel",),
+        )
+        row = cursor.fetchone()
+        assert row == (True, "approved", None, None), f"unexpected approved state: {row}"
+    conn.commit()
+
+    # Content edits fence old moderation work, even if it was claimed before the edit.
+    with conn.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO reels (id, is_deleted, is_visible, moderation_status, title, category, "
+            "description, moderation_publish_intent, moderation_frame_urls) "
+            "VALUES ('edited-during-moderation', false, false, 'pending', 'Before', 'Cat', "
+            "'Before description', true, %s::jsonb)",
+            (frame_json,),
+        )
+    conn.commit()
+    edit_params = ("edited-during-moderation", "Before", "Cat", "Before description")
+    with conn.cursor() as cursor:
+        cursor.execute(claim_sql, edit_params)
+        claimed = cursor.fetchone()
+        assert claimed is not None
+    conn.commit()
+    with conn.cursor() as cursor:
+        cursor.execute(
+            "UPDATE reels SET description='After edit', moderation_claimed_at=NULL, "
+            "moderation_claim_token=NULL WHERE id=%s",
+            ("edited-during-moderation",),
+        )
+    conn.commit()
+    with conn.cursor() as cursor:
+        cursor.execute(
+            approve_sql,
+            (*edit_params, "true", claimed[0], claimed[1]),
+        )
+        assert cursor.rowcount == 0, "a worker must not approve content changed during provider work"
+        cursor.execute(
+            "SELECT is_visible, moderation_status, description FROM reels WHERE id=%s",
+            ("edited-during-moderation",),
+        )
+        assert cursor.fetchone() == (False, "pending", "After edit")
+
+    # Invalid frame metadata is terminally rejected and stays hidden, not retried forever.
+    with conn.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO reels (id, is_deleted, is_visible, moderation_status, title, category, "
+            "description, moderation_publish_intent, moderation_frame_urls) "
+            "VALUES ('invalid-frames', false, false, 'pending', 'Bad', 'Cat', 'Bad frames', "
+            "true, '[]'::jsonb)"
+        )
+    conn.commit()
+    invalid_params = ("invalid-frames", "Bad", "Cat", "Bad frames")
+    with conn.cursor() as cursor:
+        cursor.execute(claim_sql, invalid_params)
+        claimed_invalid = cursor.fetchone()
+        assert claimed_invalid is not None
+    conn.commit()
+    with conn.cursor() as cursor:
+        cursor.execute(reject_sql, (*invalid_params, claimed_invalid[1]))
+        assert cursor.rowcount == 1, "malformed-frame Reel should be rejected by its current claimant"
+        cursor.execute(
+            "SELECT is_visible, moderation_status, moderation_claimed_at FROM reels WHERE id=%s",
+            ("invalid-frames",),
+        )
+        assert cursor.fetchone() == (False, "rejected", None)
+    conn.commit()
+
+
 def main() -> None:
     redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
     database_url = os.environ.get(
@@ -167,31 +345,40 @@ def main() -> None:
         client.flushdb()
         client.set("reel:views:batch:sequence", "0")
         with conn.cursor() as cursor:
-            cursor.execute("DROP TABLE IF EXISTS reels")
-            cursor.execute("DROP TABLE IF EXISTS schema_migrations")
+            cursor.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
+            cursor.execute("DROP TABLE IF EXISTS reels CASCADE")
+            cursor.execute("DROP TABLE IF EXISTS schema_migrations CASCADE")
             cursor.execute(
                 "CREATE TABLE reels ("
                 "id TEXT PRIMARY KEY, views_count INTEGER NOT NULL DEFAULT 0, "
-                "is_deleted BOOLEAN NOT NULL DEFAULT FALSE)"
+                "is_deleted BOOLEAN NOT NULL DEFAULT FALSE, "
+                "is_visible BOOLEAN NOT NULL DEFAULT TRUE, "
+                "moderation_status TEXT NOT NULL DEFAULT 'approved', "
+                "title TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', "
+                "description TEXT NOT NULL DEFAULT '', moderation_frame_urls JSONB NOT NULL DEFAULT '[]'::jsonb, "
+                "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
             )
             cursor.execute(
-                "INSERT INTO reels (id, views_count, is_deleted) "
-                "VALUES (%s, 0, FALSE)",
-                ("integration-reel",),
+                "INSERT INTO reels (id, views_count, is_deleted, is_visible, moderation_status) "
+                "VALUES ('integration-reel', 0, FALSE, TRUE, 'approved'), "
+                "('legacy-pending', 0, FALSE, FALSE, 'pending'), "
+                "('legacy-approved', 0, FALSE, TRUE, 'approved')"
             )
-            for statement in MIGRATION_45.split(';'):
-                if statement.strip():
-                    cursor.execute(statement)
+            # Run the actual production migrations. 43 includes a DO block, so do
+            # not split it on semicolons; psycopg executes the complete statement.
+            cursor.execute(MIGRATION_43, prepare=False)
+            cursor.execute(MIGRATION_44, prepare=False)
+            cursor.execute(MIGRATION_45, prepare=False)
             cursor.execute(
-                "SELECT count(*) FROM schema_migrations WHERE version = 45"
+                "SELECT count(*) FROM schema_migrations WHERE version IN (43,44,45)"
             )
-            assert cursor.fetchone()[0] == 1
+            assert cursor.fetchone()[0] == 3
             cursor.execute(
                 "SELECT count(*) FROM information_schema.columns "
-                "WHERE table_name='reels' AND column_name='views_last_batch_seq' "
-                "AND data_type='bigint'"
+                "WHERE table_name='reels' AND column_name IN "
+                "('moderation_publish_intent','moderation_claimed_at','moderation_claim_token','views_last_batch_seq')"
             )
-            assert cursor.fetchone()[0] == 1
+            assert cursor.fetchone()[0] == 4
         conn.commit()
 
         # The first unique viewers queue deltas; the same viewer/Reel pair is
@@ -263,8 +450,23 @@ def main() -> None:
         assert not client.sismember("reel:views:pending:index", "integration-reel")
         assert int(client.eval(COUNT_LUA, 2, "reel:views:pending:index", "reel:views:inflight:index")) == 0
 
-        print("PASS: production Redis Lua scripts, viewer dedupe, pending/in-flight replay, "
-              "late acknowledgement safety, migration 45, and idempotent PostgreSQL batches")
+        # Exercise lease claim/recovery/worker-fencing using the SQL extracted
+        # from the actual ReelController C++ source.
+        test_moderation_lease_and_recovery(conn)
+
+        # Queue capacity must reserve the viewer debounce key atomically so the
+        # controller may safely fall back to a direct SQL write.
+        with client.pipeline(transaction=False) as pipe:
+            for i in range(20000):
+                pipe.sadd("reel:views:pending:index", f"capacity-only-{i}")
+            pipe.execute()
+        assert record_view(client, "viewer-capacity", "capacity-reel") == -1
+        assert client.get("view:viewer-capacity:capacity-reel") == "1"
+        assert record_view(client, "viewer-capacity", "capacity-reel") == 0
+
+        print("PASS: production Redis queue, dedupe, capacity fallback reservation, migrations 43-45, "
+              "moderation lease recovery, stale-worker fencing, malformed-frame rejection, and "
+              "idempotent PostgreSQL view batches")
     finally:
         conn.close()
         client.close()
