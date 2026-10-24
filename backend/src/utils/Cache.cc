@@ -629,7 +629,11 @@ ReelViewRecordResult RedisCache::recordReelViewIfNew(
             "or redis.call('SISMEMBER', KEYS[4], ARGV[2]) == 1; "
             "if not queued then "
             "  local total = redis.call('SCARD', KEYS[3]) + redis.call('SCARD', KEYS[4]); "
-            "  if total >= tonumber(ARGV[3]) then return -1 end; "
+            "  if total >= tonumber(ARGV[3]) then "
+            "    local held = redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]); "
+            "    if not held then return 0 end; "
+            "    return -1; "
+            "  end; "
             "end; "
             "local claimed = redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]); "
             "if not claimed then return 0 end; "
@@ -655,7 +659,7 @@ ReelViewRecordResult RedisCache::recordReelViewIfNew(
             recordSuccess();
             if (reply->integer == 1) return ReelViewRecordResult::Recorded;
             if (reply->integer == 0) return ReelViewRecordResult::Duplicate;
-            if (reply->integer == -1) return ReelViewRecordResult::Unavailable;
+            if (reply->integer == -1) return ReelViewRecordResult::CapacityReached;
         }
         recordFailure();
         return ReelViewRecordResult::Indeterminate;
