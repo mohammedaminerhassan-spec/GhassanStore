@@ -16,11 +16,16 @@ if [ -z "$DATABASE_URL" ]; then
   echo "[migrate] FATAL: DATABASE_URL is not set — refusing to run." >&2
   exit 1
 fi
-# Reject loopback/service-container URLs with or without URL user-info.
-# Compare a lowercase copy because DNS host names are case-insensitive.
+# Reject loopback/service-container hosts with or without URL user-info.
+# Extract the authority host first so credentials cannot affect the decision.
 _database_url_lower=$(printf '%s' "$DATABASE_URL" | tr '[:upper:]' '[:lower:]')
-case "$_database_url_lower" in
-  *://db|*://db/*|*://db:*|*://localhost|*://localhost/*|*://localhost:*|*://127.0.0.1|*://127.0.0.1/*|*://127.0.0.1:*|*://\[::1\]|*://\[::1\]/*|*://\[::1\]:*|*@db*|*@localhost*|*@127.0.0.1*|*@\[::1\]*)
+_database_authority=${_database_url_lower#*://}
+_database_host=${_database_authority##*@}
+_database_host=${_database_host%%/*}
+_database_host=${_database_host%%\?*}
+_database_host=${_database_host%%#*}
+case "$_database_host" in
+  db|db:*|localhost|localhost:*|localhost.*|localhost.*:*|127.0.0.1|127.0.0.1:*|127.0.0.1.*|127.0.0.1.*:*|\[::1\]|\[::1\]:*|::1|::1:*)
     _db_shape=$(printf '%s' "$DATABASE_URL" | sed -e 's#://[^@]*@#://***@#' -e 's#?.*$##')
     echo "[migrate] FATAL: DATABASE_URL looks like a LOCAL database (${_db_shape})." >&2
     echo "[migrate] This script is for PROD (Neon/Oracle). Use docker-compose volumes for local." >&2
