@@ -1,6 +1,5 @@
 package com.example.data.repository
 import android.content.Context
-import android.net.Uri
 import com.example.core.security.SecureStorage
 import com.example.core.security.StorageKeys
 import com.example.data.ai.remote.AuthApiService
@@ -11,7 +10,6 @@ import com.example.data.ai.remote.RegisterRequestDto
 import com.example.data.ai.remote.UserDto
 import com.example.data.database.MerchantEntity
 import com.example.data.database.ShopDao
-import com.example.data.media.MediaStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -166,6 +164,9 @@ class AuthStore(
             secureStorage.putString(StorageKeys.LOGGED_IN_NAME, user?.name ?: "")
             secureStorage.putString(StorageKeys.LOGGED_IN_PHONE, phone)
             secureStorage.putString(StorageKeys.LOGGED_IN_AVATAR, user?.resolvedAvatar ?: "")
+            user?.coverUri?.takeIf { it.isNotBlank() }?.let {
+                secureStorage.putString(StorageKeys.LOGGED_IN_COVER, it)
+            }
         } catch (e: Exception) {
             android.util.Log.e("AuthStore", "Failed to persist session in secureStorage (keystore error)", e)
             if (token.isNotEmpty()) {
@@ -179,6 +180,7 @@ class AuthStore(
                 name = user?.name?.takeIf { it.isNotBlank() } ?: existing.name,
                 phone = phone.ifEmpty { existing.phone },
                 avatarUri = user?.resolvedAvatar?.takeIf { it.isNotBlank() } ?: existing.avatarUri,
+                coverUri = user?.coverUri?.takeIf { it.isNotBlank() } ?: existing.coverUri,
                 isGoogleAccount = isGoogle
             )
         } else {
@@ -188,7 +190,7 @@ class AuthStore(
                 phone = phone,
                 email = email,
                 avatarUri = user?.resolvedAvatar ?: "",
-                coverUri = "",
+                coverUri = user?.coverUri ?: "",
                 followersCount = 0,
                 productsCount = 0,
                 reelsCount = 0,
@@ -255,23 +257,40 @@ class AuthStore(
             android.util.Log.e("AuthStore", "session persist failed for ${merchant.id}", e)
         }
     }
-    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) {
-        val current = session.currentUserValue() ?: return
-        val persistentAvatar = if (avatar.startsWith("content://")) {
-            MediaStorage.copyUriToPersistent(context, Uri.parse(avatar), "profile_avatar")
-        } else avatar
-        val persistentCover = if (cover.startsWith("content://")) {
-            MediaStorage.copyUriToPersistent(context, Uri.parse(cover), "profile_cover")
-        } else cover
-        val updated = current.copy(
-            name = name,
-            phone = phone,
-            avatarUri = persistentAvatar,
-            coverUri = persistentCover
-        )
-        shopDao.insertMerchant(updated)
-        persistUserSession(updated)
-        session.setCurrentUser(updated)
+    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String): Boolean = withContext(Dispatchers.IO) {
+        val current = session.currentUserValue() ?: return@withContext false
+        // Local Android URIs cannot be resolved by the API server. ProfileViewModel
+        // must upload selected images first and pass the resulting public URL here.
+        fun isRemoteOrEmpty(value: String): Boolean =
+            value.isEmpty() || value.startsWith("https://") || value.startsWith("http://")
+        if (!isRemoteOrEmpty(avatar) || !isRemoteOrEmpty(cover)) return@withContext false
+        val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) ?: return@withContext false
+        try {
+            val response = authApiService.updateMe(
+                "Bearer $token",
+                com.example.data.ai.remote.ProfileUpdateRequestDto(
+                    name = name.trim(),
+                    phone = phone.trim(),
+                    avatarUri = avatar,
+                    coverUri = cover
+                )
+            )
+            if (!response.isSuccessful) return@withContext false
+            val user = response.body()?.user ?: return@withContext false
+            if (user.id.isNotBlank() && user.id != current.id) return@withContext false
+            val updated = current.copy(
+                name = user.name,
+                phone = user.phone,
+                avatarUri = user.resolvedAvatar,
+                coverUri = user.coverUri
+            )
+            shopDao.insertMerchant(updated)
+            persistUserSession(updated)
+            session.setCurrentUser(updated)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
     suspend fun updatePremiumStatus(planId: String, active: Boolean) {
         val user = session.currentUserValue() ?: return
