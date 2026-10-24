@@ -82,7 +82,7 @@ struct DurablePendingReelView {
 enum class ReelViewRecordResult {
     Recorded,
     Duplicate,
-    Unavailable,   // Redis was unavailable before the atomic script was sent.
+    Unavailable,   // Redis unavailable before sending, or bounded queue is full with no mutation.
     Indeterminate // The command outcome is unknown; the caller must not fall back to SQL.
 };
 class RedisCache {
