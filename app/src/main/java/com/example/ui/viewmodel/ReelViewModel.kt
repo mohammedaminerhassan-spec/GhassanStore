@@ -8,6 +8,7 @@ import com.example.data.database.ReelEntity
 import com.example.domain.repository.ReelRepositoryInterface
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -83,6 +84,8 @@ class ReelViewModel @Inject constructor(
                     is Result.Error -> _error.value = result.error.message
                     else -> {}
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _error.value = e.message
             } finally {
@@ -99,6 +102,8 @@ class ReelViewModel @Inject constructor(
                     is Result.Error -> _error.value = result.error.message
                     else -> {}
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _error.value = e.message
             } finally {
