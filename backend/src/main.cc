@@ -17,7 +17,7 @@
 #include "utils/FastJson.h"
 #include "utils/Governor.h"
 #include "utils/MemoryManager.h"
-#include "utils/ReelViewBatcher.h"
+#include <stdexcept>
 #include "controllers/AuthController.h"
 #include "controllers/ChatWsController.h"
 #include "controllers/MediaController.h"
