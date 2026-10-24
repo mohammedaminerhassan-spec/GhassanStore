@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <vector>
 #include "../utils/JsonWrite.h"
+#include "../utils/Money.h"
 using namespace drogon;
 namespace {
 std::string env(const char* k, const std::string& fallback = {}) {
