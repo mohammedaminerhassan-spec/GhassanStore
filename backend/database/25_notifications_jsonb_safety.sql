@@ -10,7 +10,7 @@ RETURNS bigint AS $$
 DECLARE
     v_batch_size CONSTANT integer := GREATEST(COALESCE(p_batch_size, 500), 1);
     r RECORD;
-    v_cursor tid := NULL;
+    v_cursor TEXT := NULL;
     v_seen integer := 0;
     v_bad bigint := 0;
     v_pass integer := 0;
@@ -21,12 +21,12 @@ BEGIN
         v_seen := 0;
         -- Keep the last ctid across batches; resetting it repeats the first batch forever.
         FOR r IN
-            SELECT n.ctid AS rid, n.id AS notification_id, n.user_id AS user_id, n.metadata_json AS metadata_json
+            SELECT n.id AS notification_id, n.user_id AS user_id, n.metadata_json AS metadata_json
               FROM notifications n
              WHERE n.metadata_json IS NOT NULL
                AND n.metadata_json <> ''
-               AND (v_cursor IS NULL OR n.ctid > v_cursor)
-             ORDER BY n.ctid
+               AND (v_cursor IS NULL OR n.id > v_cursor)
+             ORDER BY n.id
              LIMIT v_batch_size
         LOOP
             BEGIN
@@ -39,10 +39,10 @@ BEGIN
                         quarantined_at = NOW();
                 UPDATE notifications n
                    SET metadata_json = '{}'
-                 WHERE n.ctid = r.rid;
+                 WHERE n.id = r.notification_id;
                 v_bad := v_bad + 1;
             END;
-            v_cursor := r.rid;
+            v_cursor := r.notification_id;
             v_seen := v_seen + 1;
         END LOOP;
         EXIT WHEN v_seen < v_batch_size;
