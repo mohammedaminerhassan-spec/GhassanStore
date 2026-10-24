@@ -489,6 +489,89 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
         }
     }, std::move(cb));
 }
+void AuthController::updateMe(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    const std::string userId = ::utils::bearerUid(req);
+    if (userId.empty()) {
+        Json::Value out; out["error"] = "unauthorized";
+        auto r = ::utils::jsonResponse(out); r->setStatusCode(k401Unauthorized); cb(r); return;
+    }
+
+    const auto json = req->getJsonObject();
+    if (!json || !json->isObject()) {
+        Json::Value out; out["error"] = "invalid_json";
+        auto r = ::utils::jsonResponse(out); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+
+    const std::string name = ::utils::trimAscii((*json).get("name", "").asString());
+    const std::string phone = ::utils::trimAscii((*json).get("phone", "").asString());
+    const std::string avatar = ::utils::trimAscii((*json).get("avatar_uri", "").asString());
+    const std::string cover = ::utils::trimAscii((*json).get("cover_uri", "").asString());
+    const auto validPublicMediaUrl = [](const std::string& value) {
+        if (value.empty()) return true;
+        if (value.rfind("https://", 0) != 0 && value.rfind("http://", 0) != 0) return false;
+        for (unsigned char ch : value) {
+            if (ch <= 0x20 || ch == 0x7f) return false;
+        }
+        return true;
+    };
+    if (name.empty() || name.size() > 120 || phone.size() > 32 ||
+        avatar.size() > 2048 || cover.size() > 2048 ||
+        !validPublicMediaUrl(avatar) || !validPublicMediaUrl(cover)) {
+        Json::Value out; out["error"] = "invalid_profile";
+        auto r = ::utils::jsonResponse(out); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(),
+        [userId, name, phone, avatar, cover]() {
+            if (!::utils::callerActive(userId)) return ::utils::accountSuspendedResponse();
+            auto db = g_db ? g_db : drogon::app().getDbClient();
+            if (!db) {
+                Json::Value e; e["error"] = "database_unavailable";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); return r;
+            }
+            try {
+                const auto owner = db->execSqlSync("SELECT id FROM merchants WHERE id=$1", userId);
+                if (owner.empty()) {
+                    Json::Value e; e["error"] = "not_found";
+                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); return r;
+                }
+                if (!phone.empty()) {
+                    const auto conflict = db->execSqlSync(
+                        "SELECT id FROM merchants WHERE phone=$1 AND id<>$2 LIMIT 1", phone, userId);
+                    if (!conflict.empty()) {
+                        Json::Value e; e["error"] = "phone_already_exists";
+                        auto r = ::utils::jsonResponse(e); r->setStatusCode(k409Conflict); return r;
+                    }
+                }
+                const auto rows = db->execSqlSync(
+                    "UPDATE merchants SET name=$2, phone=$3, avatar_uri=$4, cover_uri=$5 "
+                    "WHERE id=$1 RETURNING id,email,name,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
+                    "COALESCE(cover_uri,'') AS cover_uri,COALESCE(is_google_account,false) AS is_google_account",
+                    userId, name, phone, avatar, cover);
+                if (rows.empty()) {
+                    Json::Value e; e["error"] = "not_found";
+                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); return r;
+                }
+                const auto row = rows[0];
+                Json::Value user;
+                user["id"] = row["id"].as<std::string>();
+                try { user["email"] = row["email"].as<std::string>(); } catch (...) { user["email"] = ""; }
+                user["name"] = row["name"].as<std::string>();
+                user["phone"] = row["phone"].as<std::string>();
+                user["avatar_uri"] = row["avatar_uri"].as<std::string>();
+                user["avatar_url"] = row["avatar_uri"].as<std::string>();
+                user["cover_uri"] = row["cover_uri"].as<std::string>();
+                user["is_google_account"] = row["is_google_account"].as<bool>();
+                user["auth_provider"] = user["is_google_account"].asBool() ? "google" : "local";
+                Json::Value out; out["user"] = user;
+                return ::utils::jsonResponse(out);
+            } catch (const std::exception& e) {
+                LOG_ERROR << "AuthController::updateMe failed: " << e.what();
+                Json::Value err; err["error"] = "profile_update_failed";
+                auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); return r;
+            }
+        }, std::move(cb));
+}
 void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
     std::string auth = req->getHeader("Authorization");
