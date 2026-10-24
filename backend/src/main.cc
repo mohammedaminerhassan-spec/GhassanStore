@@ -1,3 +1,4 @@
+#include <vector>
 #include <drogon/drogon.h>
 #include <unordered_set>
 #include <drogon/utils/Utilities.h>
@@ -491,6 +492,10 @@ int main() {
                     LOG_WARN << "main: call expiry sweep skipped (call queue full)";
                 ::utils::MemoryManager::trim(false);
             });
+            // Durable Redis view counter -> PostgreSQL. Redis keeps both pending
+            // and in-flight deltas; each SQL update is guarded by a globally
+            // monotonic batch sequence so duplicate/stale workers cannot apply
+            // the same delta twice, even if an old worker resumes late.
             drogon::app().getLoop()->runEvery(1.0, [] {
                 static std::atomic<bool> flushQueued{false};
                 bool expected = false;
@@ -498,26 +503,49 @@ int main() {
                 const bool accepted = ::utils::WorkerPools::analyticsPool().enqueue([] {
                     try {
                         auto db = g_db ? g_db : drogon::app().getDbClient();
-                        const auto batch = ::utils::ReelViewBatcher::instance().snapshot(200);
-                        if (db && !batch.empty()) {
-                            Json::Value payload(Json::arrayValue);
-                            for (const auto& item : batch) {
-                                Json::Value entry(Json::objectValue);
-                                entry["reel_id"] = item.reelId;
-                                entry["delta"] = Json::Int64(item.delta);
-                                payload.append(std::move(entry));
+                        if (!db) throw std::runtime_error("database unavailable");
+
+                        auto& redis = ::utils::RedisCache::instance();
+                        bool sequenceNeedsInitialization = false;
+                        std::vector<::utils::DurablePendingReelView> batch;
+                        if (!redis.claimPendingReelViews(200, batch, sequenceNeedsInitialization)) {
+                            if (!sequenceNeedsInitialization) {
+                                throw std::runtime_error("Redis unavailable while claiming durable Reel views");
                             }
+                            const auto highWater = db->execSqlSync(
+                                "SELECT COALESCE(MAX(views_last_batch_seq),0)::bigint AS max_seq FROM reels");
+                            const long long minimumSequence = highWater.empty()
+                                ? 0LL : highWater[0]["max_seq"].as<long long>();
+                            if (!redis.ensureReelViewSequenceAtLeast(minimumSequence)) {
+                                throw std::runtime_error("could not initialize durable Reel view batch sequence");
+                            }
+                            sequenceNeedsInitialization = false;
+                            if (!redis.claimPendingReelViews(200, batch, sequenceNeedsInitialization)) {
+                                throw std::runtime_error("Redis Reel view claim failed after sequence initialization");
+                            }
+                        }
+
+                        for (const auto& item : batch) {
+                            // A monotonic watermark stored on each Reel is enough
+                            // for idempotency: an older/stale worker can never
+                            // re-apply a sequence that was already superseded.
                             db->execSqlSync(
-                                "WITH deltas AS (SELECT reel_id,delta FROM jsonb_to_recordset($1::jsonb) AS x(reel_id text,delta bigint)) "
-                                "UPDATE reels AS r SET views_count=LEAST(2147483647::bigint,COALESCE(r.views_count,0)::bigint+d.delta)::integer "
-                                "FROM deltas d WHERE r.id=d.reel_id AND r.is_deleted=false",
-                                ::utils::jsonString(payload));
-                            ::utils::ReelViewBatcher::instance().acknowledge(batch);
+                                "UPDATE reels AS r "
+                                "SET views_count=LEAST(2147483647::bigint,"
+                                "COALESCE(r.views_count,0)::bigint+$2::bigint)::integer,"
+                                "views_last_batch_seq=$3::bigint "
+                                "WHERE r.id=$1 AND r.is_deleted=false "
+                                "AND r.views_last_batch_seq < $3::bigint",
+                                item.reelId, item.delta, item.batchSequence);
+                            if (!redis.acknowledgePendingReelView(item)) {
+                                LOG_WARN << "Reel view batch ack deferred for id=" << item.reelId
+                                         << " sequence=" << item.batchSequence;
+                            }
                         }
                     } catch (const std::exception& e) {
-                        LOG_WARN << "reel-view batch flush failed; counts retained for retry: " << e.what();
+                        LOG_WARN << "durable Reel view flush deferred for retry: " << e.what();
                     } catch (...) {
-                        LOG_WARN << "reel-view batch flush failed; counts retained for retry";
+                        LOG_WARN << "durable Reel view flush deferred for retry: unknown error";
                     }
                     flushQueued.store(false, std::memory_order_release);
                 });
