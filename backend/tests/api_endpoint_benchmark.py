@@ -511,6 +511,72 @@ def run_core_endpoint_contracts(user_token: str, admin_token: str) -> dict[str, 
                 cursor.execute("DELETE FROM orders WHERE buyer_id=%s AND idempotency_key=%s", ("ci-user", idem_key))
                 cursor.execute("UPDATE products SET quantity=%s WHERE id=%s", (stock_before, "ci-product"))
             conn.commit()
+
+    # A product that is pending moderation and hidden must never be purchasable.
+    hidden_product_id = "ci-hidden-product"
+    hidden_idem_key = "ci-hidden-product-order"
+    with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT quantity,is_visible,moderation_status FROM products WHERE id=%s",
+                (hidden_product_id,),
+            )
+            hidden_row = cursor.fetchone()
+            if hidden_row is None:
+                raise AssertionError("seed product ci-hidden-product missing")
+            hidden_stock_before = int(hidden_row[0])
+            if hidden_row[1] is not False or hidden_row[2] != "pending":
+                raise AssertionError(
+                    f"hidden product fixture must be pending and invisible, got {hidden_row}"
+                )
+            cursor.execute(
+                "DELETE FROM orders WHERE buyer_id=%s AND idempotency_key=%s",
+                ("ci-user", hidden_idem_key),
+            )
+        conn.commit()
+    try:
+        hidden_status, hidden_ms, hidden_raw = request_json(
+            "POST", "/api/v1/orders",
+            {"product_id": hidden_product_id, "quantity": 1, "idempotency_key": hidden_idem_key},
+            user_token,
+        )
+        hidden_body = json_body(hidden_raw)
+        if hidden_status != 404 or hidden_body.get("error") != "product_not_found":
+            raise AssertionError(
+                "hidden/pending product must be rejected before order/stock mutation: "
+                f"status={hidden_status} body={hidden_raw[:500]}"
+            )
+        with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT quantity FROM products WHERE id=%s", (hidden_product_id,))
+                hidden_stock_after = int(cursor.fetchone()[0])
+                cursor.execute(
+                    "SELECT count(*) FROM orders WHERE buyer_id=%s AND idempotency_key=%s",
+                    ("ci-user", hidden_idem_key),
+                )
+                hidden_order_count = int(cursor.fetchone()[0])
+            conn.commit()
+        if hidden_stock_after != hidden_stock_before or hidden_order_count != 0:
+            raise AssertionError(
+                "rejected hidden product order changed data: "
+                f"stock {hidden_stock_before}->{hidden_stock_after}, orders={hidden_order_count}"
+            )
+        results["hidden_product_order_rejected"] = {
+            "status": hidden_status, "latency_ms": round(hidden_ms, 3),
+            "stock_unchanged": True, "order_rows": 0,
+        }
+    finally:
+        with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM orders WHERE buyer_id=%s AND idempotency_key=%s",
+                    ("ci-user", hidden_idem_key),
+                )
+                cursor.execute(
+                    "UPDATE products SET quantity=%s WHERE id=%s",
+                    (hidden_stock_before, hidden_product_id),
+                )
+            conn.commit()
     return results
 
 

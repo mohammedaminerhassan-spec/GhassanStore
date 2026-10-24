@@ -36,6 +36,16 @@ ON CONFLICT (id) DO UPDATE SET
     moderation_status = 'approved', moderation_publish_intent = TRUE,
     moderation_claimed_at = NULL, moderation_claim_token = NULL;
 
+INSERT INTO products (
+    id, title, description, category, quantity, price, currency,
+    merchant_id, merchant_name, is_deleted, is_visible, moderation_status
+) VALUES (
+    'ci-hidden-product', 'CI Hidden Product', 'Must not be orderable while pending',
+    'test', 7, 3.25, 'USD', 'ci-admin', 'CI Admin', FALSE, FALSE, 'pending'
+)
+ON CONFLICT (id) DO UPDATE SET
+    quantity = 7, is_deleted = FALSE, is_visible = FALSE, moderation_status = 'pending';
+
 INSERT INTO calls (channel, caller_id, callee_id, call_type, status, ring_expires_at)
 VALUES ('ci-agora-channel', 'ci-user', 'ci-admin', 'voice', 'ringing', NOW() + INTERVAL '10 minutes')
 ON CONFLICT (channel) DO UPDATE SET
