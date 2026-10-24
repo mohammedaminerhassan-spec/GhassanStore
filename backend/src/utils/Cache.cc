@@ -418,8 +418,11 @@ bool RedisCache::initPool(){
         if (!pool_) pool_ = candidate;
     }
     consecFails_.store(0);
-    available_.store(healthy);
-    if (!healthy) {
+    if (healthy) {
+        if (!available_.exchange(true, std::memory_order_acq_rel))
+            healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
+    } else {
+        available_.store(false, std::memory_order_release);
         std::lock_guard<std::mutex> lk(initMtx_);
         pool_.reset();
     }
@@ -429,10 +432,19 @@ bool RedisCache::initPool(){
     return false;
 #endif
 }
-void RedisCache::recordSuccess(){ consecFails_.store(0); available_.store(true); }
+void RedisCache::recordSuccess(){
+    consecFails_.store(0, std::memory_order_relaxed);
+    if (!available_.exchange(true, std::memory_order_acq_rel))
+        healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
+}
 void RedisCache::recordFailure(){
-    int f = consecFails_.fetch_add(1) + 1;
-    if (f >= 2) available_.store(false);
+    // Durable sequence repair must observe every Redis command failure: even
+    // one lost reply can coincide with a Redis restart/AOF rollback. The
+    // reconciler tolerates concurrent epoch changes by scheduling another pass
+    // instead of rejecting a successful compare-and-raise operation.
+    healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
+    const int failures = consecFails_.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (failures >= 2) available_.store(false, std::memory_order_release);
 }
 bool RedisCache::probe(){
 #ifdef HAVE_HIREDIS
@@ -449,7 +461,8 @@ bool RedisCache::probe(){
         return true;
     }
 
-    available_.store(false);
+    if (available_.exchange(false, std::memory_order_acq_rel))
+        healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
     {
         std::lock_guard<std::mutex> lk(initMtx_);
         if (pool_ == livePool) pool_.reset();
@@ -611,6 +624,306 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
     return false;
 #endif
 }
+
+ReelViewRecordResult RedisCache::recordReelViewIfNew(
+    const std::string& debounceKey, const std::string& reelId, int ttlSec) {
+    if (debounceKey.empty() || debounceKey.size() > 512 ||
+        reelId.empty() || reelId.size() > 128 || ttlSec <= 0) {
+        return ReelViewRecordResult::Unavailable;
+    }
+#ifdef HAVE_HIREDIS
+    if (!available_.load() && !probe()) return ReelViewRecordResult::Unavailable;
+    auto livePool = snapshotPool();
+    if (!livePool) return ReelViewRecordResult::Unavailable;
+    bool commandAttempted = false;
+    try {
+        static const std::string script =
+            "if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end; "
+            "local queued = redis.call('SISMEMBER', KEYS[3], ARGV[2]) == 1 "
+            "or redis.call('SISMEMBER', KEYS[4], ARGV[2]) == 1; "
+            "if not queued then "
+            "  local total = redis.call('SCARD', KEYS[3]) + redis.call('SCARD', KEYS[4]); "
+            "  if total >= tonumber(ARGV[3]) then "
+            "    local held = redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]); "
+            "    if not held then return 0 end; "
+            "    return -1; "
+            "  end; "
+            "end; "
+            "local claimed = redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]); "
+            "if not claimed then return 0 end; "
+            "redis.call('INCR', KEYS[2]); "
+            "redis.call('SADD', KEYS[3], ARGV[2]); "
+            "return 1";
+        const std::string pendingKey = "reel:views:pending:" + reelId;
+        const std::string pendingIndex = "reel:views:pending:index";
+        const std::string inflightIndex = "reel:views:inflight:index";
+        std::vector<std::string> keys{debounceKey, pendingKey, pendingIndex, inflightIndex};
+        constexpr long long kMaxQueuedReelIds = 20000;
+        std::vector<std::string> args{
+            std::to_string(ttlSec), reelId, std::to_string(kMaxQueuedReelIds)
+        };
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
+        commandAttempted = true;
+        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
+        auto reply = conn.recv();
+        if (reply && reply->type == REDIS_REPLY_INTEGER) {
+            recordSuccess();
+            if (reply->integer == 1) return ReelViewRecordResult::Recorded;
+            if (reply->integer == 0) return ReelViewRecordResult::Duplicate;
+            if (reply->integer == -1) return ReelViewRecordResult::CapacityReached;
+        }
+        recordFailure();
+        return ReelViewRecordResult::Indeterminate;
+    } catch (...) {
+        if (commandAttempted) {
+            // The server may have committed the script before the reply was lost.
+            // Never apply a second SQL increment when that outcome is uncertain.
+            recordFailure();
+            return ReelViewRecordResult::Indeterminate;
+        }
+        return ReelViewRecordResult::Unavailable;
+    }
+#else
+    return ReelViewRecordResult::Unavailable;
+#endif
+}
+
+bool RedisCache::claimPendingReelViews(
+    std::size_t maxItems, std::vector<DurablePendingReelView>& out,
+    bool& sequenceNeedsInitialization) {
+    out.clear();
+    sequenceNeedsInitialization = false;
+    if (maxItems == 0) return true;
+#ifdef HAVE_HIREDIS
+    if (!available_.load() && !probe()) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
+    try {
+        static const std::string script =
+            "if redis.call('EXISTS', KEYS[3]) == 0 then "
+            "return {'__REEL_SEQUENCE_INIT_REQUIRED__'} end; "
+            "local limit = tonumber(ARGV[1]); local out = {}; "
+            "local existing = redis.call('SRANDMEMBER', KEYS[2], limit); "
+            "for _, id in ipairs(existing) do "
+            "  local raw = redis.call('GET', ARGV[3] .. id); "
+            "  if raw then "
+            "    local sep = string.find(raw, '|', 1, true); "
+            "    if sep then "
+            "      local seq = string.sub(raw, 1, sep - 1); "
+            "      local delta = string.sub(raw, sep + 1); "
+            "      if tonumber(seq) and tonumber(delta) and tonumber(seq) > 0 and tonumber(delta) > 0 then "
+            "        table.insert(out, {id, seq, delta}); "
+            "      end; "
+            "    end; "
+            "  else redis.call('SREM', KEYS[2], id); end; "
+            "end; "
+            "local remaining = limit - #out; "
+            "if remaining > 0 then "
+            "  local candidates = redis.call('SRANDMEMBER', KEYS[1], remaining); "
+            "  for _, id in ipairs(candidates) do "
+            "    if #out >= limit then break end; "
+            "    local pendingKey = ARGV[2] .. id; "
+            "    local inflightKey = ARGV[3] .. id; "
+            "    if redis.call('EXISTS', inflightKey) == 0 then "
+            "      local delta = redis.call('GET', pendingKey); "
+            "      if delta and tonumber(delta) and tonumber(delta) > 0 then "
+            "        local seq = redis.call('INCR', KEYS[3]); "
+            "        redis.call('SET', inflightKey, tostring(seq) .. '|' .. delta); "
+            "        redis.call('SADD', KEYS[2], id); "
+            "        redis.call('DEL', pendingKey); "
+            "        redis.call('SREM', KEYS[1], id); "
+            "        table.insert(out, {id, tostring(seq), delta}); "
+            "      elseif not delta then redis.call('SREM', KEYS[1], id); end; "
+            "    end; "
+            "  end; "
+            "end; return out";
+        const std::string pendingIndex = "reel:views:pending:index";
+        const std::string inflightIndex = "reel:views:inflight:index";
+        const std::string pendingPrefix = "reel:views:pending:";
+        const std::string inflightPrefix = "reel:views:inflight:";
+        const std::string sequenceKey = "reel:views:batch:sequence";
+        std::vector<std::string> keys{pendingIndex, inflightIndex, sequenceKey};
+        std::vector<std::string> args{
+            std::to_string(maxItems), pendingPrefix, inflightPrefix
+        };
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
+        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
+        auto reply = conn.recv();
+        if (!reply || reply->type != REDIS_REPLY_ARRAY) {
+            recordFailure();
+            return false;
+        }
+        if (reply->elements == 1 && reply->element[0] &&
+            reply->element[0]->type == REDIS_REPLY_STRING &&
+            std::string(reply->element[0]->str, reply->element[0]->len) ==
+                "__REEL_SEQUENCE_INIT_REQUIRED__") {
+            sequenceNeedsInitialization = true;
+            recordSuccess();
+            return false;
+        }
+        out.reserve(std::min(maxItems, static_cast<std::size_t>(reply->elements)));
+        for (std::size_t i = 0; i < reply->elements; ++i) {
+            const redisReply* row = reply->element[i];
+            if (!row || row->type != REDIS_REPLY_ARRAY || row->elements != 3) continue;
+            const redisReply* id = row->element[0];
+            const redisReply* seq = row->element[1];
+            const redisReply* delta = row->element[2];
+            if (!id || !seq || !delta || id->type != REDIS_REPLY_STRING) continue;
+            if ((seq->type != REDIS_REPLY_STRING && seq->type != REDIS_REPLY_INTEGER) ||
+                (delta->type != REDIS_REPLY_STRING && delta->type != REDIS_REPLY_INTEGER)) continue;
+            const std::string idValue(id->str, id->len);
+            const std::string seqValue = seq->type == REDIS_REPLY_STRING
+                ? std::string(seq->str, seq->len) : std::to_string(seq->integer);
+            const std::string deltaValue = delta->type == REDIS_REPLY_STRING
+                ? std::string(delta->str, delta->len) : std::to_string(delta->integer);
+            char* seqEnd = nullptr;
+            char* deltaEnd = nullptr;
+            const long long batchSequence = std::strtoll(seqValue.c_str(), &seqEnd, 10);
+            const long long batchDelta = std::strtoll(deltaValue.c_str(), &deltaEnd, 10);
+            if (idValue.empty() || idValue.size() > 128 ||
+                seqEnd == seqValue.c_str() || *seqEnd != '\0' || batchSequence <= 0 ||
+                deltaEnd == deltaValue.c_str() || *deltaEnd != '\0' || batchDelta <= 0) continue;
+            out.push_back(DurablePendingReelView{idValue, batchDelta, batchSequence});
+        }
+        recordSuccess();
+        return true;
+    } catch (...) {
+        recordFailure();
+        return false;
+    }
+#else
+    return false;
+#endif
+}
+
+bool RedisCache::ensureReelViewSequenceAtLeast(long long minimumSequence) {
+    if (minimumSequence < 0) minimumSequence = 0;
+#ifdef HAVE_HIREDIS
+    if (!available_.load() && !probe()) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
+    try {
+        static const std::string script =
+            "local raw = redis.call('GET', KEYS[1]); "
+            "local current = tonumber(raw or '0'); "
+            "local minimum = tonumber(ARGV[1]); "
+            "if (not raw) or current < minimum then "
+            "  redis.call('SET', KEYS[1], tostring(minimum)); return minimum; "
+            "end; return current";
+        std::vector<std::string> keys{"reel:views:batch:sequence"};
+        std::vector<std::string> args{std::to_string(minimumSequence)};
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
+        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
+        auto reply = conn.recv();
+        const bool ok = reply && reply->type == REDIS_REPLY_INTEGER &&
+                        reply->integer >= minimumSequence;
+        if (ok) recordSuccess(); else recordFailure();
+        return ok;
+    } catch (...) {
+        recordFailure();
+        return false;
+    }
+#else
+    (void)minimumSequence;
+    return false;
+#endif
+}
+
+bool RedisCache::acknowledgePendingReelViews(
+    const std::vector<DurablePendingReelView>& batch) {
+    if (batch.empty()) return true;
+    if (batch.size() > 200) return false;
+    for (const auto& item : batch) {
+        if (item.reelId.empty() || item.reelId.size() > 128 ||
+            item.batchSequence <= 0 || item.delta <= 0) return false;
+    }
+#ifdef HAVE_HIREDIS
+    if (!available_.load() && !probe()) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
+    try {
+        static const std::string script =
+            "local count = tonumber(ARGV[1]); local settled = 0; "
+            "for i = 1, count do "
+            "  local base = 2 + (i - 1) * 3; "
+            "  local id = ARGV[base]; local seq = ARGV[base + 1]; local delta = ARGV[base + 2]; "
+            "  local raw = redis.call('GET', KEYS[i + 1]); "
+            "  if not raw then "
+            "    redis.call('SREM', KEYS[1], id); settled = settled + 1; "
+            "  elseif raw == seq .. '|' .. delta then "
+            "    redis.call('DEL', KEYS[i + 1]); redis.call('SREM', KEYS[1], id); "
+            "    settled = settled + 1; "
+            "  else "
+            "    local sep = string.find(raw, '|', 1, true); "
+            "    local currentSeq = sep and tonumber(string.sub(raw, 1, sep - 1)) or nil; "
+            "    if currentSeq and currentSeq > tonumber(seq) then settled = settled + 1 end; "
+            "  end; "
+            "end; return settled";
+        std::vector<std::string> keys;
+        std::vector<std::string> args;
+        keys.reserve(batch.size() + 1);
+        args.reserve(1 + batch.size() * 3);
+        keys.emplace_back("reel:views:inflight:index");
+        args.push_back(std::to_string(batch.size()));
+        for (const auto& item : batch) {
+            keys.push_back("reel:views:inflight:" + item.reelId);
+            args.push_back(item.reelId);
+            args.push_back(std::to_string(item.batchSequence));
+            args.push_back(std::to_string(item.delta));
+        }
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
+        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
+        auto reply = conn.recv();
+        const bool ok = reply && reply->type == REDIS_REPLY_INTEGER &&
+                        reply->integer == static_cast<long long>(batch.size());
+        if (ok) recordSuccess(); else recordFailure();
+        return ok;
+    } catch (...) {
+        recordFailure();
+        return false;
+    }
+#else
+    return false;
+#endif
+}
+
+long long RedisCache::pendingReelViewCount() {
+#ifdef HAVE_HIREDIS
+    // Keep metrics scrape latency bounded; don't trigger reconnect backoff here.
+    if (!available_.load()) return -1;
+    auto livePool = snapshotPool();
+    if (!livePool) return -1;
+    try {
+        static const std::string script =
+            "return redis.call('SCARD', KEYS[1]) + redis.call('SCARD', KEYS[2])";
+        std::vector<std::string> keys{
+            "reel:views:pending:index", "reel:views:inflight:index"
+        };
+        std::vector<std::string> args;
+        Pool::Lease lease(livePool->conns);
+        auto& conn = lease.conn();
+        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
+        auto reply = conn.recv();
+        const bool ok = reply && reply->type == REDIS_REPLY_INTEGER && reply->integer >= 0;
+        if (ok) {
+            recordSuccess();
+            return reply->integer;
+        }
+        recordFailure();
+        return -1;
+    } catch (...) {
+        recordFailure();
+        return -1;
+    }
+#else
+    return -1;
+#endif
+}
+
 bool RedisCache::publish(const std::string& channel, const std::string& msg){
 #ifdef HAVE_HIREDIS
     if (channel.empty() || channel.size() > 256 || msg.size() > 131072) return false;

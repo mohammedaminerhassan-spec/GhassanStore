@@ -85,6 +85,9 @@ jobs:
 
   backend:
     name: Backend Docker build
+    # Don't spend several minutes rebuilding the production image unless the
+    # Redis/PostgreSQL runtime invariants have passed in the integration job.
+    needs: durable-reel-views
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -95,5 +98,84 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install runtime-test dependencies
+        run: python -m pip install "psycopg[binary]==3.2.9" "websockets==14.2"
+
       - name: Build production image
         run: docker build --file backend/Dockerfile --tag ghassanstore-backend:ci --build-arg BUILD_JOBS=2 backend
+
+      - name: Runtime smoke, per-endpoint latency benchmark, and bounded feed load
+        env:
+          BENCH_ARTIFACT_DIR: ${{ github.workspace }}
+          BENCH_REPEATS: "3"
+          BENCH_WORKERS: "4"
+        run: bash backend/tests/run-runtime-smoke.sh ghassanstore-backend:ci
+
+      - name: Upload backend benchmark and runtime diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-benchmark-results
+          if-no-files-found: warn
+          path: |
+            backend-endpoint-benchmark.json
+            backend-endpoint-benchmark-summary.txt
+            backend-readiness.json
+            backend-load-products.txt
+            backend-load-reels.txt
+            backend-redis-outage.json
+            backend-redis-outage-summary.txt
+            backend-resource-snapshot.txt
+            backend-resource-timeseries.jsonl
+            backend-resource-timeseries.err
+            backend-runtime-container.log
+
+  durable-reel-views:
+    name: Durable Reel view integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+      postgres:
+        image: postgres:15.7-alpine
+        env:
+          POSTGRES_DB: ghassanstore
+          POSTGRES_USER: ghassan
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ghassan -d ghassanstore"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install integration-test dependencies
+        run: python -m pip install "psycopg[binary]==3.2.9" "redis==5.2.1"
+
+      - name: Test production Redis queue and PostgreSQL replay safety
+        env:
+          REDIS_URL: redis://localhost:6379/0
+          DATABASE_URL: postgresql://ghassan:postgres@localhost:5432/ghassanstore
+        run: python backend/tests/test_durable_reel_views.py

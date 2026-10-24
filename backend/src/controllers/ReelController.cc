@@ -19,7 +19,6 @@
 #include "../utils/JsonWrite.h"
 #include "../utils/RowJson.h"
 #include "../utils/Coalescer.h"
-#include "../utils/ReelViewBatcher.h"
 #include "../utils/FastJson.h"
 using namespace drogon;
 namespace {
@@ -244,7 +243,52 @@ void scheduleReelModeration(const std::string& id,
                             int attempt = 0) {
     const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
         [id, expectedTitle, expectedCategory, expectedDescription, visibleAfterApproval, attempt]() {
+            bool claimed = false;
+            std::string claimToken;
+            const auto releaseClaim = [&]() {
+                if (!claimed) return;
+                try {
+                    auto releaseDb = g_db ? g_db : drogon::app().getDbClient();
+                    if (releaseDb) releaseDb->execSqlSync(
+                        "UPDATE reels SET moderation_claimed_at=NULL, moderation_claim_token=NULL WHERE id=$1 AND is_deleted=false "
+                        "AND moderation_status='pending' AND COALESCE(title,'')=$2 "
+                        "AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
+                        "AND moderation_claim_token=$5::uuid",
+                        id, expectedTitle, expectedCategory, expectedDescription, claimToken);
+                } catch (...) {}
+                claimed = false;
+            };
+            const auto rejectMalformedFrames = [&](const std::string& reason) {
+                if (!claimed) return;
+                try {
+                    auto rejectDb = g_db ? g_db : drogon::app().getDbClient();
+                    if (rejectDb) {
+                        const auto rejected = rejectDb->execSqlSync(
+                            "UPDATE reels SET is_visible=false, moderation_status='rejected', "
+                            "moderation_claimed_at=NULL, moderation_claim_token=NULL "
+                            "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                            "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
+                            "AND moderation_claim_token=$5::uuid RETURNING id",
+                            id, expectedTitle, expectedCategory, expectedDescription, claimToken);
+                        if (!rejected.empty()) {
+                            ::utils::LruCache::instance().del("reel:" + id);
+                            ::utils::RedisCache::instance().del("reel:" + id);
+                            ::utils::LruCache::incrementReelVersion();
+                            LOG_WARN << "reel-moderation: malformed sampled frames; rejected id="
+                                     << id << " reason=" << reason;
+                        } else {
+                            releaseClaim();
+                        }
+                    } else {
+                        releaseClaim();
+                    }
+                } catch (...) {
+                    releaseClaim();
+                }
+                claimed = false;
+            };
             const auto retryLater = [&]() {
+                releaseClaim();
                 if (attempt >= 3) return;
                 auto* loop = ::utils::reactorLoop();
                 if (!loop) return;
@@ -267,28 +311,35 @@ void scheduleReelModeration(const std::string& id,
                     return;
                 }
                 auto rows = db->execSqlSync(
-                    "SELECT moderation_frame_urls::text AS frame_json FROM reels "
+                    "UPDATE reels SET moderation_claimed_at=NOW(), moderation_claim_token=gen_random_uuid() "
                     "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
-                    "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4",
+                    "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
+                    "AND (moderation_claimed_at IS NULL OR moderation_claimed_at < NOW() - INTERVAL '10 minutes') "
+                    "RETURNING moderation_frame_urls::text AS frame_json, moderation_claim_token::text AS claim_token",
                     id, expectedTitle, expectedCategory, expectedDescription);
-                if (rows.empty()) return; // changed, deleted, or manually moderated
+                if (rows.empty()) return; // already claimed, changed, deleted, or manually moderated
+                claimed = true;
+                claimToken = rows[0]["claim_token"].as<std::string>();
                 const std::string frameJson = rows[0]["frame_json"].as<std::string>();
                 Json::Value frameValue;
                 if (!::utils::parseFast(frameJson, frameValue) || !frameValue.isArray() || frameValue.size() != 3) {
-                    LOG_WARN << "reel-moderation: three sampled frames required; leaving pending id=" << id;
+                    rejectMalformedFrames("invalid_frame_array");
                     return;
                 }
                 std::vector<std::string> frames;
                 frames.reserve(3);
                 for (const auto& value : frameValue) {
-                    if (!value.isString()) return;
+                    if (!value.isString()) {
+                        rejectMalformedFrames("non_string_frame_url");
+                        return;
+                    }
                     const std::string url = value.asString();
                     const std::string ext = ::utils::MediaCleanup::extensionOf(url);
                     const bool imageExt = ext == ".jpg" || ext == ".jpeg" || ext == ".png" ||
                                           ext == ".webp" || ext == ".gif";
                     if (url.rfind("https://", 0) != 0 || !imageExt ||
                         !::utils::MediaCleanup::isAllowedPublicMediaUrl(url, false)) {
-                        LOG_WARN << "reel-moderation: invalid frame URL; leaving pending id=" << id;
+                        rejectMalformedFrames("disallowed_frame_url");
                         return;
                     }
                     frames.push_back(url);
@@ -318,19 +369,21 @@ void scheduleReelModeration(const std::string& id,
                 drogon::orm::Result changed{nullptr};
                 if (safe) {
                     changed = db->execSqlSync(
-                        "UPDATE reels SET is_visible=$5::boolean,moderation_status='approved' "
+                        "UPDATE reels SET is_visible=$5::boolean,moderation_status='approved', "
+                        "moderation_claimed_at=NULL, moderation_claim_token=NULL "
                         "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                         "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
-                        "AND moderation_frame_urls=$6::jsonb RETURNING id",
+                        "AND moderation_frame_urls=$6::jsonb AND moderation_claim_token=$7::uuid RETURNING id",
                         id, expectedTitle, expectedCategory, expectedDescription,
-                        visibleAfterApproval ? "true" : "false", frameJson);
+                        visibleAfterApproval ? "true" : "false", frameJson, claimToken);
                 } else {
                     changed = db->execSqlSync(
-                        "UPDATE reels SET is_visible=false,moderation_status='rejected' "
+                        "UPDATE reels SET is_visible=false,moderation_status='rejected', "
+                        "moderation_claimed_at=NULL, moderation_claim_token=NULL "
                         "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                         "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
-                        "AND moderation_frame_urls=$5::jsonb RETURNING id",
-                        id, expectedTitle, expectedCategory, expectedDescription, frameJson);
+                        "AND moderation_frame_urls=$5::jsonb AND moderation_claim_token=$6::uuid RETURNING id",
+                        id, expectedTitle, expectedCategory, expectedDescription, frameJson, claimToken);
                 }
                 if (changed.empty()) return; // content changed while Groq was processing
                 ::utils::LruCache::instance().del("reel:" + id);
@@ -362,6 +415,41 @@ void scheduleReelModeration(const std::string& id,
     }
 }
 }
+
+// Recover a bounded batch of interrupted moderation jobs after process startup.
+// Recovered reels stay hidden until text + frame moderation completes.
+void ReelController::recoverPendingModeration() {
+    if (!::utils::WorkerPools::analyticsPool().enqueue([] {
+        try {
+            auto db = g_db ? g_db : drogon::app().getDbClient();
+            if (!db) {
+                LOG_WARN << "reel-moderation recovery skipped: database unavailable";
+                return;
+            }
+            const auto rows = db->execSqlSync(
+                "SELECT id, COALESCE(title,'') AS title, COALESCE(category,'') AS category, "
+                "COALESCE(description,'') AS description, moderation_publish_intent FROM reels "
+                "WHERE is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                "AND (moderation_claimed_at IS NULL OR moderation_claimed_at < NOW() - INTERVAL '10 minutes') "
+                "ORDER BY created_at ASC LIMIT 200");
+            for (const auto& row : rows) {
+                scheduleReelModeration(row["id"].as<std::string>(),
+                    row["title"].as<std::string>(), row["category"].as<std::string>(),
+                    row["description"].as<std::string>(),
+                    !row["moderation_publish_intent"].isNull() && row["moderation_publish_intent"].as<bool>());
+            }
+            if (!rows.empty()) LOG_INFO << "reel-moderation recovery queued " << rows.size()
+                                        << " pending reels (startup batch limit 200)";
+        } catch (const std::exception& e) {
+            LOG_WARN << "reel-moderation recovery failed: " << e.what();
+        } catch (...) {
+            LOG_WARN << "reel-moderation recovery failed: unknown error";
+        }
+    })) {
+        LOG_WARN << "reel-moderation recovery skipped: analytics pool saturated";
+    }
+}
+
 void ReelController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     // Fast path: a feed page that is already in the in-process L1 map is
     // answered straight from the I/O thread.
@@ -677,12 +765,12 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         const std::string finalDesc = desc;
         const std::string sqlWithProduct =
             "INSERT INTO reels (id,product_id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
-            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,moderation_frame_urls,is_visible,moderation_status) "
-            "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::boolean,$21) ON CONFLICT (id) DO NOTHING RETURNING id";
+            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,moderation_frame_urls,is_visible,moderation_status,moderation_publish_intent) "
+            "VALUES ($1,$2::text,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::bigint,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::boolean,$21,$22::boolean) ON CONFLICT (id) DO NOTHING RETURNING id";
         const std::string sqlWithoutProduct =
             "INSERT INTO reels (id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
-            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,moderation_frame_urls,is_visible,moderation_status) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::boolean,$20) ON CONFLICT (id) DO NOTHING RETURNING id";
+            "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,moderation_frame_urls,is_visible,moderation_status,moderation_publish_intent) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::boolean,$20,$21::boolean) ON CONFLICT (id) DO NOTHING RETURNING id";
         auto trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         drogon::orm::Result ins{nullptr};
@@ -693,13 +781,13 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                                    id, video_uri, thumb, audio, finalDesc, title, cat, lang,
                                    mediaType, mimeType, std::to_string(fileSize),
                                    std::to_string(duration), std::to_string(width), std::to_string(height),
-                                   merchant_id, merchant_name, merchant_avatar, moderationFramesJson, visibleStr, moderationStatus);
+                                   merchant_id, merchant_name, merchant_avatar, moderationFramesJson, visibleStr, moderationStatus, "true");
         } else {
             ins = trx->execSqlSync(sqlWithProduct,
                                    id, product_id, video_uri, thumb, audio, finalDesc, title, cat, lang,
                                    mediaType, mimeType, std::to_string(fileSize),
                                    std::to_string(duration), std::to_string(width), std::to_string(height),
-                                   merchant_id, merchant_name, merchant_avatar, moderationFramesJson, visibleStr, moderationStatus);
+                                   merchant_id, merchant_name, merchant_avatar, moderationFramesJson, visibleStr, moderationStatus, "true");
         }
         if (ins.empty()) {
             try { trx->rollback(); } catch (...) {}
@@ -898,7 +986,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         auto chk = db->execSqlSync(
             "SELECT merchant_id, COALESCE(moderation_status,'approved') AS moderation_status, "
             "COALESCE(title,'') AS title, COALESCE(category,'') AS category, "
-            "COALESCE(description,'') AS description, is_visible "
+            "COALESCE(description,'') AS description, is_visible, moderation_publish_intent "
             "FROM reels WHERE id=$1 AND is_deleted=false", id);
         if (chk.empty()) {
             Json::Value e; e["error"]="not_found";
@@ -913,6 +1001,8 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         const std::string oldDescription = chk[0]["description"].as<std::string>();
         const std::string oldModerationStatus = chk[0]["moderation_status"].as<std::string>();
         const bool oldIsVisible = !chk[0]["is_visible"].isNull() && chk[0]["is_visible"].as<bool>();
+        const bool oldPublishIntent = !chk[0]["moderation_publish_intent"].isNull()
+            ? chk[0]["moderation_publish_intent"].as<bool>() : oldIsVisible;
         const bool hasVisibilityField = j->isMember("is_visible") || j->isMember("isVisible");
         const bool requestedVisibility = j->isMember("is_visible")
             ? j->get("is_visible", true).asBool()
@@ -954,7 +1044,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         const bool contentChanged = nextTitle != oldTitle ||
                                     nextCategory != oldCategory ||
                                     nextDescription != oldDescription;
-        const bool visibleAfterModeration = hasVisibilityField ? requestedVisibility : oldIsVisible;
+        const bool visibleAfterModeration = hasVisibilityField ? requestedVisibility : oldPublishIntent;
         bool responseVisible = oldIsVisible;
         std::string responseModerationStatus = oldModerationStatus;
         if (contentChanged) {
@@ -962,6 +1052,9 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             // visible while the text+frame verdict is still running asynchronously.
             pushSet("is_visible", "false", "::boolean");
             pushSet("moderation_status", "pending");
+            sets.push_back("moderation_claimed_at=NULL");
+            sets.push_back("moderation_claim_token=NULL");
+            pushSet("moderation_publish_intent", visibleAfterModeration ? "true" : "false", "::boolean");
             responseVisible = false;
             responseModerationStatus = "pending";
         } else if (hasVisibilityField) {
@@ -971,6 +1064,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             }
             responseVisible = requestedVisibility;
             pushSet("is_visible", requestedVisibility ? "true" : "false", "::boolean");
+            pushSet("moderation_publish_intent", requestedVisibility ? "true" : "false", "::boolean");
         }
         if (sets.empty()) {
             Json::Value out; out["id"]=id; out["message"]="updated";
@@ -992,15 +1086,17 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         const std::string p2 = vals.size() > 2 ? vals[2] : id;
         const std::string p3 = vals.size() > 3 ? vals[3] : id;
         const std::string p4 = vals.size() > 4 ? vals[4] : id;
+        const std::string p5 = vals.size() > 5 ? vals[5] : id;
         switch (n) {
             case 1: upd = db->execSqlSync(sql, p0, id, uid); break;
             case 2: upd = db->execSqlSync(sql, p0, p1, id, uid); break;
             case 3: upd = db->execSqlSync(sql, p0, p1, p2, id, uid); break;
             case 4: upd = db->execSqlSync(sql, p0, p1, p2, p3, id, uid); break;
             case 5: upd = db->execSqlSync(sql, p0, p1, p2, p3, p4, id, uid); break;
+            case 6: upd = db->execSqlSync(sql, p0, p1, p2, p3, p4, p5, id, uid); break;
             default: break;
         }
-        if (n > 5) {
+        if (n > 6) {
             Json::Value e; e["error"]="too many fields";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
         }
@@ -1049,17 +1145,18 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
     }
     try {
         const std::string debounceKey = "view:" + uid + ":" + id;
-        bool redisAvailable = false;
-        bool deduped = false;
-        bool inserted = false;
-        if (::utils::RedisCache::instance().setIfAbsentWithTtl(debounceKey, "1", 86400, inserted)) {
-            redisAvailable = true;
-            deduped = !inserted;
-        } else {
-            deduped = ::utils::LruCache::viewInstance().get(debounceKey).has_value();
-            if (!deduped) ::utils::LruCache::viewInstance().put(debounceKey, "1", 86400);
+        const auto recordResult =
+            ::utils::RedisCache::instance().recordReelViewIfNew(debounceKey, id, 86400);
+        if (recordResult == ::utils::ReelViewRecordResult::Recorded) {
+            Json::Value out;
+            out["deduped"] = false;
+            out["queued"] = true;
+            out["durable"] = true;
+            out["message"] = "view_count_queued";
+            cb(::utils::jsonResponse(out));
+            return;
         }
-        if (deduped) {
+        if (recordResult == ::utils::ReelViewRecordResult::Duplicate) {
             Json::Value out;
             out["deduped"] = true;
             out["queued"] = false;
@@ -1067,48 +1164,68 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             cb(::utils::jsonResponse(out));
             return;
         }
-        if (::utils::ReelViewBatcher::instance().record(id)) {
-            Json::Value out;
-            out["deduped"] = false;
-            out["queued"] = true;
-            out["message"] = "view_count_queued";
-            cb(::utils::jsonResponse(out));
+        if (recordResult == ::utils::ReelViewRecordResult::Indeterminate) {
+            // The Redis Lua script may have committed before its reply was lost.
+            // Never fall back to a direct SQL increment here: that could count
+            // the same view twice. A retry is safe because the dedupe marker and
+            // pending increment are created atomically by that script.
+            Json::Value e; e["error"] = "view_recording_uncertain";
+            e["retryable"] = true;
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(k503ServiceUnavailable);
+            cb(r);
             return;
         }
-        if (redisAvailable) LOG_WARN << "reel-view batch at capacity; using direct SQL for id=" << id;
-        const auto releaseClaim = [&]() {
-            if (redisAvailable) ::utils::RedisCache::instance().del(debounceKey);
-            else ::utils::LruCache::viewInstance().del(debounceKey);
+
+        // The only safe direct-SQL fallback is a queue-capacity response: Redis
+        // has already atomically reserved the viewer/Reel debounce marker. A
+        // local LRU cannot deduplicate across backend replicas, so a Redis outage
+        // must fail closed instead of silently double-counting the same view.
+        const bool redisDebounceClaimed =
+            recordResult == ::utils::ReelViewRecordResult::CapacityReached;
+        if (!redisDebounceClaimed) {
+            Json::Value e; e["error"] = "view_counter_unavailable";
+            e["retryable"] = true;
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(k503ServiceUnavailable);
+            cb(r);
+            return;
+        }
+        auto& localViewCache = ::utils::LruCache::viewInstance();
+        const auto releaseDebounceClaim = [&]() {
+            ::utils::RedisCache::instance().del(debounceKey);
         };
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
-            releaseClaim();
+            releaseDebounceClaim();
             Json::Value e; e["error"]="service_unavailable";
             auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
-        const std::string countKey = "reel:vc:" + id;
         drogon::orm::Result res{nullptr};
         try {
             res = db->execSqlSync(
-                "UPDATE reels SET views_count=views_count+1 WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
+                "UPDATE reels SET views_count=LEAST(2147483647::bigint,"
+                "COALESCE(views_count,0)::bigint+1)::integer "
+                "WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
         } catch (...) {
-            // Do not leave the de-duplication marker behind when the only durable
-            // write path failed; the client must be allowed to retry the view.
-            releaseClaim();
+            // Release the reservation if the direct durable write fails, so the
+            // client can retry rather than being stuck behind a stale marker.
+            releaseDebounceClaim();
             throw;
         }
         if (res.empty()) {
-            releaseClaim();
+            releaseDebounceClaim();
             Json::Value e; e["error"] = "not_found";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
         }
-        int newVc = res[0]["views_count"].as<int>();
-        ::utils::LruCache::viewInstance().put(debounceKey, "1", 86400);
-        if (redisAvailable) ::utils::RedisCache::instance().set(countKey, std::to_string(newVc), 300);
-        ::utils::LruCache::viewInstance().put(countKey, std::to_string(newVc), 300);
+        const int newVc = res[0]["views_count"].as<int>();
+        const std::string countKey = "reel:vc:" + id;
+        localViewCache.put(countKey, std::to_string(newVc), 300);
         Json::Value out;
         out["views_count"] = newVc;
         out["deduped"] = false;
+        out["queued"] = false;
+        out["durable"] = true;
         cb(::utils::jsonResponse(out));
     } catch (...) {
         Json::Value err; err["error"] = "internal";

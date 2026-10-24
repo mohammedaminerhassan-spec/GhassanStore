@@ -5,7 +5,11 @@ import com.squareup.moshi.JsonClass
 data class OkResponseDto(
     val ok: Boolean = true,
     val message: String = "",
-    val status: String = ""
+    val status: String = "",
+    @Json(name = "deduped") val deduped: Boolean = false,
+    @Json(name = "views_count") val viewsCount: Int? = null,
+    @Json(name = "queued") val queued: Boolean? = null,
+    @Json(name = "durable") val durable: Boolean? = null
 )
 @JsonClass(generateAdapter = true)
 data class IdResponseDto(

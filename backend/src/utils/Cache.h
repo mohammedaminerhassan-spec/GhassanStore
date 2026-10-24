@@ -74,15 +74,44 @@ private:
     static std::atomic<unsigned long long> hits_;
     static std::atomic<unsigned long long> misses_;
 };
+struct DurablePendingReelView {
+    std::string reelId;
+    long long delta{0};
+    long long batchSequence{0};
+};
+enum class ReelViewRecordResult {
+    Recorded,
+    Duplicate,
+    CapacityReached, // Redis reserved the debounce key; caller must persist directly to SQL.
+    Unavailable,     // Redis unavailable before the atomic script was sent.
+    Indeterminate    // The command outcome is unknown; the caller must not fall back to SQL.
+};
 class RedisCache {
 public:
     static RedisCache& instance();
     bool get(const std::string& key, std::string& out);
+    ReelViewRecordResult recordReelViewIfNew(const std::string& debounceKey,
+                                             const std::string& reelId,
+                                             int ttlSec = 86400);
+    // Claims at most maxItems. Each claim is persisted in Redis before it is
+    // returned and remains recoverable until acknowledgePendingReelViews().
+    // Returns false when Redis is unavailable or the sequence watermark needs
+    // initialization from PostgreSQL first.
+    bool claimPendingReelViews(std::size_t maxItems,
+                               std::vector<DurablePendingReelView>& out,
+                               bool& sequenceNeedsInitialization);
+    bool ensureReelViewSequenceAtLeast(long long minimumSequence);
+    bool acknowledgePendingReelViews(const std::vector<DurablePendingReelView>& batch);
+    // Number of distinct Reel IDs in pending/in-flight view batches; -1 if Redis is unavailable.
+    long long pendingReelViewCount();
     bool set(const std::string& key, const std::string& val, int ttlSec);
     bool del(const std::string& key);
     bool incrWithTtl(const std::string& key, int ttlSec, long long& out);
     bool setIfAbsentWithTtl(const std::string& key, const std::string& value, int ttlSec, bool& inserted);
     bool isAvailable() const { return available_.load(); }
+    // Changes on observed Redis failures and successful recovery. Consumers that
+    // maintain durable sequence watermarks can reconcile only after health changes.
+    unsigned long long healthEpoch() const { return healthEpoch_.load(std::memory_order_acquire); }
     bool probe();
     bool publish(const std::string& channel, const std::string& msg);
     // Hit ratio of the shared Redis tier.
@@ -97,6 +126,7 @@ private:
     std::mutex initMtx_;
     std::atomic<size_t> poolSize_{0};
     std::atomic<bool> available_{false};
+    std::atomic<unsigned long long> healthEpoch_{0};
     std::atomic<int> consecFails_{0};
     std::atomic<long long> lastProbeSec_{0};
     static std::atomic<unsigned long long> hits_;

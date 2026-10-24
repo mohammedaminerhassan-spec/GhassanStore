@@ -17,6 +17,7 @@ public:
     void remove(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
     void update(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
     void addView(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
+    static void recoverPendingModeration();
 private:
     void listBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);

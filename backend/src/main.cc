@@ -1,3 +1,4 @@
+#include <vector>
 #include <drogon/drogon.h>
 #include <unordered_set>
 #include <drogon/utils/Utilities.h>
@@ -16,11 +17,12 @@
 #include "utils/FastJson.h"
 #include "utils/Governor.h"
 #include "utils/MemoryManager.h"
-#include "utils/ReelViewBatcher.h"
+#include <stdexcept>
 #include "controllers/AuthController.h"
 #include "controllers/ChatWsController.h"
 #include "controllers/MediaController.h"
 #include "controllers/CallController.h"
+#include "controllers/ReelController.h"
 #include <memory>
 #include <cstdlib>
 #include <chrono>
@@ -490,33 +492,103 @@ int main() {
                     LOG_WARN << "main: call expiry sweep skipped (call queue full)";
                 ::utils::MemoryManager::trim(false);
             });
+            // Durable Redis view counter -> PostgreSQL. Redis keeps both pending
+            // and in-flight deltas; each SQL update is guarded by a globally
+            // monotonic batch sequence so duplicate/stale workers cannot apply
+            // the same delta twice, even if an old worker resumes late.
             drogon::app().getLoop()->runEvery(1.0, [] {
                 static std::atomic<bool> flushQueued{false};
+                // Redis AOF can legitimately roll back its last fsync window.
+                // Reconcile the global sequence against PostgreSQL whenever a
+                // Redis failure/recovery is observed, not only when the key is
+                // missing. This prevents existing-but-stale sequence keys from
+                // causing every future batch to be rejected as an old replay.
+                static std::atomic<unsigned long long> reconciledRedisHealthEpoch{0};
                 bool expected = false;
                 if (!flushQueued.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
                 const bool accepted = ::utils::WorkerPools::analyticsPool().enqueue([] {
                     try {
                         auto db = g_db ? g_db : drogon::app().getDbClient();
-                        const auto batch = ::utils::ReelViewBatcher::instance().snapshot(200);
-                        if (db && !batch.empty()) {
+                        if (!db) throw std::runtime_error("database unavailable");
+
+                        auto& redis = ::utils::RedisCache::instance();
+                        if (!redis.isAvailable()) {
+                            throw std::runtime_error("Redis unavailable before durable Reel sequence reconciliation");
+                        }
+                        const auto observedHealthEpoch = redis.healthEpoch();
+                        if (observedHealthEpoch != reconciledRedisHealthEpoch.load(std::memory_order_acquire)) {
+                            const auto highWater = db->execSqlSync(
+                                "SELECT COALESCE(MAX(views_last_batch_seq),0)::bigint AS max_seq FROM reels");
+                            const long long minimumSequence = highWater.empty()
+                                ? 0LL : highWater[0]["max_seq"].as<long long>();
+                            if (!redis.ensureReelViewSequenceAtLeast(minimumSequence)) {
+                                throw std::runtime_error("could not reconcile durable Reel view batch sequence");
+                            }
+                            if (!redis.isAvailable()) {
+                                throw std::runtime_error("Redis became unavailable during Reel sequence reconciliation");
+                            }
+                            // Another pooled command may report a Redis error
+                            // concurrently with our successful sequence repair.
+                            // Store the epoch observed before repair, not the
+                            // latest value: if it changed, the next flush sees
+                            // the mismatch and performs another safe reconciliation.
+                            reconciledRedisHealthEpoch.store(observedHealthEpoch, std::memory_order_release);
+                        }
+
+                        bool sequenceNeedsInitialization = false;
+                        std::vector<::utils::DurablePendingReelView> batch;
+                        if (!redis.claimPendingReelViews(200, batch, sequenceNeedsInitialization)) {
+                            if (!sequenceNeedsInitialization) {
+                                throw std::runtime_error("Redis unavailable while claiming durable Reel views");
+                            }
+                            const auto highWater = db->execSqlSync(
+                                "SELECT COALESCE(MAX(views_last_batch_seq),0)::bigint AS max_seq FROM reels");
+                            const long long minimumSequence = highWater.empty()
+                                ? 0LL : highWater[0]["max_seq"].as<long long>();
+                            if (!redis.ensureReelViewSequenceAtLeast(minimumSequence)) {
+                                throw std::runtime_error("could not initialize durable Reel view batch sequence");
+                            }
+                            sequenceNeedsInitialization = false;
+                            if (!redis.claimPendingReelViews(200, batch, sequenceNeedsInitialization)) {
+                                throw std::runtime_error("Redis Reel view claim failed after sequence initialization");
+                            }
+                        }
+
+                        if (!batch.empty()) {
                             Json::Value payload(Json::arrayValue);
                             for (const auto& item : batch) {
                                 Json::Value entry(Json::objectValue);
                                 entry["reel_id"] = item.reelId;
                                 entry["delta"] = Json::Int64(item.delta);
+                                entry["batch_sequence"] = Json::Int64(item.batchSequence);
                                 payload.append(std::move(entry));
                             }
+                            // One bounded SQL update for up to 200 Reels. The
+                            // per-Reel sequence predicate makes replay safe even
+                            // if a previous commit succeeded but its Redis ack
+                            // was interrupted.
                             db->execSqlSync(
-                                "WITH deltas AS (SELECT reel_id,delta FROM jsonb_to_recordset($1::jsonb) AS x(reel_id text,delta bigint)) "
-                                "UPDATE reels AS r SET views_count=LEAST(2147483647::bigint,COALESCE(r.views_count,0)::bigint+d.delta)::integer "
-                                "FROM deltas d WHERE r.id=d.reel_id AND r.is_deleted=false",
+                                "WITH deltas AS ("
+                                "SELECT reel_id,delta,batch_sequence "
+                                "FROM jsonb_to_recordset($1::jsonb) "
+                                "AS x(reel_id text,delta bigint,batch_sequence bigint)) "
+                                "UPDATE reels AS r "
+                                "SET views_count=LEAST(2147483647::bigint,"
+                                "COALESCE(r.views_count,0)::bigint+d.delta)::integer,"
+                                "views_last_batch_seq=d.batch_sequence "
+                                "FROM deltas d "
+                                "WHERE r.id=d.reel_id AND r.is_deleted=false "
+                                "AND r.views_last_batch_seq < d.batch_sequence",
                                 ::utils::jsonString(payload));
-                            ::utils::ReelViewBatcher::instance().acknowledge(batch);
+                            if (!redis.acknowledgePendingReelViews(batch)) {
+                                LOG_WARN << "Reel view batch acknowledgement deferred; "
+                                         << batch.size() << " claimed items will be replayed safely";
+                            }
                         }
                     } catch (const std::exception& e) {
-                        LOG_WARN << "reel-view batch flush failed; counts retained for retry: " << e.what();
+                        LOG_WARN << "durable Reel view flush deferred for retry: " << e.what();
                     } catch (...) {
-                        LOG_WARN << "reel-view batch flush failed; counts retained for retry";
+                        LOG_WARN << "durable Reel view flush deferred for retry: unknown error";
                     }
                     flushQueued.store(false, std::memory_order_release);
                 });
@@ -537,6 +609,16 @@ int main() {
                         // analytics_events_daily was dropped in migration 31_drop_dead_objects.sql
                     }))
                     LOG_WARN << "main: 6h retention job skipped (analytics queue full)";
+            });
+            // Resume a bounded batch of pending moderation jobs left by a restart.
+            drogon::app().getLoop()->runAfter(2.0, [] {
+                ReelController::recoverPendingModeration();
+            });
+            // Re-scan periodically so a large backlog and transient provider/pool
+            // failures recover without requiring another process restart. Database
+            // leases prevent duplicate provider work across overlapping scans.
+            drogon::app().getLoop()->runEvery(60.0, [] {
+                ReelController::recoverPendingModeration();
             });
         } catch (...) {}
     });

@@ -1,5 +1,13 @@
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+-- The numbered migrations record applied versions from migration 6 onward.
+-- Create the ledger in the base schema so a fresh database can apply the
+-- migrations in order (06_cleanup.sql writes version=6, before migration 43).
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 CREATE TABLE IF NOT EXISTS merchants (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

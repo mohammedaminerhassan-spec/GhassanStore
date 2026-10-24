@@ -62,6 +62,9 @@ services:
       - ./database/40_reels_feed_cursor.sql:/docker-entrypoint-initdb.d/40-reels-feed-cursor.sql:ro
       - ./database/41_drop_dead_delivery_tables.sql:/docker-entrypoint-initdb.d/41-drop-dead-delivery-tables.sql:ro
       - ./database/42_reel_moderation_frames.sql:/docker-entrypoint-initdb.d/42-reel-moderation-frames.sql:ro
+      - ./database/43_reel_moderation_publish_intent.sql:/docker-entrypoint-initdb.d/43-reel-moderation-publish-intent.sql:ro
+      - ./database/44_reel_moderation_claim_lease.sql:/docker-entrypoint-initdb.d/44-reel-moderation-claim-lease.sql:ro
+      - ./database/45_durable_reel_view_batches.sql:/docker-entrypoint-initdb.d/45-durable-reel-view-batches.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
@@ -76,11 +79,13 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    command: ["redis-server", "--maxmemory", "384mb", "--maxmemory-policy", "volatile-lru", "--save", "", "--hz", "10", "--tcp-keepalive", "60", "--timeout", "0", "--maxmemory-samples", "8", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    command: ["redis-server", "--maxmemory", "384mb", "--maxmemory-policy", "volatile-lru", "--save", "", "--appendonly", "yes", "--appendfsync", "everysec", "--auto-aof-rewrite-percentage", "100", "--auto-aof-rewrite-min-size", "64mb", "--hz", "10", "--tcp-keepalive", "60", "--timeout", "0", "--maxmemory-samples", "8", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
     ports:
       - "127.0.0.1:6379:6379"
     environment:
       REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
+    volumes:
+      - redisdata:/data
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 5s
@@ -392,3 +397,4 @@ services:
           memory: 32M
 volumes:
   pgdata:
+  redisdata:

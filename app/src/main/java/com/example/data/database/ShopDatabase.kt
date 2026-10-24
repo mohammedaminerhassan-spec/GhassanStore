@@ -320,6 +320,12 @@ interface ShopDao {
     suspend fun updateReelLikes(reelId: String, likesCount: Int)
     @Query("UPDATE reels SET viewsCount = :viewsCount WHERE id = :reelId")
     suspend fun updateReelViews(reelId: String, viewsCount: Int)
+
+    @Query("UPDATE reels SET viewsCount = CASE WHEN viewsCount < 2147483647 THEN viewsCount + 1 ELSE viewsCount END WHERE id = :reelId")
+    suspend fun incrementReelViews(reelId: String): Int
+
+    @Query("UPDATE reels SET viewsCount = MAX(viewsCount, :viewsCount) WHERE id = :reelId")
+    suspend fun updateReelViewsAtLeast(reelId: String, viewsCount: Int): Int
     @Delete
     suspend fun deleteReel(reel: ReelEntity)
     @Query("SELECT * FROM merchants WHERE id = :id")
