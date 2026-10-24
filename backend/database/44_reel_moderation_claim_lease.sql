@@ -2,6 +2,8 @@
 -- work through backlogs without invoking the moderation provider multiple times.
 ALTER TABLE reels
     ADD COLUMN IF NOT EXISTS moderation_claimed_at TIMESTAMPTZ;
+ALTER TABLE reels
+    ADD COLUMN IF NOT EXISTS moderation_claim_token UUID;
 
 -- Keep periodic recovery bounded as the pending queue grows.
 CREATE INDEX IF NOT EXISTS idx_reels_pending_moderation_lease
