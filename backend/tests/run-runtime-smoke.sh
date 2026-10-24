@@ -10,7 +10,6 @@ NETWORK="ghassan-ci-net-$$"
 PG="ghassan-ci-postgres-$$"
 REDIS="ghassan-ci-redis-$$"
 APP="ghassan-ci-backend-$$"
-INIT_DIR="$(mktemp -d)"
 DB_PORT="${BENCH_DB_PORT:-15432}"
 APP_PORT="${BENCH_HTTP_PORT:-18080}"
 STATS_PID=""
@@ -25,7 +24,6 @@ cleanup() {
   docker logs "$APP" > "${OUT_DIR}/backend-runtime-container.log" 2>&1
   docker rm -f "$APP" "$REDIS" "$PG" >/dev/null 2>&1
   docker network rm "$NETWORK" >/dev/null 2>&1
-  rm -rf "$INIT_DIR"
 }
 trap cleanup EXIT
 
@@ -37,17 +35,10 @@ docker image inspect "$IMAGE" >/dev/null 2>&1 || {
   exit 2
 }
 
-# Fresh isolated PostgreSQL: schema.sql first, then every numbered migration in order.
-cp "${ROOT}/database/schema.sql" "$INIT_DIR/01-schema.sql"
-for migration in "${ROOT}"/database/[0-9][0-9]_*.sql; do
-  [[ -f "$migration" ]] || continue
-  cp "$migration" "$INIT_DIR/$(basename "$migration")"
-done
-# mktemp creates a 0700 directory by default. The official PostgreSQL
-# container drops privileges before reading init scripts, so grant traversal and
-# read access to the disposable SQL files without making them writable.
-chmod 755 "$INIT_DIR"
-chmod 644 "$INIT_DIR"/*
+# A disposable PostgreSQL instance is created empty. Apply schema/migrations
+# explicitly after pg_isready: the official image starts a temporary server while
+# executing /docker-entrypoint-initdb.d, so a healthcheck can pass before those
+# scripts finish. Applying migrations ourselves makes the ordering deterministic.
 
 docker network create "$NETWORK" >/dev/null
 docker run -d \
@@ -57,7 +48,6 @@ docker run -d \
   --health-cmd "pg_isready -U ghassan -d ghassanstore" \
   --health-interval 5s --health-timeout 4s --health-retries 60 \
   --shm-size 256m \
-  -v "$INIT_DIR:/docker-entrypoint-initdb.d:ro" \
   postgres:15.7-alpine >/dev/null
 
 docker run -d \
@@ -85,6 +75,30 @@ wait_healthy() {
 
 wait_healthy "$PG" 240
 wait_healthy "$REDIS" 30
+
+echo "== apply disposable schema and ordered production migrations =="
+docker exec -i "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore \
+  < "$ROOT/database/schema.sql"
+for migration in "$ROOT"/database/[0-9][0-9]_*.sql; do
+  [[ -f "$migration" ]] || continue
+  echo "Applying $(basename "$migration")"
+  docker exec -i "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore \
+    < "$migration"
+done
+migration_count="$(docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -tAX \
+  -c "SELECT count(*) FROM schema_migrations WHERE version IN (43,44,45)")"
+[[ "$migration_count" == "3" ]] || {
+  echo "expected migrations 43-45 to be recorded; got '$migration_count'" >&2
+  exit 1
+}
+required_column_count="$(docker exec "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore -tAX \
+  -c "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name IN ('moderation_publish_intent','moderation_claimed_at','moderation_claim_token','views_last_batch_seq')")"
+[[ "$required_column_count" == "4" ]] || {
+  echo "expected all moderation/view durability columns; got '$required_column_count'" >&2
+  exit 1
+}
+
+echo "== seed disposable ci-* fixtures after migrations =="
 docker exec -i "$PG" psql -v ON_ERROR_STOP=1 -U ghassan -d ghassanstore \
   < "$ROOT/tests/ci-seed.sql"
 
