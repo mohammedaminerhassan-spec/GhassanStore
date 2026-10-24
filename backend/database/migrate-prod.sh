@@ -89,7 +89,8 @@ apply "40/41" "40_reels_feed_cursor.sql"                "SELECT count(*) FROM pg
 apply "41/42" "41_drop_dead_delivery_tables.sql"       "SELECT count(*) FROM information_schema.tables WHERE table_name='delivery_companies'" "0"
 apply "42/42" "42_reel_moderation_frames.sql"          "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name='moderation_frame_urls' AND data_type='jsonb'" "1"
 apply "43/43" "43_reel_moderation_publish_intent.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name='moderation_publish_intent' AND data_type='boolean'" "1"
-apply "44/44" "44_reel_moderation_claim_lease.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name IN ('moderation_claimed_at','moderation_claim_token')" "2"
-echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 44, including durable Reel moderation intent and moderation claim leases."
+apply "44/45" "44_reel_moderation_claim_lease.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name IN ('moderation_claimed_at','moderation_claim_token')" "2"
+apply "45/45" "45_durable_reel_view_batches.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name='views_last_batch_seq' AND data_type='bigint'" "1"
+echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 45, including durable Reel moderation recovery and replay-safe Reel view batching."
 
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"
