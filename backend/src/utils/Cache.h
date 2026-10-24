@@ -74,10 +74,33 @@ private:
     static std::atomic<unsigned long long> hits_;
     static std::atomic<unsigned long long> misses_;
 };
+struct DurablePendingReelView {
+    std::string reelId;
+    long long delta{0};
+    long long batchSequence{0};
+};
+enum class ReelViewRecordResult {
+    Recorded,
+    Duplicate,
+    Unavailable,   // Redis was unavailable before the atomic script was sent.
+    Indeterminate // The command outcome is unknown; the caller must not fall back to SQL.
+};
 class RedisCache {
 public:
     static RedisCache& instance();
     bool get(const std::string& key, std::string& out);
+    ReelViewRecordResult recordReelViewIfNew(const std::string& debounceKey,
+                                             const std::string& reelId,
+                                             int ttlSec = 86400);
+    // Claims at most maxItems. Each claim is persisted in Redis before it is
+    // returned and remains recoverable until acknowledgePendingReelView().
+    // Returns false when Redis is unavailable or the sequence watermark needs
+    // initialization from PostgreSQL first.
+    bool claimPendingReelViews(std::size_t maxItems,
+                               std::vector<DurablePendingReelView>& out,
+                               bool& sequenceNeedsInitialization);
+    bool ensureReelViewSequenceAtLeast(long long minimumSequence);
+    bool acknowledgePendingReelView(const DurablePendingReelView& item);
     bool set(const std::string& key, const std::string& val, int ttlSec);
     bool del(const std::string& key);
     bool incrWithTtl(const std::string& key, int ttlSec, long long& out);
