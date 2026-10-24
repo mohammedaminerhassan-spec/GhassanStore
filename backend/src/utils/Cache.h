@@ -109,6 +109,9 @@ public:
     bool incrWithTtl(const std::string& key, int ttlSec, long long& out);
     bool setIfAbsentWithTtl(const std::string& key, const std::string& value, int ttlSec, bool& inserted);
     bool isAvailable() const { return available_.load(); }
+    // Changes on observed Redis failures and successful recovery. Consumers that
+    // maintain durable sequence watermarks can reconcile only after health changes.
+    unsigned long long healthEpoch() const { return healthEpoch_.load(std::memory_order_acquire); }
     bool probe();
     bool publish(const std::string& channel, const std::string& msg);
     // Hit ratio of the shared Redis tier.
@@ -123,6 +126,7 @@ private:
     std::mutex initMtx_;
     std::atomic<size_t> poolSize_{0};
     std::atomic<bool> available_{false};
+    std::atomic<unsigned long long> healthEpoch_{0};
     std::atomic<int> consecFails_{0};
     std::atomic<long long> lastProbeSec_{0};
     static std::atomic<unsigned long long> hits_;

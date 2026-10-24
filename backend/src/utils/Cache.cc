@@ -418,8 +418,11 @@ bool RedisCache::initPool(){
         if (!pool_) pool_ = candidate;
     }
     consecFails_.store(0);
-    available_.store(healthy);
-    if (!healthy) {
+    if (healthy) {
+        if (!available_.exchange(true, std::memory_order_acq_rel))
+            healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
+    } else {
+        available_.store(false, std::memory_order_release);
         std::lock_guard<std::mutex> lk(initMtx_);
         pool_.reset();
     }
@@ -429,10 +432,19 @@ bool RedisCache::initPool(){
     return false;
 #endif
 }
-void RedisCache::recordSuccess(){ consecFails_.store(0); available_.store(true); }
+void RedisCache::recordSuccess(){
+    consecFails_.store(0, std::memory_order_relaxed);
+    if (!available_.exchange(true, std::memory_order_acq_rel))
+        healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
+}
 void RedisCache::recordFailure(){
-    int f = consecFails_.fetch_add(1) + 1;
-    if (f >= 2) available_.store(false);
+    // Even a single command failure may be the first visible sign that Redis
+    // restarted and replayed an older AOF. Notify durable-sequence consumers
+    // immediately; keep the existing two-failure availability threshold to
+    // avoid flapping the general cache on one transient error.
+    healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
+    int f = consecFails_.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (f >= 2) available_.store(false, std::memory_order_release);
 }
 bool RedisCache::probe(){
 #ifdef HAVE_HIREDIS

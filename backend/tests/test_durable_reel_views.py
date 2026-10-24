@@ -82,6 +82,10 @@ ACK_LUA = extract_lua_script(
     "bool RedisCache::acknowledgePendingReelViews(",
     "long long RedisCache::pendingReelViewCount(",
 )
+ENSURE_SEQUENCE_LUA = extract_lua_script(
+    "bool RedisCache::ensureReelViewSequenceAtLeast(",
+    "bool RedisCache::acknowledgePendingReelViews(",
+)
 COUNT_LUA = extract_lua_script(
     "long long RedisCache::pendingReelViewCount(",
     "bool RedisCache::publish(",
@@ -115,6 +119,12 @@ def run_claim_script(client: redis.Redis, limit: int = 200) -> object:
         "reel:views:pending:",
         "reel:views:inflight:",
     )
+
+
+def ensure_sequence_at_least(client: redis.Redis, minimum: int) -> int:
+    return int(client.eval(
+        ENSURE_SEQUENCE_LUA, 1, "reel:views:batch:sequence", str(minimum)
+    ))
 
 
 def claim_batch(client: redis.Redis, limit: int = 200) -> list[dict[str, object]]:
@@ -460,6 +470,29 @@ def main() -> None:
         assert not client.sismember("reel:views:pending:index", "integration-reel")
         assert int(client.eval(COUNT_LUA, 2, "reel:views:pending:index", "reel:views:inflight:index")) == 0
 
+        # Simulate Redis AOF restoring an existing but older sequence key. A
+        # startup/recovery reconciliation against the actual PostgreSQL high
+        # watermark must repair it before another batch is claimed.
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "UPDATE reels SET views_last_batch_seq = 41 WHERE id = %s",
+                ("integration-reel",),
+            )
+            cursor.execute("SELECT COALESCE(MAX(views_last_batch_seq),0)::bigint FROM reels")
+            database_watermark = int(cursor.fetchone()[0])
+        conn.commit()
+        client.set("reel:views:batch:sequence", "2")
+        assert ensure_sequence_at_least(client, database_watermark) == 41
+        assert client.get("reel:views:batch:sequence") == "41"
+        assert record_view(client, "viewer-after-sequence-rollback", "integration-reel") == 1
+        recovered_batch = claim_batch(client)
+        assert recovered_batch == [{
+            "reel_id": "integration-reel", "batch_sequence": 42, "delta": 1
+        }]
+        assert apply_batch(conn, recovered_batch) == 1
+        assert_views(conn, 4, 42)
+        assert acknowledge(client, recovered_batch) == 1
+
         # Exercise lease claim/recovery/worker-fencing using the SQL extracted
         # from the actual ReelController C++ source.
         test_moderation_lease_and_recovery(conn, database_url)
@@ -474,9 +507,9 @@ def main() -> None:
         assert client.get("view:viewer-capacity:capacity-reel") == "1"
         assert record_view(client, "viewer-capacity", "capacity-reel") == 0
 
-        print("PASS: production Redis queue, dedupe, capacity fallback reservation, migrations 43-45, "
-              "moderation lease recovery, stale-worker fencing, malformed-frame rejection, and "
-              "idempotent PostgreSQL view batches")
+        print("PASS: production Redis queue, viewer dedupe, capacity reservation, sequence rollback repair, "
+              "migrations 43-45, moderation lease recovery/stale-worker fencing, malformed-frame "
+              "rejection, and idempotent PostgreSQL view batches")
     finally:
         conn.close()
         client.close()

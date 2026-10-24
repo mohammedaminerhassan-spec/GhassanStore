@@ -498,6 +498,12 @@ int main() {
             // the same delta twice, even if an old worker resumes late.
             drogon::app().getLoop()->runEvery(1.0, [] {
                 static std::atomic<bool> flushQueued{false};
+                // Redis AOF can legitimately roll back its last fsync window.
+                // Reconcile the global sequence against PostgreSQL whenever a
+                // Redis failure/recovery is observed, not only when the key is
+                // missing. This prevents existing-but-stale sequence keys from
+                // causing every future batch to be rejected as an old replay.
+                static std::atomic<unsigned long long> reconciledRedisHealthEpoch{0};
                 bool expected = false;
                 if (!flushQueued.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
                 const bool accepted = ::utils::WorkerPools::analyticsPool().enqueue([] {
@@ -506,6 +512,25 @@ int main() {
                         if (!db) throw std::runtime_error("database unavailable");
 
                         auto& redis = ::utils::RedisCache::instance();
+                        if (!redis.isAvailable()) {
+                            throw std::runtime_error("Redis unavailable before durable Reel sequence reconciliation");
+                        }
+                        const auto observedHealthEpoch = redis.healthEpoch();
+                        if (observedHealthEpoch != reconciledRedisHealthEpoch.load(std::memory_order_acquire)) {
+                            const auto highWater = db->execSqlSync(
+                                "SELECT COALESCE(MAX(views_last_batch_seq),0)::bigint AS max_seq FROM reels");
+                            const long long minimumSequence = highWater.empty()
+                                ? 0LL : highWater[0]["max_seq"].as<long long>();
+                            if (!redis.ensureReelViewSequenceAtLeast(minimumSequence)) {
+                                throw std::runtime_error("could not reconcile durable Reel view batch sequence");
+                            }
+                            const auto postRepairEpoch = redis.healthEpoch();
+                            if (!redis.isAvailable() || postRepairEpoch != observedHealthEpoch) {
+                                throw std::runtime_error("Redis health changed during Reel sequence reconciliation");
+                            }
+                            reconciledRedisHealthEpoch.store(postRepairEpoch, std::memory_order_release);
+                        }
+
                         bool sequenceNeedsInitialization = false;
                         std::vector<::utils::DurablePendingReelView> batch;
                         if (!redis.claimPendingReelViews(200, batch, sequenceNeedsInitialization)) {
