@@ -16,6 +16,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 class AuthStore(
     private val context: Context,
     private val shopDao: ShopDao,
@@ -24,6 +27,8 @@ class AuthStore(
     private val authApiService: AuthApiService,
     private val session: SessionState
 ) {
+    // Coalesce concurrent WebSocket/API auth-expiry events into one token refresh.
+    private val refreshTokenMutex = Mutex()
     fun isValidEmail(email: String): Boolean {
         val trimmed = email.trim()
         return android.util.Patterns.EMAIL_ADDRESS.matcher(trimmed).matches()
@@ -200,25 +205,40 @@ class AuthStore(
         session.setCurrentUser(merchant)
     }
     suspend fun tryRefreshTokenSilently(): Boolean = withContext(Dispatchers.IO) {
-        val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
-        if (refreshToken.isNullOrBlank()) return@withContext false
-        return@withContext try {
-            val resp = authApiService.refreshToken(
-                com.example.data.ai.remote.RefreshTokenRequestDto(refresh_token = refreshToken)
-            )
-            val body = resp.body()
-            if (resp.isSuccessful && body != null && body.token.isNotBlank()) {
-                secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, body.token)
-                com.example.data.ai.remote.TokenStore.setToken(body.token)
-                if (body.refresh_token.isNotBlank()) {
-                    secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, body.refresh_token)
+        // Snapshot the current token before waiting. If another coroutine refreshes
+        // the session while this call waits, do not rotate the refresh token again.
+        val tokenBeforeLock = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+        refreshTokenMutex.withLock {
+            val currentToken = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+            if (!tokenBeforeLock.isNullOrBlank() &&
+                !currentToken.isNullOrBlank() &&
+                currentToken != tokenBeforeLock
+            ) {
+                return@withLock true
+            }
+
+            val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
+            if (refreshToken.isNullOrBlank()) return@withLock false
+            try {
+                val resp = authApiService.refreshToken(
+                    com.example.data.ai.remote.RefreshTokenRequestDto(refresh_token = refreshToken)
+                )
+                val body = resp.body()
+                if (resp.isSuccessful && body != null && body.token.isNotBlank()) {
+                    secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, body.token)
+                    com.example.data.ai.remote.TokenStore.setToken(body.token)
+                    if (body.refresh_token.isNotBlank()) {
+                        secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, body.refresh_token)
+                    }
+                    true
+                } else {
+                    false
                 }
-                true
-            } else {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 false
             }
-        } catch (_: Exception) {
-            false
         }
     }
 
