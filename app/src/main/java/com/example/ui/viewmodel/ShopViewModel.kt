@@ -209,6 +209,9 @@ class ShopViewModel @Inject constructor(
             input.products.associate { p -> p.id to p.category }
         }
         val now = System.currentTimeMillis()
+        // Rank only the first 50 items to keep recomputation bounded on a
+        // large Room cache. Recent reels beyond that window still need to be
+        // surfaced; the old ranked.drop(200) was always empty after take(50).
         val source = input.reels.take(50)
         val ranked = source.map { reel ->
             val category = categoryByReel[reel.productId] ?: ""
@@ -218,16 +221,21 @@ class ShopViewModel @Inject constructor(
             val score = (catBoost * 10.0) + (popularity * 2.0) + (freshness * 5.0)
             reel to score
         }.sortedByDescending { it.second }.map { it.first }
-        val priority = ranked.take(200).toMutableList()
-        val fresh = ranked.drop(200).filter { now - it.dateAdded < 86400000L }.take(20)
+        val priority = ranked.toMutableList()
+        val rankedIds = source.mapTo(HashSet(source.size)) { it.id }
+        val fresh = input.reels.asSequence()
+            .drop(source.size)
+            .filter { now - it.dateAdded < 86400000L }
+            .sortedByDescending { it.dateAdded }
+            .take(20)
+            .toList()
         if (fresh.isNotEmpty()) {
-            // FIX #9b: the old loop called priority.add(0, reel) N times — O(N²)
-            // because each insertion shifts every existing element by one slot.
-            // A single addAll(0, list) is one O(N) copy instead.
-            priority.addAll(0, fresh.reversed())
+            // Promote recent tail items with one O(N) insertion, not repeated
+            // priority.add(0, reel) calls that shift the list O(N²) times.
+            priority.addAll(0, fresh)
         }
         val priorityIds = priority.mapTo(HashSet(priority.size)) { it.id }
-        val remainder = ranked.filterNot { it.id in priorityIds }
+        val remainder = ranked.filterNot { it.id in priorityIds || it.id in rankedIds }
         val uncappedTail = input.reels.drop(source.size).filterNot { it.id in priorityIds }
         priority + remainder + uncappedTail
     }.flowOn(kotlinx.coroutines.Dispatchers.Default)
