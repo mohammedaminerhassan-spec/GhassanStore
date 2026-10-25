@@ -608,7 +608,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     };
     if (g_groq && !text.empty()) {
         auto cbHolder = std::make_shared<std::function<void(const HttpResponsePtr&)>>(std::move(cb));
-        const bool queued = ::utils::moderateOnPoolAsync(
+        ::utils::moderateOnPoolAsync(
             "رسالة", "", text, "ar", 4,
             [continuePersistence, cbHolder](services::ModerationResult mod) mutable {
                 if (mod.providerFailed) {
@@ -623,14 +623,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 }
                 if (*cbHolder) continuePersistence(std::move(*cbHolder));
             });
-        if (!queued) {
-            const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-            if (permissive && std::string(permissive) == "1") {
-                if (*cbHolder) continuePersistence(std::move(*cbHolder));
-            } else {
-                if (*cbHolder) (*cbHolder)(errorResp(k503ServiceUnavailable, "moderation_unavailable"));
-            }
-        }
+
     } else {
         continuePersistence(std::move(cb));
     }
