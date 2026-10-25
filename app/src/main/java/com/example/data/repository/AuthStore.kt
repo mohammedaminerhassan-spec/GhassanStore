@@ -199,6 +199,28 @@ class AuthStore(
         persistUserSession(merchant)
         session.setCurrentUser(merchant)
     }
+    suspend fun tryRefreshTokenSilently(): Boolean = withContext(Dispatchers.IO) {
+        val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
+        if (refreshToken.isNullOrBlank()) return@withContext false
+        return@withContext try {
+            val resp = authApiService.refreshToken(
+                com.example.data.ai.remote.RefreshTokenRequestDto(refresh_token = refreshToken)
+            )
+            val body = resp.body()
+            if (resp.isSuccessful && body != null && body.token.isNotBlank()) {
+                secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, body.token)
+                com.example.data.ai.remote.TokenStore.setToken(body.token)
+                if (body.refresh_token.isNotBlank()) {
+                    secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, body.refresh_token)
+                }
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     suspend fun fetchMe(): UserDto? {
         return try {

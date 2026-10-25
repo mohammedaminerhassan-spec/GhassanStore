@@ -127,14 +127,16 @@ void notifyStatusChange(drogon::orm::DbClientPtr db, const std::string& recipien
                         "طلبك " + orderId + " أصبح: " + status,
                         "{\"type\":\"order\",\"order_id\":\"" + orderId + "\",\"status\":\"" + status + "\"}");
                 } catch (...) {}
-                for (const auto& tok : tokens) {
-                    try {
-                        g_fcm->sendToToken(tok, "تحديث الطلب",
-                                           "طلبك " + orderId + " أصبح: " + status, "order",
-                                           "{\"type\":\"order\",\"order_id\":\"" + orderId +
-                                           "\",\"status\":\"" + status + "\"}");
-                    } catch (...) {}
-                }
+                // FIX #3: replace sequential per-token sendToToken loop with a single
+                // sendBatch call. The old loop held a notificationPool thread for the
+                // cumulative RTT of N separate HTTPS requests (2-4s for 5-10 tokens).
+                // sendBatch fans out to all tokens in one HTTP round-trip.
+                try {
+                    g_fcm->sendBatch(tokens, "تحديث الطلب",
+                                     "طلبك " + orderId + " أصبح: " + status, "order",
+                                     "{\"type\":\"order\",\"order_id\":\"" + orderId +
+                                     "\",\"status\":\"" + status + "\"}");
+                } catch (...) {}
             } catch (...) {}
         });
     (void)accepted;

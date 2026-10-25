@@ -149,49 +149,62 @@ std::string paypalAccessToken(::utils::HttpClient& http) {
         if (!refreshing) {
             refreshing = true;
             lk.unlock();
+            struct ScopeExit {
+                std::mutex& mtx;
+                std::condition_variable& cv;
+                bool& flag;
+                ~ScopeExit() {
+                    {
+                        std::lock_guard<std::mutex> wlk(mtx);
+                        flag = false;
+                    }
+                    cv.notify_all();
+                }
+            } guard{refreshMtx, refreshCv, refreshing};
             std::string result;
-            const auto id = env("PAYPAL_CLIENT_ID");
-            const auto secret = env("PAYPAL_SECRET");
-            if (!id.empty() && !secret.empty()) {
-                const auto auth = base64(id + ":" + secret);
-                auto r = http.postJsonWithHeaders(
-                    paypalBase() + "/v1/oauth2/token",
-                    "grant_type=client_credentials",
-                    {"Accept: application/json", "Accept-Language: en_US",
-                     "Authorization: Basic " + auth,
-                     "Content-Type: application/x-www-form-urlencoded"});
-                if (r.code >= 200 && r.code < 300) {
-                    Json::Value j; std::string errs; Json::CharReaderBuilder rb;
-                    std::istringstream is(r.body);
-                    if (::utils::parseFast(r.body, j)) {
-                        const std::string token = j.get("access_token", "").asString();
-                        long expiresIn = 0;
-                        try {
-                            if (j.isMember("expires_in")) {
-                                if (j["expires_in"].isInt() || j["expires_in"].isUInt() || j["expires_in"].isInt64())
-                                    expiresIn = static_cast<long>(::utils::asInt64Clamped(j["expires_in"], 0, 0, 86400));
-                                else
-                                    expiresIn = std::stol(j["expires_in"].asString());
+            try {
+                const auto id = env("PAYPAL_CLIENT_ID");
+                const auto secret = env("PAYPAL_SECRET");
+                if (!id.empty() && !secret.empty()) {
+                    const auto auth = base64(id + ":" + secret);
+                    auto r = http.postJsonWithHeaders(
+                        paypalBase() + "/v1/oauth2/token",
+                        "grant_type=client_credentials",
+                        {"Accept: application/json", "Accept-Language: en_US",
+                         "Authorization: Basic " + auth,
+                         "Content-Type: application/x-www-form-urlencoded"});
+                    if (r.code >= 200 && r.code < 300) {
+                        Json::Value j; std::string errs; Json::CharReaderBuilder rb;
+                        std::istringstream is(r.body);
+                        if (::utils::parseFast(r.body, j)) {
+                            const std::string token = j.get("access_token", "").asString();
+                            long expiresIn = 0;
+                            try {
+                                if (j.isMember("expires_in")) {
+                                    if (j["expires_in"].isInt() || j["expires_in"].isUInt() || j["expires_in"].isInt64())
+                                        expiresIn = static_cast<long>(::utils::asInt64Clamped(j["expires_in"], 0, 0, 86400));
+                                    else
+                                        expiresIn = std::stol(j["expires_in"].asString());
+                                }
+                            } catch (...) { expiresIn = 0; }
+                            if (expiresIn <= 0) expiresIn = 8 * 3600;
+                            if (expiresIn < 120) expiresIn = 120;
+                            if (expiresIn > 24 * 3600) expiresIn = 24 * 3600;
+                            const long effectiveTtl = expiresIn - 60;
+                            if (!token.empty()) {
+                                std::lock_guard<std::mutex> wlk(tokenMtx);
+                                cachedToken = token;
+                                tokenExpiry = std::chrono::steady_clock::now() + std::chrono::seconds(effectiveTtl);
+                                result = token;
                             }
-                        } catch (...) { expiresIn = 0; }
-                        if (expiresIn <= 0) expiresIn = 8 * 3600;
-                        if (expiresIn < 120) expiresIn = 120;
-                        if (expiresIn > 24 * 3600) expiresIn = 24 * 3600;
-                        const long effectiveTtl = expiresIn - 60;
-                        if (!token.empty()) {
-                            std::lock_guard<std::mutex> wlk(tokenMtx);
-                            cachedToken = token;
-                            tokenExpiry = std::chrono::steady_clock::now() + std::chrono::seconds(effectiveTtl);
-                            result = token;
                         }
                     }
                 }
+            } catch (const std::exception& e) {
+                LOG_ERROR << "paypalAccessToken exception: " << e.what();
+            } catch (...) {
+                LOG_ERROR << "paypalAccessToken unknown exception";
             }
-            {
-                std::lock_guard<std::mutex> wlk(refreshMtx);
-                refreshing = false;
-            }
-            refreshCv.notify_all();
             return result;
         }
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);

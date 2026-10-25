@@ -34,7 +34,8 @@ data class ConversationUiModel(
 class ChatViewModel @Inject constructor(
     private val messageRepository: MessageRepositoryInterface,
     private val secureStorage: SecureStorage,
-    private val wsClient: ChatWebSocketClient
+    private val wsClient: ChatWebSocketClient,
+    private val shopRepository: com.example.data.repository.ShopRepository
 ) : ViewModel() {
     private val _conversations = MutableStateFlow<List<ConversationUiModel>>(emptyList())
     val conversations: StateFlow<List<ConversationUiModel>> = _conversations.asStateFlow()
@@ -129,8 +130,23 @@ class ChatViewModel @Inject constructor(
                     is ChatWsEvent.Error -> _error.value = event.message
                     is ChatWsEvent.Signal -> { }
                     is ChatWsEvent.AuthExpired -> {
-                        _error.value = "Session expired, please login again"
-                        _connectionState.value = false
+                        // FIX #8: the WS client has no OkHttp Authenticator, so a 401
+                        // previously caused an immediate "Session expired" message even
+                        // though a valid refresh_token (good for 30 days) was stored.
+                        // Now: attempt a silent refresh first; reconnect on success;
+                        // only surface the error if the refresh itself fails.
+                        viewModelScope.launch {
+                            val refreshed = try {
+                                shopRepository.tryRefreshTokenSilently()
+                            } catch (_: Exception) { false }
+                            if (refreshed) {
+                                // New token is in SecureStorage — reconnect silently.
+                                connectWebSocket()
+                            } else {
+                                _error.value = "Session expired, please login again"
+                                _connectionState.value = false
+                            }
+                        }
                     }
                 }
             }

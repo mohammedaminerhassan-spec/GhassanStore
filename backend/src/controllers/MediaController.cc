@@ -39,10 +39,10 @@ bool allowUploadBurst(const std::string& uid, int maxPerWindow, long long window
         std::chrono::steady_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> lk(g_rlMutex);
     constexpr std::size_t kMaxLocalBuckets = 25000;
-    // This fallback is used when Redis is unavailable. Avoid an O(N)
-    // sweep on every upload once the map reaches 20k entries; the hard cap
-    // below prevents cardinality from growing while sweeps run periodically.
-    if (g_rlBuckets.size() >= 20000 && (++g_rlSweepTicks % 64U == 0U)) {
+    // FIX #4: sweep expired entries on every 64th call regardless of map size.
+    // The old guard (size >= 20000) meant servers with < 20k uploaders never evicted
+    // expired rate-limit buckets, leaking RSS memory indefinitely.
+    if ((++g_rlSweepTicks % 64U) == 0U) {
         for (auto it = g_rlBuckets.begin(); it != g_rlBuckets.end();) {
             if (now - it->second.windowStart > windowSec * 4) it = g_rlBuckets.erase(it);
             else ++it;

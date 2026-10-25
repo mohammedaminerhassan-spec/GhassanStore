@@ -401,7 +401,12 @@ private fun LiveStatsSection(
     val dotColor = if (isConnected) Green1 else Red1
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(modifier = Modifier.size(10.dp).background(dotColor.copy(alpha = pulseAlpha.value), CircleShape))
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .graphicsLayer { alpha = pulseAlpha.value }
+                    .background(dotColor, CircleShape)
+            )
             Text(if (isConnected) "مباشر (WebSocket)" else "جاري الاتصال...", color = dotColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(10.dp))

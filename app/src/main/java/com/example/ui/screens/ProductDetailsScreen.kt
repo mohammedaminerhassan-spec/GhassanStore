@@ -157,7 +157,7 @@ fun ProductDetailsScreen(
     var orderQuantity by remember(productId) { mutableStateOf(1) }
     val isFavorite = remember(favoriteIds, productId) { productId in favoriteIds }
     val maxOrderable = remember(product) { product.quantity.coerceAtLeast(1) }
-    val canOrder = product.quantity <= 0
+    val isOutOfStock = product.quantity <= 0
     if (showMapDialog) {
         ProductLocationDialog(
             productTitle = product.title,
@@ -309,7 +309,7 @@ fun ProductDetailsScreen(
                 // unit even though the backend supports a quantity and the
                 // product carries a stock level, so a buyer could never order
                 // more than one item.
-                if (!canOrder) {
+                if (!isOutOfStock) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -402,7 +402,7 @@ fun ProductDetailsScreen(
                         containerColor = Brand,
                         disabledContainerColor = LocalAppColors.current.surfaceHigh
                     ),
-                    enabled = !isOrdering && !canOrder
+                    enabled = !isOrdering && !isOutOfStock
                 ) {
                     if (isOrdering) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
@@ -410,7 +410,7 @@ fun ProductDetailsScreen(
                         Icon(Icons.Default.ShoppingBag, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (canOrder) "نفدت الكمية" else "طلب ${orderQuantity.toString()}",
+                            text = if (isOutOfStock) "نفدت الكمية" else "طلب ${orderQuantity.toString()}",
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp
                         )
@@ -595,7 +595,7 @@ fun ProductDetailsScreen(
                     // Stock state is part of the buyer's decision, but it was
                     // only revealed in the bottom bar after the product had
                     // already been read.
-                    if (!canOrder) {
+                    if (!isOutOfStock) {
                         Box(
                             modifier = Modifier
                                 .background(

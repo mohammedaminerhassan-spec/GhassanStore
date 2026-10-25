@@ -25,7 +25,11 @@ std::unordered_map<std::string, LocalCounter> g_local;
 long long bumpLocal(const std::string& key, int windowSec) {
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lk(g_localMtx);
-    if (g_local.size() > 20000) {
+    // FIX #4: sweep expired entries on every 64th call regardless of map size.
+    // The old guard (size > 20000) meant servers with < 20k users never evicted
+    // expired buckets, leaking RSS memory continuously.
+    static std::size_t sweepTicks = 0;
+    if ((++sweepTicks % 64U) == 0U) {
         for (auto it = g_local.begin(); it != g_local.end();) {
             it = (now > it->second.expires) ? g_local.erase(it) : std::next(it);
         }
