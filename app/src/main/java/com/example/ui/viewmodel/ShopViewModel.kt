@@ -222,11 +222,11 @@ class ShopViewModel @Inject constructor(
             reel to score
         }.sortedByDescending { it.second }.map { it.first }
         val priority = ranked.toMutableList()
-        val rankedIds = source.mapTo(HashSet(source.size)) { it.id }
+        // The feed is persisted in descending date order; filter the tail without
+        // sorting the entire cache so ranking stays bounded under frequent updates.
         val fresh = input.reels.asSequence()
             .drop(source.size)
             .filter { now - it.dateAdded < 86400000L }
-            .sortedByDescending { it.dateAdded }
             .take(20)
             .toList()
         if (fresh.isNotEmpty()) {
@@ -235,9 +235,8 @@ class ShopViewModel @Inject constructor(
             priority.addAll(0, fresh)
         }
         val priorityIds = priority.mapTo(HashSet(priority.size)) { it.id }
-        val remainder = ranked.filterNot { it.id in priorityIds || it.id in rankedIds }
         val uncappedTail = input.reels.drop(source.size).filterNot { it.id in priorityIds }
-        priority + remainder + uncappedTail
+        priority + uncappedTail
     }.flowOn(kotlinx.coroutines.Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(3000), emptyList())
     init {
