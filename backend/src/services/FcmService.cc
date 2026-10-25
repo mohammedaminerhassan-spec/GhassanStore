@@ -227,7 +227,12 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
         }
         if (resp.code == 401 && !didRefresh) {
             didRefresh = true;
-            { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
+            {
+                std::lock_guard<std::mutex> lk(tokenMtx_);
+                // A concurrent request may already have refreshed this token.
+                // Invalidate only the exact credential rejected by FCM.
+                if (cachedToken_ == access) tokenExpiry_ = 0;
+            }
             access = getAccessToken();
             if (access.empty()) return false;
             hdrs[1] = authHeaderPrefix + access;
