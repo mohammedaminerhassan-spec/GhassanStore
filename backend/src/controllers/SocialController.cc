@@ -446,6 +446,51 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
+static void persistCommentInternal(const std::string& me,
+                                    const std::string& text,
+                                    const std::string& imageUrl,
+                                    const std::string& reelId,
+                                    std::function<void(const HttpResponsePtr&)>&& cb) {
+    try {
+        auto db = resolveDb();
+        if (!requireDb(db, cb, "addCommentBlocking")) return;
+        auto rex = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true", reelId);
+        if (rex.empty()) { Json::Value e; e["error"]="reel_not_found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
+        const std::string ownerId = rex[0]["merchant_id"].as<std::string>();
+        std::string myName = me, avatar = "";
+        auto mres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') as avatar_uri FROM merchants WHERE id=$1", me);
+        if (!mres.empty()) { myName = mres[0]["name"].as<std::string>(); avatar = mres[0]["avatar_uri"].as<std::string>(); }
+        std::string cid = drogon::utils::getUuid();
+        long long ts = nowMs();
+        db->execSqlSync(
+            "INSERT INTO comments (id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,image_url,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::bigint)",
+            cid, reelId, me, myName, avatar, text, imageUrl, std::to_string(ts));
+        {
+            if (ownerId != me) {
+                std::string preview = text.empty() ? (myName + ": صورة") : (myName + ": " + text);
+                size_t count = 0, cut = preview.size();
+                for (size_t i = 0; i < preview.size();) {
+                    unsigned char c = static_cast<unsigned char>(preview[i]);
+                    size_t len = (c < 0x80) ? 1 : ((c >> 5) == 0x6) ? 2 : ((c >> 4) == 0xE) ? 3 : 4;
+                    if (count >= 60) { cut = i; break; }
+                    i += len; ++count;
+                }
+                pushNotification(ownerId, "تعليق جديد", preview.substr(0, cut), "comment",
+                    [&]{ Json::Value x; x["reel_id"]=reelId; x["actor_id"]=me; x["actor_name"]=myName; x["actor_avatar"]=avatar;
+                        thread_local Json::StreamWriterBuilder wb; wb["indentation"]=""; return Json::writeString(wb, x); }());
+            }
+        }
+        Json::Value out;
+        out["id"]=cid; out["reel_id"]=reelId; out["merchant_id"]=me; out["merchant_name"]=myName;
+        out["merchant_avatar"]=avatar; out["text"]=text; out["image_url"]=imageUrl; out["timestamp"]=Json::Int64(ts);
+        cb(::utils::jsonResponse(out));
+    } catch (const std::exception& e) {
+        LOG_ERROR << "SocialController::addCommentBlocking failed: " << e.what();
+        Json::Value err; err["error"]="internal";
+        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+    }
+}
+
 void SocialController::addComment(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     // FIX #2: addComment is a DB INSERT + up-to-7s AI moderation blocking wait.
     // It was wrongly on readPool(), starving fast product/reel GET requests.
@@ -488,66 +533,54 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     if (!text.empty()) {
         if (!g_groq) {
             Json::Value e; e["error"] = "moderation_unavailable";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            auto r = ::utils::jsonResponse(e);
+            r->setStatusCode(k503ServiceUnavailable);
+            cb(r);
+            return;
         }
-        try {
-            services::ModerationResult mod = ::utils::moderateOnPool("تعليق", "", text, "ar", 5, 7);
-            if (mod.providerFailed) {
-                Json::Value e; e["error"] = "moderation_unavailable";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
-            }
-            if (!mod.isSafe) {
-                Json::Value e; e["error"] = "content_policy_violation";
-                e["reason"] = mod.reason.empty() ? "comment violated community safety guidelines" : mod.reason;
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k422UnprocessableEntity); cb(r); return;
-            }
-        } catch (const std::exception& e) {
-            LOG_WARN << "comment moderation failed closed: " << e.what();
-            Json::Value error; error["error"] = "moderation_unavailable";
-            auto r = ::utils::jsonResponse(error); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
-        } catch (...) {
-            Json::Value error; error["error"] = "moderation_unavailable";
-            auto r = ::utils::jsonResponse(error); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
-        }
-    }
-    try {
-        auto db = resolveDb();
-        if (!requireDb(db, cb, "addCommentBlocking")) return;
-        auto rex = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true", reelId);
-        if (rex.empty()) { Json::Value e; e["error"]="reel_not_found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
-        const std::string ownerId = rex[0]["merchant_id"].as<std::string>();
-        std::string myName = me, avatar = "";
-        auto mres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') as avatar_uri FROM merchants WHERE id=$1", me);
-        if (!mres.empty()) { myName = mres[0]["name"].as<std::string>(); avatar = mres[0]["avatar_uri"].as<std::string>(); }
-        std::string cid = drogon::utils::getUuid();
-        long long ts = nowMs();
-        db->execSqlSync(
-            "INSERT INTO comments (id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,image_url,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::bigint)",
-            cid, reelId, me, myName, avatar, text, imageUrl, std::to_string(ts));
-        {
-            if (ownerId != me) {
-                std::string preview = text.empty() ? (myName + ": صورة") : (myName + ": " + text);
-                size_t count = 0, cut = preview.size();
-                for (size_t i = 0; i < preview.size();) {
-                    unsigned char c = static_cast<unsigned char>(preview[i]);
-                    size_t len = (c < 0x80) ? 1 : ((c >> 5) == 0x6) ? 2 : ((c >> 4) == 0xE) ? 3 : 4;
-                    if (count >= 60) { cut = i; break; }
-                    i += len; ++count;
+
+        // Do not hold a critical worker while the AI provider performs network I/O.
+        // Validate/rate-limit once above, moderate asynchronously, and enqueue only
+        // the short database write after the moderation decision has completed.
+        auto cbHolder = std::make_shared<std::function<void(const HttpResponsePtr&)>>(std::move(cb));
+        ::utils::moderateOnPoolAsync(
+            "تعليق", "", text, "ar", 5,
+            [me, text, imageUrl, reelId, cbHolder](services::ModerationResult mod) mutable {
+                if (mod.providerFailed) {
+                    Json::Value e; e["error"] = "moderation_unavailable";
+                    auto r = ::utils::jsonResponse(e);
+                    r->setStatusCode(k503ServiceUnavailable);
+                    if (*cbHolder) (*cbHolder)(r);
+                    return;
                 }
-                pushNotification(ownerId, "تعليق جديد", preview.substr(0, cut), "comment",
-                    [&]{ Json::Value x; x["reel_id"]=reelId; x["actor_id"]=me; x["actor_name"]=myName; x["actor_avatar"]=avatar;
-                        thread_local Json::StreamWriterBuilder wb; wb["indentation"]=""; return Json::writeString(wb, x); }());
-            }
-        }
-        Json::Value out;
-        out["id"]=cid; out["reel_id"]=reelId; out["merchant_id"]=me; out["merchant_name"]=myName;
-        out["merchant_avatar"]=avatar; out["text"]=text; out["image_url"]=imageUrl; out["timestamp"]=Json::Int64(ts);
-        cb(::utils::jsonResponse(out));
-    } catch (const std::exception& e) {
-        LOG_ERROR << "SocialController::addCommentBlocking failed: " << e.what();
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+                if (!mod.isSafe) {
+                    Json::Value e; e["error"] = "content_policy_violation";
+                    e["reason"] = mod.reason.empty()
+                        ? "comment violated community safety guidelines"
+                        : mod.reason;
+                    auto r = ::utils::jsonResponse(e);
+                    r->setStatusCode(k422UnprocessableEntity);
+                    if (*cbHolder) (*cbHolder)(r);
+                    return;
+                }
+
+                const bool accepted = ::utils::WorkerPools::criticalPool().enqueue(
+                    [me, text, imageUrl, reelId, cbHolder]() mutable {
+                        if (*cbHolder) {
+                            persistCommentInternal(me, text, imageUrl, reelId, std::move(*cbHolder));
+                        }
+                    });
+                if (!accepted && *cbHolder) {
+                    Json::Value e; e["error"] = "server_busy";
+                    auto r = ::utils::jsonResponse(e);
+                    r->setStatusCode(k503ServiceUnavailable);
+                    (*cbHolder)(r);
+                }
+            });
+        return;
     }
+    persistCommentInternal(me, text, imageUrl, reelId, std::move(cb));
+
 }
 void SocialController::deleteComment(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId, std::string commentId) {
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
