@@ -784,8 +784,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
     const std::string msgId = drogon::utils::getUuid();
     const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
-        [convId, senderId, text, mediaUrl, mType, idempotencyKey, msgId, nowMs, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson, locationJson, queueSafe]() {
+    auto persistTask = [convId, senderId, text, mediaUrl, mType, idempotencyKey, msgId, nowMs, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson, locationJson, queueSafe]() {
             struct PersistResult {
                 bool ok{false};
                 bool duplicate{false};
@@ -803,54 +802,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) return;
-                if (g_groq && !text.empty()) {
-                    try {
-                        services::ModerationResult mod = ::utils::moderateOnPool("رسالة", "", text, "ar", 4, 5);
-                        // providerFailed MUST be checked first: isSafe defaults to
-                        // false, so testing !isSafe first reports a provider outage
-                        // as a content policy violation and makes the
-                        // MODERATION_PERMISSIVE_WITHOUT_KEY escape hatch dead code.
-                        if (mod.providerFailed) {
-                            const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-                            if (!permissive || std::string(permissive) != "1") {
-                                Json::Value err;
-                                err["type"] = "error";
-                                err["code"] = "MODERATION_UNAVAILABLE";
-                                err["reason"] = "Message moderation temporarily unavailable; please retry shortly";
-                                ChatWsController::sendToUser(senderId, err);
-                                return;
-                            }
-                        } else if (!mod.isSafe) {
-                            Json::Value err;
-                            err["type"] = "error";
-                            err["code"] = "CONTENT_POLICY_VIOLATION";
-                            err["reason"] = mod.reason.empty() ? "message violated community safety guidelines" : mod.reason;
-                            ChatWsController::sendToUser(senderId, err);
-                            return;
-                        }
-                    } catch (const std::exception& e) {
-                        LOG_ERROR << "Moderation exception on chat message: " << e.what();
-                        const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-                        if (!permissive || std::string(permissive) != "1") {
-                            Json::Value err;
-                            err["type"] = "error";
-                            err["code"] = "MODERATION_FAILED";
-                            err["reason"] = "Safety check failed";
-                            ChatWsController::sendToUser(senderId, err);
-                            return;
-                        }
-                    } catch (...) {
-                        const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-                        if (!permissive || std::string(permissive) != "1") {
-                            Json::Value err;
-                            err["type"] = "error";
-                            err["code"] = "MODERATION_FAILED";
-                            err["reason"] = "Safety check failed";
-                            ChatWsController::sendToUser(senderId, err);
-                            return;
-                        }
-                    }
-                }
                 trx = db->newTransaction();
                 if (!trx) return;
                 try { trx->execSqlSync("SET LOCAL statement_timeout='8s'"); } catch (...) {}
@@ -1089,13 +1040,69 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                 }
             };
             queueSafe(std::move(deliverFn));
-        });
-    if (!accepted) {
-        Json::Value err;
-        err["type"] = "error";
-        err["code"] = "SERVER_BUSY";
-        err["message"] = "Message queue is temporarily full; please retry.";
-        wsConn->send(jsonCompact(err));
+        };
+    // FIX #1: Non-blocking asynchronous moderation.
+    // Moderation runs on moderationPool without blocking chatPool's 2 threads.
+    // Once verified safe, ONLY the fast DB transaction is enqueued to chatPool.
+    if (g_groq && !text.empty()) {
+        const bool modQueued = ::utils::moderateOnPoolAsync(
+            "رسالة", "", text, "ar", 4,
+            [senderId, persistTask = std::move(persistTask)](services::ModerationResult mod) {
+                if (mod.providerFailed) {
+                    const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
+                    if (!permissive || std::string(permissive) != "1") {
+                        Json::Value err;
+                        err["type"] = "error";
+                        err["code"] = "MODERATION_UNAVAILABLE";
+                        err["reason"] = "Message moderation temporarily unavailable; please retry shortly";
+                        ChatWsController::sendToUser(senderId, err);
+                        return;
+                    }
+                } else if (!mod.isSafe) {
+                    Json::Value err;
+                    err["type"] = "error";
+                    err["code"] = "CONTENT_POLICY_VIOLATION";
+                    err["reason"] = mod.reason.empty() ? "message violated community safety guidelines" : mod.reason;
+                    ChatWsController::sendToUser(senderId, err);
+                    return;
+                }
+                const bool accepted = ::utils::WorkerPools::chatPool().enqueue(std::move(persistTask));
+                if (!accepted) {
+                    Json::Value err;
+                    err["type"] = "error";
+                    err["code"] = "SERVER_BUSY";
+                    err["message"] = "Message queue is temporarily full; please retry.";
+                    ChatWsController::sendToUser(senderId, err);
+                }
+            });
+        if (!modQueued) {
+            const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
+            if (permissive && std::string(permissive) == "1") {
+                const bool accepted = ::utils::WorkerPools::chatPool().enqueue(std::move(persistTask));
+                if (!accepted) {
+                    Json::Value err;
+                    err["type"] = "error";
+                    err["code"] = "SERVER_BUSY";
+                    err["message"] = "Message queue is temporarily full; please retry.";
+                    wsConn->send(jsonCompact(err));
+                }
+            } else {
+                Json::Value err;
+                err["type"] = "error";
+                err["code"] = "MODERATION_UNAVAILABLE";
+                err["reason"] = "Message moderation temporarily unavailable; please retry shortly";
+                wsConn->send(jsonCompact(err));
+            }
+        }
+    } else {
+        const bool accepted = ::utils::WorkerPools::chatPool().enqueue(std::move(persistTask));
+        if (!accepted) {
+            Json::Value err;
+            err["type"] = "error";
+            err["code"] = "SERVER_BUSY";
+            err["message"] = "Message queue is temporarily full; please retry.";
+            wsConn->send(jsonCompact(err));
+        }
     }
 }
 void ChatWsController::handleConnectionClosed(const WebSocketConnectionPtr& wsConn) {

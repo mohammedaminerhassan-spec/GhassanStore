@@ -58,9 +58,9 @@ interface AiApiService {
     suspend fun trackEvent(
         @Body event: TrackEventRequestDto
     ): Response<Unit>
-    @GET("api/v1/ai/notifications/{merchantId}")
+    @GET("api/v1/notifications")
     suspend fun getNotifications(
-        @Path("merchantId") merchantId: String
+        @Query("merchantId") merchantId: String? = null
     ): Response<NotificationsListResponseDto>
     @GET("api/v1/notifications")
     suspend fun getNotificationsList(): Response<NotificationsListResponseDto>

@@ -326,7 +326,11 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
     }
 }
 void CallController::history(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    ::utils::offloadCallback(::utils::WorkerPools::callPool(),
+    // FIX #5: history is a read-only UNION ALL query — run it on readPool(),
+    // NOT callPool(). callPool has only 1 thread reserved for real-time
+    // call signaling (initiate / respond / end). Blocking it on a DB read
+    // caused call-setup latency for every concurrent history request.
+    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req](auto&& workerCb) {
             this->historyBlocking(req, std::move(workerCb));
         },

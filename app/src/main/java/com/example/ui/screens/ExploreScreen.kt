@@ -546,20 +546,26 @@ fun ReelFullScreenItem(
             if (exoPlayer === player) exoPlayer = null
         }
     }
+    // FIX #7: replaced the 30-iteration busy-wait polling loop (delay(80) * 30)
+    // with a direct suspending acquire(). The old code:
+    //   1. Woke up every 80 ms burning CPU regardless of whether a permit was free.
+    //   2. Acquired the permit then IMMEDIATELY released it just to increment
+    //      budgetRetry and trigger a DisposableEffect restart — logic inversion.
+    //   3. Caused dropped frames on mid-range devices during fast reel scrolling.
+    // Now: the coroutine suspends with zero CPU cost until ReelPlayerBudget has a
+    // free slot, then releases and lets the DisposableEffect re-run with tryAcquire().
     LaunchedEffect(waitingForBudget, reel.videoUri) {
         if (!waitingForBudget) return@LaunchedEffect
-        var tries = 0
-        while (tries < 30 && waitingForBudget) {
-            kotlinx.coroutines.delay(80)
-            if (com.example.data.media.ReelPlayerBudget.tryAcquire()) {
-                com.example.data.media.ReelPlayerBudget.release()
-                waitingForBudget = false
-                budgetRetry++
-                return@LaunchedEffect
-            }
-            tries++
+        try {
+            // Suspends (no spin-loop) until another reel frees its player slot.
+            com.example.data.media.ReelPlayerBudget.acquire()
+            // We only needed the signal — the DisposableEffect will tryAcquire() itself.
+            com.example.data.media.ReelPlayerBudget.release()
+            waitingForBudget = false
+            budgetRetry++
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            // LaunchedEffect cancelled because reel scrolled away — no action needed.
         }
-        waitingForBudget = false
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -1408,6 +1414,27 @@ fun ReelCommentsSheet(
 }
 @Composable
 fun AudioEqualizerSimulator(isPlaying: Boolean) {
+    if (!isPlaying) {
+        Canvas(
+            modifier = Modifier
+                .width(20.dp)
+                .height(12.dp)
+        ) {
+            val barWidth = size.width / 8f
+            val gap = barWidth
+            val values = floatArrayOf(0.2f, 0.2f, 0.2f, 0.2f)
+            values.forEachIndexed { index, value ->
+                val barHeight = size.height * value
+                drawRoundRect(
+                    color = Color(0xFF8B5CF6).copy(alpha = 0.5f),
+                    topLeft = androidx.compose.ui.geometry.Offset(index * (barWidth + gap), size.height - barHeight),
+                    size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(1f, 1f)
+                )
+            }
+        }
+        return
+    }
     val transition = rememberInfiniteTransition(label = "eq")
     val scale0 by transition.animateFloat(
         initialValue = 0.2f,
@@ -1452,7 +1479,7 @@ fun AudioEqualizerSimulator(isPlaying: Boolean) {
     ) {
         val barWidth = size.width / 8f
         val gap = barWidth
-        val values = if (isPlaying) floatArrayOf(scale0, scale1, scale2, scale3) else floatArrayOf(0.2f, 0.2f, 0.2f, 0.2f)
+        val values = floatArrayOf(scale0, scale1, scale2, scale3)
         values.forEachIndexed { index, value ->
             val barHeight = size.height * value
             drawRoundRect(

@@ -165,7 +165,7 @@ class NotificationRepositoryImpl(
         return try {
             val user = shopRepository.currentUser.value
                 ?: return Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
-            val response = aiApiService.getNotifications(user.id)
+            val response = aiApiService.getNotificationsList()
             if (response.isSuccessful) {
                 Result.Success(response.body()?.notifications ?: emptyList())
             } else if (response.code() == 401) {
