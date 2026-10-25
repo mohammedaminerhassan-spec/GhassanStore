@@ -18,7 +18,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 class AuthStore(
     private val context: Context,
     private val shopDao: ShopDao,
@@ -208,17 +207,18 @@ class AuthStore(
         // Snapshot the current token before waiting. If another coroutine refreshes
         // the session while this call waits, do not rotate the refresh token again.
         val tokenBeforeLock = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
-        refreshTokenMutex.withLock {
+        refreshTokenMutex.lock()
+        try {
             val currentToken = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
             if (!tokenBeforeLock.isNullOrBlank() &&
                 !currentToken.isNullOrBlank() &&
                 currentToken != tokenBeforeLock
             ) {
-                return@withLock true
+                return@withContext true
             }
 
             val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
-            if (refreshToken.isNullOrBlank()) return@withLock false
+            if (refreshToken.isNullOrBlank()) return@withContext false
             try {
                 val resp = authApiService.refreshToken(
                     com.example.data.ai.remote.RefreshTokenRequestDto(refresh_token = refreshToken)
@@ -239,6 +239,8 @@ class AuthStore(
             } catch (_: Exception) {
                 false
             }
+        } finally {
+            refreshTokenMutex.unlock()
         }
     }
 
