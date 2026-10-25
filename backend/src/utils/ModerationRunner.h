@@ -73,7 +73,7 @@ inline services::ModerationResult moderateOnPool(const std::string& title,
 //
 // Usage: call from a chatPool lambda. In your callback, avoid calling back
 // into chatPool synchronously to prevent priority inversion.
-inline bool moderateOnPoolAsync(
+inline void moderateOnPoolAsync(
     const std::string& title,
     const std::string& category,
     const std::string& description,
@@ -81,19 +81,24 @@ inline bool moderateOnPoolAsync(
     long providerTimeoutSeconds,
     std::function<void(services::ModerationResult)> callback)
 {
-    if (!callback) return false;
+    if (!callback) return;
+    // Retain the callback independently of the queued task. If enqueue rejects
+    // under backpressure, we must still deliver a deterministic failure result.
+    auto callbackPtr = std::make_shared<std::function<void(services::ModerationResult)>>(std::move(callback));
     if (!g_groq) {
         services::ModerationResult out;
         out.providerFailed = true;
         out.reason = "moderation provider unavailable";
         // g_groq == nullptr is a startup misconfiguration, not a runtime
         // latency concern -- deliver the result inline.
-        try { callback(std::move(out)); } catch (...) {}
-        return true;
+        try { (*callbackPtr)(std::move(out)); } catch (...) {}
+        return;
     }
-    const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
+    bool queued = false;
+    try {
+        queued = ::utils::WorkerPools::moderationPool().enqueue(
         [title, category, description, language, providerTimeoutSeconds,
-         cb = std::move(callback)]() mutable {
+         callbackPtr]() mutable {
             services::ModerationResult result;
             try {
                 result = g_groq->moderate(title, category, description, language,
@@ -106,15 +111,22 @@ inline bool moderateOnPoolAsync(
                 result.providerFailed = true;
                 result.reason = "moderation unknown exception";
             }
-            try { cb(std::move(result)); } catch (...) {}
+            try { (*callbackPtr)(std::move(result)); } catch (...) {}
         });
+    } catch (const std::exception& e) {
+        LOG_WARN << "moderateOnPoolAsync enqueue failed: " << e.what();
+    } catch (...) {
+        LOG_WARN << "moderateOnPoolAsync enqueue failed: unknown exception";
+    }
     if (!queued) {
         LOG_WARN << "moderateOnPoolAsync: moderationPool saturated, task dropped";
         services::ModerationResult out;
         out.providerFailed = true;
         out.reason = "moderation pool saturated";
-        try { callback(std::move(out)); } catch (...) {}
+        // The task was rejected, so handle the failure through the same callback
+        // path used for provider failures. This also preserves moved state captured
+        // by the callback and avoids a silent/dangling request under queue pressure.
+        try { (*callbackPtr)(std::move(out)); } catch (...) {}
     }
-    return queued;
 }
 }
