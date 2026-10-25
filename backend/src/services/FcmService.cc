@@ -10,6 +10,7 @@
 #include <openssl/bio.h>
 #include <openssl/pem.h>
 #include <chrono>
+#include <atomic>
 #include <fstream>
 #include <memory>
 #include <thread>
@@ -149,7 +150,13 @@ std::string FcmService::getAccessToken() {
             if (refreshCv_.wait_until(lk, deadline) == std::cv_status::timeout) break;
         }
     }
-    { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty()) return cachedToken_; }
+    const long afterWait = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    {
+        std::lock_guard<std::mutex> lk(tokenMtx_);
+        if (!cachedToken_.empty() && tokenExpiry_ > afterWait + 60) return cachedToken_;
+    }
+    // Do not hand a caller the expired token after a failed or timed-out refresh.
     return "";
 }
 std::string FcmService::refreshAccessTokenNow() {
@@ -236,27 +243,21 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
                            const std::string& body, const std::string& type,
                            const std::string& extraJson) {
     if (tokens.empty() || projectId_.empty()) return false;
-    std::string access = getAccessToken();
-    if (access.empty()) return false;
+    const std::string initialAccess = getAccessToken();
+    if (initialAccess.empty()) return false;
     const std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
-    size_t delivered = 0;
-    bool anyOk = false;
-    std::vector<std::string> hdrs = {"Content-Type: application/json",
-                                      "Authorization: Bearer " + access};
-    const std::string authPrefix = "Authorization: Bearer ";
-    bool didRefresh = false;
 
     std::vector<std::string> validTokens;
     validTokens.reserve(tokens.size());
-    for (const auto& t : tokens) {
-        if (!t.empty() && t.size() <= 4096) {
-            validTokens.push_back(t);
-        }
+    for (const auto& token : tokens) {
+        if (!token.empty() && token.size() <= 4096) validTokens.push_back(token);
     }
     if (validTokens.empty()) return false;
 
-    // FCM HTTP v1 requires per-message token targeting.
-    // Build the shared payload once and reuse across tokens.
+    // FCM HTTP v1 requires one messages:send request per device token; it does
+    // not provide a single-request multicast operation. Build the common payload
+    // once, then dispatch a small bounded number of concurrent requests instead
+    // of serially paying one network round-trip per token.
     Json::Value baseMsg;
     baseMsg["message"]["notification"]["title"] = ::utils::truncateUtf8(title, 200);
     baseMsg["message"]["notification"]["body"] = ::utils::truncateUtf8(body, 500);
@@ -269,39 +270,86 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
         baseMsg["message"]["android"]["notification"]["click_action"] = clickAction;
     }
 
-    thread_local Json::StreamWriterBuilder wb;
-    wb["indentation"] = "";
+    std::atomic<std::size_t> nextIndex{0};
+    std::atomic<std::size_t> delivered{0};
+    const std::size_t concurrency = std::min<std::size_t>(4, validTokens.size());
 
-    for (const auto& t : validTokens) {
-        Json::Value msg = baseMsg;
-        msg["message"]["token"] = t;
-        const std::string bodyStr = Json::writeString(wb, msg);
+    auto sendWorker = [&]() {
+        for (;;) {
+            const std::size_t index = nextIndex.fetch_add(1, std::memory_order_relaxed);
+            if (index >= validTokens.size()) break;
+            const std::string& token = validTokens[index];
+            try {
+                Json::Value msg = baseMsg;
+                msg["message"]["token"] = token;
+                thread_local Json::StreamWriterBuilder wb;
+                wb["indentation"] = "";
+                const std::string bodyStr = Json::writeString(wb, msg);
+                std::string access = initialAccess;
+                bool didRefresh = false;
 
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            auto resp = http_->postJsonWithHeaders(url, bodyStr, hdrs, 8L);
-            if (resp.code == 200) {
-                ++delivered;
-                anyOk = true;
-                break;
+                // Keep per-token retry state local to its worker. Retry transient
+                // transport/server errors and HTTP 429 once; never retry invalid
+                // payloads or silently reuse an expired access token.
+                for (int attempt = 0; attempt < 2; ++attempt) {
+                    const std::vector<std::string> headers = {
+                        "Content-Type: application/json",
+                        "Authorization: Bearer " + access
+                    };
+                    const auto resp = http_->postJsonWithHeaders(url, bodyStr, headers, 8L);
+                    if (resp.code == 200) {
+                        delivered.fetch_add(1, std::memory_order_relaxed);
+                        break;
+                    }
+                    if (resp.code == 404 || resp.code == 410) {
+                        pruneStaleToken(token);
+                        break;
+                    }
+                    if (resp.code == 401 && !didRefresh) {
+                        didRefresh = true;
+                        {
+                            std::lock_guard<std::mutex> lk(tokenMtx_);
+                            // Avoid invalidating a fresh token another worker has
+                            // already obtained while this request was in flight.
+                            if (cachedToken_ == access) tokenExpiry_ = 0;
+                        }
+                        access = getAccessToken();
+                        if (access.empty()) break;
+                        continue;
+                    }
+                    const bool retryable = resp.code == 0 || resp.code == 429 || resp.code >= 500;
+                    if (!retryable || attempt + 1 >= 2) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200LL * (attempt + 1)));
+                }
+            } catch (const std::exception& e) {
+                LOG_WARN << "FCM batch token send failed: " << e.what();
+            } catch (...) {
+                LOG_WARN << "FCM batch token send failed: unknown exception";
             }
-            if (resp.code == 404 || resp.code == 410) {
-                pruneStaleToken(t);
-                break;
-            }
-            if (resp.code == 401 && !didRefresh) {
-                didRefresh = true;
-                { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
-                access = getAccessToken();
-                if (access.empty()) return anyOk;
-                hdrs[1] = authPrefix + access;
-                continue;
-            }
-            if (resp.code == 0 || resp.code >= 500) continue;
-            break;
         }
+    };
+
+    std::vector<std::jthread> workers;
+    try {
+        workers.reserve(concurrency > 0 ? concurrency - 1 : 0);
+        for (std::size_t i = 1; i < concurrency; ++i) workers.emplace_back(sendWorker);
+    } catch (const std::exception& e) {
+        // Continue with the threads already created plus the calling thread. The
+        // atomic work index keeps token processing unique and bounded.
+        LOG_WARN << "FCM batch concurrency reduced: " << e.what();
+    } catch (...) {
+        LOG_WARN << "FCM batch concurrency reduced: unknown thread creation error";
     }
-    if (delivered) LOG_DEBUG << "FCM batch delivered " << delivered << "/" << tokens.size();
-    return anyOk;
+    sendWorker();
+    for (auto& worker : workers) {
+        if (worker.joinable()) worker.join();
+    }
+
+    const std::size_t deliveredCount = delivered.load(std::memory_order_relaxed);
+    if (deliveredCount) {
+        LOG_DEBUG << "FCM batch delivered " << deliveredCount << "/" << validTokens.size();
+    }
+    return deliveredCount > 0;
 }
 bool FcmService::sendCallIncoming(const std::string& token, long callId, const std::string& channel,
                                   const std::string& callType, const std::string& peerId,
