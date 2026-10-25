@@ -1045,7 +1045,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
     // Moderation runs on moderationPool without blocking chatPool's 2 threads.
     // Once verified safe, ONLY the fast DB transaction is enqueued to chatPool.
     if (g_groq && !text.empty()) {
-        const bool modQueued = ::utils::moderateOnPoolAsync(
+        ::utils::moderateOnPoolAsync(
             "رسالة", "", text, "ar", 4,
             [senderId, persistTask = std::move(persistTask)](services::ModerationResult mod) {
                 if (mod.providerFailed) {
@@ -1075,25 +1075,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                     ChatWsController::sendToUser(senderId, err);
                 }
             });
-        if (!modQueued) {
-            const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-            if (permissive && std::string(permissive) == "1") {
-                const bool accepted = ::utils::WorkerPools::chatPool().enqueue(std::move(persistTask));
-                if (!accepted) {
-                    Json::Value err;
-                    err["type"] = "error";
-                    err["code"] = "SERVER_BUSY";
-                    err["message"] = "Message queue is temporarily full; please retry.";
-                    wsConn->send(jsonCompact(err));
-                }
-            } else {
-                Json::Value err;
-                err["type"] = "error";
-                err["code"] = "MODERATION_UNAVAILABLE";
-                err["reason"] = "Message moderation temporarily unavailable; please retry shortly";
-                wsConn->send(jsonCompact(err));
-            }
-        }
+
     } else {
         const bool accepted = ::utils::WorkerPools::chatPool().enqueue(std::move(persistTask));
         if (!accepted) {
