@@ -374,20 +374,32 @@ bool FcmService::sendCallIncoming(const std::string& token, long callId, const s
     const std::string jsonStr = Json::writeString(wb, msg);
     std::vector<std::string> hdrs = {"Content-Type: application/json", "Authorization: Bearer " + access};
     bool didRefresh = false;
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        auto resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
+    // Incoming-call pushes are best-effort; WebSocket signaling is the primary
+    // path. Bound provider latency to one request, plus one retry only when the
+    // cached OAuth token was rejected and can be refreshed.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto resp = http_->postJsonWithHeaders(url, jsonStr, hdrs, 5L);
         if (resp.code == 200) return true;
-        if (resp.code == 404 || resp.code == 410) { pruneStaleToken(token); return false; }
+        if (resp.code == 404 || resp.code == 410) {
+            pruneStaleToken(token);
+            return false;
+        }
         if (resp.code == 401 && !didRefresh) {
             didRefresh = true;
-            { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
+            {
+                std::lock_guard<std::mutex> lk(tokenMtx_);
+                // Do not invalidate a fresh token that another worker already
+                // fetched while this request was in flight.
+                if (cachedToken_ == access) tokenExpiry_ = 0;
+            }
             access = getAccessToken();
             if (access.empty()) return false;
             hdrs[1] = "Authorization: Bearer " + access;
             continue;
         }
-        if (resp.code != 0 && resp.code != 429 && resp.code < 500) return false;
-        if (attempt < 2) std::this_thread::sleep_for(std::chrono::milliseconds(200LL * (attempt + 1)));
+        // Do not retry transport failures, 429, or 5xx for call alerts: doing so
+        // would hold a notification worker for many seconds during provider trouble.
+        return false;
     }
     return false;
 }
