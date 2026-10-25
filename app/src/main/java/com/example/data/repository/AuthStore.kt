@@ -210,11 +210,10 @@ class AuthStore(
         refreshTokenMutex.lock()
         try {
             val currentToken = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
-            if (!tokenBeforeLock.isNullOrBlank() &&
-                !currentToken.isNullOrBlank() &&
-                currentToken != tokenBeforeLock
-            ) {
-                return@withContext true
+            if (currentToken != tokenBeforeLock) {
+                // A changed nonblank token means another refresh/login won the
+                // race; a blank token means the user logged out while we waited.
+                return@withContext !currentToken.isNullOrBlank()
             }
 
             val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
