@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
+#include <functional>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 #include <drogon/utils/Utilities.h>
@@ -451,6 +453,10 @@ static void persistCommentInternal(const std::string& me,
                                     const std::string& imageUrl,
                                     const std::string& reelId,
                                     std::function<void(const HttpResponsePtr&)>&& cb) {
+    if (!::utils::callerActive(me)) {
+        cb(::utils::accountSuspendedResponse());
+        return;
+    }
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "addCommentBlocking")) return;
