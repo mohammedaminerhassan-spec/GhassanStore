@@ -13,6 +13,7 @@ import com.example.data.websocket.ProductShareDto
 import com.example.domain.repository.MessageRepositoryInterface
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,6 +54,7 @@ class ChatViewModel @Inject constructor(
     val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
     private var messagesJob: Job? = null
     private var typingClearJob: Job? = null
+    private var authRecoveryJob: Job? = null
     private val myId: String
         get() = try { secureStorage.getStringSafe(SecureStorage.KEY_USER_ID).orEmpty() } catch (_: Exception) { "" }
     val currentUserId: String get() = myId
@@ -130,21 +132,24 @@ class ChatViewModel @Inject constructor(
                     is ChatWsEvent.Error -> _error.value = event.message
                     is ChatWsEvent.Signal -> { }
                     is ChatWsEvent.AuthExpired -> {
-                        // FIX #8: the WS client has no OkHttp Authenticator, so a 401
-                        // previously caused an immediate "Session expired" message even
-                        // though a valid refresh_token (good for 30 days) was stored.
-                        // Now: attempt a silent refresh first; reconnect on success;
-                        // only surface the error if the refresh itself fails.
-                        viewModelScope.launch {
-                            val refreshed = try {
-                                shopRepository.tryRefreshTokenSilently()
-                            } catch (_: Exception) { false }
-                            if (refreshed) {
-                                // New token is in SecureStorage — reconnect silently.
-                                connectWebSocket()
-                            } else {
-                                _error.value = "Session expired, please login again"
-                                _connectionState.value = false
+                        // A single WebSocket can report several auth failures while it
+                        // is closing. Coalesce them so refresh/reconnect does not race
+                        // with itself and immediately close the newly opened socket.
+                        if (authRecoveryJob?.isActive != true) {
+                            authRecoveryJob = viewModelScope.launch {
+                                val refreshed = try {
+                                    shopRepository.tryRefreshTokenSilently()
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    false
+                                }
+                                if (refreshed) {
+                                    connectWebSocket()
+                                } else {
+                                    _error.value = "Session expired, please login again"
+                                    _connectionState.value = false
+                                }
                             }
                         }
                     }
