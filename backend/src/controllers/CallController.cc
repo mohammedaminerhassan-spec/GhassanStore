@@ -182,10 +182,10 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
             for (const auto& tok : tokens) {
                 const auto sendTask = [tok, cid, ch, ct, cn, av, crid] {
                     bool sent = false;
-                    // A single attempt: the push is a best-effort notification
-                    // and the callee is also reached over the WebSocket. The
-                    // previous 3-attempt loop slept up to 450 ms per token
-                    // (4.5 s for ten tokens) inside a worker thread.
+                    // Best-effort push: sendCallIncoming has a 5-second HTTP
+                    // timeout and retries only when a 401 requires token refresh.
+                    // Do not add caller-side retries/backoff; WebSocket signaling is
+                    // the primary path and the notification queue must stay draining.
                     try {
                         sent = g_fcm->sendCallIncoming(tok, cid, ch, ct, crid, cn, av);
                     } catch (...) {}
