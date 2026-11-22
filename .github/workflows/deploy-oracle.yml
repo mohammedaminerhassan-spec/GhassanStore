@@ -1,11 +1,15 @@
 name: Oracle Cloud backend CD
 
 on:
-  # Publish/deploy only after the trusted main-branch CI run has fully passed.
-  workflow_run:
-    workflows: ["CI"]
-    branches: [main]
-    types: [completed]
+  # Manual-only by design.
+  #
+  # Packaging builds linux/amd64 + linux/arm64 under QEMU, which costs about an
+  # hour of runner time per run. Publishing on every push to main would burn a
+  # private repository's free CI minutes for images nobody asked to deploy.
+  #
+  # A dispatch is still refused unless the selected commit already has a
+  # successful push-triggered CI run on main (verify-manual-source below), so
+  # manual does not mean unverified.
   workflow_dispatch:
     inputs:
       deploy:
@@ -14,7 +18,7 @@ on:
         type: boolean
         default: false
       apply_migrations:
-        description: "Back up the configured database and run migrate-prod.sh (first deployment only; review DB state first)"
+        description: "Back up the configured database and run migrate-prod.sh (managed/external database only; the single-VM Compose database applies schema.sql on first start)"
         required: true
         type: boolean
         default: false
@@ -33,7 +37,6 @@ concurrency:
 jobs:
   verify-manual-source:
     name: Verify dispatch commit has successful main CI
-    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -56,9 +59,9 @@ jobs:
   package:
     needs: [verify-manual-source]
     name: Build and publish multi-architecture backend
-    # Never publish an image automatically after CI. Packaging is opt-in and
-    # only runs for an explicitly requested manual deployment from main.
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy == true && needs.verify-manual-source.result == 'success' }}
+    # Packaging is opt-in: it only runs for an explicitly requested deployment
+    # from main, and only after the CI-verification job above passed.
+    if: ${{ github.ref == 'refs/heads/main' && inputs.deploy == true && needs.verify-manual-source.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -71,11 +74,12 @@ jobs:
       - name: Select the CI-verified commit
         id: source
         env:
-          CI_SHA: ${{ github.event.workflow_run.head_sha }}
           DISPATCH_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          sha="${CI_SHA:-$DISPATCH_SHA}"
+          # github.sha is the commit the workflow was dispatched on, and that is
+          # the exact SHA verify-manual-source looked up in the CI runs.
+          sha="$DISPATCH_SHA"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid source commit SHA"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "image=$IMAGE_NAME:$sha" >> "$GITHUB_OUTPUT"
@@ -118,7 +122,7 @@ jobs:
   deploy:
     name: Deploy to Oracle Cloud
     needs: package
-    if: ${{ needs.package.result == 'success' && ((github.event_name == 'workflow_run' && vars.ORACLE_DEPLOY_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy == true)) }}
+    if: ${{ needs.package.result == 'success' && github.ref == 'refs/heads/main' && inputs.deploy == true }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -305,5 +309,7 @@ jobs:
             -o StrictHostKeyChecking=yes -o BatchMode=yes "$target" \
             'docker logout ghcr.io >/dev/null 2>&1 || true' || true
 
-  # The deploy job is intentionally skipped until ORACLE_DEPLOY_ENABLED=true is
-  # configured or a maintainer manually starts a deployment with deploy=true.
+  # Deployments are manual-only. There is no automatic path on purpose: an
+  # accidental push to main must never replace a running production backend.
+  # The repository variable ORACLE_DEPLOY_ENABLED is no longer read by this
+  # workflow; keep it only if another workflow uses it.

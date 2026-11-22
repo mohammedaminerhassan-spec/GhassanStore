@@ -1,3 +1,21 @@
+# =============================================================================
+# GhassanStore backend image
+# =============================================================================
+# Multi-architecture on purpose: linux/amd64 for local development and CI,
+# linux/arm64 for Oracle Cloud Always Free "VM.Standard.A1.Flex" (Ampere).
+# Every package used here exists for both architectures, so the same Dockerfile
+# is the single source of truth; there is no cross-compilation step.
+#
+# BUILD_JOBS defaults to 2 because the free A1 shape is 2 OCPU / 12 GB (Oracle
+# reduced it from 4/24 in June 2026). A higher -j on two cores mostly adds
+# context switching, and on a build that runs on the production VM it would
+# starve the containers that are serving traffic.
+#
+# Two build-context paths are mandatory even though they are not shipped:
+# `patches/` (applied to Drogon) and `tests/` (only compiled when
+# BUILD_TESTS=ON, which CI does). Docker cannot make a COPY optional, so a
+# checkout or tarball that drops either directory fails the build immediately.
+# =============================================================================
 ARG DROGON_VERSION=v1.9.14
 ARG USE_MIMALLOC=ON
 ARG BUILD_JOBS=2
@@ -21,7 +39,7 @@ RUN set -eu; \
       if apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host \
          git g++ cmake make pkg-config libjsoncpp-dev libcurl4-openssl-dev libssl-dev \
          libpq-dev uuid-dev libhiredis-dev zlib1g-dev ca-certificates \
-         libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev; then \
+         libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev libargon2-dev; then \
         install_ok=1; \
         break; \
       else \
@@ -58,6 +76,10 @@ RUN cp config.json.template config.json
 ARG CACHEBUST=1
 ARG USE_MIMALLOC=ON
 COPY src ./src
+# The unit tests are only compiled when BUILD_TESTS=ON (CI passes it), but this
+# COPY is unconditional: Docker has no optional COPY, so a missing tests/
+# directory aborts the build even for a production image. The runtime stage
+# below never copies it, so it adds nothing to the shipped image size.
 COPY tests ./tests
 RUN mkdir build && cd build \
  && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} -DGS_BUILD_TESTS=${BUILD_TESTS} \
@@ -75,14 +97,14 @@ RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire
     for i in 1 2 3; do \
       apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host \
       libcurl4 libjsoncpp25 libfmt9 libpq5 libhiredis1.1.0 libssl3 libuuid1 \
-      libxxhash0 libsimdjson19 curl ca-certificates \
+      libxxhash0 libsimdjson19 curl ca-certificates libargon2-1 \
       && { apt-get install -y --no-install-recommends libmimalloc2.0 || apt-get install -y --no-install-recommends libmimalloc-dev; } \
       && break; \
       apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || true; \
     done; \
     ldconfig; \
     for so in libcurl.so.4 libjsoncpp.so.25 libfmt.so.9 libpq.so.5 libhiredis.so.1.1.0 \
-              libssl.so.3 libuuid.so.1 libxxhash.so.0 libmimalloc.so.2; do \
+              libssl.so.3 libuuid.so.1 libxxhash.so.0 libmimalloc.so.2 libargon2.so.1; do \
       ldconfig -p | grep -q "$so" || { echo "MISSING RUNTIME LIB: $so"; exit 1; }; \
     done; \
     rm -rf /var/lib/apt/lists/*

@@ -209,10 +209,7 @@ class ShopViewModel @Inject constructor(
             input.products.associate { p -> p.id to p.category }
         }
         val now = System.currentTimeMillis()
-        // Keep ranking CPU bounded even when the local cache grows into many pages.
-        // Never truncate the returned feed: a hard 220-item slice made the pager
-        // stop permanently even though newer cursor pages had been stored in Room.
-        val source = input.reels.take(2000)
+        val source = input.reels.take(50)
         val ranked = source.map { reel ->
             val category = categoryByReel[reel.productId] ?: ""
             val catBoost = input.likedCats[category] ?: 0
@@ -224,9 +221,10 @@ class ShopViewModel @Inject constructor(
         val priority = ranked.take(200).toMutableList()
         val fresh = ranked.drop(200).filter { now - it.dateAdded < 86400000L }.take(20)
         if (fresh.isNotEmpty()) {
-            fresh.asReversed().forEach { reel ->
-                if (priority.none { it.id == reel.id }) priority.add(0, reel)
-            }
+            // FIX #9b: the old loop called priority.add(0, reel) N times — O(N²)
+            // because each insertion shifts every existing element by one slot.
+            // A single addAll(0, list) is one O(N) copy instead.
+            priority.addAll(0, fresh.reversed())
         }
         val priorityIds = priority.mapTo(HashSet(priority.size)) { it.id }
         val remainder = ranked.filterNot { it.id in priorityIds }

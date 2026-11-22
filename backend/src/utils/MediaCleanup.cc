@@ -377,6 +377,14 @@ bool MediaCleanup::isAllowedPublicMediaUrl(const std::string& u, bool allowEmpty
     if (u.empty()) return allowEmpty;
     return isAllowedMediaUrl(u, false) && isSafePublicMediaPath(u);
 }
+bool MediaCleanup::isAllowedPublicMediaReference(const std::string& u, bool allowEmpty) {
+    if (u.empty()) return allowEmpty;
+    // Local product images are stored as /uploads/products/<file> and served
+    // by nginx. isAllowedMediaUrl only accepts absolute https URLs, which made
+    // every locally uploaded image look invalid and left products imageless.
+    if (u.rfind(kProductsPrefix, 0) == 0) return isSafePublicMediaPath(u);
+    return isAllowedPublicMediaUrl(u, allowEmpty);
+}
 bool MediaCleanup::validateRemoteFileSignature(const std::string& ext, long long fileSize,
                                                const std::string& headerBytes,
                                                const std::string& tailBytes) {

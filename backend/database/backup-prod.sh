@@ -1,14 +1,34 @@
 #!/bin/sh
 set -e
+# Production backup: pg_dump (custom format) + uploads archive, then retention.
+#
+# Refuses local-looking database URLs by default, for the same reason as
+# migrate-prod.sh: a typo must not dump a developer database and call it a
+# production backup.
+#
+# On the single-VM Oracle Cloud deployment Postgres runs in the same Compose
+# project, so set ALLOW_LOCAL_DB=1 to accept a same-host URL:
+#   ALLOW_LOCAL_DB=1 DATABASE_URL=postgresql://...@127.0.0.1:5432/ghassanstore \
+#     ./backup-prod.sh
+# (the db service publishes 5432 on loopback only, never on the public NIC).
+#
+# The backup is written next to this script. It is NOT disaster recovery on
+# its own: copy it off the VM (Oracle Object Storage, 20 GB free) because a
+# lost boot volume takes the backups with it.
 if [ -z "$DATABASE_URL" ]; then
   echo "[backup] FATAL: DATABASE_URL is not set — refusing to run." >&2
   exit 1
 fi
-case "$DATABASE_URL" in
-  *@db:5432/*|*@localhost*|*@127.0.0.1*)
-    echo "[backup] FATAL: refusing to back up a LOCAL database in prod mode." >&2
-    exit 1 ;;
-esac
+if [ "${ALLOW_LOCAL_DB:-0}" = "1" ]; then
+  echo "[backup] ALLOW_LOCAL_DB=1: accepting a same-host database URL (Oracle single-VM layout)."
+else
+  case "$DATABASE_URL" in
+    *@db:5432/*|*@localhost*|*@127.0.0.1*)
+      echo "[backup] FATAL: refusing to back up a LOCAL database in prod mode." >&2
+      echo "[backup] Set ALLOW_LOCAL_DB=1 for the single-VM Oracle deployment." >&2
+      exit 1 ;;
+  esac
+fi
 command -v pg_dump >/dev/null 2>&1 || { echo "[backup] FATAL: pg_dump not found." >&2; exit 1; }
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)

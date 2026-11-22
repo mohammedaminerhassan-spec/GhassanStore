@@ -226,7 +226,7 @@ fun ReelEditorScreen(
                 }
                 wasReencoded = prep.wasReencoded
                 savedPercent = prep.compressionRatio
-                processingMessage = "تم الضغط ✓ — جارٍ الحفظ..."
+                processingMessage = "تم الضغط — جارٍ الحفظ..."
                 Log.i("ReelEditorScreen", "Publish compress: ${prep.originalWidth}x${prep.originalHeight} → ${if (prep.sizeAfter > 0 && prep.sizeAfter <= 8L * 1024L * 1024L) "480p/720p" else "720p"}, saved ${"%.0f".format(prep.compressionRatio)}%")
                 viewModel.updateReelUploadProgress(reelId, 0.5f)
                 val (persistentVideo, persistentThumb, persistentAudio) = withContext(Dispatchers.IO) {
@@ -345,7 +345,7 @@ fun ReelEditorScreen(
                     viewModel.setDraftVideoUri(null)
                     delay(300)
                     isPublishing = false
-                    Toast.makeText(context, if (serverVisible) "تم نشر الريلز بنجاح! ✓" else "تم رفع الريلز، في انتظار مراجعة المحتوى", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, if (serverVisible) "تم نشر الريلز بنجاح" else "تم رفع الريلز، في انتظار مراجعة المحتوى", Toast.LENGTH_LONG).show()
                     onPublishSuccess(reelId)
                 } else {
                     viewModel.updateReelUploadProgress(reelId, 1f)
@@ -355,7 +355,7 @@ fun ReelEditorScreen(
                     isPublishing = false
                     Toast.makeText(
                         context,
-                        "تم الحفظ محليًا 📴 — سيُنشر تلقائيًا عند الاتصال",
+                        "تم الحفظ محلياً — سيُنشر تلقائياً عند الاتصال",
                         Toast.LENGTH_LONG
                     ).show()
                     onPublishSuccess(reelId)
@@ -418,19 +418,19 @@ fun ReelEditorScreen(
                             reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
                             moderationRejected = false
                             processingStep = 3
-                            processingMessage = "✅ المحتوى مقبول — سيتم الضغط عند النشر!"
+                            processingMessage = "المحتوى مقبول — سيتم الضغط عند النشر"
                         }
                         is ShopViewModel.PublishModerationDecision.Rejected -> {
                             moderationRejected = true
                             processingStep = 4
                             aiRejectionReason = decision.reason
                             showRejectionDialog = true
-                            processingMessage = "❌ المحتوى مرفوض"
+                            processingMessage = "المحتوى مرفوض"
                         }
                         ShopViewModel.PublishModerationDecision.OfflineSkipped -> {
                             reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
                             processingStep = 3
-                            processingMessage = "📴 وضع محلي — سيُحفظ الريلز على جهازك"
+                            processingMessage = "وضع محلي — سيُحفظ الريلز على جهازك"
                         }
                     }
                 }
@@ -456,7 +456,7 @@ fun ReelEditorScreen(
                         return@ReelPublishBar
                     }
                     if (processingStep in 1..2) {
-                        Toast.makeText(context, "⚠️ الفحص لا يزال جارياً — سيُنشر الريلز ويُراجع تلقائياً", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "الفحص لا يزال جارياً — سيُنشر الريلز ويُراجع تلقائياً", Toast.LENGTH_SHORT).show()
                     }
                     if (isPublishing) return@ReelPublishBar
                     launchReelPublish()
@@ -491,7 +491,7 @@ fun ReelEditorScreen(
                             .fillMaxWidth()
                             .background(
                                 Brush.linearGradient(
-                                    listOf(Color(0xFFAB3CF7), Brand, Color(0xFF6366F1), Color(0xFFAB3CF7))
+                                    listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary)
                                 ),
                                 RoundedCornerShape(22.dp)
                             )
@@ -555,20 +555,20 @@ fun ReelEditorScreen(
                                 ) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(12.dp),
-                                        color = BrandLight,
+                                        color = MaterialTheme.colorScheme.primary,
                                         strokeWidth = 2.dp
                                     )
                                     Text(
                                         text = "الذكاء الاصطناعي يكتب...",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = BrandLight
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             } else {
                                 Text(
                                     text = "توليد بالذكاء الاصطناعي",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = BrandLight,
+                                    color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
@@ -610,11 +610,11 @@ fun ReelEditorScreen(
                                 .height(130.dp),
                             shape = RoundedCornerShape(AppRadius.md),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = BrandLight,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = LocalAppColors.current.border,
                                 focusedTextColor = LocalAppColors.current.onBackground,
                                 unfocusedTextColor = LocalAppColors.current.onBackground,
-                                cursorColor = BrandLight,
+                                cursorColor = MaterialTheme.colorScheme.primary,
                                 focusedContainerColor = LocalAppColors.current.surface,
                                 unfocusedContainerColor = LocalAppColors.current.surface
                             ),
@@ -645,7 +645,7 @@ fun ReelEditorScreen(
                                 .height(100.dp)
                                 .clip(RoundedCornerShape(AppRadius.md))
                                 .background(LocalAppColors.current.surfaceVariant)
-                                .border(1.dp, if (customThumbnailUri != null) BrandLight else LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
+                                .border(1.dp, if (customThumbnailUri != null) MaterialTheme.colorScheme.primary else LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
                                 .clickable { ensureMediaPermission { imagePickerLauncher.launch("image/*") } },
                             contentAlignment = Alignment.Center
                         ) {
@@ -658,7 +658,7 @@ fun ReelEditorScreen(
                                 )
                             } else {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = BrandLight)
+                                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                     Text("صورة الغلاف", color = LocalAppColors.current.onSurfaceMuted, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
@@ -669,18 +669,18 @@ fun ReelEditorScreen(
                                 .height(100.dp)
                                 .clip(RoundedCornerShape(AppRadius.md))
                                 .background(LocalAppColors.current.surfaceVariant)
-                                .border(1.dp, if (customAudioUri != null) BrandLight else LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
+                                .border(1.dp, if (customAudioUri != null) MaterialTheme.colorScheme.primary else LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
                                 .clickable { ensureMediaPermission { audioPickerLauncher.launch("audio/*") } },
                             contentAlignment = Alignment.Center
                         ) {
                             if (customAudioUri != null) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Default.LibraryMusic, contentDescription = null, tint = Success)
-                                    Text("تم إرفاق الصوت", color = Success, style = MaterialTheme.typography.labelSmall)
+                                    Icon(Icons.Default.LibraryMusic, contentDescription = null, tint = LocalAppColors.current.success)
+                                    Text("تم إرفاق الصوت", color = LocalAppColors.current.success, style = MaterialTheme.typography.labelSmall)
                                 }
                             } else {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Default.Audiotrack, contentDescription = null, tint = BrandLight)
+                                    Icon(Icons.Default.Audiotrack, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                     Text("إرفاق صوت/موسيقى", color = LocalAppColors.current.onSurfaceMuted, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
@@ -697,17 +697,17 @@ fun ReelEditorScreen(
                             onValueChange = {},
                             readOnly = true,
                             label = { Text("ربط بمنتج (اختياري)") },
-                            leadingIcon = { Icon(Icons.Default.Link, null, tint = BrandLight) },
+                            leadingIcon = { Icon(Icons.Default.Link, null, tint = MaterialTheme.colorScheme.primary) },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = productDropdownExpanded) },
                             modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
                             shape = RoundedCornerShape(AppRadius.md),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = BrandLight,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = LocalAppColors.current.border,
-                                focusedLabelColor = BrandLight,
+                                focusedLabelColor = MaterialTheme.colorScheme.primary,
                                 focusedTextColor = LocalAppColors.current.onBackground,
                                 unfocusedTextColor = LocalAppColors.current.onBackground,
-                                cursorColor = BrandLight,
+                                cursorColor = MaterialTheme.colorScheme.primary,
                                 focusedContainerColor = LocalAppColors.current.surface,
                                 unfocusedContainerColor = LocalAppColors.current.surface
                             )
@@ -733,7 +733,7 @@ fun ReelEditorScreen(
                                             )
                                             Column {
                                                 Text(product.title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
-                                                Text("${product.price} ${product.currency}", color = BrandLight, fontSize = 11.sp)
+                                                Text("${product.price} ${product.currency}", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
                                             }
                                         }
                                     },
@@ -755,15 +755,15 @@ fun ReelEditorScreen(
                 Icon(
                     Icons.Default.Block,
                     contentDescription = "تم رفض المحتوى",
-                    tint = Error,
+                    tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(32.dp)
                 )
             },
             title = {
                 Text(
-                    "❌ تم رفض المحتوى",
+                    "تم رفض المحتوى",
                     fontWeight = FontWeight.Bold,
-                    color = Error
+                    color = MaterialTheme.colorScheme.error
                 )
             },
             text = {
@@ -782,7 +782,7 @@ fun ReelEditorScreen(
                     Text(
                         text = "يرجى تعديل العنوان أو الوصف والمحاولة مجدداً.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Warning
+                        color = LocalAppColors.current.warning
                     )
                 }
             },
@@ -796,7 +796,7 @@ fun ReelEditorScreen(
                     processingStep = 1
                     processingMessage = ""
                 }) {
-                    Text("تعديل وإعادة المحاولة", color = BrandLight)
+                    Text("تعديل وإعادة المحاولة", color = MaterialTheme.colorScheme.primary)
                 }
             },
             dismissButton = {
@@ -819,7 +819,7 @@ fun ReelEditorScreen(
                     processingMessage = ""
                     onCancel()
                 }) {
-                    Text("حذف الفيديو والرجوع", color = Error)
+                    Text("حذف الفيديو والرجوع", color = MaterialTheme.colorScheme.error)
                 }
             }
         )
@@ -837,7 +837,7 @@ fun ReelEditorScreen(
                 horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
             ) {
                 CircularProgressIndicator(
-                    color = BrandLight,
+                    color = MaterialTheme.colorScheme.primary,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(18.dp)
                 )
@@ -854,7 +854,7 @@ fun ReelEditorScreen(
                     .fillMaxWidth()
                     .height(3.dp)
                     .clip(RoundedCornerShape(2.dp)),
-                color = BrandLight,
+                color = MaterialTheme.colorScheme.primary,
                 trackColor = LocalAppColors.current.border
             )
         }
@@ -873,11 +873,7 @@ private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingSte
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF1A0A3D), Color(0xFF1A0A3D).copy(alpha = 0.55f), Color.Transparent)
-                )
-            )
+            .background(LocalAppColors.current.background)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -885,34 +881,41 @@ private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingSte
             IconButton(
                 onClick = onBack,
                 modifier = Modifier.size(42.dp)
-                    .background(Color.White.copy(alpha = 0.08f), CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                    .background(LocalAppColors.current.surfaceVariant, CircleShape)
+                    .border(1.dp, LocalAppColors.current.border, CircleShape)
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", tint = Color.White)
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    "رجوع",
+                    tint = LocalAppColors.current.onSurface
+                )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("استوديو الريلز", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White)
-                    if (processingStep in 1..2) {
-                        val pulse by rememberInfiniteTransition(label = "live").animateFloat(
-                            initialValue = 0.35f, targetValue = 1f,
-                            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-                            label = "pulse"
-                        )
-                        Box(
-                            modifier = Modifier.size(8.dp)
-                                .background(Color(0xFFFF3B5C).copy(alpha = pulse), CircleShape)
-                        )
-                    }
-                }
-                Text(statusText, fontSize = 12.sp, color = Color(0xFF9CA3AF), maxLines = 1)
+                Text(
+                    "استوديو الريلز",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.onBackground
+                )
+                Text(
+                    statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LocalAppColors.current.onSurfaceMuted,
+                    maxLines = 1
+                )
             }
             Box(
-                modifier = Modifier.size(42.dp)
-                    .background(Brush.linearGradient(GradientBrand), CircleShape),
+                modifier = Modifier
+                    .size(42.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.MovieCreation, "ستوديو", tint = Color.White, modifier = Modifier.size(22.dp))
+                Icon(
+                    Icons.Default.MovieCreation,
+                    "ستوديو",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(22.dp)
+                )
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -923,8 +926,8 @@ private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingSte
                         .height(6.dp)
                         .clip(RoundedCornerShape(50))
                         .background(
-                            if (i < steps) Brush.horizontalGradient(listOf(Color(0xFFAB3CF7), Brand, Color(0xFF6366F1)))
-                            else androidx.compose.ui.graphics.SolidColor(Color.White.copy(alpha = 0.12f))
+                            if (i < steps) MaterialTheme.colorScheme.primary
+                            else LocalAppColors.current.surfaceVariant
                         )
                 )
             }
@@ -933,11 +936,6 @@ private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingSte
 }
 @Composable
 private fun ReelPublishBar(visible: Boolean, isLoading: Boolean, onPublish: () -> Unit) {
-    val sweep by rememberInfiniteTransition(label = "shine").animateFloat(
-        initialValue = -0.5f, targetValue = 1.5f,
-        animationSpec = infiniteRepeatable(tween(2300, easing = LinearEasing), RepeatMode.Restart),
-        label = "sweep"
-    )
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
@@ -954,40 +952,29 @@ private fun ReelPublishBar(visible: Boolean, isLoading: Boolean, onPublish: () -
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .height(56.dp)
-                    .shadow(10.dp, RoundedCornerShape(18.dp), spotColor = BrandLight.copy(alpha = 0.45f)),
-                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
-                contentPadding = PaddingValues(),
-                shape = RoundedCornerShape(18.dp),
+                    .height(56.dp),
+                shape = MaterialTheme.shapes.medium,
                 enabled = !isLoading
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Brush.horizontalGradient(listOf(Color(0xFFAB3CF7), Brand, Color(0xFF6366F1))), RoundedCornerShape(18.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!isLoading) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(Color.Transparent, Color.White.copy(alpha = 0.30f), Color.Transparent),
-                                        start = androidx.compose.ui.geometry.Offset(sweep * 1000f, 0f),
-                                        end = androidx.compose.ui.geometry.Offset(sweep * 1000f + 240f, 160f)
-                                    )
-                                )
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            Icons.Default.TrackChanges,
+                            null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(20.dp)
                         )
-                    }
-                    if (isLoading) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.TrackChanges, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                            Text("متابعة", color = Color.White, fontWeight = FontWeight.Black, fontSize = 16.sp)
-                        }
+                        Text(
+                            "متابعة",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
                     }
                 }
             }
@@ -1011,7 +998,6 @@ private fun ReelSectionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .shadow(4.dp, RoundedCornerShape(20.dp))
                 .clip(RoundedCornerShape(20.dp))
                 .background(LocalAppColors.current.surface)
                 .border(1.dp, LocalAppColors.current.border.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
@@ -1021,10 +1007,10 @@ private fun ReelSectionCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     modifier = Modifier.size(30.dp)
-                        .background(Brush.linearGradient(GradientBrand), CircleShape),
+                        .background(MaterialTheme.colorScheme.primary, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(number, color = Color.White, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                    Text(number, color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium)
                 }
                 Column {
                     Text(title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Black, fontSize = 16.sp)
@@ -1058,45 +1044,18 @@ private fun VideoPickerCard(onPickVideo: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                val halo by rememberInfiniteTransition(label = "halo").animateFloat(
-                    initialValue = 0.72f, targetValue = 1.28f,
-                    animationSpec = infiniteRepeatable(tween(1700, easing = FastOutSlowInEasing), RepeatMode.Restart),
-                    label = "halo"
-                )
-                Box(
-                    modifier = Modifier
-                        .size(104.dp * halo)
-                        .background(
-                            BrandLight.copy(alpha = ((1.32f - halo) * 0.5f).coerceIn(0f, 0.55f)),
-                            CircleShape
-                        )
-                )
             Box(
                 modifier = Modifier
-                    .size(100.dp)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(BrandLight.copy(alpha = 0.3f), Color.Transparent)
-                        ),
-                        CircleShape
-                    ),
+                    .size(88.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .background(LocalAppColors.current.surfaceVariant, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.VideoLibrary,
-                        contentDescription = "أيقونة",
-                        tint = BrandLight,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-            }
+                Icon(
+                    imageVector = Icons.Default.VideoLibrary,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(40.dp)
+                )
             }
             Spacer(modifier = Modifier.height(AppSpacing.xl))
             Text(
@@ -1117,7 +1076,7 @@ private fun VideoPickerCard(onPickVideo: () -> Unit) {
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(AppRadius.lg))
-                    .background(Brush.linearGradient(GradientBrand))
+                    .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary)))
                     .padding(horizontal = AppSpacing.xl, vertical = AppSpacing.md)
             ) {
                 Text(
@@ -1219,7 +1178,7 @@ private fun VideoPreviewCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             CircularProgressIndicator(
-                                color = BrandLight,
+                                color = MaterialTheme.colorScheme.primary,
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -1235,7 +1194,7 @@ private fun VideoPreviewCard(
                                 .fillMaxWidth()
                                 .height(3.dp)
                                 .clip(RoundedCornerShape(2.dp)),
-                            color = BrandLight,
+                            color = MaterialTheme.colorScheme.primary,
                             trackColor = Color.White.copy(alpha = 0.2f)
                         )
                         if ((processingStep == 1 || isCompressing) && compressProgress > 0f) {
@@ -1252,7 +1211,7 @@ private fun VideoPreviewCard(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(AppSpacing.sm)
-                            .background(Success.copy(alpha = 0.9f), RoundedCornerShape(AppRadius.xs))
+                            .background(LocalAppColors.current.success.copy(alpha = 0.9f), RoundedCornerShape(AppRadius.xs))
                             .padding(horizontal = AppSpacing.sm, vertical = 4.dp)
                     ) {
                         Row(
@@ -1292,7 +1251,7 @@ private fun VideoPreviewCard(
                                 else -> Icons.Default.CheckCircle
                             },
                             contentDescription = null,
-                            tint = if (wasReencoded || probedInfo != null) BrandLight else Success,
+                            tint = if (wasReencoded || probedInfo != null) MaterialTheme.colorScheme.primary else LocalAppColors.current.success,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
@@ -1305,7 +1264,7 @@ private fun VideoPreviewCard(
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (wasReencoded || probedInfo != null) BrandLight else Success
+                            color = if (wasReencoded || probedInfo != null) MaterialTheme.colorScheme.primary else LocalAppColors.current.success
                         )
                     }
                     Spacer(modifier = Modifier.height(AppSpacing.sm))

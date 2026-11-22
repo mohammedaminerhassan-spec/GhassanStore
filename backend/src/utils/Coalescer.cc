@@ -59,8 +59,12 @@ Coalescer::JoinResult Coalescer::join(const std::string& key, Sink sink)
     auto& table = flights();
     const auto now = std::chrono::steady_clock::now();
 
-    // Amortized sweep: only clean table if large and at least kCompletedGraceMs passed since last sweep
-    if (table.size() > 64) {
+    // FIX #4: unconditional time-based sweep — removed the table.size() > 64 guard.
+    // On low-traffic servers the table never grew past 64 keys, so completed flights
+    // holding 40-100 KB payload strings were never evicted from the heap. The sweep
+    // now fires whenever kCompletedGraceMs have elapsed since the last sweep regardless
+    // of current table cardinality, bounding memory growth correctly.
+    {
         auto& lastSweep = lastSweepTime();
         if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSweep).count() >= kCompletedGraceMs) {
             lastSweep = now;

@@ -59,7 +59,6 @@ class MainActivity : ComponentActivity() {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        promptForFullScreenIntentIfNeeded()
         CallSignaling.init(secureStorage, wsClient, appScope)
         MyFirebaseMessagingService.ensureChannels(this)
         callIntentState.value = intent
@@ -146,19 +145,25 @@ class MainActivity : ComponentActivity() {
                 autoAccept = intent.getBooleanExtra(MyFirebaseMessagingService.EXTRA_AUTO_ACCEPT, false)
             )
         )
+        // Only send the user to Android settings when a call is actually
+        // ringing and permission is still missing (once, never on app launch).
+        promptForFullScreenIntentIfNeeded()
     }
     /**
      * On Android 14+ (API 34) USE_FULL_SCREEN_INTENT is no longer granted by
      * default for apps targeting SDK 34+. Without it setFullScreenIntent() is
      * silently dropped and an incoming call only produces a heads-up
-     * notification instead of the ringing call screen. The user has to grant it
-     * manually, so send them to the right settings screen once.
+     * notification instead of the ringing call screen. Ask only when a call is
+     * really incoming, and only once — never on a normal app launch.
      */
     private fun promptForFullScreenIntentIfNeeded() {
         if (Build.VERSION.SDK_INT < 34) return
+        val prefs = try { secureStorage.uiPrefs } catch (_: Exception) { return }
+        if (prefs.getBoolean(KEY_FULL_SCREEN_INTENT_PROMPTED, false)) return
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (nm.canUseFullScreenIntent()) return
+            prefs.edit().putBoolean(KEY_FULL_SCREEN_INTENT_PROMPTED, true).apply()
             val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
                 data = Uri.fromParts("package", packageName, null)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -230,5 +235,8 @@ class MainActivity : ComponentActivity() {
                 android.util.Log.i("PayPal", "payment cancelled by user")
             }
         }
+    }
+    companion object {
+        private const val KEY_FULL_SCREEN_INTENT_PROMPTED = "full_screen_intent_prompted"
     }
 }

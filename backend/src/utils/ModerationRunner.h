@@ -59,4 +59,62 @@ inline services::ModerationResult moderateOnPool(const std::string& title,
     out.reason = "moderation pool unavailable or timed out";
     return out;
 }
+
+// FIX #1 -- non-blocking async moderation for callers that MUST NOT block their
+// calling thread (e.g. chatPool handlers).
+//
+// The old pattern was:
+//   chatPool lambda -> moderateOnPool -> wait_for(5s) -> chatPool thread blocked
+//
+// With this helper the pattern becomes:
+//   chatPool lambda -> moderateOnPoolAsync(cb) -> returns immediately
+//   moderationPool  -> does Groq call -> cb(result)  [on moderationPool thread]
+//   cb enqueues next step back to chatPool (or criticalPool) as needed
+//
+// Usage: call from a chatPool lambda. In your callback, avoid calling back
+// into chatPool synchronously to prevent priority inversion.
+inline bool moderateOnPoolAsync(
+    const std::string& title,
+    const std::string& category,
+    const std::string& description,
+    const std::string& language,
+    long providerTimeoutSeconds,
+    std::function<void(services::ModerationResult)> callback)
+{
+    if (!callback) return false;
+    if (!g_groq) {
+        services::ModerationResult out;
+        out.providerFailed = true;
+        out.reason = "moderation provider unavailable";
+        // g_groq == nullptr is a startup misconfiguration, not a runtime
+        // latency concern -- deliver the result inline.
+        try { callback(std::move(out)); } catch (...) {}
+        return true;
+    }
+    const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
+        [title, category, description, language, providerTimeoutSeconds,
+         cb = std::move(callback)]() mutable {
+            services::ModerationResult result;
+            try {
+                result = g_groq->moderate(title, category, description, language,
+                                          providerTimeoutSeconds);
+            } catch (const std::exception& e) {
+                LOG_WARN << "moderateOnPoolAsync task failed: " << e.what();
+                result.providerFailed = true;
+                result.reason = "moderation exception";
+            } catch (...) {
+                result.providerFailed = true;
+                result.reason = "moderation unknown exception";
+            }
+            try { cb(std::move(result)); } catch (...) {}
+        });
+    if (!queued) {
+        LOG_WARN << "moderateOnPoolAsync: moderationPool saturated, task dropped";
+        services::ModerationResult out;
+        out.providerFailed = true;
+        out.reason = "moderation pool saturated";
+        try { callback(std::move(out)); } catch (...) {}
+    }
+    return queued;
+}
 }

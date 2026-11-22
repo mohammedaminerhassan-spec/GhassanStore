@@ -1,13 +1,32 @@
 #!/bin/sh
 set -e
+# Production migration runner.
+#
+# Local-looking database URLs are refused by default so the production chain
+# can never be pointed at a developer database by accident.
+#
+# The single-VM Oracle Cloud Always Free deployment is the one legitimate
+# exception: there, Postgres runs in the same Compose project and
+# DATABASE_URL looks like postgresql://ghassan:***@db:5432/ghassanstore.
+# Pass --allow-local for that case only, from the production VM. The simplest
+# way to reach a loopback-published database without installing psql on the
+# host is:
+#   docker run --rm --network host --env-file .env \
+#     -v "$PWD/database:/migrations" postgres:15.7-alpine \
+#     sh /migrations/migrate-prod.sh --allow-local
+# with DATABASE_URL pointing at 127.0.0.1:5432 (the db service publishes it
+# on loopback only).
+#
 # Migration backups can contain production PII; make new files owner-only.
 umask 077
 DO_BACKUP=1
+ALLOW_LOCAL=0
 for arg in "$@"; do
   case "$arg" in
     --no-backup) DO_BACKUP=0 ;;
+    --allow-local) ALLOW_LOCAL=1 ;;
     -h|--help)
-      echo "Usage: DATABASE_URL=postgresql://... $0 [--no-backup]"
+      echo "Usage: DATABASE_URL=postgresql://... $0 [--no-backup] [--allow-local]"
       exit 0 ;;
     *) echo "Unknown arg: $arg" >&2; exit 2 ;;
   esac
@@ -16,24 +35,29 @@ if [ -z "$DATABASE_URL" ]; then
   echo "[migrate] FATAL: DATABASE_URL is not set — refusing to run." >&2
   exit 1
 fi
-case "$DATABASE_URL" in
-  *@db:5432/*|*@localhost*|*@127.0.0.1*)
-    _db_shape=$(printf '%s' "$DATABASE_URL" | sed -e 's#://[^@]*@#://***@#' -e 's#?.*$##')
-    echo "[migrate] FATAL: DATABASE_URL looks like a LOCAL database (${_db_shape})." >&2
-    echo "[migrate] This script is for PROD (Neon/Oracle). Use docker-compose volumes for local." >&2
-    exit 1 ;;
-esac
+if [ "$ALLOW_LOCAL" = "1" ]; then
+  echo "[migrate] --allow-local: accepting a same-host database URL (Oracle single-VM layout)."
+else
+  case "$DATABASE_URL" in
+    *@db:5432/*|*@localhost*|*@127.0.0.1*)
+      _db_shape=$(printf '%s' "$DATABASE_URL" | sed -e 's#://[^@]*@#://***@#' -e 's#?.*$##')
+      echo "[migrate] FATAL: DATABASE_URL looks like a LOCAL database (${_db_shape})." >&2
+      echo "[migrate] This script is for PROD (Neon/Oracle). Use docker-compose volumes for local." >&2
+      echo "[migrate] For the single-VM Oracle deployment pass --allow-local." >&2
+      exit 1 ;;
+  esac
+fi
 command -v psql >/dev/null 2>&1 || { echo "[migrate] FATAL: psql not found on PATH." >&2; exit 1; }
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 if [ "$DO_BACKUP" = "1" ]; then
   command -v pg_dump >/dev/null 2>&1 || { echo "[migrate] FATAL: pg_dump not found (needed for pre-migration backup)." >&2; exit 1; }
   BACKUP_FILE="$SCRIPT_DIR/backup-pre-migrate-$STAMP.sql"
-  echo "[migrate] 0/20 backup → $BACKUP_FILE"
+  echo "[migrate] 0/46 backup → $BACKUP_FILE"
   pg_dump "$DATABASE_URL" -F p -f "$BACKUP_FILE"
   echo "[migrate] backup OK ($(wc -c < "$BACKUP_FILE" 2>/dev/null || echo ?) bytes)"
 else
-  echo "[migrate] 0/20 backup SKIPPED (--no-backup)"
+  echo "[migrate] 0/46 backup SKIPPED (--no-backup)"
 fi
 apply() {
   label="$1"; file="$2"; verify_sql="$3"; expected="$4"
@@ -92,7 +116,8 @@ apply "41/45" "41_drop_dead_delivery_tables.sql"       "SELECT count(*) FROM inf
 apply "42/45" "42_reel_moderation_frames.sql"          "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name='moderation_frame_urls' AND data_type='jsonb'" "1"
 apply "43/45" "43_reel_moderation_publish_intent.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name='moderation_publish_intent' AND data_type='boolean'" "1"
 apply "44/45" "44_reel_moderation_claim_lease.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name IN ('moderation_claimed_at','moderation_claim_token')" "2"
-apply "45/45" "45_durable_reel_view_batches.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name='views_last_batch_seq' AND data_type='bigint'" "1"
-echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 45, including durable Reel moderation recovery and replay-safe Reel view batching."
+apply "45/46" "45_durable_reel_view_batches.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name='views_last_batch_seq' AND data_type='bigint'" "1"
+apply "46/46" "46_product_images_and_seq_hardening.sql" "SELECT count(*) FROM pg_trigger WHERE tgname='trg_products_images_json_sync'" "1"
+echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 46, including product image synchronisation and conversation sequence hardening."
 
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"

@@ -21,6 +21,30 @@
 #include "../utils/JsonWrite.h"
 using namespace drogon;
 namespace {
+// All social-login failures used to become 401. A suspended account, a DB
+// outage or a conflicting identity then looked like bad credentials to the
+// client, which cleared the local session and logged the user out.
+static HttpResponsePtr socialLoginErrorResponse(std::string error, const char* fallback) {
+    if (error.empty()) error = fallback;
+    Json::Value out;
+    out["error"] = error;
+    auto r = ::utils::jsonResponse(out);
+    if (error == "Account suspended" || error == "account_suspended") {
+        out["error"] = "account_suspended";
+        r = ::utils::jsonResponse(out);
+        r->setStatusCode(k403Forbidden);
+    } else if (error == "account_exists") {
+        r->setStatusCode(k409Conflict);
+    } else if (error == "internal_error" || error == "Database error" ||
+               error == "service_unavailable" || error == "session_persistence_failed") {
+        out["error"] = "service_unavailable";
+        r = ::utils::jsonResponse(out);
+        r->setStatusCode(k503ServiceUnavailable);
+    } else {
+        r->setStatusCode(k401Unauthorized);
+    }
+    return r;
+}
 class AuthRateLimiter {
 public:
     AuthRateLimiter(const char* ns, int maxAttempts, int windowSec)
@@ -247,6 +271,21 @@ void AuthController::login(const HttpRequestPtr& req, std::function<void(const H
             out["user"] = res.userJson;
             return ::utils::jsonResponse(out);
         }
+        // Do not report a suspended account or an outage as bad credentials:
+        // the client used to log the user out on every 401, so a DB hiccup
+        // looked like "login sometimes does not work".
+        if (res.error == "Account suspended") {
+            out["error"] = "account_suspended";
+            auto response = ::utils::jsonResponse(out);
+            response->setStatusCode(k403Forbidden);
+            return response;
+        }
+        if (res.error == "internal_error" || res.error == "session_persistence_failed") {
+            out["error"] = "service_unavailable";
+            auto response = ::utils::jsonResponse(out);
+            response->setStatusCode(k503ServiceUnavailable);
+            return response;
+        }
         out["error"] = "invalid_credentials";
         auto response = ::utils::jsonResponse(out);
         response->setStatusCode(k401Unauthorized);
@@ -302,11 +341,8 @@ void AuthController::googleLogin(const HttpRequestPtr& req, std::function<void(c
             out["user"] = res.userJson;
             return ::utils::jsonResponse(out);
         }
-        out["error"] = "invalid_google_identity";
         LOG_WARN << "google-login failed: " << res.error;
-        auto response = ::utils::jsonResponse(out);
-        response->setStatusCode(k401Unauthorized);
-        return response;
+        return socialLoginErrorResponse(res.error, "invalid_google_identity");
     }, std::move(cb));
 }
 void AuthController::facebookLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -330,10 +366,7 @@ void AuthController::facebookLogin(const HttpRequestPtr& req, std::function<void
             out["user"] = res.userJson;
             return ::utils::jsonResponse(out);
         }
-        out["error"] = res.error.empty() ? "facebook_auth_failed" : res.error;
-        auto resp = ::utils::jsonResponse(out);
-        resp->setStatusCode(k401Unauthorized);
-        return resp;
+        return socialLoginErrorResponse(res.error, "facebook_auth_failed");
     }, std::move(cb));
 }
 void AuthController::firebaseLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -360,11 +393,8 @@ void AuthController::firebaseLogin(const HttpRequestPtr& req, std::function<void
             out["user"] = res.userJson;
             return ::utils::jsonResponse(out);
         }
-        out["error"] = res.error.empty() ? "firebase_auth_failed" : res.error;
-        LOG_WARN << "firebase-login failed: " << out["error"].asString();
-        auto resp = ::utils::jsonResponse(out);
-        resp->setStatusCode(k401Unauthorized);
-        return resp;
+        LOG_WARN << "firebase-login failed: " << res.error;
+        return socialLoginErrorResponse(res.error, "firebase_auth_failed");
     }, std::move(cb));
 }
 void AuthController::logout(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -777,7 +807,7 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
             }
         } catch (...) { out["error"]="service_unavailable"; auto r=::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
         std::string hash;
-        if (!services::PasswordService::hashPbkdf2(newPassword, hash)) { OPENSSL_cleanse(newPassword.data(), newPassword.size()); out["error"]="password_policy_failed"; auto r=::utils::jsonResponse(out); r->setStatusCode(k400BadRequest); return r; }
+        if (!services::PasswordService::hash(newPassword, hash)) { OPENSSL_cleanse(newPassword.data(), newPassword.size()); out["error"]="password_policy_failed"; auto r=::utils::jsonResponse(out); r->setStatusCode(k400BadRequest); return r; }
         OPENSSL_cleanse(newPassword.data(), newPassword.size());
         try {
             auto trx=db->newTransaction();

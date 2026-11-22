@@ -61,6 +61,7 @@ class ShopRepository @Inject constructor(
     suspend fun fetchMe(): com.example.data.ai.remote.UserDto? = auth.fetchMe()
     suspend fun deleteAccount(): Boolean = auth.deleteAccount()
     fun logout() = auth.logout()
+    suspend fun tryRefreshTokenSilently(): Boolean = auth.tryRefreshTokenSilently()
     suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) =
         auth.updateProfile(name, phone, avatar, cover)
     suspend fun updatePremiumStatus(planId: String, active: Boolean) =

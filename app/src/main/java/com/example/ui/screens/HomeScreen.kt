@@ -195,7 +195,7 @@ fun HomeScreen(
                     onValueChange = { searchQuery = it },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     placeholder = { Text("ابحث عن منتج...", color = LocalAppColors.current.onSurfaceMuted) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BrandLight) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     trailingIcon = {
                         if (searchQuery.isNotBlank()) {
                             IconButton(onClick = { searchQuery = "" }) {
@@ -206,7 +206,7 @@ fun HomeScreen(
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BrandLight,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
                         unfocusedBorderColor = LocalAppColors.current.border,
                         focusedContainerColor = LocalAppColors.current.surfaceVariant,
                         unfocusedContainerColor = LocalAppColors.current.surfaceVariant,
@@ -235,8 +235,8 @@ fun HomeScreen(
                         }
                         pagedProducts.apply {
                             when {
-                                loadState.refresh is androidx.paging.LoadState.Loading -> item { Box(modifier = Modifier.size(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = BrandLight) } }
-                                loadState.append is androidx.paging.LoadState.Loading -> item { CircularProgressIndicator(color = BrandLight, modifier = Modifier.size(24.dp)) }
+                                loadState.refresh is androidx.paging.LoadState.Loading -> item { Box(modifier = Modifier.size(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary) } }
+                                loadState.append is androidx.paging.LoadState.Loading -> item { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp)) }
                             }
                         }
                     }
@@ -293,7 +293,7 @@ fun HomeScreen(
                             text = "عرض الكل",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Brand,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.clickable {
                                 activeCategory = "الكل"
                                 searchQuery = ""
@@ -341,7 +341,7 @@ fun HomeScreen(
                     item {
                         Column(modifier = Modifier.padding(bottom = 8.dp)) {
                             Text(
-                                text = "وصل حديثاً 🔥",
+                                text = "وصل حديثاً",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = LocalAppColors.current.onBackground,
@@ -420,7 +420,7 @@ fun HomeScreen(
                             Box(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                                 contentAlignment = Alignment.Center
-                            ) { CircularProgressIndicator(color = BrandLight) }
+                            ) { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary) }
                         }
                     }
                     if (
@@ -487,13 +487,15 @@ data class BannerData(
 )
 @Composable
 fun HeroBannerCarousel(onBannerClick: (String) -> Unit = {}) {
-    val banners = remember {
+    // Keyed on the colour scheme so switching light/dark refreshes the banner
+    // gradients instead of keeping stale colours from the first composition.
+    val banners = remember(MaterialTheme.colorScheme) {
         listOf(
             BannerData(
                 title = "تسوق كل ما تحتاجه\nمن المغرب",
                 subtitle = "ادعم تجارنا المحليين",
                 cta = "اكتشف الآن",
-                gradient = listOf(Color(0xFF7C3AED), Color(0xFF4C1D95), Color(0xFF2D1B69)),
+                gradient = listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer),
                 drawableRes = com.example.R.drawable.banner_shop,
                 category = "الكل"
             ),
@@ -501,7 +503,7 @@ fun HeroBannerCarousel(onBannerClick: (String) -> Unit = {}) {
                 title = "أحدث الإلكترونيات\nبأسعار مميزة",
                 subtitle = "اكتشف الأجهزة والإلكترونيات",
                 cta = "تسوق الآن",
-                gradient = listOf(Color(0xFF3B82F6), Color(0xFF1E40AF), Color(0xFF0F172A)),
+                gradient = listOf(MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer),
                 drawableRes = com.example.R.drawable.banner_electronics,
                 category = "إلكترونيات"
             ),
@@ -509,7 +511,7 @@ fun HeroBannerCarousel(onBannerClick: (String) -> Unit = {}) {
                 title = "أزياء عصرية\nلكل المناسبات",
                 subtitle = "تشكيلة واسعة من الملابس",
                 cta = "تصفح المجموعة",
-                gradient = listOf(Color(0xFF10B981), Color(0xFF065F46), Color(0xFF064E3B)),
+                gradient = listOf(MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.tertiaryContainer),
                 drawableRes = com.example.R.drawable.banner_fashion,
                 category = "ملابس"
             ),
@@ -517,23 +519,15 @@ fun HeroBannerCarousel(onBannerClick: (String) -> Unit = {}) {
                 title = "لمنزلك الأحلام\nكل ما تحتاجه",
                 subtitle = "أثاث وديكور واحتياجات يومية",
                 cta = "اكتشف المنتجات",
-                gradient = listOf(Color(0xFFF59E0B), Color(0xFF92400E), Color(0xFF78350F)),
+                gradient = listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer),
                 drawableRes = com.example.R.drawable.banner_home_deals,
                 category = "منازل"
             )
         )
     }
     val pagerState = rememberPagerState(pageCount = { banners.size })
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(4000)
-            val nextPage = (pagerState.currentPage + 1) % banners.size
-            scope.launch {
-                pagerState.animateScrollToPage(nextPage)
-            }
-        }
-    }
+    // No auto-advance: a static, swipeable hero avoids a 4-second recomposition
+    // loop on a weak device and respects the user's reading pace.
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -722,7 +716,7 @@ fun HomeAppBar(
                         modifier = Modifier
                             .offset(x = 4.dp, y = (-4).dp)
                             .size(18.dp)
-                            .background(Color(0xFFEF4444), CircleShape)
+                            .background(MaterialTheme.colorScheme.error, CircleShape)
                             .border(1.5.dp, Color.White, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
@@ -761,7 +755,6 @@ fun HomeAppBar(
                 onClick = onOpenDrawer,
                 modifier = Modifier
                     .size(42.dp)
-                    .shadow(4.dp, CircleShape, spotColor = Brand.copy(alpha = 0.25f))
                     .background(LocalAppColors.current.surfaceVariant.copy(alpha = 0.9f), CircleShape)
                     .border(1.dp, Color.White.copy(alpha = 0.06f), CircleShape)
             ) {
@@ -800,7 +793,7 @@ fun SearchSuggestionsDropdown(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = Brand, modifier = Modifier.size(14.dp))
+                        Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
                         Text(text = "اقتراحات", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Bold)
                     }
                     filteredSuggestions.take(4).forEach { suggestion ->
@@ -833,7 +826,7 @@ fun SearchSuggestionsDropdown(
                             Icon(Icons.Default.History, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(14.dp))
                             Text(text = "سجل البحث", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Bold)
                         }
-                        Text(text = "مسح", style = MaterialTheme.typography.labelSmall, color = Error, modifier = Modifier.clickable { onClearHistory() })
+                        Text(text = "مسح", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.clickable { onClearHistory() })
                     }
                     searchHistory.take(5).forEach { histItem ->
                         Row(
@@ -874,11 +867,11 @@ fun CategoryRow(
     val surfaceVariant = LocalAppColors.current.surfaceVariant
     val categories = remember(surfaceVariant) {
         listOf(
-            CategoryData("سيارات", Icons.Default.DirectionsCar, Brand, surfaceVariant),
-            CategoryData("إلكترونيات", Icons.Default.PhoneAndroid, Brand, surfaceVariant),
-            CategoryData("ملابس", Icons.Default.Checkroom, Brand, surfaceVariant),
-            CategoryData("منازل", Icons.Default.Home, Brand, surfaceVariant),
-            CategoryData("المزيد", Icons.Default.GridView, Brand, surfaceVariant)
+            CategoryData("سيارات", Icons.Default.DirectionsCar, MaterialTheme.colorScheme.primary, surfaceVariant),
+            CategoryData("إلكترونيات", Icons.Default.PhoneAndroid, MaterialTheme.colorScheme.primary, surfaceVariant),
+            CategoryData("ملابس", Icons.Default.Checkroom, MaterialTheme.colorScheme.primary, surfaceVariant),
+            CategoryData("منازل", Icons.Default.Home, MaterialTheme.colorScheme.primary, surfaceVariant),
+            CategoryData("المزيد", Icons.Default.GridView, MaterialTheme.colorScheme.primary, surfaceVariant)
         )
     }
     Column {
@@ -905,7 +898,7 @@ fun CategoryRow(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(AppRadius.md),
-                        color = if (isSelected) Brand else LocalAppColors.current.surfaceVariant,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else LocalAppColors.current.surfaceVariant,
                         modifier = Modifier.size(52.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -920,7 +913,7 @@ fun CategoryRow(
                     Text(
                         text = category.name,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isSelected) Brand else LocalAppColors.current.onSurfaceMuted,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceMuted,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                     )
                 }
@@ -1007,11 +1000,11 @@ fun EmptyProductsState(showOnlyFavorites: Boolean) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.FavoriteBorder, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(36.dp))
+                Icon(Icons.Default.FavoriteBorder, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(36.dp))
                 Text(text = "مفضلتك فارغة حالياً", color = LocalAppColors.current.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 Text(
                     text = "تصفح ريلز المنتجات وقم بالإعجاب بها لتظهر هنا كوصول سريع لمنتجاتك المفضلة!",
-                    color = Color.Gray,
+                    color = LocalAppColors.current.onSurfaceMuted,
                     fontSize = 11.sp,
                     textAlign = TextAlign.Center,
                     lineHeight = 18.sp,
@@ -1028,15 +1021,15 @@ fun EmptyProductsState(showOnlyFavorites: Boolean) {
                     modifier = Modifier
                         .size(80.dp)
                         .background(
-                            Brush.radialGradient(colors = listOf(Brand.copy(alpha = 0.2f), Color.Transparent)),
+                            Brush.radialGradient(colors = listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), Color.Transparent)),
                             CircleShape
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Search, contentDescription = "فارغ", tint = Brand.copy(alpha = 0.8f), modifier = Modifier.size(40.dp))
+                    Icon(Icons.Default.Search, contentDescription = "فارغ", tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f), modifier = Modifier.size(40.dp))
                 }
                 Text(text = "لا توجد منتجات مطابقة", color = LocalAppColors.current.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text(text = "جرب البحث بكلمات مختلفة أو تصفح فئات أخرى.", color = Color.LightGray, fontSize = 12.sp, textAlign = TextAlign.Center)
+                Text(text = "جرب البحث بكلمات مختلفة أو تصفح فئات أخرى.", color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, textAlign = TextAlign.Center)
             }
         }
     }
@@ -1100,7 +1093,7 @@ fun ProductItemCard(
                     if (isBarcode) {
                         Box(
                             modifier = Modifier.align(Alignment.TopStart).padding(AppSpacing.xs)
-                                .background(Success, RoundedCornerShape(AppRadius.xs)).padding(horizontal = AppSpacing.xs, vertical = 2.dp)
+                                .background(LocalAppColors.current.success, RoundedCornerShape(AppRadius.xs)).padding(horizontal = AppSpacing.xs, vertical = 2.dp)
                         ) {
                             Text("باركود", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                         }
@@ -1125,8 +1118,8 @@ fun ProductItemCard(
                         .padding(top = 6.dp, end = 6.dp)
                         .size(40.dp)
                         .background(
-                            if (isFavorite) Brush.linearGradient(listOf(Color(0xFFEC4899), Color(0xFFEF4444)))
-                            else Brush.linearGradient(listOf(Color.Black.copy(alpha = 0.45f), Color.Black.copy(alpha = 0.45f))),
+                            if (isFavorite) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
                             CircleShape
                         )
                         .border(0.5.dp, Color.White.copy(alpha = 0.25f), CircleShape)
@@ -1156,13 +1149,13 @@ fun ProductItemCard(
                 ) {
                     Text(
                         text = "${product.price} $formattedCurrency",
-                        color = Color(0xFFFBBF24),
+                        color = LocalAppColors.current.warning,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 15.sp
                     )
                     if (product.rating > 0) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Icon(Icons.Default.Star, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(12.dp))
+                            Icon(Icons.Default.Star, null, tint = LocalAppColors.current.warning, modifier = Modifier.size(12.dp))
                             Text("${product.rating}", fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.SemiBold)
                         }
                     }
@@ -1181,7 +1174,7 @@ fun ProductItemCard(
                             text = if (product.quantity <= 0) "نفد" else "باقي ${product.quantity}",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (product.quantity <= 0) Error else Color(0xFFF59E0B),
+                            color = if (product.quantity <= 0) MaterialTheme.colorScheme.error else LocalAppColors.current.warning,
                         )
                     }
                 }

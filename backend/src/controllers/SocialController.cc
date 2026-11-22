@@ -447,7 +447,10 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
     }
 }
 void SocialController::addComment(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
-    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
+    // FIX #2: addComment is a DB INSERT + up-to-7s AI moderation blocking wait.
+    // It was wrongly on readPool(), starving fast product/reel GET requests.
+    // Move to criticalPool() which tolerates heavier, write-oriented tasks.
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, reelId](auto&& workerCb) {
             this->addCommentBlocking(req, std::move(workerCb), reelId);
         },
@@ -692,7 +695,10 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
     }
 }
 void SocialController::listMerchants(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    // FIX #2: listMerchants is a read-only SELECT paginated browse.
+    // It was wrongly on criticalPool(), competing with payments and auth.
+    // Move to readPool() where it belongs.
+    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req](auto&& workerCb) {
             this->listMerchantsBlocking(req, std::move(workerCb));
         },

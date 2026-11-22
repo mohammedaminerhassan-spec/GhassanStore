@@ -35,13 +35,20 @@ class SessionState(
         val loggedInEmail = secureStorage.getString(StorageKeys.LOGGED_IN_EMAIL, null)
         val loggedInName = secureStorage.getString(StorageKeys.LOGGED_IN_NAME, null)
         val canonicalId = loggedInUserId?.takeIf { it.isNotBlank() }
-        if (!token.isNullOrBlank() && !canonicalId.isNullOrBlank() && !loggedInName.isNullOrBlank()) {
+        // A server response with an empty `name` used to make the next cold
+        // start fall through to Login even though a valid token and userId
+        // were still stored. Token + userId are the session contract; the
+        // display name is cosmetic and falls back to email, then to the id.
+        if (!token.isNullOrBlank() && !canonicalId.isNullOrBlank()) {
             val phone = secureStorage.getString(StorageKeys.LOGGED_IN_PHONE, "") ?: ""
             val avatar = secureStorage.getString(StorageKeys.LOGGED_IN_AVATAR, "") ?: ""
             val cover = secureStorage.getString(StorageKeys.LOGGED_IN_COVER, "") ?: ""
+            val displayName = loggedInName?.takeIf { it.isNotBlank() }
+                ?: loggedInEmail?.takeIf { it.isNotBlank() }
+                ?: canonicalId
             _currentUser.value = MerchantEntity(
                 id = canonicalId,
-                name = loggedInName,
+                name = displayName,
                 phone = phone,
                 email = loggedInEmail ?: "",
                 avatarUri = avatar,
@@ -50,9 +57,13 @@ class SessionState(
                 productsCount = 0,
                 reelsCount = 0
             )
-            scope.launch {
-                val existing = shopDao.getMerchantById(canonicalId)
-                if (existing != null) _currentUser.value = existing
+            scope.launch(Dispatchers.IO) {
+                // A Room failure during session restore must not escape into the
+                // application scope (it used to crash the process). The offline
+                // merchant created above stays valid until the DB row is read.
+                runCatching { shopDao.getMerchantById(canonicalId) }
+                    .getOrNull()
+                    ?.let { _currentUser.value = it }
             }
             try { com.example.data.sync.SyncBroadcastReceiver.registerNetworkCallback(context.applicationContext) } catch (_: Exception) {}
         } else {

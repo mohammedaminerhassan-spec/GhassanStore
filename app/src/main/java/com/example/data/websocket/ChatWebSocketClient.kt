@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -107,6 +108,12 @@ class ChatWebSocketClient @Inject constructor(
     var onReconnected: (() -> Unit)? = null
     fun connect(url: String) {
         if (secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) return
+        // A malformed BASE_URL used to throw from Request.Builder().url() on
+        // every reconnect attempt. Fail once, quietly, instead.
+        if (url.toHttpUrlOrNull() == null) {
+            Log.w("ChatWS", "refusing to connect to an invalid WebSocket URL")
+            return
+        }
         if (targetUrl == url && webSocket != null && _connectionState.value) return
         targetUrl = url
         scope = appScope
@@ -115,6 +122,7 @@ class ChatWebSocketClient @Inject constructor(
         doConnect()
     }
     private fun doConnect() {
+        try {
         webSocket?.close(1000, "Reconnecting")
         webSocket = null
         _connectionState.value = false
@@ -234,6 +242,18 @@ class ChatWebSocketClient @Inject constructor(
                 if (code != 1000) scheduleReconnect()
             }
         })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            // OkHttp can throw synchronously for a bad URL or a broken DNS
+            // lookup. On offline phones this repeated on every reconnect and
+            // escaped into the application scope, killing the process.
+            webSocket = null
+            _connectionState.value = false
+            Log.w("ChatWS", "connect failed: ${t.message}")
+            _events.tryEmit(ChatWsEvent.Error("تعذر الاتصال بالمحادثة. تحقق من الاتصال."))
+            scheduleReconnect()
+        }
     }
     fun subscribeToConversation(conversationId: String) {
         synchronized(subscribedConversations) {
@@ -340,6 +360,8 @@ class ChatWebSocketClient @Inject constructor(
         return try { ws.send(json.toString()) } catch (_: Throwable) { false }
     }
     private fun scheduleReconnect() {
+        // No token (logged out) or no scope (not connected yet): nothing to retry.
+        if (secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) return
         reconnectJob?.cancel()
         val delay = calculateBackoff()
         reconnectAttempt++
@@ -347,7 +369,13 @@ class ChatWebSocketClient @Inject constructor(
         reconnectJob = scope?.launch {
             kotlinx.coroutines.delay(delay)
             if (gen != generation.get()) return@launch
-            doConnect()
+            try {
+                doConnect()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w("ChatWS", "reconnect failed: ${t.message}")
+            }
         }
     }
     private fun calculateBackoff(): Long {

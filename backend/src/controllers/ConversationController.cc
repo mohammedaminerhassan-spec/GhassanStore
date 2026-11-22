@@ -433,41 +433,25 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     }
     const std::string blobJson =
         wantsLocation ? compactJson(locObj) : productJson;
-    auto* replyLoop = ::utils::reactorLoop();
-    ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
-        [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
-         thumbnailUrl, blobJson, replyLoop](auto&& done) {
-            if (!::utils::callerActive(uid)) { done(::utils::accountSuspendedResponse()); return; }
-            // The transaction handle is declared outside the try block so that
-            // the catch clauses can roll it back explicitly. Drogon COMMITS a
-            // transaction whose destructor runs without an explicit commit or
-            // rollback, which used to commit the conversation sequence bump
-            // even though the message row had never been inserted.
-            std::shared_ptr<drogon::orm::Transaction> trx;
-            try {
-                auto db = dbClient();
-                if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
-                if (g_groq && !text.empty()) {
-                    services::ModerationResult mod;
-                    try {
-                        mod = ::utils::moderateOnPool("رسالة", "", text, "ar", 4, 5);
-                    } catch (...) {}
-                    // Same semantics as the WebSocket send path: a provider outage
-                    // is a retryable infrastructure failure, not a policy verdict.
-                    if (mod.providerFailed) {
-                        const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-                        if (!permissive || std::string(permissive) != "1") {
-                            done(errorResp(k503ServiceUnavailable, "moderation_unavailable"));
-                            return;
-                        }
-                    } else if (!mod.isSafe) {
-                        done(errorResp(k422UnprocessableEntity, "content_policy_violation"));
-                        return;
-                    }
-                }
-                trx = db->newTransaction();
-                if (!trx) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
-                try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
+    auto* replyLoop = drogon::app().getLoop();
+    auto continuePersistence = [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
+                                thumbnailUrl, blobJson, replyLoop](std::function<void(const HttpResponsePtr&)>&& workerCb) {
+        ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
+            [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
+             thumbnailUrl, blobJson, replyLoop](auto&& done) {
+                if (!::utils::callerActive(uid)) { done(::utils::accountSuspendedResponse()); return; }
+                // The transaction handle is declared outside the try block so that
+                // the catch clauses can roll it back explicitly. Drogon COMMITS a
+                // transaction whose destructor runs without an explicit commit or
+                // rollback, which used to commit the conversation sequence bump
+                // even though the message row had never been inserted.
+                std::shared_ptr<drogon::orm::Transaction> trx;
+                try {
+                    auto db = dbClient();
+                    if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
+                    trx = db->newTransaction();
+                    if (!trx) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
+                    try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
                 auto memberRows = trx->execSqlSync(
                     "SELECT user1_id,user2_id,"
                     "COALESCE(other_user_name,'') AS peer_name,"
@@ -621,7 +605,36 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 LOG_ERROR << "send message failed: unknown exception";
                 done(errorResp(k503ServiceUnavailable, "message_send_failed"));
             }
-        }, std::move(cb), ::utils::Governor::Class::Heavy);
+        }, std::move(workerCb), ::utils::Governor::Class::Heavy);
+    };
+    if (g_groq && !text.empty()) {
+        auto cbHolder = std::make_shared<std::function<void(const HttpResponsePtr&)>>(std::move(cb));
+        const bool queued = ::utils::moderateOnPoolAsync(
+            "رسالة", "", text, "ar", 4,
+            [continuePersistence, cbHolder](services::ModerationResult mod) mutable {
+                if (mod.providerFailed) {
+                    const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
+                    if (!permissive || std::string(permissive) != "1") {
+                        if (*cbHolder) (*cbHolder)(errorResp(k503ServiceUnavailable, "moderation_unavailable"));
+                        return;
+                    }
+                } else if (!mod.isSafe) {
+                    if (*cbHolder) (*cbHolder)(errorResp(k422UnprocessableEntity, "content_policy_violation"));
+                    return;
+                }
+                if (*cbHolder) continuePersistence(std::move(*cbHolder));
+            });
+        if (!queued) {
+            const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
+            if (permissive && std::string(permissive) == "1") {
+                if (*cbHolder) continuePersistence(std::move(*cbHolder));
+            } else {
+                if (*cbHolder) (*cbHolder)(errorResp(k503ServiceUnavailable, "moderation_unavailable"));
+            }
+        }
+    } else {
+        continuePersistence(std::move(cb));
+    }
 }
 void ConversationController::markRead(const drogon::HttpRequestPtr& req,
                                        std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id) {

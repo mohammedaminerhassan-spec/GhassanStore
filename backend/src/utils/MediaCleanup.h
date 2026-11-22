@@ -33,6 +33,10 @@ public:
     // Public media fields must not point at private/temp routes or paths that
     // escape their upload directory through dot-segments/percent-encoding.
     static bool isAllowedPublicMediaUrl(const std::string& u, bool allowEmpty);
+    // Same checks, but also accepts a relative /uploads/products/... path.
+    // Those URLs are served by nginx and are the normal result of a local
+    // upload when no CDN_BASE_URL is configured.
+    static bool isAllowedPublicMediaReference(const std::string& u, bool allowEmpty);
     static bool isSafePublicMediaPath(const std::string& u);
     static bool validateFileSignature(const std::string& path, const std::string& ext, long long fileSize);
     static bool validateRemoteFileSignature(const std::string& ext, long long fileSize,

@@ -19,16 +19,21 @@ fun AudioWaveformVisualizer(
     barWidth: Dp = 4.dp,
     barGap: Dp = 4.dp
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "waveform")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave_phase"
-    )
+    val phase = if (isActive) {
+        val infiniteTransition = rememberInfiniteTransition(label = "waveform")
+        val animatedPhase by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2 * Math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(2000, easing = LinearEasing), // Reduced from 1200ms to 2000ms for lower CPU
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "wave_phase"
+        )
+        animatedPhase
+    } else {
+        0f
+    }
     Canvas(modifier = modifier) {
         val totalBarWidth = barWidth.toPx()
         val totalGap = barGap.toPx()

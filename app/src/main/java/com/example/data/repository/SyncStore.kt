@@ -57,8 +57,11 @@ class SyncStore(
                         val created = resp.body()
                         val createdStatus = created?.moderationStatus?.trim()?.lowercase()
                             ?.takeIf { it == "approved" || it == "pending" || it == "rejected" }
-                        val stateKnown = created != null && created.id == serverId && createdStatus != null
-                        val isVisible = stateKnown && created!!.isVisible && createdStatus == "approved"
+                        // No `!!`: a server that returns a malformed/empty body
+                        // must downgrade the local product to "unknown", not
+                        // crash the sync worker and kill the app offline.
+                        val isVisible = created != null && created.id == serverId &&
+                            created.isVisible && createdStatus == "approved"
                         shopDao.insertProduct(
                             p.copy(
                                 id = serverId,
@@ -66,7 +69,7 @@ class SyncStore(
                                 imagesUris = remoteImages,
                                 barcodeImageUri = remoteBarcode,
                                 isVisible = isVisible,
-                                moderationStatus = if (stateKnown) createdStatus!! else "unknown"
+                                moderationStatus = createdStatus ?: "unknown"
                             )
                         )
                     } else {

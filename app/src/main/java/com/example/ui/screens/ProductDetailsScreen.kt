@@ -110,7 +110,7 @@ fun ProductDetailsScreen(
                 modifier = Modifier.padding(AppSpacing.xl)
             ) {
                 if (remoteLoading) {
-                    CircularProgressIndicator(color = BrandLight)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     Text("جاري تحميل المنتج...", color = LocalAppColors.current.onSurface)
                 } else {
                     Icon(
@@ -157,7 +157,7 @@ fun ProductDetailsScreen(
     var orderQuantity by remember(productId) { mutableStateOf(1) }
     val isFavorite = remember(favoriteIds, productId) { productId in favoriteIds }
     val maxOrderable = remember(product) { product.quantity.coerceAtLeast(1) }
-    val canOrder = product.quantity <= 0
+    val isOutOfStock = product.quantity <= 0
     if (showMapDialog) {
         ProductLocationDialog(
             productTitle = product.title,
@@ -205,7 +205,7 @@ fun ProductDetailsScreen(
                         .size(220.dp)
                         .background(Color.White, RoundedCornerShape(16.dp))
                         .padding(12.dp)
-                        .border(2.dp, BrandLight, RoundedCornerShape(16.dp)),
+                        .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     val large = qrBitmapLarge
@@ -236,7 +236,7 @@ fun ProductDetailsScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(product.title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text("${product.price} ${product.currency} • ${product.category}", color = BrandLight, fontSize = 12.sp)
+                                Text("${product.price} ${product.currency} • ${product.category}", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                             }
                         }
                         Text(product.description.take(120), color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, lineHeight = 16.sp)
@@ -273,7 +273,7 @@ fun ProductDetailsScreen(
                         Icon(
                             imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                             contentDescription = if (isFavorite) "إزالة من المفضلة" else "إضافة إلى المفضلة",
-                            tint = if (isFavorite) Error else LocalAppColors.current.onSurface
+                            tint = if (isFavorite) MaterialTheme.colorScheme.error else LocalAppColors.current.onSurface
                         )
                     }
                     IconButton(
@@ -309,7 +309,7 @@ fun ProductDetailsScreen(
                 // unit even though the backend supports a quantity and the
                 // product carries a stock level, so a buyer could never order
                 // more than one item.
-                if (!canOrder) {
+                if (!isOutOfStock) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -345,7 +345,7 @@ fun ProductDetailsScreen(
                                 Icon(
                                     Icons.Default.Remove,
                                     contentDescription = "إنقاص الكمية",
-                                    tint = if (orderQuantity > 1) BrandLight else LocalAppColors.current.onSurfaceDim,
+                                    tint = if (orderQuantity > 1) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
@@ -365,7 +365,7 @@ fun ProductDetailsScreen(
                                 Icon(
                                     Icons.Default.Add,
                                     contentDescription = "زيادة الكمية",
-                                    tint = if (orderQuantity < maxOrderable) BrandLight else LocalAppColors.current.onSurfaceDim,
+                                    tint = if (orderQuantity < maxOrderable) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
@@ -399,10 +399,10 @@ fun ProductDetailsScreen(
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(AppRadius.md),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Brand,
+                        containerColor = MaterialTheme.colorScheme.primary,
                         disabledContainerColor = LocalAppColors.current.surfaceHigh
                     ),
-                    enabled = !isOrdering && !canOrder
+                    enabled = !isOrdering && !isOutOfStock
                 ) {
                     if (isOrdering) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
@@ -410,7 +410,7 @@ fun ProductDetailsScreen(
                         Icon(Icons.Default.ShoppingBag, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (canOrder) "نفدت الكمية" else "طلب ${orderQuantity.toString()}",
+                            text = if (isOutOfStock) "نفدت الكمية" else "طلب ${orderQuantity.toString()}",
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp
                         )
@@ -441,12 +441,12 @@ fun ProductDetailsScreen(
                     },
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(AppRadius.md),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Brand),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Brand),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                     enabled = !isChatting
                 ) {
                     if (isChatting) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = BrandLight, strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp)
                     } else {
                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -563,7 +563,7 @@ fun ProductDetailsScreen(
                     )
                     Text(
                         text = "${product.price} ${product.currency}",
-                        color = Brand,
+                        color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold
                     )
@@ -572,22 +572,27 @@ fun ProductDetailsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .background(Brand.copy(alpha = 0.2f), RoundedCornerShape(AppRadius.sm))
+                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(AppRadius.sm))
                             .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs)
                     ) {
                         Text(
                             text = product.category,
-                            color = BrandLight,
+                            color = MaterialTheme.colorScheme.primary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Star, contentDescription = "التقييم", tint = Warning, modifier = Modifier.size(14.dp))
+                        Icon(
+                            Icons.Default.Star,
+                            contentDescription = "التقييم",
+                            tint = LocalAppColors.current.warning,
+                            modifier = Modifier.size(14.dp)
+                        )
                         Spacer(Modifier.width(2.dp))
                         Text(
                             text = String.format("%.1f", product.rating),
-                            color = Warning,
+                            color = LocalAppColors.current.warning,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -595,18 +600,19 @@ fun ProductDetailsScreen(
                     // Stock state is part of the buyer's decision, but it was
                     // only revealed in the bottom bar after the product had
                     // already been read.
-                    if (!canOrder) {
+                    if (!isOutOfStock) {
                         Box(
                             modifier = Modifier
                                 .background(
-                                    if (maxOrderable <= 3) Warning.copy(alpha = 0.18f) else Success.copy(alpha = 0.18f),
+                                    if (maxOrderable <= 3) LocalAppColors.current.warning.copy(alpha = 0.18f)
+                                    else LocalAppColors.current.success.copy(alpha = 0.18f),
                                     RoundedCornerShape(AppRadius.sm)
                                 )
                                 .padding(horizontal = AppSpacing.sm, vertical = AppSpacing.xs)
                         ) {
                             Text(
                                 text = if (maxOrderable <= 3) "آخر $maxOrderable قطع" else "متوفر: $maxOrderable",
-                                color = if (maxOrderable <= 3) Warning else Success,
+                                color = if (maxOrderable <= 3) LocalAppColors.current.warning else LocalAppColors.current.success,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -614,21 +620,19 @@ fun ProductDetailsScreen(
                     } else {
                         Box(
                             modifier = Modifier
-                                .background(Error.copy(alpha = 0.16f), RoundedCornerShape(AppRadius.sm))
+                                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.16f), RoundedCornerShape(AppRadius.sm))
                                 .padding(horizontal = AppSpacing.sm, vertical = AppSpacing.xs)
                         ) {
                             Text(
                                 text = "نفدت الكمية",
-                                color = Error,
+                                color = MaterialTheme.colorScheme.error,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(24.dp))
-                Text("الوصف", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(8.dp))
+                DetailSectionTitle("الوصف")
                 Text(
                     text = product.description.ifEmpty { "لا يوجد وصف لهذا المنتج." },
                     color = LocalAppColors.current.onSurfaceMuted,
@@ -636,9 +640,7 @@ fun ProductDetailsScreen(
                     lineHeight = 22.sp
                 )
                 if (hasLocation) {
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Text("الموقع الجغرافي ورمز QR", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(8.dp))
+                    DetailSectionTitle("الموقع ورمز QR")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -654,7 +656,7 @@ fun ProductDetailsScreen(
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Icon(Icons.Default.LocationOn, null, tint = BrandLight, modifier = Modifier.size(22.dp))
+                                    Icon(Icons.Default.LocationOn, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = product.address.ifBlank { "عرض الموقع" },
@@ -665,7 +667,7 @@ fun ProductDetailsScreen(
                                         if (product.commercialZone.isNotBlank()) {
                                             Text(
                                                 text = product.commercialZone,
-                                                color = BrandLight.copy(alpha = 0.9f),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
                                                 fontSize = 12.sp,
                                                 maxLines = 1,
                                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
@@ -707,7 +709,7 @@ fun ProductDetailsScreen(
                                     )
                                 }
                                 Text(product.title.take(12), color = LocalAppColors.current.onBackground, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                Box(modifier = Modifier.background(BrandLight, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                Box(modifier = Modifier.background(MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
                                     Text("قراءة", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
@@ -715,9 +717,7 @@ fun ProductDetailsScreen(
                     }
                 }
                 if (product.barcodeImageUri.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Text("باركود المنتج الحقيقي", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(8.dp))
+                    DetailSectionTitle("باركود المنتج")
                     Text("QR مربع أو باركود مخطط — اضغط على الصورة لعرضها بحجم كبير", color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(10.dp))
                     Box(
@@ -725,7 +725,7 @@ fun ProductDetailsScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color.White)
-                            .border(1.dp, BrandLight.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
                             .clickable { onBarcodeClick?.invoke(product.id) }
                             .padding(16.dp),
                         contentAlignment = Alignment.Center
@@ -748,9 +748,7 @@ fun ProductDetailsScreen(
                     }
                 }
                 if (hasSocial) {
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Text("تواصل مع البائع", color = LocalAppColors.current.onBackground, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(10.dp))
+                    DetailSectionTitle("تواصل مع البائع")
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (whatsappNumber.isNotBlank()) {
                             ContactChip(
@@ -758,7 +756,7 @@ fun ProductDetailsScreen(
                                 label = "واتساب",
                                 sub = whatsappNumber,
                                 icon = Icons.AutoMirrored.Filled.Chat,
-                                color = Color(0xFF25D366),
+                                color = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     try {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?phone=$whatsappNumber")))
@@ -772,7 +770,7 @@ fun ProductDetailsScreen(
                                 label = "فيسبوك",
                                 sub = "الصفحة الرسمية",
                                 icon = Icons.Default.ThumbUp,
-                                color = Color(0xFF1877F2),
+                                color = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     try {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(product.facebookLink)))
@@ -786,7 +784,7 @@ fun ProductDetailsScreen(
                                 label = "انستغرام",
                                 sub = "الحساب الرسمي",
                                 icon = Icons.Default.CameraAlt,
-                                color = Color(0xFFE1306C),
+                                color = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     try {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(product.instagramLink)))
@@ -796,17 +794,18 @@ fun ProductDetailsScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(24.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("البائع", color = LocalAppColors.current.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = { onNavigateToProfile?.invoke(product.merchantId) }) {
-                        Text("استكشاف المزيد", color = BrandLight, fontWeight = FontWeight.Bold)
+                DetailSectionTitle(
+                    title = "البائع",
+                    action = {
+                        TextButton(onClick = { onNavigateToProfile?.invoke(product.merchantId) }) {
+                            Text(
+                                "استكشاف المزيد",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
-                }
+                )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -821,7 +820,7 @@ fun ProductDetailsScreen(
                     AsyncImage(
                         model = product.logoUri.ifBlank { "default" },
                         contentDescription = "الصورة الشخصية",
-                        modifier = Modifier.size(48.dp).clip(CircleShape).border(1.dp, BrandLight, CircleShape),
+                        modifier = Modifier.size(48.dp).clip(CircleShape).border(1.dp, MaterialTheme.colorScheme.primary, CircleShape),
                         contentScale = ContentScale.Crop
                     )
                     Column {
@@ -836,7 +835,7 @@ fun ProductDetailsScreen(
                             // "certified seller" regardless of the actual
                             // verification state.
                             text = "بائع على Ghassanstore",
-                            color = BrandLight,
+                            color = MaterialTheme.colorScheme.primary,
                             fontSize = 12.sp
                         )
                     }
@@ -846,6 +845,36 @@ fun ProductDetailsScreen(
         }
     }
 }
+/** One consistent section header for the product detail page. */
+@Composable
+private fun DetailSectionTitle(
+    title: String,
+    action: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = AppSpacing.xl, bottom = AppSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 3.dp, height = 18.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(MaterialTheme.colorScheme.primary)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = LocalAppColors.current.onBackground,
+            modifier = Modifier.weight(1f)
+        )
+        action?.invoke()
+    }
+}
+
 @Composable
 private fun ContactChip(
     modifier: Modifier,
@@ -935,7 +964,7 @@ private fun ProductLocationDialog(
                     .padding(16.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.LocationOn, null, tint = BrandLight, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Default.LocationOn, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -952,7 +981,7 @@ private fun ProductLocationDialog(
                         )
                     }
                     TextButton(onClick = onDismiss) {
-                        Text("إغلاق", color = BrandLight)
+                        Text("إغلاق", color = MaterialTheme.colorScheme.primary)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -977,8 +1006,8 @@ private fun ProductLocationDialog(
                             .padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        LegendDot(Color(0xFF7C3AED), "موقع المنتج")
-                        if (myLocation != null) LegendDot(Color(0xFF10B981), "موقعك الحالي")
+                        LegendDot(MaterialTheme.colorScheme.primary, "موقع المنتج")
+                        if (myLocation != null) LegendDot(LocalAppColors.current.success, "موقعك الحالي")
                     }
                     FloatingActionButton(
                         onClick = {
@@ -991,7 +1020,7 @@ private fun ProductLocationDialog(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(12.dp),
-                        containerColor = Color(0xFF10B981),
+                        containerColor = LocalAppColors.current.success,
                         contentColor = Color.White,
                         shape = CircleShape,
                         elevation = FloatingActionButtonDefaults.elevation(6.dp)
@@ -1017,7 +1046,7 @@ private fun ProductLocationDialog(
                         .padding(12.dp)
                 ) {
                     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Default.Place, null, tint = BrandLight, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Place, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = detailedAddress.ifBlank { "العنوان الدقيق" },
@@ -1029,7 +1058,7 @@ private fun ProductLocationDialog(
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     "المنطقة التجارية: $commercialZone",
-                                    color = BrandLight,
+                                    color = MaterialTheme.colorScheme.primary,
                                     fontSize = 12.sp
                                 )
                             }
@@ -1037,7 +1066,7 @@ private fun ProductLocationDialog(
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     "موقعك: $myLocationAddress",
-                                    color = Color(0xFF10B981),
+                                    color = LocalAppColors.current.success,
                                     fontSize = 12.sp
                                 )
                             }

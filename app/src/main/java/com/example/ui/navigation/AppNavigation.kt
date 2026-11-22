@@ -149,7 +149,11 @@ fun AppNavigation() {
                 if (showAddDialog) {
                     AddProductBottomSheet(navController = navController, onDismiss = { showAddDialog = false })
                 }
-                val startDestination = remember(user) { if (user == null) Screen.Login.route else Screen.Home.route }
+                // NavHost builds its graph once. Re-keying startDestination on
+                // `user` reset the graph whenever the session flickered (e.g.
+                // an offline restore), dropping the user on Login even with a
+                // valid local session. Navigation is handled by the effect below.
+                val startDestination = remember { if (user == null) Screen.Login.route else Screen.Home.route }
                 fun isPublicRoute(route: String?): Boolean {
                     if (route == null) return true
                     if (route == Screen.Login.route) return true

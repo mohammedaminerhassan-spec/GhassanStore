@@ -1,3 +1,23 @@
+# =============================================================================
+# GhassanStore backend — single-host Compose stack
+# =============================================================================
+# Sizing target: Oracle Cloud Always Free "VM.Standard.A1.Flex" (Arm64).
+#   * The free A1 allowance is 2 OCPU / 12 GB total. Oracle reduced it from
+#     4 OCPU / 24 GB in June 2026, so older tutorials and older revisions of
+#     this file still assume 4 cores and 24 GB.
+#   * The CPU values below are ceilings, not reservations. Their sum is
+#     intentionally allowed to exceed 2: every container is idle most of the
+#     time. The rule is that the backend keeps ~1 OCPU for itself, Postgres
+#     gets most of the rest, and no single container can starve the others.
+#   * Memory is deliberately not squeezed. Oracle reclaims "idle" Always Free
+#     instances only when, for 7 consecutive days, CPU p95 < 20%, network
+#     < 20% AND memory < 20% (20% of 12 GB = 2.4 GB). A real backend +
+#     Postgres + Redis holds more than that without any artificial load,
+#     which is the only legitimate way to stay above the threshold.
+#   * Do not "fix" this by pinning everything to 0.5 CPU: the free instance
+#     would then be genuinely idle and the OOM/throttling risk moves to the
+#     request path instead of disappearing.
+# =============================================================================
 services:
   db:
     profiles: ["local-db"]
@@ -11,7 +31,11 @@ services:
     restart: unless-stopped
     mem_limit: 2G
     memswap_limit: 2500M
-    cpus: 1.0
+    # 0.75 OCPU: Postgres is the second-largest CPU consumer on a 2-OCPU
+    # free instance. It gets three quarters of a core so a heavy query
+    # cannot take the whole API down, while autovacuum and checkpoints
+    # still have room to finish.
+    cpus: 0.75
     environment:
       POSTGRES_DB: ghassanstore
       POSTGRES_USER: ghassan
@@ -65,6 +89,7 @@ services:
       - ./database/43_reel_moderation_publish_intent.sql:/docker-entrypoint-initdb.d/43-reel-moderation-publish-intent.sql:ro
       - ./database/44_reel_moderation_claim_lease.sql:/docker-entrypoint-initdb.d/44-reel-moderation-claim-lease.sql:ro
       - ./database/45_durable_reel_view_batches.sql:/docker-entrypoint-initdb.d/45-durable-reel-view-batches.sql:ro
+      - ./database/46_product_images_and_seq_hardening.sql:/docker-entrypoint-initdb.d/46-product-images-and-seq-hardening.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
@@ -94,12 +119,15 @@ services:
     restart: unless-stopped
     mem_limit: 512M
     memswap_limit: 600M
-    cpus: 0.5
+    # Redis is single-threaded for command execution, so a quarter of a core
+    # is already more than it can use; the old 0.5 was budget that the free
+    # 2-OCPU instance cannot spare.
+    cpus: 0.25
     deploy:
       resources:
         limits:
           memory: 512M
-          cpus: "0.5"
+          cpus: "0.25"
         reservations:
           memory: 128M
   pgbouncer:
@@ -133,7 +161,9 @@ services:
     restart: unless-stopped
     mem_limit: 128M
     memswap_limit: 160M
-    cpus: 0.25
+    # pgbouncer only multiplexes sockets; 0.1 OCPU is plenty and leaves the
+    # scarce free-tier CPU to the backend and Postgres.
+    cpus: 0.1
     healthcheck:
       # The generated pgbouncer.ini uses listen_port = 5432 (DB_PORT), not 6432.
       # Probing 6432 meant nothing ever listened there, so the container sat at
@@ -159,13 +189,16 @@ services:
         max-file: "3"
     # Explicit caps keep memory bounded on small/free VMs. Tune these from
     # .env only after measuring the actual host quota and load-test results.
+    # 1.0 OCPU is half of the 2-OCPU Always Free A1 instance: enough for the
+    # Drogon event loops plus the worker pools, and it leaves the other core
+    # to Postgres and to the occasional `docker compose build` on the same VM.
     mem_limit: ${BACKEND_MEMORY_LIMIT:-2G}
-    cpus: ${BACKEND_CPUS:-1.5}
+    cpus: ${BACKEND_CPUS:-1.0}
     deploy:
       resources:
         limits:
           memory: ${BACKEND_MEMORY_LIMIT:-2G}
-          cpus: "${BACKEND_CPUS:-1.5}"
+          cpus: "${BACKEND_CPUS:-1.0}"
         reservations:
           memory: 256M
           cpus: "0.5"
@@ -233,14 +266,14 @@ services:
       CALL_THREADS: "${CALL_THREADS:-1}"
       ADMIN_THREADS: "${ADMIN_THREADS:-1}"
       HEALTH_THREADS: "${HEALTH_THREADS:-1}"
-      READ_THREADS: "${READ_THREADS:-2}"
+      READ_THREADS: "${READ_THREADS:-8}"
       CHAT_THREADS: "${CHAT_THREADS:-1}"
       NOTIF_THREADS: "${NOTIF_THREADS:-1}"
       MEDIA_THREADS: "${MEDIA_THREADS:-1}"
       WEBHOOK_THREADS: "${WEBHOOK_THREADS:-1}"
       AI_THREADS: "${AI_THREADS:-1}"
       MODERATION_THREADS: "${MODERATION_THREADS:-1}"
-      AUTH_THREADS: "${AUTH_THREADS:-1}"
+      AUTH_THREADS: "${AUTH_THREADS:-2}"
       ANALYTICS_THREADS: "${ANALYTICS_THREADS:-1}"
       DB_CONNS: "${DB_CONNS:-8}"
       UPLOAD_DAILY_QUOTA_MB: "${UPLOAD_DAILY_QUOTA_MB:-512}"
@@ -302,7 +335,9 @@ services:
         max-file: "3"
     mem_limit: 256M
     memswap_limit: 384M
-    cpus: 0.5
+    # Nginx only proxies JSON and static files here; TLS is terminated by the
+    # Cloudflare Tunnel, so a quarter core covers it on the free instance.
+    cpus: 0.25
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1/api/v1/health/live || exit 1"]
       interval: 15s
