@@ -23,7 +23,13 @@ class CountingRequestBody(
                 super.write(source, byteCount)
                 bytesWritten += byteCount
                 if (total > 0) {
-                    onProgress((bytesWritten.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                    // The callback usually updates Compose state. If the UI was
+                    // disposed mid-upload (or a collector throws), the exception
+                    // used to unwind writeTo() and abort the whole upload.
+                    // Reporting progress is best effort; the bytes still go out.
+                    runCatching {
+                        onProgress((bytesWritten.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                    }
                 }
             }
         }

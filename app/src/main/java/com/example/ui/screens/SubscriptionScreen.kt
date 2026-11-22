@@ -1,46 +1,84 @@
 package com.example.ui.screens
-import android.content.Intent
-import android.net.Uri
+
+import android.content.Context
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.GsCard
+import com.example.ui.components.OfflineBanner
+import com.example.ui.components.PrimaryButton
+import com.example.ui.theme.AppRadius
+import com.example.ui.theme.AppSpacing
+import com.example.ui.theme.LocalAppColors
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ShopViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-private val BgPrimary = Color(0xFF0A0E1A)
-private val BgCard = Color(0xFF141A2A)
-private val BgCardElevated = Color(0xFF1A2340)
-private val BorderSubtle = Color(0xFF2A3655)
-private val TextPrimary = Color(0xFFF8FAFC)
-private val TextSecondary = Color(0xFF94A3B8)
-private val TextMuted = Color(0xFF64748B)
-private val AccentNavy = Color(0xFF1E3A5F)
-private val AccentGold = Color(0xFFC5A059)
-private val AccentGoldDark = Color(0xFF8B7355)
-private val SuccessGreen = Color(0xFF059669)
-private val SuccessBg = Color(0xFF064E3B)
+import kotlinx.coroutines.launch
+
+private data class Plan(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val price: String,
+    val period: String,
+    val badge: String?,
+    val features: List<String>,
+    val recommended: Boolean
+)
+
+private val PLANS = listOf(
+    Plan(
+        id = "premium_monthly",
+        title = "الاحترافية الشهرية",
+        subtitle = "للتجار النشطين",
+        price = "49",
+        period = "MAD / شهر",
+        badge = "الخيار المهني",
+        recommended = true,
+        features = listOf(
+            "إزالة كاملة للإعلانات",
+            "انتشار الريلز ×3 (خوارزمية ذات أولوية)",
+            "لوحة تحليلات احترافية (مبيعات، زوار، تحويل)",
+            "مساعد AI لتحليل السوق والتسعير",
+            "دعم فني بأولوية (24 ساعة)",
+            "شارة تاجر موثق"
+        )
+    ),
+    Plan(
+        id = "premium_yearly",
+        title = "المؤسسة السنوية",
+        subtitle = "للمؤسسات والعلامات الطموحة",
+        price = "499",
+        period = "MAD / سنة",
+        badge = "توفير 182 درهم — 31% خصم",
+        recommended = false,
+        features = listOf(
+            "كل مزايا الاحترافية الشهرية",
+            "توفير 15.2 درهم/شهر مقابل الشهري",
+            "دعم مخصص 24/7 (هاتف + واتساب)",
+            "شارة ذهبية للمؤسسات",
+            "وصول غير محدود لنماذج AI المتقدمة",
+            "تقارير AI شهرية + توصيات نمو",
+            "أولوية في الحملات الترويجية",
+            "نسخ احتياطي سحابي يومي"
+        )
+    )
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubscriptionScreen(
@@ -51,32 +89,54 @@ fun SubscriptionScreen(
     val isPremium by viewModel.isPremium.collectAsStateWithLifecycle()
     val subscriptionPlan by viewModel.subscriptionPlan.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var showPaymentDialog by remember { mutableStateOf(false) }
-    var selectedPlan by remember { mutableStateOf("") }
-    var selectedPlanName by remember { mutableStateOf("") }
-    var selectedPlanPrice by remember { mutableStateOf("") }
-    var selectedPlanPeriod by remember { mutableStateOf("") }
-    val paySnackbar = remember { SnackbarHostState() }
+    val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var confirmCancel by remember { mutableStateOf<String?>(null) }
+    var selectedPlan by remember { mutableStateOf<Plan?>(null) }
+    var confirmCancel by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) { viewModel.checkSubscriptionStatus() }
+
+    // A payment needs the server. Show the shared offline banner (the same
+    // behaviour as dashboard/chat) and keep the action disabled while offline.
+    val isOffline by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(context)) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) { value = false }
+            override fun onLost(network: android.net.Network) {
+                value = !com.example.core.util.ConnectivityUtil.isOnline(context)
+            }
+        }
+        try { cm.registerDefaultNetworkCallback(cb) } catch (_: Exception) {}
+        awaitDispose { try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {} }
+    }
+
     Scaffold(
-        containerColor = BgPrimary,
-        snackbarHost = { SnackbarHost(paySnackbar) },
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("الاشتراك المهني", fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 18.sp)
-                        Text("GhassanStore Business", fontSize = 12.sp, color = TextMuted, letterSpacing = 0.5.sp)
+                        Text(
+                            text = "الاشتراك المهني",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "GhassanStore Business",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", tint = TextPrimary)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = BgPrimary)
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
             )
         }
     ) { padding ->
@@ -85,292 +145,322 @@ fun SubscriptionScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+                .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
         ) {
-            Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(BgCard)
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center
+            OfflineBanner(isOffline = isOffline, onRetry = { viewModel.checkSubscriptionStatus() })
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(56.dp)
                 ) {
-                    Icon(Icons.Default.BusinessCenter, null, tint = AccentGold, modifier = Modifier.size(28.dp))
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.BusinessCenter,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
-                Spacer(Modifier.height(16.dp))
                 Text(
-                    if (isPremium) "اشتراكك النشط" else "طوّر أعمالك مع GhassanStore",
-                    fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextPrimary, textAlign = TextAlign.Center
+                    text = if (isPremium) "اشتراكك النشط" else "طوّر أعمالك مع GhassanStore",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
                 )
-                Spacer(Modifier.height(8.dp))
                 Text(
-                    if (isPremium) "إدارة اشتراكك المهني"
+                    text = if (isPremium) "إدارة اشتراكك المهني"
                     else "حلول مصممة للتجار المحترفين — نمو، مصداقية، وأداء",
-                    fontSize = 14.sp, color = TextSecondary, textAlign = TextAlign.Center, lineHeight = 20.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp)
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
             }
+
             if (isPremium) {
-                ProfessionalActiveBanner(planId = subscriptionPlan) { confirmCancel = subscriptionPlan }
+                ActiveSubscriptionCard(planId = subscriptionPlan, onCancel = { confirmCancel = true })
+            } else {
+                FreePlanCard()
             }
-            if (!isPremium) {
-                ProfessionalFreeCard()
+
+            Text(
+                text = "اختر خطة النمو",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = AppSpacing.sm)
+            )
+
+            PLANS.forEach { plan ->
+                PlanCard(
+                    plan = plan,
+                    isCurrent = isPremium && subscriptionPlan == plan.id,
+                    isOffline = isOffline,
+                    onSubscribe = { selectedPlan = plan }
+                )
             }
-            Text("اختر خطة النمو", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, modifier = Modifier.padding(top = 8.dp))
-            ProfessionalPlanCard(
-                title = "الاحترافية الشهرية",
-                subtitle = "للتجار النشطين",
-                price = "49",
-                period = "MAD / شهر",
-                badge = "الخيار المهني",
-                isRecommended = true,
-                isCurrent = isPremium && subscriptionPlan == "premium_monthly",
-                accent = AccentNavy,
-                features = listOf(
-                    "إزالة كاملة للإعلانات",
-                    "انتشار الريلز ×3 (خوارزمية ذات أولوية)",
-                    "لوحة تحليلات احترافية (مبيعات، زوار، تحويل)",
-                    "مساعد AI لتحليل السوق والتسعير",
-                    "دعم فني بأولوية (24 ساعة)",
-                    "شارة تاجر موثق"
-                ),
-                onSubscribe = {
-                    selectedPlan = "premium_monthly"; selectedPlanName = "الاحترافية الشهرية"; selectedPlanPrice = "49"; selectedPlanPeriod = "MAD / شهر"
-                    showPaymentDialog = true
-                }
-            )
-            ProfessionalPlanCard(
-                title = "المؤسسة السنوية",
-                subtitle = "للمؤسسات والعلامات الطموحة",
-                price = "499",
-                period = "MAD / سنة",
-                badge = "توفير 182 درهم — 31% خصم",
-                isRecommended = false,
-                isCurrent = isPremium && subscriptionPlan == "premium_yearly",
-                accent = AccentGoldDark,
-                features = listOf(
-                    "كل مزايا الاحترافية الشهرية",
-                    "توفير 15.2 درهم/شهر مقابل الشهري",
-                    "دعم مخصص 24/7 (هاتف + واتساب)",
-                    "شارة ذهبية للمؤسسات",
-                    "وصول غير محدود لنماذج AI المتقدمة",
-                    "تقارير AI شهرية + توصيات نمو",
-                    "أولوية في الحملات الترويجية",
-                    "نسخ احتياطي سحابي يومي"
-                ),
-                onSubscribe = {
-                    selectedPlan = "premium_yearly"; selectedPlanName = "المؤسسة السنوية"; selectedPlanPrice = "499"; selectedPlanPeriod = "MAD / سنة"
-                    showPaymentDialog = true
-                }
-            )
-            ProfessionalTrustBar()
-            Spacer(Modifier.height(16.dp))
+
+            SecurityNote()
+            Spacer(Modifier.height(AppSpacing.lg))
         }
-        if (showPaymentDialog) {
-            ProfessionalPaymentDialog(
-                planName = selectedPlanName,
-                planPrice = selectedPlanPrice,
-                planPeriod = selectedPlanPeriod,
-                onDismiss = { showPaymentDialog = false },
-                onConfirm = {
-                    viewModel.initiatePayPalPayment(
-                        context = context,
-                        planId = selectedPlan,
-                        onSuccess = { showPaymentDialog = false },
-                        onError = { msg ->
-                            showPaymentDialog = false
-                            scope.launch { paySnackbar.showSnackbar(msg) }
-                        }
+    }
+
+    selectedPlan?.let { plan ->
+        PaymentConfirmationDialog(
+            plan = plan,
+            onDismiss = { selectedPlan = null },
+            onConfirm = {
+                viewModel.initiatePayPalPayment(
+                    context = context,
+                    planId = plan.id,
+                    onSuccess = { selectedPlan = null },
+                    onError = { msg ->
+                        selectedPlan = null
+                        scope.launch { snackbar.showSnackbar(msg) }
+                    }
+                )
+            }
+        )
+    }
+
+    if (confirmCancel) {
+        AlertDialog(
+            onDismissRequest = { confirmCancel = false },
+            title = { Text("إلغاء الاشتراك", style = MaterialTheme.typography.titleMedium) },
+            text = { Text("هل تريد فعلاً إلغاء اشتراكك؟ ستفقد مزايا الخطة الاحترافية.", style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCancel = false
+                    viewModel.cancelSubscription()
+                    scope.launch { snackbar.showSnackbar("تم إلغاء الاشتراك") }
+                }) { Text("إلغاء الاشتراك", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text("تراجع") } }
+        )
+    }
+}
+
+@Composable
+private fun ActiveSubscriptionCard(planId: String, onCancel: () -> Unit) {
+    val name = when (planId) {
+        "premium_monthly" -> "الاحترافية الشهرية"
+        "premium_yearly" -> "المؤسسة السنوية"
+        else -> planId.ifBlank { "الخطة المهنية" }
+    }
+    GsCard(containerColor = MaterialTheme.colorScheme.primaryContainer) {
+        Column(Modifier.padding(AppSpacing.lg), verticalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
+                Icon(
+                    Icons.Default.VerifiedUser,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "اشتراك نشط — $name",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        "يتم تجديد الفوترة تلقائياً • يمكنك الإلغاء في أي وقت",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                     )
                 }
-            )
-        }
-        if (confirmCancel != null) {
-            AlertDialog(
-                onDismissRequest = { confirmCancel = null },
-                title = { Text("إلغاء الاشتراك") },
-                text = { Text("هل تريد فعلاً إلغاء اشتراكك؟ ستفقد مزايا الخطة الاحترافية.") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        confirmCancel = null
-                        viewModel.cancelSubscription()
-                        scope.launch { paySnackbar.showSnackbar("تم إلغاء الاشتراك") }
-                    }) { Text("إلغاء الاشتراك", color = MaterialTheme.colorScheme.error) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { confirmCancel = null }) { Text("تراجع") }
-                }
-            )
+            }
+            OutlinedButton(
+                onClick = onCancel,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error
+                )
+            ) { Text("إلغاء الاشتراك") }
         }
     }
 }
+
 @Composable
-private fun ProfessionalPlanCard(
-    title: String, subtitle: String, price: String, period: String, badge: String,
-    isRecommended: Boolean, isCurrent: Boolean, accent: Color, features: List<String>, onSubscribe: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(BgCard)
-            .border(1.dp, if (isRecommended) accent.copy(alpha = 0.4f) else BorderSubtle, RoundedCornerShape(16.dp))
-            .padding(20.dp)
+private fun FreePlanCard() {
+    GsCard {
+        Column(Modifier.padding(AppSpacing.lg), verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+            Text("الخطة المجانية", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            listOf("حتى 10 منتجات", "تصفح الريلز", "بحث أساسي", "دعم المجتمع").forEach { feature ->
+                FeatureRow(Icons.Default.Check, feature, enabled = false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlanCard(plan: Plan, isCurrent: Boolean, isOffline: Boolean, onSubscribe: () -> Unit) {
+    GsCard(
+        containerColor = if (plan.recommended) MaterialTheme.colorScheme.surfaceVariant
+        else MaterialTheme.colorScheme.surface
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column {
-                Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                Text(subtitle, fontSize = 12.sp, color = TextMuted, letterSpacing = 0.3.sp)
-            }
-            Box(
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(if (isRecommended) accent else BgCardElevated).border(1.dp, BorderSubtle, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
+        Column(Modifier.padding(AppSpacing.lg), verticalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(badge, color = if (isRecommended) Color.White else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(price, fontSize = 36.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-            Spacer(Modifier.width(8.dp))
-            Text(period, fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(bottom = 6.dp))
-        }
-        HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 16.dp))
-        features.forEach { f ->
-            Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(vertical = 5.dp)) {
-                Icon(Icons.Default.Check, null, tint = SuccessGreen, modifier = Modifier.size(16.dp).padding(top = 2.dp))
-                Spacer(Modifier.width(10.dp))
-                Text(f, color = TextSecondary, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.weight(1f))
-            }
-        }
-        Spacer(Modifier.height(18.dp))
-        if (isCurrent) {
-            Box(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp)).background(SuccessBg).border(1.dp, SuccessGreen.copy(alpha = 0.3f), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Verified, null, tint = SuccessGreen, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp)); Text("الخطة الحالية", color = SuccessGreen, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Column(Modifier.weight(1f)) {
+                    Text(plan.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        plan.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                plan.badge?.let {
+                    AssistChip(onClick = {}, label = { Text(it, style = MaterialTheme.typography.labelSmall) })
                 }
             }
-        } else {
-            Button(
-                onClick = onSubscribe, modifier = Modifier.fillMaxWidth().height(50.dp),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = if (isRecommended) AccentNavy else BgCardElevated, contentColor = TextPrimary)
-            ) {
-                Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp), tint = if (isRecommended) Color.White else TextSecondary)
-                Spacer(Modifier.width(8.dp))
-                Text("الاشتراك عبر PayPal — دفع آمن", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                Text(plan.price, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                Text(
+                    plan.period,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = AppSpacing.sm)
+                )
             }
-            Text("فاتورة PayPal رسمية • إلغاء في أي وقت", fontSize = 11.sp, color = TextMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-        }
-    }
-}
-@Composable
-private fun ProfessionalActiveBanner(planId: String, onCancel: () -> Unit) {
-    val name = when (planId) { "premium_monthly" -> "الاحترافية الشهرية"; "premium_yearly" -> "المؤسسة السنوية"; else -> planId }
-    Column(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SuccessBg).border(1.dp, SuccessGreen.copy(0.3f), RoundedCornerShape(12.dp)).padding(16.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.VerifiedUser, null, tint = SuccessGreen, modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text("اشتراك نشط — $name", fontWeight = FontWeight.Bold, color = SuccessGreen, fontSize = 14.sp)
-                Text("يتم تجديد الفوترة تلقائياً • يمكنك الإلغاء في أي وقت", fontSize = 12.sp, color = TextSecondary)
-            }
-        }
-    }
-}
-@Composable
-private fun ProfessionalFreeCard() {
-    Column(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(BgCard).border(1.dp, BorderSubtle, RoundedCornerShape(12.dp)).padding(16.dp)
-    ) {
-        Text("الخطة المجانية", fontWeight = FontWeight.SemiBold, color = TextPrimary, fontSize = 14.sp)
-        Spacer(Modifier.height(10.dp))
-        listOf("حتى 10 منتجات", "تصفح الريلز", "بحث أساسي", "دعم المجتمع").forEach { f ->
-            Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Check, null, tint = TextMuted, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(8.dp)); Text(f, color = TextMuted, fontSize = 13.sp)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            plan.features.forEach { FeatureRow(Icons.Default.CheckCircle, it, enabled = true) }
+            if (isCurrent) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(AppRadius.md),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Row(
+                        Modifier.padding(AppSpacing.md),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Verified, contentDescription = null)
+                        Spacer(Modifier.width(AppSpacing.sm))
+                        Text("الخطة الحالية", fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else {
+                PrimaryButton(
+                    text = if (isOffline) "الاشتراك يتطلب اتصالاً بالإنترنت" else "الاشتراك عبر PayPal — دفع آمن",
+                    onClick = onSubscribe,
+                    enabled = !isOffline,
+                    icon = Icons.Default.Lock
+                )
             }
         }
     }
 }
+
 @Composable
-private fun ProfessionalTrustBar() {
-    Column(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF0D1B2A)).border(1.dp, Color(0xFF1E3A5F).copy(0.5f), RoundedCornerShape(12.dp)).padding(14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+private fun FeatureRow(icon: ImageVector, text: String, enabled: Boolean) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            Icon(Icons.Default.Security, null, tint = SuccessGreen, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("دفع آمن ومشفر عبر PayPal", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = SuccessGreen)
-        }
-        Spacer(Modifier.height(6.dp))
-        Text("لا نحفظ بيانات بطاقتك البنكية مطلقاً — تتم المعالجة مباشرة عبر PayPal بتشفير TLS 1.3. فاتورة رسمية وتأكيد فوري بعد الدفع. إلغاء بنقرة واحدة من الإعدادات.", fontSize = 11.sp, color = TextMuted, textAlign = TextAlign.Center, lineHeight = 16.sp)
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            TrustBadge("PayPal") ; TrustBadge("SSL TLS 1.3") ; TrustBadge("إلغاء فوري")
-        }
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (enabled) LocalAppColors.current.success else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
-@Composable private fun TrustBadge(t: String) {
-    Box(Modifier.clip(RoundedCornerShape(6.dp)).background(BgCard).border(1.dp, BorderSubtle, RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
-        Text(t, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary, letterSpacing = 0.5.sp)
-    }
-}
+
 @Composable
-private fun ProfessionalPaymentDialog(planName: String, planPrice: String, planPeriod: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    var agreed by remember { mutableStateOf(false) }
-    Dialog(onDismissRequest = onDismiss) {
+private fun SecurityNote() {
+    GsCard(containerColor = MaterialTheme.colorScheme.secondaryContainer) {
         Column(
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(BgCard).border(1.dp, BorderSubtle, RoundedCornerShape(16.dp)).padding(20.dp)
+            Modifier.fillMaxWidth().padding(AppSpacing.lg),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(AccentNavy), contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Filled.ReceiptLong, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text("تأكيد الدفع — PayPal", fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 16.sp)
-                    Text("معاملة حقيقية — سيتم اقتطاع المبلغ فوراً", fontSize = 12.sp, color = Color(0xFFF59E0B))
-                }
+            Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Security, contentDescription = null)
+                Spacer(Modifier.width(AppSpacing.sm))
+                Text(
+                    "دفع آمن ومشفر عبر PayPal",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
-            HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 16.dp))
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(BgPrimary).border(1.dp, BorderSubtle, RoundedCornerShape(10.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("الخطة", color = TextMuted, fontSize = 13.sp); Text(planName, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("المبلغ الإجمالي", color = TextMuted, fontSize = 13.sp); Text("$planPrice $planPeriod", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("طريقة الدفع", color = TextMuted, fontSize = 13.sp); Text("PayPal (آمن)", color = SuccessGreen, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("الفوترة", color = TextMuted, fontSize = 13.sp); Text(if (planPrice == "49") "شهرية متجددة" else "سنوية متجددة", color = TextSecondary, fontSize = 13.sp)
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (agreed) SuccessBg.copy(alpha = 0.5f) else BgPrimary).border(1.dp, if (agreed) SuccessGreen.copy(0.4f) else BorderSubtle, RoundedCornerShape(8.dp)).clickable { agreed = !agreed }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = agreed, onCheckedChange = { agreed = it }, colors = CheckboxDefaults.colors(checkedColor = SuccessGreen))
-                Spacer(Modifier.width(8.dp))
-                Text("أوافق على الاشتراك وأفهم أنه سيتم اقتطاع $planPrice $planPeriod عبر PayPal فوراً، مع تجديد تلقائي يمكن إلغاؤه في أي وقت من الإعدادات.", fontSize = 11.sp, color = TextSecondary, lineHeight = 15.sp, modifier = Modifier.weight(1f))
-            }
-            Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = onConfirm, enabled = agreed, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AccentNavy, disabledContainerColor = BgCardElevated, contentColor = Color.White, disabledContentColor = TextMuted)
-            ) {
-                Icon(Icons.Default.Lock, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(10.dp))
-                Text("تأكيد وادفع عبر PayPal — $planPrice $planPeriod", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            }
-            Spacer(Modifier.height(8.dp))
-            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("إلغاء", color = TextMuted) }
-            Text("سيتم تحويلك إلى PayPal لإتمام الدفع بأمان. التفعيل فوري بعد تأكيد PayPal و webhook.", fontSize = 10.sp, color = TextMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+            Text(
+                "لا نحفظ بيانات بطاقتك البنكية مطلقاً — تتم المعالجة مباشرة عبر PayPal. فاتورة رسمية وتأكيد فوري بعد الدفع.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                textAlign = TextAlign.Center
+            )
         }
+    }
+}
+
+@Composable
+private fun PaymentConfirmationDialog(plan: Plan, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    var agreed by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null) },
+        title = { Text("تأكيد الدفع — PayPal", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
+                Text(
+                    "معاملة حقيقية — سيتم اقتطاع المبلغ فوراً",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                GsCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+                    Column(Modifier.padding(AppSpacing.md), verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                        SummaryRow("الخطة", plan.title)
+                        SummaryRow("المبلغ الإجمالي", "${plan.price} ${plan.period}")
+                        SummaryRow("طريقة الدفع", "PayPal (آمن)")
+                        SummaryRow("الفوترة", if (plan.id == "premium_monthly") "شهرية متجددة" else "سنوية متجددة")
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant, androidx.compose.foundation.shape.RoundedCornerShape(AppRadius.sm))
+                        .padding(AppSpacing.sm),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = agreed, onCheckedChange = { agreed = it })
+                    Text(
+                        "أوافق على الاشتراك وأفهم أنه سيتم اقتطاع ${plan.price} ${plan.period} عبر PayPal فوراً، مع تجديد تلقائي يمكن إلغاؤه في أي وقت.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm, enabled = agreed) {
+                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(AppSpacing.sm))
+                Text("تأكيد وادفع — ${plan.price} ${plan.period}")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
+    )
+}
+
+@Composable
+private fun SummaryRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
     }
 }

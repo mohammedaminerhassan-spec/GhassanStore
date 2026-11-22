@@ -104,18 +104,28 @@ fun AiChatScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
-                                .background(Brush.linearGradient(GradientBrand), CircleShape),
+                                .size(34.dp)
+                                .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Icon(
+                                Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                         Column {
-                            Text("المساعد الذكي", fontWeight = FontWeight.Bold, color = appColors.onBackground, fontSize = 15.sp)
                             Text(
-                                text = if (isPremium) "● نشط — Sales Coach" else "● وضع التجربة — Sales Coach",
-                                fontSize = 11.sp,
-                                color = if (isPremium) Color(0xFF4CAF50) else appColors.onSurfaceMuted
+                                "المساعد الذكي",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = appColors.onBackground
+                            )
+                            Text(
+                                text = if (isPremium) "نشط — مستشار المبيعات" else "وضع التجربة — مستشار المبيعات",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isPremium) LocalAppColors.current.success else appColors.onSurfaceMuted
                             )
                         }
                     }
@@ -193,7 +203,9 @@ fun AiChatScreen(
                             WelcomeCard()
                         }
                     }
-                    itemsIndexed(messages) { index, (role, content) ->
+                    // The coach history is append-only, so the index is a stable
+                    // key here and already delivered messages are never recomposed.
+                    itemsIndexed(messages, key = { index, _ -> index }) { _, (role, content) ->
                         ChatBubble(role = role, content = content)
                     }
                     if (isLoading) {
@@ -250,16 +262,7 @@ private fun LockedAiScreen(
     modifier: Modifier = Modifier,
     onSubscribeClick: () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_scale"
-    )
+    // No idle pulse: a locked screen must not animate forever on a weak device.
     val appColorsLocked = LocalAppColors.current
     Column(
         modifier = modifier
@@ -271,38 +274,30 @@ private fun LockedAiScreen(
     ) {
         Box(
             modifier = Modifier
-                .size(100.dp)
-                .scale(pulseScale)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(Color(0xFF6D28D9).copy(alpha = 0.4f), Color.Transparent)
-                    ), CircleShape
-                ),
+                .size(84.dp)
+                .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(72.dp)
-                    .background(Brush.linearGradient(GradientBrand), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
-            }
+            Icon(
+                Icons.Default.WorkspacePremium,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(36.dp)
+            )
         }
         Spacer(modifier = Modifier.height(24.dp))
         Text(
             text = "المساعد الذكي مقفل",
-            fontSize = 22.sp,
-            fontWeight = FontWeight.ExtraBold,
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
             color = appColorsLocked.onBackground
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "فعّل الاشتراك المميز للوصول إلى مساعد AI\nمدعوم بـ Groq — أسرع AI في العالم.",
-            fontSize = 14.sp,
+            text = "فعّل الاشتراك المميز للوصول إلى مستشار المبيعات الذكي وتحليل أداء متجرك.",
+            style = MaterialTheme.typography.bodyMedium,
             color = appColorsLocked.onSurfaceMuted,
-            textAlign = TextAlign.Center,
-            lineHeight = 22.sp
+            textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(32.dp))
         val features = listOf(
@@ -319,22 +314,28 @@ private fun LockedAiScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(icon, contentDescription = null, tint = BrandLight, modifier = Modifier.size(18.dp))
-                Text(label, color = appColorsLocked.onSurface, fontSize = 14.sp)
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                Text(label, style = MaterialTheme.typography.bodyMedium, color = appColorsLocked.onSurface)
             }
         }
         Spacer(modifier = Modifier.height(32.dp))
         Button(
             onClick = onSubscribeClick,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
-            shape = RoundedCornerShape(16.dp)
+            modifier = Modifier.fillMaxWidth().height(54.dp),
+            shape = MaterialTheme.shapes.medium
         ) {
-            Icon(Icons.Default.WorkspacePremium, contentDescription = null, tint = GoldLight, modifier = Modifier.size(20.dp))
+            Icon(
+                Icons.Default.WorkspacePremium,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(20.dp)
+            )
             Spacer(modifier = Modifier.width(8.dp))
-            Text("اشترك الآن وافتح المساعد الذكي", fontWeight = FontWeight.Bold, color = Color.White)
+            Text(
+                "اشترك الآن وافتح المساعد الذكي",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onPrimary
+            )
         }
     }
 }
@@ -351,19 +352,29 @@ private fun WelcomeCard() {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .background(Brush.linearGradient(GradientBrand), CircleShape),
+                modifier = Modifier.size(56.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                Icon(
+                    Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(28.dp)
+                )
             }
             Spacer(modifier = Modifier.height(12.dp))
-            Text("مرحباً! أنا مساعدك الذكي", fontWeight = FontWeight.Bold, color = appColors.onBackground, fontSize = 16.sp)
+            Text(
+                "مرحباً! أنا مساعدك الذكي",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = appColors.onBackground
+            )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "يمكنني تحليل متجرك، إعطاءك نصائح للمبيعات\nوالإجابة على جميع أسئلتك بالعربية.",
-                fontSize = 12.sp, color = appColors.onSurfaceMuted, textAlign = TextAlign.Center, lineHeight = 18.sp
+                text = "يمكنني تحليل متجرك، إعطاءك نصائح للمبيعات والإجابة على أسئلتك بالعربية.",
+                style = MaterialTheme.typography.bodySmall,
+                color = appColors.onSurfaceMuted,
+                textAlign = TextAlign.Center
             )
         }
     }
@@ -380,11 +391,16 @@ private fun ChatBubble(role: String, content: String) {
             Box(
                 modifier = Modifier
                     .size(28.dp)
-                    .background(Brush.linearGradient(GradientBrand), CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
                     .align(Alignment.Bottom),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Icon(
+                    Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(14.dp)
+                )
             }
             Spacer(modifier = Modifier.width(6.dp))
         }
@@ -425,34 +441,39 @@ private fun ChatBubble(role: String, content: String) {
             Box(
                 modifier = Modifier
                     .size(28.dp)
-                    .background(appColors.border, CircleShape)
+                    .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
                     .align(Alignment.Bottom),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Person, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Icon(
+                    Icons.Default.Person,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(14.dp)
+                )
             }
         }
     }
 }
 @Composable
 private fun TypingIndicator() {
-    val infiniteTransition = rememberInfiniteTransition(label = "typing")
-    val alpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(600), RepeatMode.Reverse),
-        label = "dot_alpha"
-    )
+    // A static indicator: while the assistant is thinking the screen stays
+    // calm and does not push frames on a low-end device.
+    val dotColor = MaterialTheme.colorScheme.primary
     Row(
         horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier
-                .size(28.dp)
-                .background(Brush.linearGradient(GradientBrand), CircleShape),
+            modifier = Modifier.size(28.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+            Icon(
+                Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(14.dp)
+            )
         }
         Spacer(modifier = Modifier.width(6.dp))
         Card(
@@ -464,7 +485,7 @@ private fun TypingIndicator() {
                     Box(
                         modifier = Modifier
                             .size(7.dp)
-                            .background(BrandLight.copy(alpha = if (i == 0) alpha else if (i == 1) (alpha * 0.8f) else (alpha * 0.6f)), CircleShape)
+                            .background(dotColor.copy(alpha = 1f - i * 0.2f), CircleShape)
                     )
                 }
             }
@@ -473,11 +494,12 @@ private fun TypingIndicator() {
 }
 @Composable
 private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
+    // Plain labels with meaningful icons — no decorative emoji.
     val suggestions = listOf(
-        "📊 حلل متجري",
-        "🎬 نصائح الريلز",
-        "💡 زيادة المبيعات",
-        "⭐ ما الميزات المميزة؟"
+        "حلل متجري" to Icons.AutoMirrored.Filled.TrendingUp,
+        "نصائح الريلز" to Icons.Default.Videocam,
+        "زيادة المبيعات" to Icons.Default.Lightbulb,
+        "الميزات المميزة" to Icons.Default.WorkspacePremium
     )
     val fullTexts = listOf(
         "قدم لي تحليلاً شاملاً لأداء متجري الحالي",
@@ -495,12 +517,13 @@ private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            suggestions.take(2).forEachIndexed { i, label ->
+            suggestions.take(2).forEachIndexed { i, (label, icon) ->
                 AssistChip(
                     onClick = { onSuggestion(fullTexts[i]) },
                     label = {
-                        Text(label, fontSize = 11.sp, fontFamily = AppFontFamily, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        Text(label, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
                     },
+                    leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -510,12 +533,13 @@ private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            suggestions.drop(2).forEachIndexed { i, label ->
+            suggestions.drop(2).forEachIndexed { i, (label, icon) ->
                 AssistChip(
                     onClick = { onSuggestion(fullTexts[i + 2]) },
                     label = {
-                        Text(label, fontSize = 11.sp, fontFamily = AppFontFamily, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        Text(label, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
                     },
+                    leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -557,25 +581,30 @@ private fun ChatInputBar(
             ),
             shape = RoundedCornerShape(24.dp)
         )
-        Box(
+        val canSend = !isLoading && value.isNotBlank()
+        IconButton(
+            onClick = onSend,
+            enabled = canSend,
             modifier = Modifier
                 .size(48.dp)
                 .background(
-                    brush = if (isLoading || value.isBlank()) SolidColor(LocalAppColors.current.surfaceVariant)
-                    else Brush.linearGradient(GradientBrand),
-                    shape = CircleShape
+                    if (canSend) MaterialTheme.colorScheme.primary else LocalAppColors.current.surfaceVariant,
+                    CircleShape
                 )
-                .clickable(enabled = !isLoading && value.isNotBlank()) { onSend() },
-            contentAlignment = Alignment.Center
         ) {
             if (isLoading) {
                 CircularProgressIndicator(
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(20.dp),
                     strokeWidth = 2.dp
                 )
             } else {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال", tint = Color.White, modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "إرسال",
+                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary else LocalAppColors.current.onSurfaceDim,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

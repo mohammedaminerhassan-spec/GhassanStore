@@ -78,6 +78,7 @@ backend/logs/
 *.log
 *.exe
 *.md
+!/README.md
 *.tar
 
 # The forensic audit of the 2026-10-21 recordings stays on the disk only.

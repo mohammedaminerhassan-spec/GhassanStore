@@ -146,9 +146,14 @@ class AuthViewModel @Inject constructor(
                     registerPushTokenForCurrentUser()
                     refreshPremiumStatus()
                 } else {
+                    // A failed attempt must not leave a previous SUCCESS in the
+                    // result flow: the login screen navigates on every SUCCESS
+                    // emission, so a stale value would hide this error.
+                    _loginResult.value = null
                     _error.value = Localization.getString("error_login", _appLanguage.value)
                 }
             } catch (_: Exception) {
+                _loginResult.value = null
                 _error.value = Localization.getString("error_network", _appLanguage.value)
             } finally {
                 _isLoading.value = false
@@ -167,9 +172,11 @@ class AuthViewModel @Inject constructor(
                     registerPushTokenForCurrentUser()
                     refreshPremiumStatus()
                 } else {
+                    _loginResult.value = null
                     _error.value = Localization.getString("error_login", _appLanguage.value)
                 }
             } catch (_: Exception) {
+                _loginResult.value = null
                 _error.value = Localization.getString("error_network", _appLanguage.value)
             } finally {
                 _isLoading.value = false

@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.Help
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.filled.*
@@ -42,22 +43,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-private val Purple1 = Color(0xFF7C3AED)
-private val Purple2 = Color(0xFF6366F1)
-private val Purple3 = Color(0xFF8B5CF6)
-private val Indigo1 = Color(0xFF4F46E5)
-private val Green1 = Color(0xFF10B981)
-private val Green2 = Color(0xFF059669)
-private val Blue1 = Color(0xFF3B82F6)
-private val Blue2 = Color(0xFF2563EB)
-private val Orange1 = Color(0xFFF59E0B)
-private val Orange2 = Color(0xFFD97706)
-private val Red1 = Color(0xFFEF4444)
-private val Red2 = Color(0xFFDC2626)
-private val Cyan1 = Color(0xFF06B6D4)
-private val Cyan2 = Color(0xFF0891B2)
-private val Pink1 = Color(0xFFEC4899)
-private val Pink2 = Color(0xFFDB2777)
+// All colours come from Material3 / LocalAppColors; the old private 16-colour
+// palette made this screen ignore light/dark mode and the merchant's theme.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -117,7 +104,10 @@ fun SettingsScreen(
             Surface(
                 onClick = { onNavigateToSubscription() },
                 shape = RoundedCornerShape(AppRadius.pill),
-                color = if (isPremium) (if (subscriptionTier.isGold) Warning else Brand) else LocalAppColors.current.surfaceVariant
+                color = if (isPremium) {
+                    if (subscriptionTier.isGold) LocalAppColors.current.warning
+                    else MaterialTheme.colorScheme.primary
+                } else LocalAppColors.current.surfaceVariant
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -156,7 +146,7 @@ fun SettingsScreen(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = Brand,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(50.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -181,7 +171,7 @@ fun SettingsScreen(
                             Icon(
                                 imageVector = if (subscriptionTier.isGold) Icons.Default.EmojiEvents else Icons.Default.Verified,
                                 contentDescription = "مميّز",
-                                tint = if (subscriptionTier.isGold) Orange1 else Purple1,
+                                tint = if (subscriptionTier.isGold) LocalAppColors.current.warning else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -195,14 +185,14 @@ fun SettingsScreen(
                     if (isPremium) {
                         GsBadge(
                             text = if (subscriptionTier.isGold) Localization.getString("gold_badge", lang) else "✓ ${subscriptionTier.displayNameAr}",
-                            color = if (subscriptionTier.isGold) Orange1 else Purple1
+                            color = if (subscriptionTier.isGold) LocalAppColors.current.warning else MaterialTheme.colorScheme.primary
                         )
                     } else {
-                        GsBadge(text = Localization.getString("active_seller", lang), color = Green1)
+                        GsBadge(text = Localization.getString("active_seller", lang), color = LocalAppColors.current.success)
                     }
                 }
                 Icon(
-                    imageVector = Icons.Default.ChevronRight,
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                     contentDescription = null,
                     tint = LocalAppColors.current.onSurfaceMuted
                 )
@@ -214,7 +204,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .shadow(3.dp, RoundedCornerShape(16.dp))
+                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
                 .background(LocalAppColors.current.surface)
         ) {
@@ -234,7 +224,7 @@ fun SettingsScreen(
                         label = Localization.getString("dark_mode_label", lang),
                         icon = Icons.Rounded.DarkMode,
                         isSelected = selectedTheme == "dark",
-                        gradient = listOf(Color(0xFF1E1B4B), Color(0xFF312E81)),
+                        gradient = listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary),
                         modifier = Modifier.weight(1f)
                     ) {
                         selectedTheme = "dark"
@@ -244,7 +234,7 @@ fun SettingsScreen(
                         label = Localization.getString("light_mode_label", lang),
                         icon = Icons.Rounded.LightMode,
                         isSelected = selectedTheme == "light",
-                        gradient = listOf(Color(0xFFFEF3C7), Color(0xFFFDE68A)),
+                        gradient = listOf(MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.tertiary),
                         modifier = Modifier.weight(1f)
                     ) {
                         selectedTheme = "light"
@@ -258,7 +248,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .shadow(3.dp, RoundedCornerShape(16.dp))
+                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
                 .background(LocalAppColors.current.surface)
         ) {
@@ -267,7 +257,7 @@ fun SettingsScreen(
                     title = Localization.getString("language_label", lang),
                     subtitle = lang.displayName,
                     icon = Icons.Rounded.Language,
-                    gradient = listOf(Blue1, Blue2),
+                    tint = MaterialTheme.colorScheme.secondary,
                     onClick = { showLangDialog = true }
                 )
                 HorizontalDivider(
@@ -279,7 +269,7 @@ fun SettingsScreen(
                     title = Localization.getString("security_label", lang),
                     subtitle = Localization.getString("security_subtitle", lang),
                     icon = Icons.Rounded.Shield,
-                    gradient = listOf(Purple1, Purple2),
+                    tint = MaterialTheme.colorScheme.primary,
                     onClick = { showSecurityDialog = true }
                 )
             }
@@ -290,7 +280,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .shadow(3.dp, RoundedCornerShape(16.dp))
+                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
                 .background(LocalAppColors.current.surface)
         ) {
@@ -299,7 +289,7 @@ fun SettingsScreen(
                     title = Localization.getString("clear_cache", lang),
                     subtitle = Localization.getString("clear_cache_subtitle", lang),
                     icon = Icons.Rounded.CleaningServices,
-                    gradient = listOf(Orange1, Orange2),
+                    tint = LocalAppColors.current.warning,
                     onClick = { showClearCacheDialog = true }
                 )
             }
@@ -311,12 +301,14 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .shadow(4.dp, RoundedCornerShape(16.dp))
+                    .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
                     .clip(RoundedCornerShape(16.dp))
                     .background(
                         Brush.linearGradient(
-                            colors = if (subscriptionTier.isGold) listOf(Color(0xFF78350F), Color(0xFF92400E))
-                            else listOf(Color(0xFF2E1065), Color(0xFF3B0764))
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primaryContainer,
+                                MaterialTheme.colorScheme.secondaryContainer
+                            )
                         )
                     )
             ) {
@@ -325,14 +317,14 @@ fun SettingsScreen(
                         Icon(
                             imageVector = if (subscriptionTier.isGold) Icons.Default.EmojiEvents else Icons.Default.WorkspacePremium,
                             contentDescription = null,
-                            tint = if (subscriptionTier.isGold) Orange1 else Purple3,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "الباقة ${subscriptionTier.displayNameAr} مفعلة",
                             fontWeight = FontWeight.Bold,
-                            color = if (subscriptionTier.isGold) Orange1 else Purple3
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                     Spacer(modifier = Modifier.height(14.dp))
@@ -357,7 +349,8 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .size(28.dp)
                                     .background(
-                                        if (enabled) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.05f),
+                                        if (enabled) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f)
+                                        else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.05f),
                                         CircleShape
                                     ),
                                 contentAlignment = Alignment.Center
@@ -365,7 +358,7 @@ fun SettingsScreen(
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = null,
-                                    tint = if (enabled) Green1 else Color(0xFF6B7280),
+                                    tint = if (enabled) LocalAppColors.current.success else LocalAppColors.current.onSurfaceDim,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -374,21 +367,21 @@ fun SettingsScreen(
                                 text = label,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = if (enabled) Color.White else Color(0xFF9CA3AF)
+                                color = if (enabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(modifier = Modifier.weight(1f))
                             if (enabled) {
                                 Icon(
                                     Icons.Default.CheckCircle,
                                     contentDescription = null,
-                                    tint = Green1,
+                                    tint = LocalAppColors.current.success,
                                     modifier = Modifier.size(16.dp)
                                 )
                             } else {
                                 Icon(
                                     Icons.Default.Cancel,
                                     contentDescription = null,
-                                    tint = Color(0xFF6B7280),
+                                    tint = LocalAppColors.current.onSurfaceDim,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
@@ -403,7 +396,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .shadow(3.dp, RoundedCornerShape(16.dp))
+                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
                 .background(LocalAppColors.current.surface)
         ) {
@@ -412,7 +405,7 @@ fun SettingsScreen(
                     title = Localization.getString("support_label", lang),
                     subtitle = "rachidaamarbach@gmail.com",
                     icon = Icons.Rounded.Email,
-                    gradient = listOf(Red1, Red2),
+                    tint = MaterialTheme.colorScheme.error,
                     onClick = {
                         val intent = Intent(Intent.ACTION_SENDTO).apply {
                             data = Uri.parse("mailto:rachidaamarbach@gmail.com")
@@ -430,7 +423,7 @@ fun SettingsScreen(
                     title = Localization.getString("faq_label", lang),
                     subtitle = Localization.getString("faq_subtitle", lang),
                     icon = Icons.AutoMirrored.Rounded.Help,
-                    gradient = listOf(Cyan1, Cyan2),
+                    tint = MaterialTheme.colorScheme.tertiary,
                     onClick = {
                         Toast.makeText(context, Localization.getString("help_center_soon", lang), Toast.LENGTH_SHORT).show()
                     }
@@ -454,7 +447,7 @@ fun SettingsScreen(
                         if (lang == AppLanguage.ARABIC) "متوقفة — اضغط للتفعيل" else "Off — tap to enable"
                     },
                     icon = Icons.Rounded.BugReport,
-                    gradient = listOf(Orange1, Orange2),
+                    tint = LocalAppColors.current.warning,
                     onClick = {
                         crashEnabled = !crashEnabled
                         crashPrefs.edit().putBoolean("crashlytics_enabled", crashEnabled).apply()
@@ -481,7 +474,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .shadow(3.dp, RoundedCornerShape(16.dp))
+                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
                 .background(LocalAppColors.current.surface)
         ) {
@@ -490,7 +483,7 @@ fun SettingsScreen(
                     title = Localization.getString("account_settings", lang),
                     subtitle = Localization.getString("account_settings_subtitle", lang),
                     icon = Icons.Rounded.ManageAccounts,
-                    gradient = listOf(Indigo1, Purple2),
+                    tint = MaterialTheme.colorScheme.primary,
                     onClick = { onNavigateToAccountSettings() }
                 )
                 HorizontalDivider(
@@ -502,7 +495,7 @@ fun SettingsScreen(
                     title = Localization.getString("privacy_label", lang),
                     subtitle = Localization.getString("privacy_subtitle", lang),
                     icon = Icons.Rounded.Policy,
-                    gradient = listOf(Blue1, Blue2),
+                    tint = MaterialTheme.colorScheme.secondary,
                     onClick = { onNavigateToPrivacy() }
                 )
             }
@@ -512,7 +505,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .shadow(3.dp, RoundedCornerShape(16.dp))
+                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
                 .background(LocalAppColors.current.surface)
                 .clickable { authViewModel.logout() }
@@ -525,10 +518,7 @@ fun SettingsScreen(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .background(
-                            Brush.linearGradient(listOf(Red1, Red2)),
-                            RoundedCornerShape(12.dp)
-                        ),
+                        .background(MaterialTheme.colorScheme.error, RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -543,7 +533,7 @@ fun SettingsScreen(
                         text = Localization.getString("logout", lang),
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = Red1
+                        color = MaterialTheme.colorScheme.error
                     )
                     Text(
                         text = Localization.getString("logout_subtitle", lang),
@@ -585,12 +575,12 @@ fun SettingsScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(
-                                    if (isSelected) BrandLight.copy(alpha = 0.15f)
+                                    if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                                     else LocalAppColors.current.surfaceVariant
                                 )
                                 .border(
                                     width = if (isSelected) 1.5.dp else 0.dp,
-                                    color = if (isSelected) BrandLight.copy(alpha = 0.5f) else Color.Transparent,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color.Transparent,
                                     shape = RoundedCornerShape(12.dp)
                                 )
                                 .clickable {
@@ -604,13 +594,13 @@ fun SettingsScreen(
                             Text(
                                 text = appLang.displayName,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) BrandLight else LocalAppColors.current.onBackground
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else LocalAppColors.current.onBackground
                             )
                             if (isSelected) {
                                 Icon(
                                     imageVector = Icons.Default.Check,
                                     contentDescription = null,
-                                    tint = BrandLight,
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -630,7 +620,7 @@ fun SettingsScreen(
                 Box(
                     modifier = Modifier
                         .size(56.dp)
-                        .background(Brush.linearGradient(listOf(Orange1, Orange2)), CircleShape),
+                        .background(LocalAppColors.current.warning, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -681,7 +671,7 @@ fun SettingsScreen(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandLight),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(Localization.getString("clear", lang), fontWeight = FontWeight.Bold)
@@ -707,7 +697,7 @@ fun SettingsScreen(
                 Box(
                     modifier = Modifier
                         .size(56.dp)
-                        .background(Brush.linearGradient(listOf(Purple1, Purple2)), CircleShape),
+                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -731,7 +721,7 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Lock,
                         title = Localization.getString("change_password", lang),
                         subtitle = Localization.getString("change_password_subtitle", lang),
-                        gradient = listOf(Purple1, Purple2)
+                        tint = MaterialTheme.colorScheme.primary
                     ) {
                         Toast.makeText(context, Localization.getString("soon_backend", lang), Toast.LENGTH_SHORT).show()
                     }
@@ -739,7 +729,7 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Fingerprint,
                         title = Localization.getString("biometric", lang),
                         subtitle = Localization.getString("biometric_subtitle", lang),
-                        gradient = listOf(Green1, Green2)
+                        tint = LocalAppColors.current.success
                     ) {
                         Toast.makeText(context, Localization.getString("soon", lang), Toast.LENGTH_SHORT).show()
                     }
@@ -747,7 +737,7 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Devices,
                         title = Localization.getString("connected_devices", lang),
                         subtitle = Localization.getString("connected_devices_subtitle", lang),
-                        gradient = listOf(Blue1, Blue2)
+                        tint = MaterialTheme.colorScheme.secondary
                     ) {
                         Toast.makeText(context, Localization.getString("soon", lang), Toast.LENGTH_SHORT).show()
                     }
@@ -756,7 +746,7 @@ fun SettingsScreen(
             confirmButton = {
                 Button(
                     onClick = { showSecurityDialog = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandLight),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(Localization.getString("close", lang), fontWeight = FontWeight.Bold)
@@ -787,10 +777,6 @@ private fun ThemeModeCard(
     Box(
         modifier = modifier
             .height(80.dp)
-            .shadow(
-                elevation = if (isSelected) 6.dp else 2.dp,
-                shape = RoundedCornerShape(14.dp)
-            )
             .clip(RoundedCornerShape(14.dp))
             .background(
                 if (isSelected) Brush.linearGradient(gradient)
@@ -828,7 +814,7 @@ private fun SettingsRow(
     title: String,
     subtitle: String,
     icon: ImageVector,
-    gradient: List<Color>,
+    tint: Color,
     onClick: () -> Unit
 ) {
     Row(
@@ -842,17 +828,13 @@ private fun SettingsRow(
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .shadow(3.dp, RoundedCornerShape(12.dp))
-                .background(
-                    Brush.linearGradient(gradient),
-                    RoundedCornerShape(12.dp)
-                ),
+                .background(tint.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = title,
-                tint = Color.White,
+                tint = tint,
                 modifier = Modifier.size(22.dp)
             )
         }
@@ -871,7 +853,7 @@ private fun SettingsRow(
             )
         }
         Icon(
-            imageVector = Icons.Default.ChevronRight,
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
             contentDescription = null,
             tint = LocalAppColors.current.onSurfaceDim,
             modifier = Modifier.size(20.dp)
@@ -883,7 +865,7 @@ private fun SecurityCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    gradient: List<Color>,
+    tint: Color,
     onClick: () -> Unit
 ) {
     Row(
@@ -899,16 +881,13 @@ private fun SecurityCard(
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .background(
-                    Brush.linearGradient(gradient),
-                    RoundedCornerShape(10.dp)
-                ),
+                .background(tint.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = Color.White,
+                tint = tint,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -926,7 +905,7 @@ private fun SecurityCard(
             )
         }
         Icon(
-            imageVector = Icons.Default.ChevronRight,
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
             contentDescription = null,
             tint = LocalAppColors.current.onSurfaceDim,
             modifier = Modifier.size(18.dp)

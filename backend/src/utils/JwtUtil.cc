@@ -139,13 +139,23 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
 }
 std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     if (token.empty() || token.size() > 8192) return "";
-    const size_t shIdx = shardFor(token);
+    
+    // Hash the token for cache key to avoid storing raw tokens in memory
+    // and to bound key size. Use FNV-1a 64-bit for fast, good distribution.
+    uint64_t tokenHash = 14695981039346656037ULL;
+    for (unsigned char c : token) {
+        tokenHash ^= c;
+        tokenHash *= 1099511628211ULL;
+    }
+    const std::string cacheKey = std::to_string(tokenHash);
+    
+    const size_t shIdx = shardFor(cacheKey);
     auto& shard = shards_[shIdx];
     {
         const long nowSec = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         std::lock_guard<std::mutex> lk(shard.mtx);
-        auto it = shard.map.find(token);
+        auto it = shard.map.find(cacheKey);
         if (it != shard.map.end()) {
             const auto age = std::chrono::steady_clock::now() - it->second.cachedAt;
             if (age < std::chrono::seconds(kVerifyCacheTtlSec) && it->second.expSec > nowSec) {
@@ -180,12 +190,15 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     if (!parseJsonFast(payloadJson, payload)) return "";
     long exp = payload.get("exp", 0).asInt64();
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    if (exp < now) return "";
+    if (exp <= now) return "";
     long iat = payload.get("iat", 0).asInt64();
     if (iat > now + 60) return "";
     if (payload.get("type","").asString() != "access") return "";
-    if (payload.isMember("iss") && payload.get("iss","").asString() != kIssuer) return "";
-    if (payload.isMember("aud") && payload.get("aud","").asString() != kAudience) return "";
+    // iss and aud are mandatory - reject tokens missing them (security hardening)
+    const std::string& iss = payload.get("iss","").asString();
+    const std::string& aud = payload.get("aud","").asString();
+    if (iss.empty() || iss != kIssuer) return "";
+    if (aud.empty() || aud != kAudience) return "";
     std::string sub = payload.get("sub","").asString();
     if (sub.empty()) return "";
     {
@@ -195,13 +208,15 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
             shard.map.erase(oldest);
             shard.lru.pop_back();
         }
-        shard.lru.push_front(token);
+        // Lookups use the hashed cacheKey; storing under the raw token made
+        // every lookup miss and re-do HMAC + JSON parsing on each request.
+        shard.lru.push_front(cacheKey);
         VerifyCacheEntry entry;
         entry.uid = sub;
         entry.expSec = exp;
         entry.cachedAt = std::chrono::steady_clock::now();
         entry.lruIt = shard.lru.begin();
-        shard.map.emplace(token, std::move(entry));
+        shard.map.emplace(cacheKey, std::move(entry));
     }
     return sub;
 }

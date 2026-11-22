@@ -100,6 +100,36 @@ class AuthViewModelTest {
         verify(authRepository).logout()
     }
     @Test
+    fun `failed Google sign-in clears stale success and shows localized error`() = runTest {
+        whenever(authRepository.performEmailPasswordLogin("old@gmail.com", "password123"))
+            .thenReturn(LoginResult.SUCCESS)
+        viewModel.loginWithEmail("old@gmail.com", "password123")
+        assert(viewModel.loginResult.value == LoginResult.SUCCESS)
+
+        whenever(shopRepository.performGoogleLogin("id-token", "g@gmail.com", "G", ""))
+            .thenReturn(false)
+        viewModel.googleSignIn("id-token", "g@gmail.com", "G", "")
+
+        assert(viewModel.loginResult.value == null)
+        assert(viewModel.error.value == com.example.core.localization.Localization.getString(
+            "error_login", com.example.core.localization.AppLanguage.ARABIC
+        ))
+    }
+
+    @Test
+    fun `failed Facebook sign-in clears stale success`() = runTest {
+        whenever(authRepository.performEmailPasswordLogin("old@gmail.com", "password123"))
+            .thenReturn(LoginResult.SUCCESS)
+        viewModel.loginWithEmail("old@gmail.com", "password123")
+
+        whenever(shopRepository.performFacebookLogin("fb-token")).thenReturn(false)
+        viewModel.facebookSignIn("fb-token")
+
+        assert(viewModel.loginResult.value == null)
+        assert(viewModel.error.value != null)
+    }
+
+    @Test
     fun `clearResults - resets all states`() = runTest {
         whenever(authRepository.performEmailPasswordLogin("test@yahoo.com", "password123"))
             .thenReturn(LoginResult.INVALID_GMAIL)

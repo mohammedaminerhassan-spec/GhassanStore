@@ -98,7 +98,7 @@ fun ContentManagementScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Storefront, contentDescription = null, tint = BrandLight, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Default.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                         Text("إدارة المحتوى", fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, fontSize = 18.sp)
                     }
                 },
@@ -123,7 +123,7 @@ fun ContentManagementScreen(
                     val isSelected = selectedTab == i
                     Box(
                         modifier = Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp)).then(
-                            if (isSelected) Modifier.background(Brush.linearGradient(GradientBrand))
+                            if (isSelected) Modifier.background(MaterialTheme.colorScheme.primary)
                             else Modifier.background(Color.Transparent)
                         ).clickable { selectedTab = i },
                         contentAlignment = Alignment.Center
@@ -186,7 +186,7 @@ private fun ProductsList(
         item {
             Box(
                 modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp))
-                    .background(Brush.linearGradient(GradientBrand)).clickable { onAdd() },
+                    .background(MaterialTheme.colorScheme.primary).clickable { onAdd() },
                 contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -224,13 +224,13 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
                     error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                     contentDescription = product.title, modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
             } else {
-                Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(BrandLight.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Inventory, contentDescription = null, tint = BrandLight, modifier = Modifier.size(24.dp))
+                Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Inventory, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(product.title, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${product.price} ${product.currency}", color = BrandLight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("${product.price} ${product.currency}", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text("${product.category} · المخزون: ${product.quantity}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
                 if (!product.isVisible || product.moderationStatus != "approved") {
                     val statusLabel = when (product.moderationStatus) {
@@ -238,12 +238,12 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
                         "rejected" -> "مرفوض — يحتاج إلى تعديل"
                         else -> "غير منشور"
                     }
-                    Text(statusLabel, color = if (product.moderationStatus == "rejected") Color(0xFFEF4444) else BrandLight, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(statusLabel, color = if (product.moderationStatus == "rejected") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(modifier = Modifier.size(32.dp), onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = BrandLight, modifier = Modifier.size(18.dp)) }
-                IconButton(modifier = Modifier.size(32.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = Color(0xFFEF4444), modifier = Modifier.size(18.dp)) }
+                IconButton(modifier = Modifier.size(32.dp), onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) }
+                IconButton(modifier = Modifier.size(32.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) }
             }
         }
     }
@@ -265,7 +265,7 @@ private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgr
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant)
     ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(Color.DarkGray), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(LocalAppColors.current.surfaceVariant), contentAlignment = Alignment.Center) {
                 if (reel.thumbnailUri.isNotBlank()) {
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(192, 192).build(),
@@ -284,12 +284,12 @@ private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgr
                         Text("${reel.viewsCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Icon(Icons.Default.Favorite, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(12.dp))
+                        Icon(Icons.Default.Favorite, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(12.dp))
                         Text("${reel.likesCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
                     }
                 }
             }
-            IconButton(modifier = Modifier.size(32.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = Color(0xFFEF4444), modifier = Modifier.size(18.dp)) }
+            IconButton(modifier = Modifier.size(32.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) }
         }
     }
 }
@@ -328,7 +328,7 @@ private fun SimpleAddProductSheet(
             Text("إضافة منتج جديد", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = LocalAppColors.current.onBackground)
             GsTextField(value = title, onValueChange = { title = it }, label = "اسم المنتج *", placeholder = "مثال: iPhone 15", leadingIcon = Icons.Default.ShoppingBag, modifier = Modifier.fillMaxWidth())
             ExposedDropdownMenuBox(expanded = categoryExpanded, onExpandedChange = { categoryExpanded = it }) {
-                OutlinedTextField(value = category, onValueChange = {}, readOnly = true, label = { Text("الفئة") }, leadingIcon = { Icon(Icons.Default.Category, null, tint = BrandLight) },
+                OutlinedTextField(value = category, onValueChange = {}, readOnly = true, label = { Text("الفئة") }, leadingIcon = { Icon(Icons.Default.Category, null, tint = MaterialTheme.colorScheme.primary) },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) }, modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable), shape = RoundedCornerShape(AppRadius.md), colors = gsTextFieldColors())
                 ExposedDropdownMenu(expanded = categoryExpanded, onDismissRequest = { categoryExpanded = false }, containerColor = LocalAppColors.current.surfaceHigh) {
                     categories.forEach { cat -> DropdownMenuItem(text = { Text(cat, color = LocalAppColors.current.onBackground) }, onClick = { category = cat; categoryExpanded = false }) }
@@ -349,11 +349,11 @@ private fun SimpleAddProductSheet(
             Text("صور المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
                 item {
-                    Box(modifier = Modifier.size(100.dp).clip(RoundedCornerShape(AppRadius.md)).background(LocalAppColors.current.surface).border(1.dp, BrandLight, RoundedCornerShape(AppRadius.md))
+                    Box(modifier = Modifier.size(100.dp).clip(RoundedCornerShape(AppRadius.md)).background(LocalAppColors.current.surface).border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(AppRadius.md))
                         .clickable { multiplePhotoPickerLauncher.launch("image/*") }, contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = BrandLight)
-                            Text("إضافة صورة", style = MaterialTheme.typography.labelSmall, color = BrandLight)
+                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("إضافة صورة", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -391,7 +391,7 @@ private fun SimpleAddProductSheet(
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(50.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = BrandLight),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                 shape = RoundedCornerShape(AppRadius.sm)
             ) { Text("نشر المنتج في المتجر", color = Color.White, fontWeight = FontWeight.Bold) }
             TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("إلغاء", color = LocalAppColors.current.onSurfaceMuted) }
@@ -434,9 +434,9 @@ private fun EditProductDialog(
                 Text("صور المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
                 androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
                     item {
-                        Box(modifier = Modifier.size(80.dp).clip(RoundedCornerShape(AppRadius.sm)).background(LocalAppColors.current.surfaceHigh).border(1.dp, BrandLight, RoundedCornerShape(AppRadius.sm))
+                        Box(modifier = Modifier.size(80.dp).clip(RoundedCornerShape(AppRadius.sm)).background(LocalAppColors.current.surfaceHigh).border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(AppRadius.sm))
                             .clickable { multiplePhotoPickerLauncher.launch("image/*") }, contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = BrandLight)
+                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                     items(productImages.size) { index ->
@@ -455,7 +455,7 @@ private fun EditProductDialog(
                 val newPrice = price.toDoubleOrNull() ?: product.price
                 val newStock = stock.toIntOrNull() ?: product.quantity
                 onSave(product.copy(title = title, price = newPrice, quantity = newStock, description = description, imagesUris = productImages.joinToString(","), logoUri = productImages.firstOrNull() ?: ""))
-            }, colors = ButtonDefaults.buttonColors(containerColor = BrandLight)) { Text("حفظ", color = Color.White) }
+            }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) { Text("حفظ", color = Color.White) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء", color = LocalAppColors.current.onSurfaceMuted) } }
     )

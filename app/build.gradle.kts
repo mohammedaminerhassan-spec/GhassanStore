@@ -10,7 +10,8 @@ val localProps = Properties().apply {
 }
 plugins {
   alias(libs.plugins.android.application)
-  alias(libs.plugins.kotlin.android)
+  // AGP 9 provides built-in Kotlin compilation; applying org.jetbrains.kotlin.android
+  // as well registers a duplicate 'kotlin' extension and fails configuration.
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.hilt)

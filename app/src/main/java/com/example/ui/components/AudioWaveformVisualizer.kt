@@ -25,7 +25,7 @@ fun AudioWaveformVisualizer(
             initialValue = 0f,
             targetValue = (2 * Math.PI).toFloat(),
             animationSpec = infiniteRepeatable(
-                animation = tween(1200, easing = LinearEasing),
+                animation = tween(2000, easing = LinearEasing), // Reduced from 1200ms to 2000ms for lower CPU
                 repeatMode = RepeatMode.Restart
             ),
             label = "wave_phase"

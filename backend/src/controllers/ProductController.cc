@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <vector>
@@ -57,7 +58,7 @@ std::vector<std::string> readImageList(const Json::Value& j, size_t cap) {
         if (!urlCharsOk(v)) return;
         // Product image fields are public. Apply the common media host,
         // private-route and path-traversal checks used by other public assets.
-        if (!::utils::MediaCleanup::isAllowedPublicMediaUrl(v, false)) return;
+        if (!::utils::MediaCleanup::isAllowedPublicMediaReference(v, false)) return;
         for (const auto& e : out) if (e == v) return;
         out.push_back(std::move(v));
     };
@@ -103,7 +104,7 @@ std::string toJsonbArrayLiteral(const std::vector<std::string>& v) {
 bool singleMediaUrlOk(const std::string& u, bool allowEmpty) {
     if (u.empty()) return allowEmpty;
     if (u.rfind("data:", 0) == 0) return false;
-    return ::utils::MediaCleanup::isAllowedPublicMediaUrl(u, false);
+    return ::utils::MediaCleanup::isAllowedPublicMediaReference(u, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -315,6 +316,29 @@ void scheduleProductVisualModeration(const std::string& id,
                     auto db = g_db ? g_db : drogon::app().getDbClient();
                     const auto vision = g_groq;
                     if (!db || !vision) {
+                        const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
+                        if (db && !vision && permissive && std::string(permissive) == "1") {
+                            // Same permissive policy chat already honours: publish
+                            // with an audit log instead of hiding every product
+                            // forever when the moderation provider is absent.
+                            try {
+                                const auto digestRows = db->execSqlSync(
+                                    "SELECT md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'')) AS image_digest "
+                                    "FROM products WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending'", id);
+                                if (!digestRows.empty()) {
+                                    const auto changed = db->execSqlSync(
+                                        "UPDATE products SET is_visible=true,moderation_status='approved' "
+                                        "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                                        "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
+                                        "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,''))=$5 RETURNING id",
+                                        id, expectedTitle, expectedDescription, expectedCategory,
+                                        digestRows[0]["image_digest"].as<std::string>());
+                                    if (!changed.empty()) invalidateProductModerationCaches(id);
+                                }
+                            } catch (...) {}
+                            LOG_WARN << "product-vision: published without provider (permissive) id=" << id;
+                            return;
+                        }
                         LOG_WARN << "product-vision: provider/database unavailable; product remains pending id=" << id
                                  << " attempt=" << (attempt + 1);
                         retryLater();
@@ -377,18 +401,18 @@ void scheduleProductVisualModeration(const std::string& id,
                         url = url.substr(first, last - first + 1);
                         if (url.empty() || url == "default_logo") return;
 
-                        if (!::utils::MediaCleanup::isAllowedPublicMediaUrl(url, false)) {
-                            invalidUrl = true;
-                            return;
-                        }
                         if (url.front() == '/') {
                             std::string base = ::utils::MediaCleanup::publicBaseUrl();
                             while (!base.empty() && base.back() == '/') base.pop_back();
-                            if (base.rfind("https://", 0) != 0) {
-                                invalidUrl = true;
+                            if (base.rfind("https://", 0) == 0 || base.rfind("http://", 0) == 0) {
+                                url = base + url;
+                            } else {
+                                // No public base configured: a vision provider
+                                // cannot fetch a local /uploads path. Keep the
+                                // product and moderate on text only instead of
+                                // leaving it pending forever.
                                 return;
                             }
-                            url = base + url;
                         }
                         if (url.size() > 2048 || url.rfind("https://", 0) != 0 ||
                             !::utils::MediaCleanup::isAllowedPublicMediaUrl(url, false)) {
@@ -407,10 +431,9 @@ void scheduleProductVisualModeration(const std::string& id,
                             appendPublicUrl(rawUrl);
                         }
                     }
-                    // With no actual media, a successful text verdict is enough.
-                    // If media exists but cannot be inspected, keep the item hidden.
-                    if (invalidUrl || (hasStoredMedia && imageUrls.empty()) ||
-                        imageUrls.size() > 13 || imageDigest.empty()) {
+                    // With no inspectable media (or none at all), a successful
+                    // text verdict is enough. A truly invalid URL still blocks.
+                    if (invalidUrl || imageUrls.size() > 13 || imageDigest.empty()) {
                         LOG_WARN << "product-vision: invalid/empty media set; product remains pending id=" << id;
                         return;
                     }
@@ -598,7 +621,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 args.push_back(pat);
             }
         }
-        const std::string cols = "SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,reels_uri,merchant_id,merchant_name,merchant_phone,likes,rating,date_added,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,created_at,COALESCE(is_visible,true) AS is_visible,COALESCE(moderation_status,'approved') AS moderation_status ";
+        const std::string cols = "SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,COALESCE(images_uris_json,'[]'::jsonb) AS images_uris_json,reels_uri,merchant_id,merchant_name,merchant_phone,likes,rating,date_added,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,created_at,COALESCE(is_visible,true) AS is_visible,COALESCE(moderation_status,'approved') AS moderation_status ";
         const std::string boundary = hasCursor ? " AND (date_added < $1 OR (date_added = $1 AND id < $2))" : "";
         const std::string tail = boundary + " ORDER BY date_added DESC,id DESC LIMIT " + std::to_string(fetchLimit);
         auto execWithArgs = [&](const std::string& fullCond, const std::vector<std::string>& a) {
@@ -662,6 +685,12 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 j.intField("quantity", row, "quantity", 0);
                 j.strField("logo_uri", row, "logo_uri");
                 j.strField("images_uris", row, "images_uris");
+                // The detail endpoint already exposes this array; the feed used
+                // to omit it, so JSON-based clients rendered items without images.
+                if (!row["images_uris_json"].isNull()) {
+                    j.key("images_uris_json");
+                    j.value(row["images_uris_json"].as<std::string>());
+                }
                 j.strField("reels_uri", row, "reels_uri");
                 j.strField("merchant_id", row, "merchant_id");
                 j.strField("merchant_name", row, "merchant_name");

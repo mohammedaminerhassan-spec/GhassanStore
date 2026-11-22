@@ -1,57 +1,268 @@
-# Oracle Cloud Free Tier — backend CI/CD
+# Oracle Cloud Free Tier — backend deployment
 
-The `Oracle Cloud backend CD` workflow builds and publishes a multi-architecture container image after a successful `CI` run on `main`. Images target both `linux/amd64` and `linux/arm64` (including Oracle Ampere A1). The image is stored in GHCR with an immutable commit-SHA tag and a moving `:main` tag; build cache, SBOM and provenance are enabled.
+This is the operator guide for running the GhassanStore backend on Oracle Cloud
+Always Free. It records **why** each limit and flag exists, because most of them
+look arbitrary until you know the free-tier numbers they were derived from.
 
-## GitHub configuration
+Everything below was checked against Oracle's Always Free documentation
+(2026 revision) and against this repository's Compose files.
 
-Create the GitHub environment **`oracle-production`** (Settings → Environments) and add these environment secrets:
+---
 
-- `ORACLE_HOST`: Oracle VM IP address or DNS hostname.
-- `ORACLE_USER`: SSH user that can run Docker (prefer a dedicated deploy user with narrowly scoped sudo/Docker access).
-- `ORACLE_SSH_PRIVATE_KEY`: private key for that user.
-- `ORACLE_KNOWN_HOSTS`: the *verified* SSH host-key line for the host. For non-default ports use the `[host]:port key-type key` format. Verify its fingerprint through a trusted Oracle-console path; do not trust an unverified `ssh-keyscan` result.
+## 1. What the free tier actually gives you
 
-Add these repository variables (Settings → Secrets and variables → Actions → Variables):
+| Resource | Always Free allowance | Notes |
+|---|---|---|
+| Compute | **2 OCPU / 12 GB** (`VM.Standard.A1.Flex`, Arm64) | Reduced from 4 OCPU / 24 GB in June 2026. Most tutorials online still say 4/24. |
+| AMD micro | 2 × `VM.Standard.E2.1.Micro` (1 GB) | Too small to compile Drogon; do not use for the backend. |
+| Block volume | 200 GB total, boot volume minimum ~47 GB | 100 GB boot is a good split: room for images + build cache + uploads. |
+| Object Storage | 20 GB | Too small for reels. Use it for **database backups**, not media. |
+| Outbound transfer | 10 TB / month | Video delivery is not the bottleneck. |
+| Load balancer | 1 × 10 Mbps flexible | Not needed with Cloudflare Tunnel. |
 
-- `ORACLE_APP_DIR`: absolute remote directory, for example `/opt/ghassanstore/backend`.
-- `ORACLE_SSH_PORT`: optional; defaults to `22`.
-- `ORACLE_DEPLOY_ENABLED`: set to `true` only when you want each successful main-branch CI run to deploy automatically. Leave it unset/false to publish images without touching the VM.
+### Idle reclamation — the real rule
 
-The workflow uses the short-lived `GITHUB_TOKEN` with package read access for the remote pull, then logs out. No long-lived GHCR personal access token is required.
+Oracle may reclaim an Always Free instance it considers idle. It is idle when
+**all three** of these hold over a 7-day window:
 
-## One-time Oracle VM preparation
+- CPU utilization, 95th percentile, **< 20%**
+- Network utilization **< 20%**
+- Memory utilization **< 20%** (A1 shapes only)
 
-1. Create an Oracle Cloud VM and allow inbound SSH. Install Docker Engine and a current Docker Compose v2 plugin. For a public API, prefer a Cloudflare Tunnel; otherwise configure a trusted HTTPS reverse proxy and Oracle security-list/host-firewall rules. The Compose file binds Nginx to `127.0.0.1:8088`, not directly to the public interface.
-2. Create `ORACLE_APP_DIR` and prepare `ORACLE_APP_DIR/.env` on the VM **without committing or uploading it to GitHub**. At minimum it must define `DATABASE_URL` (use the intended Neon/PostgreSQL connection string), a strong `REDIS_PASSWORD`, and a cryptographically random 64-hex-character `JWT_SECRET`. Set `DEPLOY_ENV=prod`, `ORACLE_CLOUD=1`, and conservative CPU/RAM limits appropriate for the VM. The defaults in Compose cap the backend at 1.5 CPU and 2 GiB RAM; adjust them to the actual instance size rather than assuming the Free Tier can handle unbounded traffic.
-3. Add the production Firebase service-account JSON to `ORACLE_APP_DIR/fcm-service.json` only if FCM is configured. The workflow creates an empty placeholder only when the file is absent; it never overwrites a real key. Keep this file private.
-4. For the optional Cloudflare Tunnel service, set `TUNNEL_TOKEN` and `DEPLOY_WITH_CLOUDFLARE_TUNNEL=1` in `.env`, then configure the Cloudflare public hostname to forward to `http://nginx:80`. Do not publish port 8080 or Redis/PostgreSQL directly to the Internet. Keep the backend, uploads and Redis on the private Docker network.
-5. Confirm the deployment user can run `docker` and that the database URL points to the intended non-local database. The deployment refuses SSH host keys that do not match `ORACLE_KNOWN_HOSTS`.
+Consequences:
 
-The workflow copies only `docker-compose.yml` and `nginx.conf` during a normal deploy. It deliberately preserves the remote `.env`, uploads, logs and Firebase credentials.
+1. The number is **20%, not 80%**. Reaching 80% of two cores would mean keeping
+   1.6 cores busy forever — impossible for this workload, and artificial load
+   generators violate the terms of service.
+2. Because the conditions are joined by **AND**, crossing **one** is enough.
+   Memory is the realistic one: 20% of 12 GB is **2.4 GB**, and a real backend
+   (2 GB cap) plus Postgres (2 GB cap) plus Redis (512 MB) plus the OS sits
+   above that without any trickery.
+3. It says *may* be reclaimed. That is a policy, not a guarantee. The actual
+   protection is being able to rebuild the VM in half an hour and having
+   backups **off** the VM.
+4. Upgrading the tenancy to Pay As You Go is widely reported to stop the idle
+   reclamation and to fix "out of host capacity" errors, but Oracle does not
+   promise either in writing, and PAYG bills anything above the free limits.
+   Treat it as a later option, not a fix.
 
-## First deployment and database migrations
+---
 
-Open Actions → **Oracle Cloud backend CD** → Run workflow on `main`.
+## 2. Architecture
 
-- Set `deploy=true` to perform the deployment.
-- Leave `apply_migrations=false` unless you have confirmed that the target database needs this migration chain.
-- Set `apply_migrations=true` only for the intended initial migration run after validating the target database. This runs `backend/database/migrate-prod.sh` in a disposable PostgreSQL client container. The script makes a pre-migration `pg_dump` backup by default and fails closed for local-looking database URLs. The backup is written under `ORACLE_APP_DIR/database/backup-pre-migrate-*.sql` with owner-only permissions.
+```
+Internet
+   │  HTTPS (Cloudflare edge, automatic certificate)
+   ▼
+Cloudflare Tunnel  ── outbound-only connection, no inbound port
+   │  http://nginx:80  (private Docker network)
+   ▼
+nginx  ──►  backend (Drogon, :8080)
+              │
+              ├──► redis      (cache, WS fan-out, durable reel views)
+              └──► db         (Postgres 15.7, loopback-published only)
+```
 
-**Important:** the legacy production script applies the numbered chain as an initial setup, so do not re-run it on a database that already has these migrations applied. The checkbox defaults to false and automatic deployments never run migrations. If you are unsure which schema is deployed, inspect/backup the database and reconcile migration state before enabling it. A database restore is a separate, deliberate operator action; the workflow does not automatically restore database data.
+Nothing is published on the public NIC except SSH. `docker-compose.yml` binds
+nginx to `127.0.0.1:8088` and Postgres/Redis to `127.0.0.1` as well, so a
+misconfigured firewall cannot expose them.
 
-## What a deployment does
+`docker-compose.prod.yml` is a **tuning-only** override. It deliberately does
+not publish ports, does not mount certificates and does not redefine `build`.
+Production TLS ends at Cloudflare; running nginx on 80/443 with a local
+certificate would only add renewal work to a 2-OCPU box.
 
-1. Builds and publishes the source commit that passed main-branch CI for amd64 and ARM64, including build cache, SBOM and provenance.
-2. SSHes only to the host whose key has been pinned in `ORACLE_KNOWN_HOSTS`.
-3. Validates the Compose configuration, makes sure Redis is healthy, and pulls the exact SHA-tagged image.
-4. Replaces the backend container and waits for its configured health check. If it fails and a prior image exists, it re-tags and restarts the previous image; the workflow still reports failure.
-5. Restarts Nginx so it does not retain the replaced backend container IP, optionally starts the Cloudflare Tunnel profile, and prints Compose service status without printing secrets.
+---
 
-With `ORACLE_DEPLOY_ENABLED=true`, deployment starts automatically only after the `CI` workflow reports success for `main`. Otherwise, image publication continues but the production deploy job remains skipped. Manual dispatch is restricted to `main`.
+## 3. What to upload
 
-## Operations and limits
+Deploy the **source tree**, never the working directory as-is.
 
-- Keep production database backups outside the VM too; the local pre-migration backup is a safety net, not disaster recovery.
-- Monitor disk usage for `uploads`, `logs`, Docker images and database backup SQL files. Define a separate off-host backup/retention policy.
-- The container health check verifies process/API liveness, not every third-party provider. Google/Firebase login, FCM delivery, email, PayPal, Neon and object-storage upload still need sandbox credentials and their own end-to-end checks.
-- CI benchmarks on a small disposable database are not production capacity claims. Run gradual load tests on the actual VM and watch CPU, peak RSS, Redis persistence, disk I/O and PostgreSQL latency before increasing concurrency limits.
+| Upload | Never upload |
+|---|---|
+| `backend/src`, `backend/tests`, `backend/patches` | `backend/.env` (JWT, payment and mail secrets) |
+| `backend/CMakeLists.txt`, `backend/Dockerfile` | `backend/fcm-service.json` (Firebase service account) |
+| `backend/docker-entrypoint.sh`, `config.json.template` | `backend/uploads/` (user media) |
+| `backend/docker-compose*.yml`, `backend/nginx.conf` | `backend/logs/`, `backend/build/`, `backend/config.json` |
+| `backend/database/*.sql`, `migrate-prod.sh`, `backup-prod.sh` | `backend/database/backup-*.sql` |
+
+The source is about 1.2 MB, so a `git clone --depth 1` is fine even on a slow
+link. Two directories are mandatory for the image build and must not be
+stripped by a hand-made tarball:
+
+- `backend/patches/` — applied to Drogon; `COPY` cannot be optional.
+- `backend/tests/` — CI builds with `--build-arg BUILD_TESTS=ON`.
+
+Create `.env` and `fcm-service.json` **on the server** with `nano`/`scp`, never
+through git.
+
+---
+
+## 4. Build strategy
+
+### Phase 1 — build on the VM (recommended first)
+
+The VM is Arm64 and the development machine is x86_64. Native builds on the VM
+avoid both cross-compilation and QEMU emulation. First build is roughly 30–45
+minutes on 2 OCPU; later builds reuse the Drogon/redis++ layers.
+
+```bash
+cd /opt/ghassanstore/backend
+docker compose --env-file .env --profile local-db up -d --build
+```
+
+### Phase 2 — publish images (later)
+
+`.github/workflows/deploy-oracle.yml` builds `linux/amd64,linux/arm64` and
+pushes to GHCR, then deploys over SSH with a health-gated rollback. Be aware:
+
+- It is **manual-only** (`workflow_dispatch`), and refuses a commit that has no
+  successful push-triggered CI run on `main`.
+- The arm64 half runs under QEMU. Expect close to the 90-minute job timeout,
+  and note that private repositories consume their CI minutes for it.
+- If that becomes painful, build the arm64 image on the VM and push it to GHCR
+  from there: same immutable tags and rollback, no emulation, no CI minutes.
+
+---
+
+## 5. First-time VM setup
+
+1. **Create the instance.** A1.Flex, 2 OCPU, 12 GB, Ubuntu 24.04, 100 GB boot
+   volume, in a region close to your users (Paris / Marseille / Madrid for
+   Morocco). If you get "out of host capacity", try another availability domain
+   or retry later — it is a capacity message, not an account problem.
+2. **Network.** In the VCN security list allow TCP 22 from your own IP only.
+   Do **not** open 80/443 when using the tunnel. Oracle's Ubuntu images also
+   ship host `iptables` rules that drop everything but 22; if you ever publish
+   a port, both layers must be changed.
+3. **Docker.** Install Docker Engine plus the Compose v2 plugin.
+4. **Source.** Add a read-only deploy key to the GitHub repository, then:
+   ```bash
+   sudo mkdir -p /opt/ghassanstore && sudo chown "$USER" /opt/ghassanstore
+   git clone --depth 1 git@github.com:<owner>/<repo>.git /opt/ghassanstore
+   ```
+5. **Secrets.** `cd /opt/ghassanstore/backend`, copy `.env.example` to `.env`,
+   and fill at minimum:
+   ```env
+   DEPLOY_ENV=prod
+   ORACLE_CLOUD=1
+   DATABASE_URL=postgresql://ghassan:<strong>@db:5432/ghassanstore
+   POSTGRES_PASSWORD=<strong>
+   POSTGRES_SSLMODE=disable
+   REDIS_PASSWORD=<strong>
+   JWT_SECRET=<openssl rand -hex 32>
+   BASE_URL=https://api.example.com/
+   STORAGE_MODE=local
+   BACKEND_CPUS=1.0
+   ```
+   `ORACLE_CLOUD=1` is not cosmetic: `main.cc` treats it as a production flag,
+   so a weak or non-hex `JWT_SECRET` becomes fatal instead of a warning.
+6. **Tunnel.** Create a Cloudflare Tunnel, point its public hostname at
+   `http://nginx:80`, and put the token in `.env` as `TUNNEL_TOKEN`.
+   ```bash
+   docker compose --env-file .env --profile cloudflare-tunnel up -d
+   ```
+7. **Verify.**
+   ```bash
+   curl -fsS http://127.0.0.1:8088/api/v1/health/live
+   docker compose --env-file .env ps
+   ```
+
+---
+
+## 6. Database
+
+Two supported layouts:
+
+**A. Postgres on the same VM** (simplest, no cold starts, keeps the instance
+genuinely busy). Started with `--profile local-db`; `schema.sql` plus
+migrations 02–46 are applied automatically the first time the volume is
+created. `DATABASE_URL` points at `db:5432` or `127.0.0.1:5432`.
+
+**B. Managed Postgres** (Neon or similar). `DATABASE_URL` points at the managed
+host with `sslmode=require`. Note that free managed tiers suspend after a few
+minutes of inactivity, so the first request after a quiet period is slow.
+
+Because production scripts refuse local-looking URLs by default, layout A needs
+an explicit opt-in:
+
+```bash
+# migrations (from the VM, database published on loopback)
+ALLOW_LOCAL_DB=1 ./database/backup-prod.sh
+docker run --rm --network host --env-file .env \
+  -v "$PWD/database:/migrations" postgres:15.7-alpine \
+  sh /migrations/migrate-prod.sh --allow-local
+```
+
+The guard stays in place because the alternative — silently dumping or
+migrating a developer database labelled "prod" — is worse than an extra flag.
+
+`migrate-prod.sh` replays the whole numbered chain and is **not** idempotent.
+Run it on an empty database only; for an existing one, reconcile migration
+state first.
+
+### Backups
+
+`backup-prod.sh` writes `pg_dump` (custom format) and an `uploads` tarball next
+to the script, then keeps the newest 14 of each. That is not disaster recovery:
+copy them off the VM (Oracle Object Storage, or any rclone target). A lost boot
+volume takes the local backups with it.
+
+```cron
+15 3 * * * cd /opt/ghassanstore/backend && ALLOW_LOCAL_DB=1 DATABASE_URL=... ./database/backup-prod.sh >> logs/backup.log 2>&1
+30 3 * * * rclone copy /opt/ghassanstore/backend/database/backups remote:ghassanstore-backups
+```
+
+---
+
+## 7. Operations
+
+- **Health:** `GET /api/v1/health/live` is what Docker and the CD workflow use.
+  It proves the process serves HTTP, not that Groq/FCM/PayPal/Resend work.
+- **Disk:** images, build cache, `uploads/` and local backups all share the boot
+  volume. Watch `df -h`; prune with
+  `docker system prune -af --filter until=168h` monthly.
+- **Logs:** Docker log rotation is already capped at 10 MB × 3 per service.
+- **Monitoring:** an external pinger (healthchecks.io or similar) plus
+  `docker compose ps` is enough before launch. Oracle's own Monitoring agent is
+  optional and costs RAM.
+- **CPU budget:** the backend is capped at 1.0 OCPU, Postgres at 0.75, Redis at
+  0.25, nginx at 0.25, pgbouncer at 0.1. These are ceilings, not reservations.
+- **Password hashing:** 600k PBKDF2 iterations costs roughly a third of a second
+  of one core per login. Do not lower it to make logins feel faster; it is the
+  only brake on offline cracking.
+
+---
+
+## 8. Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `out of host capacity` | No A1 capacity in that AD | Retry later, try another AD, or upgrade to PAYG |
+| `docker build` fails at `COPY patches/...` | Source tree was trimmed | Restore `backend/patches/` and `backend/tests/` |
+| Backend healthy, app cannot reach it | Tunnel not running, or nginx restarted before backend | `docker compose --profile cloudflare-tunnel up -d`, then restart nginx |
+| Uploads answer `storage_unavailable` | Bind-mounted `uploads/` owned by root | The entrypoint fixes ownership; check its log line |
+| `permission denied (publickey)` | Wrong key or wrong user | Ubuntu images use `ubuntu`, not `root` |
+| Compose: `duplicate container name` | Two files define the same tunnel service | Use only the service names in `docker-compose.yml` |
+
+---
+
+## 9. What changed in this repository for Oracle
+
+- `docker-compose.yml`: CPU ceilings re-sized for 2 OCPU (backend 1.0, Postgres
+  0.75, Redis 0.25, nginx 0.25, pgbouncer 0.1). The previous sum assumed four
+  cores.
+- `docker-compose.prod.yml`: rewritten as a tuning-only override. Removed
+  `build: false` (invalid in Compose v2), the 80/443 publish with a missing
+  `./certs` mount, and the duplicate `cloudflare-tunnel` service that shared a
+  `container_name` with the base `cloudflare` service.
+- `database/migrate-prod.sh`, `database/backup-prod.sh`: added explicit
+  `--allow-local` / `ALLOW_LOCAL_DB=1` opt-in for the single-VM layout. The
+  fail-closed default is unchanged.
+- `.env.example`: added `ORACLE_CLOUD`, `BACKEND_CPUS=1.0`, `STORAGE_MODE=local`,
+  `POSTGRES_SSLMODE=disable` guidance, `READ_THREADS=4`.
+- `.github/workflows/deploy-oracle.yml`: removed the dead `workflow_run` trigger
+  and the `ORACLE_DEPLOY_ENABLED` branch that could never run (the packaging job
+  only runs on manual dispatch). Deployment is explicitly manual-only.
+- `backend/Dockerfile`: documented the two mandatory build-context directories
+  and the 2-OCPU build parallelism.

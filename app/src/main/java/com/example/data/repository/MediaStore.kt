@@ -16,17 +16,21 @@ class MediaStore(
     private val session: SessionState,
     private val storageClient: okhttp3.OkHttpClient
 ) {
-    private companion object {
+    companion object {
         const val TAG = "MediaStore"
+        /** 501 is "object store not configured"; these are transient and must
+         *  fall back to the backend upload endpoint so the upload is retried. */
+        internal fun isTransientUploadFailure(code: Int): Boolean =
+            code == 408 || code == 425 || code == 429 || code in 500..599
     }
     /**
      * The outcome of a direct upload.
      *
-     * NotAvailable means the backend does not have the object store
-     * configured, and the caller has to fall back to the upload endpoint.
-     * Failed means the direct path was available and did not work, and the
-     * caller has to report the error instead of silently trying the other
-     * path.
+     * NotAvailable means the direct path is unusable right now (object store
+     * not configured, or a transient network/5xx error), so the caller falls
+     * back to the upload endpoint and the upload gets another attempt.
+     * Failed means the request itself was invalid (4xx other than 429/408)
+     * and the caller has to report the error instead of retrying.
      */
     private sealed interface DirectOutcome {
         data object NotAvailable : DirectOutcome
@@ -138,7 +142,17 @@ class MediaStore(
         // 501 is the explicit "not configured" answer. Any other failure is
         // a real problem with the request, not a reason to fall back.
         if (presign.code() == 501) { discardTemp(); return DirectOutcome.NotAvailable }
-        if (!presign.isSuccessful) { discardTemp(); return DirectOutcome.Failed("presign ${presign.code()}") }
+        if (!presign.isSuccessful) {
+            discardTemp()
+            // A rate limit or a 5xx (the signing service/Redis is briefly
+            // down) is not a malformed request. Falling back retries the
+            // upload through the multipart endpoint instead of dropping it.
+            return if (isTransientUploadFailure(presign.code())) {
+                DirectOutcome.NotAvailable
+            } else {
+                DirectOutcome.Failed("presign ${presign.code()}")
+            }
+        }
         val signed = presign.body() ?: run {
             discardTemp()
             return DirectOutcome.Failed("presign returned no body")
@@ -169,7 +183,11 @@ class MediaStore(
             storageClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     discardTemp()
-                    return DirectOutcome.Failed("put ${response.code}")
+                    return if (isTransientUploadFailure(response.code)) {
+                        DirectOutcome.NotAvailable
+                    } else {
+                        DirectOutcome.Failed("put ${response.code}")
+                    }
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -177,7 +195,8 @@ class MediaStore(
             throw e
         } catch (t: Throwable) {
             discardTemp()
-            return DirectOutcome.Failed("put ${t.javaClass.simpleName}: ${t.message}")
+            // Connection drops/timeouts are transient on a mobile network.
+            return DirectOutcome.NotAvailable
         }
         discardTemp()
         val completed = try {
@@ -187,9 +206,19 @@ class MediaStore(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (t: Throwable) {
-            return DirectOutcome.Failed("complete ${t.javaClass.simpleName}: ${t.message}")
+            // The bytes are already in the object store; a network error here
+            // only means the confirmation did not arrive. Retry via fallback.
+            return DirectOutcome.NotAvailable
         }
-        if (!completed.isSuccessful) return DirectOutcome.Failed("complete ${completed.code()}")
+        if (!completed.isSuccessful) {
+            // A 409/400 means the signed object is unusable; a 429/5xx means
+            // the completion callback can be retried via the upload endpoint.
+            return if (isTransientUploadFailure(completed.code())) {
+                DirectOutcome.NotAvailable
+            } else {
+                DirectOutcome.Failed("complete ${completed.code()}")
+            }
+        }
         val url = completed.body()?.cdnUrl?.takeIf { it.isNotBlank() } ?: signed.publicUrl
         if (url.isBlank()) return DirectOutcome.Failed("complete returned no url")
         return DirectOutcome.Done(url)

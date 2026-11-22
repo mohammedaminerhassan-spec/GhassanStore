@@ -433,6 +433,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     }
     const std::string blobJson =
         wantsLocation ? compactJson(locObj) : productJson;
+    auto* replyLoop = drogon::app().getLoop();
     auto continuePersistence = [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
                                 thumbnailUrl, blobJson, replyLoop](std::function<void(const HttpResponsePtr&)>&& workerCb) {
         ::utils::offloadCallback(::utils::WorkerPools::chatPool(),

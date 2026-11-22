@@ -120,7 +120,7 @@ std::string LruCache::versionedKey(const std::string& ns, const std::string& key
     else if (ns=="reels") v = getReelVersion();
     return ns + ":v" + std::to_string(v) + ":" + key;
 }
-bool LruCache::Shard::isExpired(const Entry& e) const {
+bool LruCache::Shard::isExpired(const LruNode& e) const {
     return std::chrono::steady_clock::now() > e.expiry;
 }
 void LruCache::Shard::evictIfNeeded() {
@@ -140,9 +140,9 @@ void LruCache::Shard::evictIfNeeded() {
         return (totalMb * 1024 * 1024) / kShards;
     }();
     while ((map.size() > perShardMax || bytes > PER_SHARD_BYTES) && !lru.empty()) {
-        const std::string& key = lru.back();
-        auto it = map.find(key);
-        if (it != map.end()) { bytes -= it->second.value->size() + key.size(); map.erase(it); }
+        const LruNode& node = lru.back();
+        auto it = map.find(node.key);
+        if (it != map.end()) { bytes -= it->second.value->size() + node.key.size(); map.erase(it); }
         lru.pop_back();
     }
 }
@@ -152,8 +152,9 @@ std::shared_ptr<const std::string> LruCache::getShared(const std::string& key) {
     std::lock_guard<std::mutex> lk(s.mtx);
     auto it = s.map.find(key);
     if (it==s.map.end()) { misses_.fetch_add(1, std::memory_order_relaxed); return nullptr; }
-    if (s.isExpired(it->second)) { s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); misses_.fetch_add(1, std::memory_order_relaxed); return nullptr; }
-    s.lru.splice(s.lru.begin(), s.lru, it->second.lruIt);
+    auto lruIt = it->second.lruIt;
+    if (s.isExpired(*lruIt)) { s.bytes -= it->second.value->size() + lruIt->key.size(); s.lru.erase(lruIt); s.map.erase(it); misses_.fetch_add(1, std::memory_order_relaxed); return nullptr; }
+    s.lru.splice(s.lru.begin(), s.lru, lruIt);
     hits_.fetch_add(1, std::memory_order_relaxed);
     return it->second.value;
 }
@@ -202,15 +203,16 @@ void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
     if (it != s.map.end()) {
         s.bytes -= it->second.value->size();
         it->second.value = std::move(shared);
-        it->second.expiry = std::chrono::steady_clock::now() + std::chrono::seconds(ttlSec);
+        it->second.lruIt->value = it->second.value;
+        it->second.lruIt->expiry = std::chrono::steady_clock::now() + std::chrono::seconds(ttlSec);
         s.bytes += it->second.value->size();
         s.lru.splice(s.lru.begin(), s.lru, it->second.lruIt);
         s.evictIfNeeded();
         return;
     }
-    s.lru.push_front(key);
-    auto [newIt, inserted] = s.map.emplace(key, Entry{std::move(shared), std::chrono::steady_clock::now()+std::chrono::seconds(ttlSec), {}});
-    newIt->second.lruIt = s.lru.begin();
+    s.lru.emplace_front(LruNode{key, std::move(shared), std::chrono::steady_clock::now()+std::chrono::seconds(ttlSec)});
+    auto lruIt = s.lru.begin();
+    s.map.emplace(lruIt->key, Entry{std::move(lruIt->value), lruIt->expiry, lruIt});
     s.bytes += entryBytes;
     s.evictIfNeeded();
 }
@@ -218,7 +220,7 @@ void LruCache::del(const std::string& key) {
     size_t idx = shardFor(key);
     auto &s = shards_[idx];
     std::lock_guard<std::mutex> lk(s.mtx);
-    auto it=s.map.find(key); if(it!=s.map.end()){ s.bytes -= it->second.value->size() + it->first.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
+    auto it=s.map.find(key); if(it!=s.map.end()){ s.bytes -= it->second.value->size() + it->second.lruIt->key.size(); s.lru.erase(it->second.lruIt); s.map.erase(it); }
 }
 namespace {
 #ifdef HAVE_HIREDIS

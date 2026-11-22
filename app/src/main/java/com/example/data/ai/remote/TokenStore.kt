@@ -9,7 +9,12 @@ object TokenStore {
     }
     fun isBound(): Boolean = secureStorage != null
     fun setToken(token: String) {
-        secureStorage?.putString(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN, token)
+        // Writing a critical key throws SecureStorageUnavailableException when
+        // the Android Keystore is unavailable. Token persistence is best effort;
+        // it must never take down login or a token refresh.
+        runCatching {
+            secureStorage?.putString(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN, token)
+        }.onFailure { android.util.Log.w("TokenStore", "could not persist token: ${it.message}") }
     }
     fun getToken(): String? {
         return secureStorage?.getString(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN)

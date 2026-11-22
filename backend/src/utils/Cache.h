@@ -47,18 +47,35 @@ public:
     Stats stats();
 private:
     LruCache();
+    
+    // Forward declaration
+    struct Shard;
+    
+    // Define LruNode first so it can be used by both Entry and Shard
+    struct LruNode {
+        std::string key;
+        std::shared_ptr<const std::string> value;
+        std::chrono::steady_clock::time_point expiry;
+    };
+    using LruNodeList = std::list<LruNode>;
+    
     struct Entry {
         std::shared_ptr<const std::string> value;
         std::chrono::steady_clock::time_point expiry;
-        std::list<std::string>::iterator lruIt;
+        // Iterator to the intrusive LRU list node
+        using LruIterator = LruNodeList::iterator;
+        LruIterator lruIt;
     };
+    
     struct Shard {
         std::unordered_map<std::string, Entry> map;
-        std::list<std::string> lru;
+        // Intrusive LRU: the list stores the key + value pointer together.
+        // The map stores an iterator to the list node, avoiding duplicate key storage.
+        LruNodeList lru;
         std::mutex mtx;
         size_t bytes = 0;
         void evictIfNeeded();
-        bool isExpired(const Entry& e) const;
+        bool isExpired(const LruNode& e) const;
     };
     static constexpr size_t kShards = 16;
     std::vector<Shard> shards_;

@@ -143,35 +143,62 @@ class AuthStore(
     private suspend fun applyBackendSession(response: LoginResponseDto) {
         applySession(response.token, response.refreshToken, response.user)
     }
+    /**
+     * Reads the `sub` claim of a backend access token. The backend signs
+     * `sub = merchant id`, so this is a reliable identity even when the
+     * `user` object of a successful login response is missing or partial
+     * (an older proxy or a truncated body used to strip it).
+     */
+    private fun idFromToken(token: String): String? = try {
+        val parts = token.split('.')
+        if (parts.size < 2) return null
+        val payload = String(
+            android.util.Base64.decode(
+                parts[1],
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+            ),
+            Charsets.UTF_8
+        )
+        org.json.JSONObject(payload).optString("sub").takeIf { it.isNotBlank() }
+    } catch (_: Exception) {
+        null
+    }
+
     private suspend fun applySession(token: String, refreshToken: String?, user: UserDto?) {
-        val email = user?.email?.trim()?.lowercase() ?: ""
-        val phone = user?.phone ?: ""
-        val canonicalId = user?.id?.takeIf { it.isNotBlank() } ?: email.ifBlank { phone }
-        if (canonicalId.isEmpty()) return
+        val email = user?.email?.trim()?.lowercase().orEmpty()
+        val phone = user?.phone.orEmpty()
+        // The token is the authoritative credential. A missing/partial user
+        // object must never turn a successful server response into a silent
+        // logout: derive the identity from the token (JWT `sub`, then a stable
+        // token id) and persist the session anyway. Previously this returned
+        // early, so callers saw SUCCESS and navigated while nothing was stored.
+        val canonicalId = user?.id?.takeIf { it.isNotBlank() }
+            ?: email.takeIf { it.isNotBlank() }
+            ?: phone.takeIf { it.isNotBlank() }
+            ?: idFromToken(token)
+            ?: "token_" + token.hashCode().toUInt().toString(16)
         val previousId = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
         if (!previousId.isNullOrBlank() && previousId != canonicalId) {
             session.clearSessionLocal()
         }
         session.awaitPendingLocalClear()
-        try {
-            if (token.isNotEmpty()) {
-                secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, token)
-                com.example.data.ai.remote.TokenStore.setToken(token)
-                if (!refreshToken.isNullOrEmpty()) {
-                    secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, refreshToken)
-                }
-                secureStorage.putString(SecureStorage.KEY_USER_ID, canonicalId)
+        // Critical keys throw SecureStorageUnavailableException when the
+        // Keystore is flaky. Writing them all inside one try used to skip the
+        // user id and every profile key after the first failure. Each write is
+        // now independent, so one failed key cannot destroy the whole session.
+        if (token.isNotEmpty()) {
+            runCatching { secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, token) }
+                .onFailure { android.util.Log.w("AuthStore", "could not persist auth token", it) }
+            com.example.data.ai.remote.TokenStore.setToken(token)
+            if (!refreshToken.isNullOrEmpty()) {
+                runCatching { secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, refreshToken) }
             }
-            secureStorage.putString(StorageKeys.LOGGED_IN_EMAIL, email)
-            secureStorage.putString(StorageKeys.LOGGED_IN_NAME, user?.name ?: "")
-            secureStorage.putString(StorageKeys.LOGGED_IN_PHONE, phone)
-            secureStorage.putString(StorageKeys.LOGGED_IN_AVATAR, user?.resolvedAvatar ?: "")
-        } catch (e: Exception) {
-            android.util.Log.e("AuthStore", "Failed to persist session in secureStorage (keystore error)", e)
-            if (token.isNotEmpty()) {
-                com.example.data.ai.remote.TokenStore.setToken(token)
-            }
+            runCatching { secureStorage.putString(SecureStorage.KEY_USER_ID, canonicalId) }
         }
+        runCatching { secureStorage.putString(StorageKeys.LOGGED_IN_EMAIL, email) }
+        runCatching { secureStorage.putString(StorageKeys.LOGGED_IN_NAME, user?.name ?: "") }
+        runCatching { secureStorage.putString(StorageKeys.LOGGED_IN_PHONE, phone) }
+        runCatching { secureStorage.putString(StorageKeys.LOGGED_IN_AVATAR, user?.resolvedAvatar ?: "") }
         val isGoogle = user?.authProvider == "google" || user?.isGoogleAccount == true
         val existing = shopDao.getMerchantById(canonicalId)
         val merchant = if (existing != null) {

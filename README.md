@@ -1,391 +1,603 @@
-# GhassanStore v1 — High-Performance E-Commerce & Social Commerce Ecosystem
+<div align="center">
 
-[![Engine](https://img.shields.io/badge/Backend-C%2B%2B20%20%7C%20Drogon-00599C?logo=cplusplus)](https://drogon.org)
-[![Android](https://img.shields.io/badge/Mobile-Android%20%7C%20Kotlin%20%7C%20Jetpack%20Compose-3DDC84?logo=android)](https://developer.android.com)
-[![Database](https://img.shields.io/badge/Database-PostgreSQL%20(Neon)%20%7C%20Redis-4169E1?logo=postgresql)](https://neon.tech)
-[![Streaming](https://img.shields.io/badge/RTC-Agora%20RTC%20%7C%20ExoPlayer%20Media3-099CEC)](https://agora.io)
-[![License](https://img.shields.io/badge/Architecture-Enterprise%20Reactive%20Non--Blocking-orange)](#system-architecture)
+# GhassanStore
 
----
+> **مرحباً بكم** — منصة سوق إلكتروني أندرويد + خادم C++20، بتصميم عربي RTL، وتجربة تعمل حتى دون اتصال.
 
-## 1. Executive Overview
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.2.10-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![Compose](https://img.shields.io/badge/Compose-BOM%202024.12.01-4285F4?logo=android&logoColor=white)](https://developer.android.com/jetpack/compose)
+[![Backend](https://img.shields.io/badge/Backend-C%2B%2B20%20%2F%20Drogon%201.9.14-005A9C)](https://drogonframework.github.io/)
+[![Room](https://img.shields.io/badge/Room-v20-3DDC84?logo=android&logoColor=white)](https://developer.android.com/jetpack/androidx/releases/room)
+[![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-MIT-f5c000)](LICENSE)
+[![Oracle Cloud](https://img.shields.io/badge/Oracle-Cloud%20Free%20Tier-F80000)](https://www.oracle.com/cloud/free/)
 
-**GhassanStore v1** is an enterprise-grade, high-throughput social commerce platform engineered for ultra-low latency, massive concurrency, and exceptional resource efficiency. It seamlessly merges a high-performance e-commerce catalog with an Instagram-grade vertical video feed (Reels), real-time peer-to-peer audio/video calls, bidirectional encrypted chat, and an AI-driven merchant assistant.
+**A production-grade, offline-first marketplace**: Jetpack Compose client + Drogon/PostgreSQL backend, with social reels, real-time chat & calls, AI-assisted moderation and recommendations, PayPal subscriptions and WorkManager sync.
 
-The backend is built in pure **modern C++20 using the Drogon asynchronous framework** on top of the Trantor non-blocking event-driven runtime. It is engineered from first principles to sustain **100,000+ concurrent active sessions** on lightweight cloud infrastructure (such as an Oracle Cloud Free Tier 2–4 vCPU virtual machine) with near-zero memory footprint, sub-millisecond response times, zero heap allocation churn on the critical path, and strict deterministic memory bounds.
-
-The mobile client is a 100% native **Android application written in Kotlin using Jetpack Compose**, Clean Architecture, MVI/MVVM design patterns, Dagger Hilt dependency injection, Room offline-first caching, and Google Media3 ExoPlayer with optimized hardware decoder budgeting.
-
-```
-                      +------------------------------------------+
-                      |         Android Client (Kotlin)          |
-                      |   Jetpack Compose * Room * Media3 RTC    |
-                      +--------------------+---------------------+
-                                           |
-                              HTTPS / WSS  | (TLS 1.3 / HTTP/2)
-                                           v
-                      +------------------------------------------+
-                      |        Nginx Edge Reverse Proxy          |
-                      |  SSL Termination * Static Cache * Rate   |
-                      +--------------------+---------------------+
-                                           |
-                                 UNIX Socket / Loopback
-                                           v
-                      +------------------------------------------+
-                      |       Drogon C++20 Core Backend          |
-                      |  Non-Blocking Event Loop * 15 ThreadPools|
-                      |  Zero-Copy LRU Splice * Singleflight Coa |
-                      +----+-------------------+------------+----+
-                           |                   |            |
-             +-------------+                   |            +-------------+
-             v                                 v                          v
-+--------------------------+     +--------------------------+     +--------------------------+
-|  PostgreSQL 16 (Neon)    |     |      Redis 7 Cluster     |     |   Agora / FCM / Groq     |
-| Connection Pool (Sync)   |     | In-Memory Cache & Burst  |     | External RTC & Push APIs |
-+--------------------------+     +--------------------------+     +--------------------------+
-```
+</div>
 
 ---
 
-## 2. Core Architectural Highlights & Performance Engineering
+## 📑 Contents
 
-### 2.1. Ultra-Low Memory & Zero-Copy Primitives
-- **Node Relinking via `std::list::splice`:** All hot LRU caches (JWT verification cache, product cache, reels metadata cache) eliminate memory allocation churn during cache hits. Instead of erasing and reallocating nodes, cache entries are relinked to the head of the LRU queue in $O(1)$ time with **zero heap allocations and zero deallocations**, preventing memory fragmentation and keeping RAM consumption minimal even under millions of requests.
-- **Shared In-Memory Payloads:** Cache entries store immutable `std::shared_ptr<const std::string>` instances. When multiple client threads query identical feeds or products, they receive a reference to the same immutable byte buffer, eliminating data duplication in RAM.
-- **Singleflight Request Coalescing (`Coalescer`):** When thousands of users request the exact same catalog page or reels cursor during traffic spikes, the backend executes the Neon PostgreSQL query exactly once. Up to **2,048 simultaneous followers** are collapsed onto the single leader execution and fulfilled directly from the leader's payload, reducing database load and thread overhead by orders of magnitude.
-- **Adaptive Concurrency Governor (`Governor`):** Protects the backend against cascading failures. Incoming traffic is classified into priority tiers (`Light` up to 8,192, `Normal` up to 1,024, `Heavy` up to 64, `Bulk` up to 16) with RAII slot management and instant load shedding, ensuring the service never crashes or exhausts memory during DDoS or flash sales.
-- **Specialized Worker Isolation (`WorkerPools`):** Dedicated worker thread pools isolate CPU-bound tasks (Argon2id password hashing, image validation) from I/O operations (PostgreSQL database queries), real-time WebSockets, push notifications, and external AI calls. The event loop remains 100% non-blocking.
-
----
-
-## 3. Repository File Structure
-
-```
-Ghassanstore/
-|-- README.md                               # Comprehensive Project Technical Documentation
-|-- build.gradle.kts                        # Root Gradle Build Configuration
-|-- settings.gradle.kts                     # Gradle Subproject Registrations
-|-- gradle.properties                       # JVM & Kotlin Compiler Flags
-|-- gradlew / gradlew.bat                   # Gradle Wrapper Scripts
-|
-|-- app/                                    # Native Android Mobile Application
-|   |-- build.gradle.kts                    # Android Plugins, Dependencies & BuildConfig
-|   |-- proguard-rules.pro                  # R8/Proguard Code Shrinking Rules
-|   `-- src/
-|       `-- main/
-|           |-- AndroidManifest.xml         # Android Permissions, Services & Activities
-|           |-- java/com/example/
-|           |   |-- core/                   # Cross-Cutting Core Utilities
-|           |   |   |-- network/            # Network State Monitors & Connectivity
-|           |   |   `-- util/               # Media URL Resolvers & String Sanitizers
-|           |   |
-|           |   |-- data/                   # Data Access & Repository Layer
-|           |   |   |-- ai/                 # AI & Groq LLM Client DTOs
-|           |   |   |-- auth/               # Auth Token Store & Session State
-|           |   |   |-- database/           # Room Database, DAOs & Entities
-|           |   |   |   |-- ShopDatabase.kt # Main Room Database Definition
-|           |   |   |   |-- ProductDao.kt   # Catalog SQLite Queries
-|           |   |   |   |-- ReelDao.kt      # Reels Feed Persistence
-|           |   |   |   `-- CartDao.kt      # Offline Shopping Cart Operations
-|           |   |   |-- media/              # Media Caching & Hardware Video Budgets
-|           |   |   |   |-- ExoPlayerManager.kt # Singleton Media3 Hardware Decoder Pool
-|           |   |   |   `-- ExoPlayerCache.kt   # Disk LRU Cache for Video Stream Chunks
-|           |   |   |-- network/            # Retrofit 2 Interfaces & OkHttp Interceptors
-|           |   |   |   |-- ApiService.kt   # Full REST API Contract
-|           |   |   |   |-- AuthInterceptor.kt # Bearer Token & Expiry Handler
-|           |   |   |   `-- NetworkModule.kt# Dagger Hilt Providers
-|           |   |   `-- repository/         # Data Repositories (SSOT)
-|           |   |       |-- ProductStore.kt # Paginated Product Sync & Cursor Cache
-|           |   |       |-- ReelStore.kt    # Cursor-based Vertical Video Feed Sync
-|           |   |       |-- CartStore.kt    # Cart Aggregations & Sync
-|           |   |       `-- AuthStore.kt    # User Identity & Token Lifecycle
-|           |   |
-|           |   |-- di/                     # Dagger Hilt Dependency Injection Modules
-|           |   |   |-- AppModule.kt        # Application Context & Database Singletons
-|           |   |   `-- RepositoryModule.kt # Repository Bindings
-|           |   |
-|           |   `-- ui/                     # Jetpack Compose Presentation Layer
-|           |       |-- components/         # Reusable UI Atoms (Buttons, Badges, Modals)
-|           |       |-- navigation/         # Navigation Graph & Deep Links
-|           |       |-- screens/            # Screen Composables
-|           |       |   |-- ExploreScreen.kt# High-Performance Reels Player
-|           |       |   |-- HomeScreen.kt   # Staggered Product Grid & Search
-|           |       |   |-- ProductDetailScreen.kt # Product View, Reviews & Cart CTA
-|           |       |   |-- CartScreen.kt   # Shopping Bag & Checkout Flow
-|           |       |   |-- ChatScreen.kt   # Real-time WebSocket Messaging
-|           |       |   |-- CallScreen.kt   # Agora 1-on-1 Video & Voice Calling
-|           |       |   `-- ProfileScreen.kt# User Account, Addresses & Orders
-|           |       `-- theme/              # Material 3 Design System & Colors
-|           |
-|           `-- res/                        # Android Resources (Drawables, Strings, Icons)
-|
-`-- backend/                                # High-Performance C++20 Drogon Backend
-    |-- CMakeLists.txt                      # C++20 Build Targets & Third-Party Linkages
-    |-- Dockerfile                          # Multi-Stage Alpine Linux Container Definition
-    |-- docker-compose.yml                  # Full Stack (Nginx + Drogon + Redis + Postgres)
-    |-- nginx.conf                          # High-Throughput Edge Reverse Proxy Configuration
-    |-- config.json                         # Drogon Runtime, Thread & Network Configuration
-    |-- database/                           # PostgreSQL Schema Migrations
-    |   |-- 01_schema.sql                   # Base Tables (Users, Products, Categories)
-    |   |-- 02_reels.sql                    # Reels, Views, Likes & Comments
-    |   |-- 03_chat.sql                     # Conversations, Messages & Read Receipts
-    |   |-- 04_orders.sql                   # Orders, Order Items, Payments & Tracking
-    |   |-- 05_notifications.sql            # Push Tokens & Notifications History
-    |   `-- 07_media_quota.sql              # Storage Quotas & Asset Attachment Tracking
-    |
-    `-- src/                                # Backend C++ Source Code
-        |-- main.cc                         # Drogon Application Entry Point & Wireup
-        |
-        |-- controllers/                    # Drogon HTTP & WebSocket Controllers
-        |   |-- AuthController.cc/.h        # Login, Register, Google OAuth, Refresh
-        |   |-- ProductController.cc/.h     # Catalog, Search, Filtering, Categories
-        |   |-- ReelController.cc/.h        # Reels Feed, Likes, Comments, Views
-        |   |-- MediaController.cc/.h       # Multi-Asset Uploads, Signatures & Quotas
-        |   |-- ChatWsController.cc/.h      # Bidirectional WebSocket Chat Engine
-        |   |-- ConversationController.cc/.h# Inbox & Message Histories
-        |   |-- CallController.cc/.h        # Agora Token Generation & Signaling
-        |   |-- OrderController.cc/.h       # Order Processing & PayPal Webhooks
-        |   |-- SocialController.cc/.h      # Follows, User Profiles & Feeds
-        |   |-- AdminController.cc/.h       # Merchant Admin Management
-        |   |-- AiController.cc/.h          # Groq LLM Assistant Integration
-        |   `-- MetricsController.cc/.h     # Prometheus-Compatible System Metrics
-        |
-        |-- services/                       # Business Logic & External Cloud Integrations
-        |   |-- AuthService.cc/.h           # Token Generation & Cryptographic Hashing
-        |   |-- PasswordService.cc/.h       # Argon2id / Bcrypt Constant-Time Verification
-        |   |-- FcmService.cc/.h            # Firebase Cloud Messaging v1 Client
-        |   |-- AgoraService.cc/.h          # Dynamic Agora RTC Token Builder
-        |   `-- GroqService.cc/.h           # High-Speed LLM Inference Client
-        |
-        `-- utils/                          # Low-Latency Core Utility Infrastructure
-            |-- Governor.h                  # Dynamic Concurrency Limiter & Load Shedder
-            |-- WorkerPools.cc/.h           # Thread-Pool Partitioning (15 Dedicated Pools)
-            |-- RequestOffload.h            # Non-blocking Thread Hop & Offload Wrappers
-            |-- Cache.cc/.h                 # Sharded O(1) Zero-Copy LRU Cache & Redis
-            |-- Coalescer.cc/.h             # Singleflight Concurrent Request Consolidator
-            |-- JwtUtil.cc/.h               # Fast HMAC-SHA256 Token Parser & Verifier
-            |-- FastJson.h                  # High-Speed JSON Parser & Serializer
-            |-- RowJson.h                   # PostgreSQL Row-to-JSON Zero-Copy Serializer
-            |-- MediaCleanup.cc/.h          # Storage Quota Manager & Orphan Sweeper
-            `-- Presign.h                   # AWS S3 / Cloudflare R2 Presigned URLs
-```
+- [1. Project at a glance](#1-project-at-a-glance)
+  - [1.1 Powered by — official stack & links](#11-powered-by--official-stack--links)
+- [2. Architecture](#2-architecture)
+  - [2.1 System view](#21-system-view)
+  - [2.2 Android layers](#22-android-layers)
+  - [2.3 Backend request pipeline](#23-backend-request-pipeline)
+- [3. Tech stack](#3-tech-stack)
+- [4. Repository map](#4-repository-map)
+- [5. Android client](#5-android-client)
+  - [5.1 Entry points & navigation](#51-entry-points--navigation)
+  - [5.2 Screen inventory](#52-screen-inventory)
+  - [5.3 Design system](#53-design-system)
+  - [5.4 State management](#54-state-management)
+  - [5.5 Data layer](#55-data-layer)
+  - [5.6 ViewModels & domain](#56-viewmodels--domain)
+- [6. Backend](#6-backend)
+  - [6.1 Routes & controllers](#61-routes--controllers)
+  - [6.2 Services & cross-cutting concerns](#62-services--cross-cutting-concerns)
+  - [6.3 Database & migrations](#63-database--migrations)
+  - [6.4 Auth / JWT](#64-auth--jwt)
+  - [6.5 Deployment](#65-deployment)
+- [7. End-to-end flows](#7-end-to-end-flows)
+- [8. Build & run](#8-build--run)
+- [9. Testing & quality gates](#9-testing--quality-gates)
+- [10. Known issues / risk register](#10-known-issues--risk-register)
+- [11. Conventions for contributors](#11-conventions-for-contributors)
+- [12. About this document](#12-about-this-document)
 
 ---
 
-## 4. Backend Architecture: Subsystems & Engineering Detail
+## 1. Project at a glance
 
-```
-+-----------------------------------------------------------------------------------+
-|                           Drogon Non-Blocking Reactor Core                         |
-|                                                                                   |
-|  +------------------------+   +------------------------+   +-------------------+  |
-|  |     Trantor EventLoop  |   |    Multi-Tenant Auth   |   | Dynamic Governor  |  |
-|  |   epoll / kqueue / IOCP|   |  HMAC-SHA256 + Cache   |   | 8192 Light Slots  |  |
-|  +-----------+------------+   +-----------+------------+   +---------+---------+  |
-+--------------|----------------------------|--------------------------|------------+
-               |                            |                          |
-               v                            v                          v
-+-----------------------------------------------------------------------------------+
-|                        Specialized Thread Worker Pools                            |
-|                                                                                   |
-|  [CPU Pool]       -> Argon2id, SHA-256 Signatures, File Signature Parsing         |
-|  [Critical Pool]  -> Orders, Payment Webhooks, High-Value Transactions            |
-|  [Media Pool]     -> Multipart Uploads, Quota Reservation, Disk Storage           |
-|  [Chat Pool]      -> WebSocket Framing, Presence Tracking, History Lookups         |
-|  [Read Pool]      -> Catalog Retrieval, Reels Scrolling, Search Indices           |
-|  [AI Pool]        -> Streaming Groq Llama-3 Inference                             |
-+-----------------------------------------------------------------------------------+
-```
+| Item | Value |
+|---|---|
+| Gradle project | Single Android module `:app` (`rootProject.name = "GhassanStore"`) |
+| Application id | `com.example.ghassanstore` |
+| Backend | Separate CMake/Drogon project in `backend/` (not a Gradle module) |
+| Android SDK | `minSdk 24`, `targetSdk 36`, `compileSdk 36`, Java 17 |
+| Toolchain | Gradle **9.8.2** (local offline zip), AGP **9.0.1**, Kotlin **2.2.10**, KSP **2.2.10-2.0.2** |
+| Database | Room **v20** on device; PostgreSQL **15.7** + Redis **7.2** on server |
+| Languages | Kotlin (client), C++20 (server), SQL, Docker, YAML |
+| UI language / layout | Arabic-first, RTL supported (`supportsRtl=true`) |
+| Release artifact | One universal APK (arm64-v8a + armeabi-v7a) |
+| Reference deployment | [Oracle Cloud Free Tier](https://www.oracle.com/cloud/free/) VM (1–2 OCPU, 2 GB RAM) |
 
-### 4.1. Concurrency Model & Worker Pools
-The C++ backend operates on a hybrid event-driven and worker-thread architecture:
-1. **Network I/O Loop:** Managed by Drogon's Trantor engine. It handles socket accepts, HTTP parsing, TLS encryption, and response serialization without ever blocking. On an Oracle Cloud Free Tier instance (2 vCPUs), the runtime configures 2 dedicated I/O threads to match physical hardware concurrency.
-2. **Partitioned Worker Pools:** Work is offloaded through `::utils::offloadCallback(...)` to specialized worker pools (`WorkerPools.h`), ensuring that slow operations (e.g. disk write or external push notification) never stall catalog reads or chat WebSockets:
-   - `cpuPool()`: Intensive cryptographic algorithms (Argon2id hashing).
-   - `criticalPool()`: Order creation, payment transactions.
-   - `readPool()`: Database queries for products, categories, reviews.
-   - `mediaPool()`: Disk operations, storage quota tracking, file headers validation.
-   - `chatPool()`: Message fanout and delivery.
-   - `notificationPool()`: FCM HTTP v1 push notifications.
-   - `aiPool()`: Groq LLM completions.
+> [!NOTE]
+> This is a **static architecture document**, generated by reading the whole repository. No Gradle build, no unit-test run and no device install were performed while writing it — see [§12](#12-about-this-document).
 
-### 4.2. Memory Management & Zero-Allocation Caching
-The application incorporates a two-tier caching hierarchy:
-- **Tier 1 (Sharded In-Memory Zero-Copy LRU):**
-  Divided into multiple shards (`kShards = 16` or `32`) using `std::hash` to prevent mutex contention across worker threads.
-  Each shard manages an `std::unordered_map` and an `std::list`. Node movements are performed strictly using `std::list::splice(...)`. Cache hits incur **0 heap allocations**, allowing continuous 50k+ RPS with virtually zero garbage collection or malloc overhead.
-- **Tier 2 (Distributed Redis 7):**
-  Utilized for token blacklists, burst rate-limiting (`redisUploadBurst`), and shared multi-instance invalidation keys (`LruCache::incrementReelVersion()`, `incrementProductVersion()`).
+### 1.1 Powered by — official stack & links
 
-### 4.3. High-Throughput Request Coalescing
-When a trending Reel or new flash sale item goes viral, hundreds of users request the identical resource at the same instant. The `Coalescer` captures all duplicate requests using an in-memory registry:
-1. **Leader Election:** The first request acquires the `Role::Leader` role and dispatches the database query.
-2. **Follower Suspension:** Subsequent requests with the same key attach their callback as `Role::Follower` (up to 2,048 waiters).
-3. **Atomic Broadcast:** When the leader finishes, the payload is published to all waiting client callbacks simultaneously outside the lock.
-4. **Grace Window:** The result remains marked `Ready` for an extra 250ms, resolving subsequent requests instantly from memory.
+> [!TIP]
+> Every mark below is the **real logo** of the project or its maintainer, and every name links to its **official** source. **Drogon is linked only to GitHub**; **Agora is linked to its Console** (plus the official API reference). Where a library has no standalone icon, its maintainer's official mark is used — no invented logos.
 
-### 4.4. Media Pipeline & Storage Modes
-The backend provides two media streaming modes:
-1. **Direct Cloud Object Storage (S3 / Cloudflare R2):** The client requests a presigned PUT URL via `POST /api/v1/media/presign`. The client streams bytes directly to object storage, completely bypassing the backend server's RAM and CPU.
-2. **Local Zero-Copy Pipeline:** The client uploads media via multipart form data (`POST /api/v1/media/upload?type=reel`). The backend:
-   - Verifies disk storage reserve (ensuring at least 128MB headroom).
-   - Enforces user storage quotas atomically via PostgreSQL stored procedures (`reserve_upload_bytes`).
-   - Validates file headers (magic bytes) to ensure file integrity (e.g., MP4 `ftyp` box, JPEG `FF D8 FF`, PNG `89 50 4E 47`).
-   - Stores files directly in `/var/www/uploads/products/` where **Nginx serves them with `open_file_cache`, `sendfile`, and `Cache-Control: public, immutable`**, achieving raw kernel-level zero-copy transmission.
+#### Core platforms
 
-### 4.5. Real-Time Chat & Agora RTC Services
-- **WebSocket Protocol:** `ChatWsController` provides sub-5ms latency message delivery, live typing status, and read receipts over persistent WebSocket connections (`/api/v1/chat/ws`). Heartbeats (`ping`/`pong`) maintain connection health across NAT gateways.
-- **Agora Audio/Video RTC:** `CallController` issues dynamically signed Agora tokens with custom channel permissions and role-based expiration for crystal-clear 1-on-1 audio and video calling.
+| Logo | Technology | Official source | Role in GhassanStore |
+|:---:|---|---|---|
+| [<img src="https://raw.githubusercontent.com/drogonframework/drogon/master/drogon.jpg" width="26" alt="Drogon">](https://github.com/drogonframework/drogon) | **Drogon** (C++20/17) | [github.com/drogonframework/drogon](https://github.com/drogonframework/drogon) | HTTP + WebSocket server, controllers, async worker pools |
+| [<img src="https://cdn.simpleicons.org/agora/00A1E0" width="24" alt="Agora">](https://console.agora.io/) | **Agora RTC / WebRTC** | [Agora Console](https://console.agora.io/) · [API reference](https://api-ref.agora.io/en/) | Voice/video calls, RTC tokens, call signaling |
+| [<img src="https://cdn.simpleicons.org/materialdesign/4285F4" width="24" alt="Material 3">](https://m3.material.io/) | **Material 3** | [m3.material.io](https://m3.material.io/) | Design system, theming, tokens |
+| [<img src="https://cdn.simpleicons.org/jetbrains/9B9B9B" width="24" alt="JetBrains">](https://www.jetbrains.com/) | **JetBrains** | [jetbrains.com](https://www.jetbrains.com/) | Kotlin IDE & toolchain |
+| [<img src="https://cdn.simpleicons.org/kotlin/7F52FF" width="24" alt="Kotlin">](https://kotlinlang.org/) | **Kotlin** | [kotlinlang.org](https://kotlinlang.org/) | Client language |
+| [<img src="https://cdn.simpleicons.org/jetpackcompose/4285F4" width="24" alt="Compose">](https://developer.android.com/jetpack/compose) | **Jetpack Compose** | [developer.android.com/jetpack/compose](https://developer.android.com/jetpack/compose) | Declarative UI |
+| [<img src="https://cdn.simpleicons.org/android/3DDC84" width="24" alt="Android">](https://developer.android.com/) | **Android SDK** | [developer.android.com](https://developer.android.com/) | minSdk 24 → target/compile 36 |
+| [<img src="https://cdn.simpleicons.org/firebase/FFCA28" width="24" alt="Firebase">](https://firebase.google.com/) | **Firebase** | [firebase.google.com](https://firebase.google.com/) | Auth, FCM, Crashlytics |
+| [<img src="https://cdn.simpleicons.org/postgresql/4169E1" width="24" alt="PostgreSQL">](https://www.postgresql.org/) | **PostgreSQL** | [postgresql.org](https://www.postgresql.org/) | Primary database (migrations 02–46) |
+| [<img src="https://cdn.simpleicons.org/redis/FF4438" width="24" alt="Redis">](https://redis.io/) | **Redis** | [redis.io](https://redis.io/) | Cache + durable reel-view counters |
+| [<img src="https://cdn.simpleicons.org/nginx/009639" width="24" alt="nginx">](https://nginx.org/) | **nginx** | [nginx.org](https://nginx.org/) | Reverse proxy, TLS, media streaming |
+| [<img src="https://cdn.simpleicons.org/docker/2496ED" width="24" alt="Docker">](https://www.docker.com/) | **Docker** | [docker.com](https://www.docker.com/) | Backend packaging & deploy |
+| [<img src="https://cdn.simpleicons.org/githubactions/2088FF" width="24" alt="Actions">](https://github.com/features/actions) | **GitHub Actions** | [github.com/features/actions](https://github.com/features/actions) | CI + manual Oracle deploy |
+| [<img src="https://cdn.simpleicons.org/cloudflare/F6821F" width="24" alt="Cloudflare">](https://dash.cloudflare.com/) | **Cloudflare Tunnel** | [dash.cloudflare.com](https://dash.cloudflare.com/) | Public ingress without open ports |
+| [<img src="https://cdn.simpleicons.org/paypal/0070E0" width="24" alt="PayPal">](https://developer.paypal.com/) | **PayPal** | [developer.paypal.com](https://developer.paypal.com/) | Subscriptions & webhooks |
+| [<img src="https://cdn.simpleicons.org/cplusplus/00599C" width="24" alt="C++">](https://isocpp.org/) | **C++20** | [isocpp.org](https://isocpp.org/) | Backend implementation language |
+| [<img src="https://www.oracle.com/favicon.ico" width="24" alt="Oracle Cloud">](https://www.oracle.com/cloud/free/) | **Oracle Cloud Free Tier** | [oracle.com/cloud/free](https://www.oracle.com/cloud/free/) | Reference deployment VM (1–2 OCPU, 2 GB RAM) |
+| [<img src="https://cdn.simpleicons.org/python/3776AB" width="24" alt="Python">](https://www.python.org/) | **Python** | [python.org](https://www.python.org/) | CI DB/Redis replay tests |
+| [<img src="https://cdn.simpleicons.org/shell/89E051" width="24" alt="Shell">](https://www.gnu.org/software/bash/) | **Shell** | [gnu.org/software/bash](https://www.gnu.org/software/bash/) | Migration & smoke scripts |
 
----
+#### Client libraries (every dependency in `libs.versions.toml`)
 
-## 5. Android Client Architecture (Kotlin & Jetpack Compose)
+| Logo | Library | Official docs | Used for |
+|:---:|---|---|---|
+| [<img src="https://cdn.simpleicons.org/kotlin/7F52FF" width="20" alt="Kotlin">](https://kotlinlang.org/docs/coroutines-overview.html) | Coroutines | [kotlinlang.org/docs/coroutines](https://kotlinlang.org/docs/coroutines-overview.html) | Structured concurrency |
+| [<img src="https://cdn.simpleicons.org/gradle/8A8A8A" width="20" alt="Gradle">](https://gradle.org/) | Gradle + KSP | [gradle.org](https://gradle.org/) · [KSP](https://github.com/google/ksp) | Build & annotation processing |
+| [<img src="https://cdn.simpleicons.org/android/3DDC84" width="20" alt="Android">](https://developer.android.com/jetpack/androidx/releases/core) | Core KTX / Activity / Lifecycle / Splashscreen | [AndroidX releases](https://developer.android.com/jetpack/androidx/releases/core) | Foundation & lifecycle |
+| [<img src="https://cdn.simpleicons.org/materialdesign/4285F4" width="20" alt="M3">](https://m3.material.io/) | Material3 + icons | [m3.material.io](https://m3.material.io/) | UI components & icons |
+| [<img src="https://cdn.simpleicons.org/google/4285F4" width="20" alt="Navigation">](https://developer.android.com/guide/navigation) | Navigation Compose | [developer.android.com/guide/navigation](https://developer.android.com/guide/navigation) | Routes & deep links |
+| [<img src="https://cdn.simpleicons.org/google/4285F4" width="20" alt="Hilt">](https://developer.android.com/training/dependency-injection/hilt-android) | Hilt | [Hilt Android](https://developer.android.com/training/dependency-injection/hilt-android) | Dependency injection |
+| [<img src="https://cdn.simpleicons.org/postgresql/4169E1" width="20" alt="Room">](https://developer.android.com/jetpack/androidx/releases/room) | Room + Paging | [Room](https://developer.android.com/jetpack/androidx/releases/room) · [Paging](https://developer.android.com/topic/libraries/architecture/paging/v3-overview) | Offline cache & paged feeds |
+| [<img src="https://cdn.simpleicons.org/google/4285F4" width="20" alt="WorkManager">](https://developer.android.com/topic/libraries/architecture/workmanager) | WorkManager | [WorkManager](https://developer.android.com/topic/libraries/architecture/workmanager) | Background sync & reel upload |
+| [<img src="https://cdn.simpleicons.org/google/4285F4" width="20" alt="Security">](https://developer.android.com/jetpack/androidx/releases/security) | Security Crypto | [Security](https://developer.android.com/jetpack/androidx/releases/security) | Encrypted storage |
+| [<img src="https://cdn.simpleicons.org/square/FFFFFF" width="20" alt="Square">](https://square.github.io/retrofit/) | Retrofit | [square.github.io/retrofit](https://square.github.io/retrofit/) | REST client |
+| [<img src="https://cdn.simpleicons.org/square/FFFFFF" width="20" alt="Square">](https://square.github.io/okhttp/) | OkHttp | [square.github.io/okhttp](https://square.github.io/okhttp/) | HTTP clients, WS, interceptors |
+| [<img src="https://cdn.simpleicons.org/square/FFFFFF" width="20" alt="Square">](https://github.com/square/moshi) | Moshi | [github.com/square/moshi](https://github.com/square/moshi) | JSON serialization |
+| [<img src="https://cdn.simpleicons.org/kotlin/7F52FF" width="20" alt="Coil">](https://coil-kt.github.io/coil/) | Coil | [coil-kt.github.io/coil](https://coil-kt.github.io/coil/) | Image loading |
+| [<img src="https://cdn.simpleicons.org/google/4285F4" width="20" alt="Media3">](https://developer.android.com/media/media3) | Media3 / ExoPlayer / Transformer | [Media3](https://developer.android.com/media/media3) | Reels playback & video editing |
+| [<img src="https://cdn.simpleicons.org/google/4285F4" width="20" alt="CameraX">](https://developer.android.com/training/camerax) | CameraX + ML Kit | [CameraX](https://developer.android.com/training/camerax) · [ML Kit](https://developers.google.com/ml-kit) | Capture & barcode scanning |
+| [<img src="https://cdn.simpleicons.org/github/8A8A8A" width="20" alt="ZXing">](https://github.com/zxing/zxing) | ZXing | [github.com/zxing/zxing](https://github.com/zxing/zxing) | Barcode fallback |
+| [<img src="https://www.openstreetmap.org/favicon.ico" width="20" alt="OSM">](https://www.openstreetmap.org/) | OSMDroid + Location | [OSMDroid](https://github.com/osmdroid/osmdroid) · [Location](https://developers.google.com/location-context) | Maps & geolocation |
+| [<img src="https://cdn.simpleicons.org/firebase/FFCA28" width="20" alt="Firebase">](https://firebase.google.com/docs/auth) | Firebase Auth / Messaging / Crashlytics | [Firebase docs](https://firebase.google.com/docs) | Login, push, crash reports |
+| [<img src="https://cdn.simpleicons.org/google/4285F4" width="20" alt="Credentials">](https://developers.google.com/identity) | Credentials / Google ID | [Google Identity](https://developers.google.com/identity) | Google & passkey sign-in |
+| [<img src="https://cdn.simpleicons.org/agora/00A1E0" width="20" alt="Agora">](https://console.agora.io/) | Agora RTC SDK | [Agora Console](https://console.agora.io/) | Voice & video calls |
+| [<img src="https://cdn.simpleicons.org/github/8A8A8A" width="20" alt="Timber">](https://github.com/JakeWharton/timber) | Timber | [github.com/JakeWharton/timber](https://github.com/JakeWharton/timber) | Logging |
+| [<img src="https://cdn.simpleicons.org/square/FFFFFF" width="20" alt="Square">](https://square.github.io/leakcanary/) | LeakCanary (debug) | [square.github.io/leakcanary](https://square.github.io/leakcanary/) | Leak detection |
+| [<img src="https://cdn.simpleicons.org/markdown/8A8A8A" width="20" alt="Markdown">](https://github.com/mikepenz/multiplatform-markdown-renderer) | Markdown renderer | [mikepenz/multiplatform-markdown-renderer](https://github.com/mikepenz/multiplatform-markdown-renderer) | AI chat text rendering |
+| [<img src="https://cdn.simpleicons.org/github/8A8A8A" width="20" alt="Testing">](https://developer.android.com/courses/android-basics-kotlin/course) | Roborazzi · Robolectric · Mockito · Truth · JUnit | [Roborazzi](https://github.com/takahirom/roborazzi) · [Robolectric](http://robolectric.org/) · [Mockito](https://site.mockito.org/) · [Truth](https://truth.dev/) | Unit & screenshot tests |
+| [<img src="https://cdn.simpleicons.org/android/3DDC84" width="20" alt="Android">](https://developer.android.com/jetpack/androidx/releases/profileinstaller) | Profile Installer | [developer.android.com](https://developer.android.com/jetpack/androidx/releases/profileinstaller) | Startup performance |
 
-```
-+-----------------------------------------------------------------------------------+
-|                                 UI Layer (Jetpack Compose)                        |
-|                                                                                   |
-|  [ExploreScreen]        [HomeScreen]       [ChatScreen]        [CallScreen]       |
-|  Vertical Reels Pager   Staggered Catalog  Real-Time Chat      Agora RTC Stream   |
-+----------------------------------+------------------------------------------------+
-                                   |
-                                   v
-+-----------------------------------------------------------------------------------+
-|                                ViewModel / MVI Layer                              |
-|                                                                                   |
-|  StateFlow<UiState> * Coroutines * Channel<UiEvent> * Hilt ViewModel Injection    |
-+----------------------------------+------------------------------------------------+
-                                   |
-                                   v
-+-----------------------------------------------------------------------------------+
-|                           Repository / Store Layer (SSOT)                         |
-|                                                                                   |
-|  [ReelStore]            [ProductStore]     [CartStore]         [AuthStore]        |
-|  Cursor-Based Paging    Cursor-Based Paging Optimistic Cart    Encrypted Session  |
-+-------------------+------------------------------+--------------------------------+
-                    |                              |
-                    v                              v
-+------------------------------------+  +-------------------------------------------+
-|          Local Persistence         |  |             Network / Remote              |
-|                                    |  |                                           |
-|  Room SQLite DB * EncryptedPrefs   |  |  Retrofit 2 * OkHttp 4 * ExoPlayer Media3 |
-+------------------------------------+  +-------------------------------------------+
-```
+#### Server & infrastructure
 
-### 5.1. UI Architecture & Jetpack Compose
-- **100% Declarative UI:** Fully composed with Android Jetpack Compose and Material 3 design tokens. No legacy XML views.
-- **Predictable State Flow:** Screens observe immutable `StateFlow<UiState>` models exposed by Android `ViewModel` instances, ensuring state consistency across screen rotations and process death.
-
-### 5.2. Smooth Vertical Video Engine (ExploreScreen & Media3)
-- **Instagram-Grade Smoothness:** Built with `VerticalPager` displaying full-screen vertical video reels.
-- **Hardware Decoder Budgeting (`ReelPlayerBudget`):** Android hardware decoders are constrained by device chipset limitations. The client enforces a strict budget (maximum 3 concurrent `ExoPlayer` instances).
-- **Active Reel Priority:** The reel currently displayed (`isActive == true`) receives absolute priority to acquire player permits. Off-screen adjacent pages prepare media sources without hogging hardware decoders, guaranteeing immediate video playback without stalls or black frames.
-- **Dual-Layer Video Caching:** `ExoPlayerCache` maintains a dedicated disk LRU cache (`SimpleCache`) backed by `CacheDataSource.Factory()`. As soon as a video chunk is downloaded, subsequent replays are served directly from flash memory.
-
-### 5.3. Offline-First Synchronization & Cursor Pagination
-- **Room Database as Single Source of Truth:** `ProductStore` and `ReelStore` utilize cursor-based pagination (`X-Next-Cursor`, `X-Has-More`).
-- **Atomic Batch Upserts:** Data returned from the backend is persisted in Room within an atomic transaction before updating UI state, ensuring offline access to previously loaded products and reels.
+| Logo | Technology | Official source | Used for |
+|:---:|---|---|---|
+| [<img src="https://cdn.simpleicons.org/cplusplus/00599C" width="20" alt="C++">](https://isocpp.org/) | C++20 | [isocpp.org](https://isocpp.org/) | Backend language |
+| [<img src="https://raw.githubusercontent.com/drogonframework/drogon/master/drogon.jpg" width="24" alt="Drogon">](https://github.com/drogonframework/drogon) | Drogon | [GitHub](https://github.com/drogonframework/drogon) | Web framework (GitHub is the official source) |
+| [<img src="https://cdn.simpleicons.org/postgresql/4169E1" width="20" alt="PostgreSQL">](https://www.postgresql.org/) | PostgreSQL 15.7 | [postgresql.org](https://www.postgresql.org/) | Relational store |
+| [<img src="https://cdn.simpleicons.org/redis/FF4438" width="20" alt="Redis">](https://redis.io/) | Redis 7.2 | [redis.io](https://redis.io/) | Cache + view flush |
+| [<img src="https://www.pgbouncer.org/favicon.ico" width="20" alt="PgBouncer">](https://www.pgbouncer.org/) | PgBouncer | [pgbouncer.org](https://www.pgbouncer.org/) | Connection pooling |
+| [<img src="https://cdn.simpleicons.org/nginx/009639" width="20" alt="nginx">](https://nginx.org/) | nginx | [nginx.org](https://nginx.org/) | Edge proxy & caching |
+| [<img src="https://cdn.simpleicons.org/docker/2496ED" width="20" alt="Docker">](https://www.docker.com/) | Docker / Compose | [docker.com](https://www.docker.com/) | Service orchestration |
+| [<img src="https://cdn.simpleicons.org/cloudflare/F6821F" width="20" alt="Cloudflare">](https://dash.cloudflare.com/) | Cloudflared | [Cloudflare Dashboard](https://dash.cloudflare.com/) | Tunnel ingress |
+| [<img src="https://www.oracle.com/favicon.ico" width="20" alt="Oracle">](https://www.oracle.com/cloud/free/) | Oracle Cloud Free Tier | [oracle.com/cloud/free](https://www.oracle.com/cloud/free/) | Reference deployment VM |
+| [<img src="https://cmake.org/favicon.ico" width="20" alt="CMake">](https://cmake.org/) | CMake | [cmake.org](https://cmake.org/) | Native build system |
+| [<img src="https://groq.com/favicon.ico" width="20" alt="Groq">](https://console.groq.com/) | Groq | [Groq Console](https://console.groq.com/) | Text + vision moderation, AI chat |
+| [<img src="https://cdn.simpleicons.org/paypal/0070E0" width="20" alt="PayPal">](https://developer.paypal.com/) | PayPal | [developer.paypal.com](https://developer.paypal.com/) | Payments & webhooks |
+| [<img src="https://cdn.simpleicons.org/githubactions/2088FF" width="20" alt="CI">](https://github.com/features/actions) | GitHub Actions | [github.com/features/actions](https://github.com/features/actions) | CI & gated deploy |
+| [<img src="https://cdn.simpleicons.org/python/3776AB" width="20" alt="Python">](https://www.python.org/) | Python | [python.org](https://www.python.org/) | Replay/integration tests |
+| [<img src="https://cdn.simpleicons.org/shell/89E051" width="20" alt="Shell">](https://www.gnu.org/software/bash/) | Bash | [gnu.org/software/bash](https://www.gnu.org/software/bash/) | Ops scripts |
 
 ---
 
-## 6. Nginx Edge Reverse Proxy Configuration
+## 2. Architecture
 
-Nginx acts as the secure, high-throughput edge router in front of the C++ Drogon service:
-- **SSL/TLS 1.3 Termination:** High-security cipher suites, HTTP/2 multiplexing, and OCSP stapling.
-- **Static Asset Direct Serving:** Images and videos residing in `/uploads/products/` bypass the C++ application entirely. Nginx serves them using the Linux `sendfile` kernel call, enabling high transfer rates with minimal CPU usage.
-- **Rate Limiting & Anti-DDoS:**
-  - `limit_req_zone` protects auth endpoints from brute-force attempts.
-  - `limit_conn` bounds concurrent media streaming connections per IP.
-- **WebSocket Upgrade Routing:** `/api/v1/chat/ws` is seamlessly upgraded to bidirectional HTTP/1.1 WebSockets with extended read/send timeouts.
+### 2.1 System view
 
----
-
-## 7. Technology Stack Summary
-
-| Domain | Technology / Library | Purpose |
-| :--- | :--- | :--- |
-| **Backend Core** | C++20 | Native compilation, extreme memory control, zero overhead |
-| **Backend Framework** | Drogon Framework | Async HTTP/1.1, HTTP/2, WebSocket server engine |
-| **I/O Engine** | Trantor | Non-blocking epoll/kqueue/IOCP event loop |
-| **Primary Database** | PostgreSQL 16 (Neon Serverless) | Relational integrity, ACID transactions, JSONB support |
-| **In-Memory Cache** | Redis 7 | Distributed cache, upload burst limiter, token blacklist |
-| **Edge Proxy** | Nginx | Reverse proxy, static file sendfile, rate limiting, SSL |
-| **Push Notifications**| Firebase Cloud Messaging (FCM v1)| OAuth2-authenticated Google push notifications via libcurl |
-| **Real-time Audio/Video**| Agora RTC SDK | Low-latency voice/video calling tokens and signaling |
-| **AI LLM Inference** | Groq Cloud API (Llama 3) | Sub-second AI response streaming for merchant support |
-| **Security & Cryptography**| OpenSSL 3.0 / Argon2 | HMAC-SHA256 JWT, Argon2id password hashing |
-| **Mobile Core** | Kotlin 2.x | Type-safe native Android language |
-| **Mobile UI** | Jetpack Compose + Material 3 | Modern declarative reactive UI framework |
-| **Architecture** | Clean Architecture + MVI/MVVM | Decoupled UI, Domain, and Data persistence layers |
-| **Dependency Injection**| Dagger Hilt | Compile-time dependency injection |
-| **Local Persistence**| Android Room (SQLite) | Offline-first reactive local database |
-| **Media Engine** | Google AndroidX Media3 ExoPlayer | Video streaming, hardware decoding, chunk caching |
-| **Networking** | Retrofit 2 + OkHttp 4 | Type-safe REST client with custom interceptors |
-
----
-
-## 8. Deployment & Environment Configuration
-
-### 8.1. Environment Variables (`backend/.env`)
-
-```ini
-# Runtime Environment
-ENV=prod
-PORT=8080
-DROGON_THREADS=4
-
-# Database Connection (Neon PostgreSQL)
-DATABASE_URL=postgres://user:password@ep-sample-pooler.eu-central-1.aws.neon.tech/ghassanstore?sslmode=require
-
-# In-Memory Cache (Redis)
-REDIS_HOST=127.0.0.1
-REDIS_PORT=6379
-REDIS_PASSWORD=your_strong_redis_password
-
-# Authentication & Cryptography
-JWT_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-
-# Traffic & Concurrency Control
-GOVERNOR_LIGHT_LIMIT=8192
-GOVERNOR_NORMAL_LIMIT=1024
-GOVERNOR_HEAVY_LIMIT=64
-GOVERNOR_BULK_LIMIT=16
-
-# Media & Storage Configuration
-STORAGE_MODE=local
-UPLOAD_DIR=/var/www/uploads
-CDN_BASE_URL=https://api.ghassanstore.ma
-MEDIA_PURGE_RETAIN_DAYS=7
-MEDIA_ORPHAN_GRACE_DAYS=1
-
-# External Service Credentials
-FCM_PROJECT_ID=ghassanstore-76c33
-FCM_SERVICE_ACCOUNT_JSON=/app/ghassanstore-firebase-adminsdk.json
-AGORA_APP_ID=your_agora_app_id
-AGORA_APP_CERTIFICATE=your_agora_app_certificate
-GROQ_API_KEY=gsk_your_groq_api_key
+```mermaid
+flowchart LR
+    U[👤 User] --> A[📱 Android app<br/>Compose · Hilt · Room]
+    A -->|HTTPS REST| N[🌐 nginx<br/>TLS · CORS · rate limits · cache]
+    A -->|WSS| B
+    N --> B[⚙️ Drogon C++20<br/>16 controllers · 15 worker pools]
+    B --> R[(🧠 Redis 7.2<br/>L1/L2 cache · durable reel views)]
+    B --> P[(🗄️ PostgreSQL 15.7<br/>migrations 02 → 46)]
+    B --> X[🔌 External providers<br/>Groq · PayPal · Firebase · Agora · FCM]
+    B --> M[(📁 Media storage<br/>X-Accel-Redirect)]
 ```
 
-### 8.2. Oracle Cloud Free Tier Production Sizing
-- **Virtual Machine:** Oracle Cloud VM.Standard.A1.Flex (2 to 4 Ampere A1 vCPUs, 12GB to 24GB RAM).
-- **Backend Thread Tuning:**
-  - `DROGON_THREADS=2` or `4` (1:1 mapping to physical vCPU cores).
-  - PostgreSQL Connection Pool: 20 to 32 connections max.
-- **Estimated Throughput:** Sustains **15,000 to 25,000 HTTP Requests/Second** for cached reads and feeds, with sub-2 millisecond p99 response times and total idle RAM usage under **120 MB**.
+### 2.2 Android layers
+
+```mermaid
+flowchart TB
+    S[🎨 Compose screens<br/>stateless, theme tokens] --> VM[🧭 ViewModels<br/>StateFlow · viewModelScope]
+    VM --> UC[📦 Use cases<br/>operator invoke]
+    UC --> RI[🔷 Repository interfaces]
+    RI --> IM[🧩 Repo impls / stores]
+    IM --> DB[(Room v20<br/>offline cache)]
+    IM --> API[Retrofit + OkHttp<br/>4 clients]
+    IM --> WS[WebSocket client]
+    IM --> SS[SecureStorage]
+    IM --> WM[WorkManager<br/>sync workers]
+```
+
+### 2.3 Backend request pipeline
+
+```mermaid
+flowchart LR
+    R[Route] --> G[Governor<br/>light / normal / heavy / bulk]
+    G --> P[AsyncWorker pool]
+    P --> S[Service layer]
+    S --> D[(Postgres)]
+    S --> C[(Redis)]
+    D --> H[Post-handling]
+    C --> H
+    H --> O[Response<br/>X-Request-ID · CORS · security headers]
+```
 
 ---
 
-## 9. Security & Hardening Specifications
+## 3. Tech stack
 
-1. **Strict Content-Length & Body Inspection:**
-   - Maximum HTTP body size is capped at 17MB on Drogon and Nginx.
-   - In-memory body buffer is constrained to 1MB (`setClientMaxMemoryBodySize`), automatically spilling larger multipart payloads to temporary disk storage to prevent RAM exhaustion.
-2. **Path Traversal & Header Injection Protections:**
-   - File uploads strictly sanitize filenames, stripping directory separators (`/`, `\`, `..`), control characters, and limiting extension lengths to approved media formats.
-3. **OWASP Hardened Security Headers:**
-   - `X-Content-Type-Options: nosniff`
-   - `X-Frame-Options: DENY`
-   - `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`
-   - `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`
-4. **Constant-Time Cryptographic Verification:**
-   - JWT signature verification and password token matching enforce `CRYPTO_memcmp` to eliminate side-channel timing attack vectors.
+| Domain | Choices |
+|---|---|
+| UI | Jetpack Compose (BOM 2024.12.01), Material3, Navigation Compose 2.8.5, Coil 3.0.4, Markdown renderer 0.34.0 |
+| DI | Hilt 2.60.1 + `hilt-navigation-compose`, `hilt-work` |
+| Local persistence | Room 2.7.0 (WAL, v20), EncryptedSharedPreferences 1.1.0, DataStore |
+| Network | Retrofit 2.11.0, OkHttp 4.12.0, Moshi 1.15.2, certificate pinning via `BuildConfig.CERT_PINS` |
+| Async | Coroutines 1.10.2, `stateIn`, `cachedIn`, WorkManager 2.12.0, Paging 3.3.6 |
+| Media / comms | Media3 1.7.1 (ExoPlayer + Transformer), Agora RTC 4.4.1, CameraX 1.6.2, ML Kit barcode, ZXing |
+| Firebase | BOM 33.7.0 — Auth, Messaging, Crashlytics (+ NDK) |
+| Location / maps | OSMDroid 6.1.20, Play Services Location 21.3.0 |
+| Observability | Timber, LeakCanary (debug), Crashlytics, Roborazzi screenshots |
+| Backend | C++20, Drogon 1.9.14 (patched), redis++, mimalloc, PostgreSQL, Redis, PgBouncer, nginx, Cloudflare Tunnel |
+| CI/CD | GitHub Actions (`ci.yml` push/PR + `deploy-oracle.yml` manual-only) |
+
+---
+
+## 4. Repository map
+
+```text
+GhassanStore-git/
+├── app/                         # Android client (Gradle :app)
+│   ├── build.gradle.kts         # SDK, signing, release guards, deps
+│   ├── schemas/                 # Room schema JSON (⚠ 20.json deleted in working tree)
+│   └── src/main/java/com/example/
+│       ├── MainActivity.kt      # Single Activity, edge-to-edge, RTL, intents
+│       ├── app/                 # GhassanStoreApplication
+│       ├── core/                # di · domain(Result/AppError) · security · util · common · localization
+│       ├── data/                # repository · database · sync · websocket · ai · media · calls · push · mapper
+│       ├── domain/              # model · repository(interfaces) · usecase
+│       └── ui/                  # screens · components · theme · navigation · viewmodel · state · ai/state
+├── backend/                     # Drogon C++20 service
+│   ├── src/controllers/         # 16 route tables + handlers
+│   ├── src/services/            # Auth, Password, Groq, FCM, Agora, Email
+│   ├── src/utils/               # JwtUtil, AuthGuard, Cache, Governor, WorkerPools, ...
+│   ├── database/                # schema.sql + migrations 02..46 + migrate-prod.sh
+│   ├── tests/                   # runtime smoke / benchmark scripts + README
+│   ├── Dockerfile · docker-compose*.yml · nginx.conf · CMakeLists.txt
+│   └── .env                     # gitignored, never commit
+├── docs/deploy/                 # oracle-cloud-free-tier.md (operator guide)
+├── .github/workflows/           # ci.yml, deploy-oracle.yml
+├── gradle/                      # version catalog + local wrapper zip config
+├── version.properties           # VERSION_CODE / VERSION_NAME
+├── secrets.properties           # gitignored, injected by Secrets Gradle plugin
+└── README.md                    # ← this document
+```
+
+---
+
+## 5. Android client
+
+### 5.1 Entry points & navigation
+
+- **`MainActivity.kt`** (`@AndroidEntryPoint`) owns edge-to-edge rendering, `MyApplicationTheme`, RTL (`LocalLayoutDirection`), and routes intents (call, FCM, deep link) at `:87-94,118-238`.
+- **`ui/navigation/Screen.kt`** defines sealed routes with `createRoute(...)` argument encoding.
+- **`ui/navigation/AppNavigation.kt:53-750`** hosts the single `NavHost`:
+  - `startDestination` is computed **once** with `remember` (`:156`) so session flicker does not reset the graph.
+  - Auth redirects run in `LaunchedEffect(user, currentRoute)` with a public-route whitelist (`:157-179`).
+  - Deep links (Follow / Reel / Product / Chat) are consumed in one effect (`:183-203`).
+  - Bottom bar appears on Home / Explore / Dashboard / Profile (`:116-124`); the drawer is Home-only.
+  - Call-incoming overlay lives outside the `Scaffold` (`:736-748`).
+- Eight shared ViewModels are created once with `hiltViewModel()` (`:54-61`); several screens also default their own `hiltViewModel()`. All flows use `collectAsStateWithLifecycle`.
+- App links: `https://ghassanstore.ma/{payment,product,reel}`, `https://api.ghassanstore.ma/payment`, custom scheme `ghassanstore://payment/{success,cancel}`.
+
+### 5.2 Screen inventory
+
+| Area | Screen / route | Purpose |
+|---|---|---|
+| Onboarding | Splash (`SplashScreen.kt:26`) | Pre-`NavHost` launch video |
+| Auth | Login `login` | Email / Google / Facebook / phone flows |
+| Auth | ForgotPassword `forgot_password?email=` | Reset code + new password |
+| Auth | EmailVerification `email_verification/{email}` | 6-digit auto-verify |
+| Marketplace | Home `home` | Product feed, categories, offers |
+| Marketplace | Explore `explore` | Vertical reels pager |
+| Marketplace | ProductDetails `product/{productId}` | Product detail / buy |
+| Marketplace | BarcodeDetail `barcode_detail/{productId}` | Scan result view |
+| Marketplace | QrScanner `qr_scanner` | Camera/ML Kit barcode scanner |
+| Marketplace | CategoriesBrowser | Category tree browser |
+| Marketplace | Merchants / MerchantProfile `merchant_profile/{merchantId}` | Merchant discovery + profile |
+| Marketplace | Favorites | Saved products |
+| Social | ReelView `reel_view/{reelId}` | Reel player + share |
+| Social | ReelEditor `reel_editor` | Capture / trim / moderation frames |
+| Social | ReelTracking `reel_tracking/{reelId}` | Reel analytics |
+| Social | ContentManagement | Merchant content list |
+| Commerce | Orders | Order history / tracking |
+| Commerce | DeliveryCompanies | Delivery provider selection |
+| Commerce | AddProduct | Product creation form |
+| Commerce | Subscription | PayPal plan management |
+| Communication | Messages | Conversation list |
+| Communication | Chat `chat/{conversationId}?…` | WebSocket messaging |
+| Communication | VoiceCall / VideoCall `voice_call`, `video_call/{…}` | Agora calls |
+| Communication | CallIncomingOverlay | Global incoming-call overlay |
+| Communication | Notifications | FCM notification inbox |
+| AI | AiChat `ai_chat` | AI coach / assistant |
+| Settings | Profile `profile` | Account summary |
+| Settings | EditProfile `edit_profile` | Declared route, no navigate call (see §10) |
+| Settings | AccountSettings `account_settings` | Security, delete account |
+| Settings | Settings `settings` | Language, theme, privacy |
+| Settings | Dashboard `dashboard` | Merchant analytics dashboard |
+| Legal | PrivacyPolicy | Policy screen |
+
+### 5.3 Design system
+
+- `ui/theme/Theme.kt:14-120` provides light/dark `ColorScheme`, `LocalAppColors` (14 semantic tokens) and `LocalLayoutDirection`; `Type.kt` uses **Cairo**, `Shape.kt` defines 6–28dp shapes.
+- Reusable widgets live in `ui/components/**` (Buttons, Cards, Layouts, States, OfflineBanner, MapViewComposable, AppLogo, AudioWaveformVisualizer, MaterialComponents, DesignSystem).
+- Main screens use theme tokens only. Fixed dark palettes remain intentionally in auth, call and reel player/editor/tracking surfaces. Emoji-as-icons are almost fully removed (only `🟢` remains at `MerchantProfileScreen.kt:540`, `ProfileScreen.kt:572`).
+- `LocalAppStrings` is provided but currently unused — a placeholder for future i18n migration.
+
+### 5.4 State management
+
+- All business state lives in ViewModels and is exposed as `StateFlow`; one-shot actions are `onX(..., callback)` methods (no `SharedFlow` event bus).
+- `stateIn(...WhileSubscribed(5000))` in Shop / Profile / Product / Reel / PayPal VMs; `cachedIn(viewModelScope)` for Paging flows; `combine(...)→map→flowOn(Default)` for sorted reels.
+- Composables use `remember` / `rememberSaveable` only for local form, tab and dialog state; `derivedStateOf` appears in Home (`113-138`), Chat (`462-477`), Explore (`120`), DeliveryCompanies (`42-47`).
+- Cleanup via `DisposableEffect` (Chat `109-114`, Explore `485-548`, `MapViewComposable.kt:134-152`). Lazy lists are keyed by stable ids; two documented exceptions use index/first-item keys (`AiChatScreen.kt:208`, `HomeScreen.kt:447`).
+- **No `GlobalScope`** anywhere; all coroutines are on `viewModelScope` or injected scopes.
+
+### 5.5 Data layer
+
+| Component | Responsibility |
+|---|---|
+| `ShopRepository` | Facade composing `AuthStore`, `SessionState`, `ProductStore`, `ReelStore`, `MediaStore`, `MerchantStore`, `SocialStore`, `MessagingStore`, `SyncStore` |
+| `OrdersRepository` | SecureStorage-backed JSON offline order queue |
+| `EngagementRepository`, `DraftRepository` | Favorites/likes/search history and drafts |
+| `ShopDatabase.kt` | Room v20, 12 entities, 12 DAOs, WAL, migrations 5→20, debug-only downgrade wipe |
+| `NetworkModule.kt:36-432` | 4 OkHttp clients (API, refresh, `@StorageClient`, `@Named("ws_client")`), authenticator, cert pinning, tunnel headers, Moshi adapters |
+| `data/sync/**` | `SyncManager` (15-min periodic + connectivity/boot), `SyncWorker` (flush → prune → page sync), `ReelUploadWorker` (3 moderation frames, 5 retries) |
+| `ChatWebSocketClient.kt` | WSS with generation guard, exponential reconnect ≤30s, 256-slot `DROP_OLDEST` event flow |
+| `data/ai/**` | Calls `/api/v1/ai/*` (analyze, rank, search, recommend, vision, moderate, analytics, notifications) with `ai_cache` TTLs and local heuristic fallbacks |
+| `data/media/**` | Media3 Transformer (480p/30fps, 64MB cap), 3-frame moderation sampling, 200MB ExoPlayer cache, Agora RTC |
+| `data/push/**`, `data/calls/**` | FCM channels/deep links, WS call signaling, 60s ring timeout, full-screen intent only when backgrounded |
+| `core/security/**` | EncryptedSharedPreferences, per-key critical-write guards, in-memory fallback for non-critical keys |
+
+> [!IMPORTANT]
+> Room exports schemas (`ksp arg room.schemaLocation=$projectDir/schemas`, `exportSchema=true`) but `app/schemas/com.example.data.database.ShopDatabase/20.json` is **deleted in the working tree** while still tracked in `HEAD` — see [§10](#10-known-issues--risk-register).
+
+### 5.6 ViewModels & domain
+
+- **ViewModels (14):** `ShopViewModel`, `ProfileViewModel`, `ProductViewModel`, `AuthViewModel`, `ChatViewModel`, `ReelViewModel`, `NotificationViewModel` (Mutex-guarded reads), `DashboardViewModel`, `LiveAnalyticsViewModel`, `EmailVerificationViewModel`, `OrdersViewModel`, `AIViewModel` (11 injected dependencies), plus 6 feature VMs grouped in `AllAiViewModels.kt` (e.g. `NotificationIntelligenceViewModel`).
+- **Helpers owned by `ShopViewModel`:** `ShopReelUploadTracker`, `ShopPayPalController`, `ShopAiCoachController` — plain classes taking the VM's `CoroutineScope`.
+- **Use cases:** `PayPalUseCases`, `NotificationUseCases`, `MessageUseCases`, `MerchantUseCases`, and `usecase/ai/*` (semantic search, feed ranking, sales coach, recommendations, marketplace analytics, smart notifications, moderation, product/image analysis).
+- **Error model:** `core/domain/Result.kt` (sealed `Success/Error/Loading` with `AppError`) is used by core/data code; AI use-cases and repositories resolve to Kotlin's stdlib `kotlin.Result` instead. Both compile paths exist, but error semantics differ — see [§10](#10-known-issues--risk-register).
+
+---
+
+## 6. Backend
+
+### 6.1 Routes & controllers
+
+Sixteen controllers expose roughly:
+
+| Group | Endpoints (prefix `/api/v1`) | Auth |
+|---|---|---|
+| Health | `GET /health/live`, `GET /health/ready` | Public |
+| Auth | `login`, `register`, `social`, `refresh`, `reset` | Mixed |
+| Catalog | `GET products`, `GET reels`, product CRUD | Reads public, writes Bearer |
+| Social | follow/like/comment/save, feeds | Bearer |
+| Chat | `/conversations`, messages, `WS /ws/chat`, `/v1/ws`, `/api/v1/ws/analytics` | Bearer |
+| Calls | `/calls`, `/agora/token` | Bearer |
+| Orders | `/orders` (transactional stock decrement + status machine) | Bearer |
+| Payments | `/payments/plans` (public), `/payments/webhook` (signature verified) | Public/signed |
+| AI / moderation | `/ai/*`, `/moderation/*` | Bearer |
+| Media | `/media/*` (local storage + `X-Accel-Redirect`) | Bearer |
+| Admin | `/admin/*` | Bearer + `is_admin` |
+
+There is no global auth filter: each route verifies Bearer via `g_jwt->verifyAccessToken`. Post-handling in `src/main.cc:696-780` adds `X-Request-ID`, allowlisted CORS, security headers and turns `OPTIONS` into `204`.
+
+### 6.2 Services & cross-cutting concerns
+
+- **Governor + 15 worker pools** classify work as light/normal/heavy/bulk; `serveFastOrOffload` answers L1 cache hits directly on I/O threads.
+- **Timers:** chat/auth cleanup, push-token prune, call expiry, durable Redis→Postgres reel-view flush with monotonic batch sequence, media purge, retention, moderation recovery.
+- **Chat idempotency** uses `(conversation_id, sender_id, idempotency_key)` plus `last_seq`.
+- **Orders** use transactional stock decrement and a strict status machine. **PayPal webhook** verifies signatures with PayPal's API, uses advisory locks and checks amount/currency.
+- **Refresh tokens** rotate with sha256 hashes, `jti`/`family_id`, reuse tombstones and family revocation. Google/Firebase RS256 certificate verification and Facebook `debug_token` checks include circuit breakers.
+- **AI/moderation:** Groq text + 3-frame vision moderation with snapshot/digest and claim leases; products/reels are saved `pending` first.
+
+### 6.3 Database & migrations
+
+- Baseline: `backend/database/schema.sql`; full chain: migrations **02 → 46**. Migration 46 hardens product `images_uris_json` sync and `last_seq`.
+- Core tables: merchants, products, reels, followers, conversations, messages, comments, reel_likes, notifications, calls, subscriptions, payments, push_tokens, auth_identities, refresh_tokens (+ reuse), media_assets, analytics_events, tokens, conversation_reads, schema_migrations.
+- Notable indexes: partial public-feed cursor indexes, GIN full-text + trigram, scoped idempotency uniques, one-active-subscription and one-payment-per-order constraints.
+- `migrate-prod.sh` is **not idempotent** — always run the full chain on a fresh DB; do not apply `schema.sql` alone.
+
+### 6.4 Auth / JWT
+
+- HS256, 15-minute access / 7-day refresh, mandatory `iss` and `aud`.
+- Verify cache keyed by FNV-1a hash of the token (4 shards, 8192 entries, 60s TTL); ban cache `gs_ban:` shared by HTTP and WS.
+- Fail-closed on missing or malformed auth state.
+
+### 6.5 Deployment
+
+- Multi-stage `Dockerfile` builds patched Drogon 1.9.14, redis++ and mimalloc.
+- `docker-compose.yml`: `db`, `redis`, `pgbouncer`, `backend`, `nginx`, `cloudflare`; healthchecks on `/api/v1/health/live` and `/ready` (DB+Redis, 2s cache).
+- nginx handles caching, rate limits, security headers and private media via `X-Accel-Redirect`.
+- Secrets live in gitignored `backend/.env` and `fcm-service.json`; prod override pins 1 CPU / 2G.
+- `deploy-oracle.yml` is **manual-only**: verifies a successful push-CI run for the exact SHA, builds/pushes GHCR images with provenance+SBOM, then SSH-deploys with health-gated rollout and automatic rollback.
+- Full operator guide: [`docs/deploy/oracle-cloud-free-tier.md`](docs/deploy/oracle-cloud-free-tier.md).
+
+---
+
+## 7. End-to-end flows
+
+<details>
+<summary><b>Offline-first product feed</b></summary>
+
+```mermaid
+sequenceDiagram
+    participant UI as Compose
+    participant VM as ShopViewModel
+    participant R as ShopRepository
+    participant DB as Room v20
+    participant API as Retrofit
+    UI->>VM: observe pagedProducts
+    VM->>R: pager
+    R->>DB: cached page
+    DB-->>UI: instant offline result
+    R->>API: fetch next cursor
+    API-->>R: items
+    R->>DB: upsert
+    DB-->>UI: refreshed page
+```
+</details>
+
+<details>
+<summary><b>Reel publish with moderation</b></summary>
+
+```mermaid
+sequenceDiagram
+    participant UI as ReelEditor
+    participant VM as ReelViewModel
+    participant W as ReelUploadWorker
+    participant B as Drogon /reels
+    participant G as Groq moderation
+    UI->>VM: publish(reel, 3 frames)
+    VM->>W: enqueue (MAX_RETRIES=5)
+    W->>B: upload hidden/pending
+    B->>G: text + 3-frame vision
+    G-->>B: verdict
+    B-->>UI: pending → approved/rejected
+```
+</details>
+
+<details>
+<summary><b>Idempotent chat send</b></summary>
+
+```mermaid
+sequenceDiagram
+    participant UI as ChatScreen
+    participant VM as ChatViewModel
+    participant WS as ChatWebSocketClient
+    participant B as Drogon /messages
+    UI->>VM: send(text)
+    VM->>UI: optimistic temp message (idempotency key)
+    VM->>WS: frame
+    WS->>B: deliver
+    B-->>WS: ack with same key
+    WS-->>VM: reconcile temp → real message
+```
+</details>
+
+<details>
+<summary><b>Token refresh on 401</b></summary>
+
+```mermaid
+sequenceDiagram
+    participant C as OkHttp API client
+    participant A as Authenticator
+    participant R as Refresh client
+    C->>A: 401
+    A->>R: refresh (lock, 30s fail-fast, responseCount<2)
+    R-->>A: new access token
+    A->>C: retry original request
+```
+</details>
+
+---
+
+## 8. Build & run
+
+> [!WARNING]
+> The wrapper points at a **local Gradle 9.8.2 zip** (`gradle/wrapper/gradle-wrapper.properties:3`). There is currently **no Android SDK** on this machine, so the last build attempt stopped at `SDK location not found` and Kotlin compilation was never reached. The commands below are the exact CI-proven commands to run once an SDK is available.
+
+### Android
+
+```bash
+# Windows: use gradlew.bat instead of ./gradlew
+
+# Compile Kotlin only
+./gradlew :app:compileDebugKotlin --no-daemon --warning-mode=all \
+  -PKEYSTORE_PATH=/tmp/ci-not-used.jks
+
+# Unit tests
+./gradlew :app:testDebugUnitTest --no-daemon --warning-mode=all \
+  -PKEYSTORE_PATH=/tmp/ci-not-used.jks
+
+# Single test class
+./gradlew :app:testDebugUnitTest --tests '*SessionStateTest'
+
+# Debug APK
+./gradlew :app:assembleDebug --no-daemon --console=plain
+
+# Screenshot verification
+./gradlew :app:verifyRoborazziDebug
+```
+
+Debug base URL defaults to `http://10.0.2.2:8088/`; release defaults to `https://api.ghassanstore.ma/`.
+
+Release builds enforce several guards in `app/build.gradle.kts:70-95,206-279`:
+- `DemoConfig.ENABLED` must be `false`; no demo token without fail-closed guard.
+- `KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD`, `RELEASE_BASE_URL` required; strict mode (`CI=true` or `RELEASE_STRICT=1`) refuses the repo-root `my-upload-key.jks` fallback.
+- Tunnel URLs need `-PALLOW_TUNNEL_RELEASE=true`; localhost/private IPs are refused.
+- `CERT_PINS` must match `sha256/<base64 SPKI>`; pinning disabled on production URL is only warned.
+
+### Backend
+
+```bash
+docker compose -f backend/docker-compose.yml up -d --build
+# Apply the full migration chain (NOT idempotent — see docs/deploy/oracle-cloud-free-tier.md)
+bash backend/database/migrate-prod.sh
+# Probes
+curl -fsS http://localhost:8088/api/v1/health/live
+curl -fsS http://localhost:8088/api/v1/health/ready
+```
+
+---
+
+## 9. Testing & quality gates
+
+**14 unit-test files**, no `androidTest` suite:
+
+| Package | Coverage |
+|---|---|
+| `com.example` | `ExampleRobolectricTest` (app name), `GreetingScreenshotTest` (Roborazzi) |
+| `core.di` | `AppModuleTest` — application `SupervisorJob` survives failing children |
+| `data.ai.dto` | `DtoParsingTest` — Moshi edge cases (booleans, timestamps, flexible fields) |
+| `data.ai.remote` | `TokenStoreTest` — secure-write failure swallowed, healthy persistence |
+| `data.repository` | `AuthStoreSessionPersistenceTest`, `CountingRequestBodyTest`, `MediaStoreTransientFailureTest`, `ReelStoreViewCountingTest`, `RepositoryTests` (2 classes), `SessionStateTest` |
+| `ui.viewmodel` | `AuthViewModelTest`, `ProductViewModelTest`, `AIViewModelTest` |
+
+CI (`ci.yml`) runs `actionlint`, shell syntax checks, `compileDebugKotlin`, `testDebugUnitTest`, Redis/Postgres replay tests (`test_durable_reel_views.py`), a Docker build and `backend/tests/run-runtime-smoke.sh` (route sweep, authenticated workflows, view dedupe, secret-less failure paths, feed load at concurrency 8). Deployment is manual and gated on a successful push CI for the exact SHA.
+
+---
+
+## 10. Known issues / risk register
+
+> [!CAUTION]
+> Findings are from static reading only. Severity is a review opinion, not a measured incident.
+
+| # | Sev | Location | Finding | Suggested action |
+|---|---|---|---|---|
+| 1 | Critical | `backend/.env`; `backend/src/main.cc:270-275` | Groq key sits in legacy `GROQ_API_KEY`; code reads `GROQ_ASSISTANT_API_KEY` / `GROQ_MODERATION_API_KEY`. A live `gsk_…` value is mistakenly in `MODERATION_PERMISSIVE_WITHOUT_KEY`. Result: no moderation provider **and** no permissive fallback → new products/reels stay `pending`, chat rejected with `MODERATION_UNAVAILABLE`. | Move the key into both GROQ vars; set `MODERATION_PERMISSIVE_WITHOUT_KEY` explicitly to `1` or `0`. |
+| 2 | High | `app/src/main/java/com/example/data/database/ShopDatabase.kt:484` | `fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4)` passes a `Boolean` to `vararg Int` — likely a Kotlin compile error. Kotlin compilation has never been verified (no SDK). | Replace `true` with the intended start version(s), e.g. `fallbackToDestructiveMigrationFrom(1, 2, 3, 4)`. |
+| 3 | High | `app/schemas/com.example.data.database.ShopDatabase/20.json` | Schema JSON is tracked in `HEAD` but **deleted in the working tree**, while `exportSchema=true`. Room schema history is incomplete. | Restore the file (`git restore -- app/schemas/.../20.json`) and regenerate after any entity change. |
+| 4 | High | `backend/src/utils/Config.{h,cc}` (`Config.cc:143-174`) | `instance()/loadFromEnv()/validate()` are never called; strict prod checks and `JWT_ACCESS_TTL_MIN` / `JWT_REFRESH_TTL_DAYS` are dead (values hardcoded in `JwtUtil.cc:92,114`). | Wire `Config` into `main.cc` or delete it and document env-only config. |
+| 5 | High | `app/.../data/ai/remote/AiContentModerationService.kt:13-23` | Request DTOs lack `@JsonClass(generateAdapter=true)`; the provided Moshi has no reflection factory (`core/di/NetworkModule.kt:122-129`) → moderation calls fail at runtime. | Add generated adapters or a reflection factory; add a parsing test. |
+| 6 | High | `app/.../ui/viewmodel/AllAiViewModels.kt:26-35,167-175,253-267` | 6 AI VMs build repositories manually via `by lazy`, bypassing Hilt, with `geminiApiKey = ""` and no products provider → silent empty analysis. | Inject via Hilt and verify the server-side `/ai/*` fallback path. |
+| 7 | Medium | `core/domain/Result.kt` vs `kotlin.Result` in AI layer | Two Result types coexist; `AppError` semantics diverge from `Throwable`. Each call site is internally consistent, but error mapping is uneven. | Standardize on one Result type at module boundaries. |
+| 8 | Medium | `ui/viewmodel/ShopViewModel.kt:113-115,134,149,164` | Several `catch (_: Exception){}` blocks swallow sync failures; `_error` never set. | Emit an error state / retry affordance for failed sync. |
+| 9 | Medium | `ui/viewmodel/ProfileViewModel.kt:316-322` | `onCleared` cancels 4 of 6 jobs; `productMoreJob` / `reelMoreJob` survive until scope end. | Cancel all tracked jobs. |
+| 10 | Medium | `ui/viewmodel/AuthViewModel.kt:124-131` | Firebase `addOnCompleteListener` may launch `viewModelScope` after the VM is cleared. | Guard with `isActive` / use `await()` in a structured coroutine. |
+| 11 | Medium | `ui/navigation/AppNavigation.kt:201` | Deep-link navigation errors are swallowed and the event consumed → link silently lost. | Surface the error or keep the event for retry. |
+| 12 | Medium | `ui/screens/ForgotPasswordFlow.kt:190-204,325-333` | Advances to step 3 even when `verifyPasswordReset` throws/fails (error swallowed). | Block progression on verification failure. |
+| 13 | Medium | `ui/screens/AddProductScreen.kt:199-209,599-644` | `useDelivery` / `selectedCompanies` are collected but forwarded as empty args → selection has no effect. | Pass the selected companies through, or remove the UI. |
+| 14 | Medium | `data/repository/SessionState.kt:185-187` | Logout deletes `BIOMETRIC_ENABLED`, `PIN_HASH`, `ENCRYPTION_KEY`. | Confirm intentional; if not, scope deletion to session keys only. |
+| 15 | Medium | `data/push/MyFirebaseMessagingService.kt:400-405` | Fetches arbitrary http(s) URL supplied by a push payload (http allowed in debug), capped at 1MB. | Restrict to https + allowlisted hosts. |
+| 16 | Medium | `backend/database/schema.sql:530-533` | Baseline `CHECK` lacks `'object'` and object columns added in migration 38/42-46; a DB built from `schema.sql` alone breaks direct uploads/moderation. | Always apply the full migration chain; update baseline SQL. |
+| 17 | Medium | `backend/src/main.cc:292-299` | `STORAGE_MODE=object/s3` is accepted but storage is always local; direct upload is gated by `STORAGE_UPLOAD_*`. | Align config semantics or document clearly. |
+| 18 | Low | `ui/navigation/AppNavigation.kt:652-671` | `qr_pending` is never set → `onQrCaptured` path is dead. | Wire the QR result or remove the branch. |
+| 19 | Low | `ui/screens/MerchantProfileScreen.kt:223,162,396-415` | Hardcoded "0" following, hardcoded "بائع معتمد", and an edit sheet never shown (`showEditSheet` never set true). | Bind real data / remove dead sheet. |
+| 20 | Low | `ui/screens/OrdersScreen.kt:55-59` | Offline banner uses one-shot `remember(offlineTick)` instead of a reactive `produceState`. | Use connectivity StateFlow. |
+| 21 | Low | `ui/theme/Theme.kt:110` | `LocalAppStrings` provided but never read. | Use it or remove it. |
+| 22 | Low | Idle animations in `NotificationsScreen.kt:159-168`, `CallIncomingOverlay.kt:82-100`, `ReelTrackingScreen.kt:169-172` | Infinite animations run while idle/hidden → unnecessary recomposition/battery. | Gate on visibility/loading state. |
+| 23 | Low | `backend/src/utils/HealthController.cc:62` | Stale-probe timestamp trick lets concurrent callers reuse a just-expired probe for ~1ms. | Add atomic compare-and-set on probe timestamp. |
+| 24 | Low | `backend/src/controllers/ProductController.cc:768,1078` | `extern g_jwt` used without null guard (crash only if startup misconfigured). | Guard or assert at startup. |
+| 25 | Low | `secrets.properties` (gitignored) | Contains live-looking third-party credentials in the working tree; release guard only warns when `CERT_PINS` is empty. | Rotate if exposed; enforce pinning in release. |
+
+---
+
+## 11. Conventions for contributors
+
+1. **Compose** — screens stay stateless; hoist state to ViewModels; use `collectAsStateWithLifecycle`; key lazy lists by stable ids.
+2. **Coroutines** — structured concurrency only (`viewModelScope` / injected scopes); handle `CancellationException`; no `GlobalScope`.
+3. **Room** — every schema change needs a migration; keep `app/schemas/**/*.json` committed; never destructively migrate released versions.
+4. **DI** — get dependencies from Hilt; avoid manually constructing repositories/ViewModels.
+5. **Networking** — DTOs stay in `data/ai/dto`; map to domain models at the boundary; keep cert pinning and refresh guards intact.
+6. **Design** — Material3 theme tokens / `LocalAppColors` only; no hardcoded hex palettes in screens; preserve RTL.
+7. **Tests** — add at least one test per changed branch; run `./gradlew :app:testDebugUnitTest --no-daemon --warning-mode=all -PKEYSTORE_PATH=/tmp/ci-not-used.jks` and report the exact command and result.
+8. **Backend** — apply the full migration chain; never commit `.env`, `fcm-service.json`, `uploads/` or keystores.
+
+---
+
+## 12. About this document
+
+- Generated on **2026-11-22** from a full static read of the repository (Android UI, ViewModels/domain, data/DI/Room/AI, Drogon backend, CI/deploy docs and tests).
+- **No Gradle build, unit-test execution, device install, Docker build, or SQL migration was run** by the document author. The last recorded build attempt was blocked because **no Android SDK is installed** on this machine.
+- All `file:line` references point to the code as read at generation time; verify against your current checkout before acting on a risk item.
+- Existing operator docs: [`docs/deploy/oracle-cloud-free-tier.md`](docs/deploy/oracle-cloud-free-tier.md) and [`backend/tests/README.md`](backend/tests/README.md).
+
+---
+
+<div align="center">
+
+**Built with care for GhassanStore — clearance, clarity, correctness.** 🤍
+
+</div>

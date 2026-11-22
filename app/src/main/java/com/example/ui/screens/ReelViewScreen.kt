@@ -1,4 +1,5 @@
 package com.example.ui.screens
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,10 +10,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.example.ui.viewmodel.ShopViewModel
@@ -47,6 +51,36 @@ fun ReelViewScreen(
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     var showComments by remember { mutableStateOf(false) }
     var isLoadingReel by remember { mutableStateOf(currentReel == null) }
+    val context = LocalContext.current
+    // Sharing is a pure, stateless action: everything comes from the observed
+    // reel. Only the chooser is local, and a missing target must never crash.
+    val shareReel = remember(currentReel, context) {
+        {
+            val target = currentReel
+            if (target != null) {
+                val mediaUrl = com.example.core.util.MediaUtils.resolveMediaUrl(target.videoUri)
+                val caption = buildString {
+                    append("شاهد هذا الريلز")
+                    if (target.merchantName.isNotBlank()) append(" من ${target.merchantName}")
+                    if (target.description.isNotBlank()) append(": ${target.description.take(160)}")
+                    append("\n\nرابط الريلز: https://ghassanstore.ma/reel/${target.id}")
+                    // Only share public links; local content/file URIs are meaningless
+                    // outside this device.
+                    if (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://")) {
+                        append("\nالفيديو: $mediaUrl")
+                    }
+                }
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "ريلز من Ghassanstore")
+                    putExtra(Intent.EXTRA_TEXT, caption)
+                }
+                runCatching {
+                    context.startActivity(Intent.createChooser(sendIntent, "مشاركة الريلز"))
+                }
+            }
+        }
+    }
     LaunchedEffect(reelId) {
         if (reel == null) {
             isLoadingReel = true
@@ -87,7 +121,7 @@ fun ReelViewScreen(
             )
         } else if (isLoadingReel) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color(0xFF7C3AED))
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
         } else {
             Column(
@@ -111,11 +145,26 @@ fun ReelViewScreen(
                 .align(Alignment.TopStart)
                 .padding(top = 40.dp, start = 16.dp)
                 .size(40.dp)
-                .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f), CircleShape)
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "رجوع",
+                tint = Color.White
+            )
+        }
+        IconButton(
+            onClick = shareReel,
+            enabled = currentReel != null,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 40.dp, end = 16.dp)
+                .size(40.dp)
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f), CircleShape)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = "مشاركة الريلز",
                 tint = Color.White
             )
         }

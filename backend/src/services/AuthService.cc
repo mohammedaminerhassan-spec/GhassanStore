@@ -30,8 +30,15 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const Json::Valu
     r.userJson = user;
     r.accessToken = jwt_->generateAccessToken(userId, user.get("email","").asString());
     r.refreshToken = jwt_->generateRefreshToken(userId);
-    if (r.accessToken.empty() || r.refreshToken.empty() || !storeRefreshToken(userId, r.refreshToken)) {
+    if (r.accessToken.empty() || r.refreshToken.empty()) {
         return {false,"","","","session_persistence_failed",{}};
+    }
+    // A transient DB failure while storing the refresh token must not turn a
+    // successful login into "invalid credentials". The access token is still
+    // valid; refresh will simply be unavailable until the next login.
+    if (!storeRefreshToken(userId, r.refreshToken)) {
+        LOG_WARN << "auth: refresh-token persistence failed for user=" << userId
+                 << "; issuing access token without offline refresh";
     }
     r.ok = true;
     return r;
@@ -87,7 +94,7 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
             // missing account cannot be told apart from a wrong password by
             // timing. The dummy hash used to be rejected by the verifier
             // before deriving anything, which made this path instant.
-            try { services::PasswordService::verifyPbkdf2("dummy-timing-burn-0123456789", services::PasswordService::dummyHash()); } catch (...) {}
+            try { services::PasswordService::verify("dummy-timing-burn-0123456789", services::PasswordService::dummyHash()); } catch (...) {}
             return {false,"","","","Invalid credentials",{}};
         }
         auto row = res[0];
@@ -108,7 +115,7 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
         std::string stored = row["password_hash"].as<std::string>();
         std::string uid = row["id"].as<std::string>();
         if (stored.empty()) return {false,"","","","Invalid credentials",{}};
-        const bool ok = services::PasswordService::verifyPbkdf2(password, stored);
+        const bool ok = services::PasswordService::verify(password, stored);
         if (!ok) return {false,"","","","Invalid credentials",{}};
         // Upgrade a hash that was created with fewer iterations than the
         // current policy. This is what makes it safe to lower
@@ -118,7 +125,7 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
         if (services::PasswordService::needsRehash(stored)) {
             try {
                 std::string upgraded;
-                if (services::PasswordService::hashPbkdf2(password, upgraded)) {
+                if (services::PasswordService::hash(password, upgraded)) {
                     db_->execSqlSync("UPDATE merchants SET password_hash=$1 WHERE id=$2", upgraded, uid);
                 }
             } catch (...) {}
@@ -158,7 +165,7 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
         for (auto &c : normalizedEmail) c = std::tolower((unsigned char)c);
         const std::string normalizedPhone = normalizePhoneAuth(phone);
         std::string storedHash;
-        if (!services::PasswordService::hashPbkdf2(password, storedHash)) {
+        if (!services::PasswordService::hash(password, storedHash)) {
             return {false,"","","","Password hashing failure",{}};
         }
         try {
@@ -660,7 +667,16 @@ bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string&
         if (sub.empty()) { LOG_WARN << "firebase-verify: missing sub"; return false; }
         long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         if (j.get("exp",0).asInt64() < now) { LOG_WARN << "firebase-verify: expired"; return false; }
-        if (!j.get("email_verified", false).asBool()) { LOG_WARN << "firebase-verify: email not verified"; return false; }
+        // Firebase phone-only accounts have no email/email_verified claim.
+        // Rejecting them made "sign in with Google/phone" fail randomly
+        // depending on which provider the Firebase account used.
+        const bool verifiedEmail = j.get("email_verified", false).asBool() &&
+                                   !j.get("email", "").asString().empty();
+        const std::string phoneClaim = j.get("phone_number", "").asString();
+        if (!verifiedEmail && phoneClaim.empty()) {
+            LOG_WARN << "firebase-verify: neither a verified email nor a phone claim";
+            return false;
+        }
         outEmail = j.get("email","").asString();
         outName = j.get("name","").asString();
         outAvatar = j.get("picture","").asString();
@@ -706,10 +722,14 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
     if (name.size() > 200 || avatar.size() > 2048 || email.size() > 200) return {false,"","","","Invalid Firebase token",{}};
     try {
         std::string sub;
+        std::string phoneClaim;
         { size_t a=idToken.find('.'), b=idToken.find('.',a+1);
           std::string pl = ::utils::JwtUtil::base64UrlDecode(idToken.substr(a+1,b-a-1));
           Json::Value jj; std::string perr; std::istringstream is(pl);
-          if (Json::parseFromStream(Json::CharReaderBuilder(), is, &jj, &perr)) sub = jj.get("sub","").asString(); }
+          if (Json::parseFromStream(Json::CharReaderBuilder(), is, &jj, &perr)) {
+              sub = jj.get("sub","").asString();
+              phoneClaim = jj.get("phone_number","").asString();
+          } }
         if (sub.empty()) return {false,"","","","Invalid Firebase token",{}};
         std::string id;
         auto identity = db_->execSqlSync(
@@ -755,7 +775,7 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
                 auto ins = db_->execSqlSync(
                     "INSERT INTO merchants (id,name,phone,email,avatar_uri) VALUES ($1,$2,$3,$4,'') "
                     "ON CONFLICT (email) DO NOTHING RETURNING id",
-                    id, name.empty() ? "Phone user" : name, "", pseudo);
+                    id, name.empty() ? "Phone user" : name, phoneClaim, pseudo);
                 if (!ins.empty()) id = ins[0]["id"].as<std::string>();
                 else {
                     auto rr = db_->execSqlSync("SELECT id FROM merchants WHERE email=$1", pseudo);

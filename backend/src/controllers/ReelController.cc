@@ -305,6 +305,27 @@ void scheduleReelModeration(const std::string& id,
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 const auto moderator = g_groq;
                 if (!db || !moderator) {
+                    // With no moderation provider, content used to stay hidden
+                    // forever. Honour the same permissive flag chat already uses.
+                    const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
+                    if (db && !moderator && permissive && std::string(permissive) == "1") {
+                        try {
+                            const auto approved = db->execSqlSync(
+                                "UPDATE reels SET is_visible=$5::boolean, moderation_status='approved', "
+                                "moderation_claimed_at=NULL, moderation_claim_token=NULL "
+                                "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                                "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 RETURNING id",
+                                id, expectedTitle, expectedCategory, expectedDescription,
+                                visibleAfterApproval ? "true" : "false");
+                            if (!approved.empty()) {
+                                ::utils::LruCache::instance().del("reel:" + id);
+                                ::utils::RedisCache::instance().del("reel:" + id);
+                                ::utils::LruCache::incrementReelVersion();
+                            }
+                        } catch (...) {}
+                        LOG_WARN << "reel-moderation: published without provider (permissive) id=" << id;
+                        return;
+                    }
                     LOG_WARN << "reel-moderation: service unavailable; leaving pending id=" << id
                              << " attempt=" << (attempt + 1);
                     retryLater();
@@ -322,12 +343,16 @@ void scheduleReelModeration(const std::string& id,
                 claimToken = rows[0]["claim_token"].as<std::string>();
                 const std::string frameJson = rows[0]["frame_json"].as<std::string>();
                 Json::Value frameValue;
-                if (!::utils::parseFast(frameJson, frameValue) || !frameValue.isArray() || frameValue.size() != 3) {
+                // A reel without extracted frames is legitimate (short videos,
+                // clients that cannot sample frames). Requiring EXACTLY three
+                // permanently rejected every such reel. Accept 0..3 frames and
+                // fall back to text-only moderation when there are none.
+                if (!::utils::parseFast(frameJson, frameValue) || !frameValue.isArray() || frameValue.size() > 3) {
                     rejectMalformedFrames("invalid_frame_array");
                     return;
                 }
                 std::vector<std::string> frames;
-                frames.reserve(3);
+                frames.reserve(frameValue.size());
                 for (const auto& value : frameValue) {
                     if (!value.isString()) {
                         rejectMalformedFrames("non_string_frame_url");
@@ -354,7 +379,7 @@ void scheduleReelModeration(const std::string& id,
                 }
                 bool safe = textResult.isSafe;
                 std::string reason = textResult.reason;
-                if (safe) {
+                if (safe && !frames.empty()) {
                     const auto visualResult = moderator->moderateImages(
                         frames, expectedTitle, expectedCategory, expectedDescription, "ar", 8L);
                     if (visualResult.providerFailed) {
@@ -389,7 +414,7 @@ void scheduleReelModeration(const std::string& id,
                 ::utils::LruCache::instance().del("reel:" + id);
                 ::utils::RedisCache::instance().del("reel:" + id);
                 ::utils::LruCache::incrementReelVersion();
-                if (safe) LOG_INFO << "reel-moderation: text + three frames passed id=" << id;
+                if (safe) LOG_INFO << "reel-moderation: text + " << frames.size() << " frames passed id=" << id;
                 else LOG_WARN << "reel-moderation: rejected id=" << id << " reason=" << reason;
             } catch (const std::exception& e) {
                 LOG_WARN << "reel-moderation: failed; leaving pending id=" << id

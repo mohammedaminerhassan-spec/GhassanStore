@@ -67,16 +67,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-private val WaBgDark = Color(0xFF0B141A)
-private val WaOutgoingDark = Color(0xFF005C4B)
-private val WaIncomingDark = Color(0xFF202C33)
-private val WaTopBarDark = Color(0xFF1F2C34)
-private val WaInputBarDark = Color(0xFF1F2C34)
-private val WaActionGreen = Color(0xFF00A884)
-private val WaBlueTick = Color(0xFF53BDEB)
-private val WaGreyTick = Color(0xFF8696A0)
-private val WaTextPrimary = Color(0xFFE9EDEF)
-private val WaTextSecondary = Color(0xFF8696A0)
+// The chat used to hard-code a WhatsApp-like dark palette. Every colour now
+// comes from the app theme, so the screen follows light/dark mode and the
+// merchant's brand tokens like the rest of the app.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -167,8 +160,8 @@ fun ChatScreen(
     if (showProductPicker) {
         ModalBottomSheet(
             onDismissRequest = { showProductPicker = false },
-            containerColor = WaTopBarDark,
-            contentColor = WaTextPrimary
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = LocalAppColors.current.onSurface
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
                 Row(
@@ -177,15 +170,15 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "مشاركة منتج من المتجر 🛍️",
+                        "مشاركة منتج من المتجر",
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp,
-                        color = WaTextPrimary
+                        color = LocalAppColors.current.onSurface
                     )
                     Text(
                         "${allProducts.size} منتج",
                         fontSize = 12.sp,
-                        color = WaActionGreen
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
                 if (allProducts.isEmpty()) {
@@ -193,7 +186,7 @@ fun ChatScreen(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("لا توجد منتجات مسجلة للمشاركة حالياً", color = WaTextSecondary, fontSize = 14.sp)
+                        Text("لا توجد منتجات مسجلة للمشاركة حالياً", color = LocalAppColors.current.onSurfaceMuted, fontSize = 14.sp)
                     }
                 } else {
                     LazyVerticalGrid(
@@ -208,7 +201,7 @@ fun ChatScreen(
                             Column(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(WaIncomingDark)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
                                     .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
                                     .clickable {
                                         showProductPicker = false
@@ -234,10 +227,10 @@ fun ChatScreen(
                                     )
                                 } else {
                                     Box(
-                                        modifier = Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(8.dp)).background(WaActionGreen.copy(alpha = 0.2f)),
+                                        modifier = Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(Icons.Default.Storefront, contentDescription = null, tint = WaActionGreen, modifier = Modifier.size(28.dp))
+                                        Icon(Icons.Default.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))
@@ -245,7 +238,7 @@ fun ChatScreen(
                                     product.title,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = WaTextPrimary,
+                                    color = LocalAppColors.current.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -253,7 +246,7 @@ fun ChatScreen(
                                     "${product.price} ${product.currency}",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = WaActionGreen
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
@@ -265,8 +258,8 @@ fun ChatScreen(
     if (showAttachmentSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAttachmentSheet = false },
-            containerColor = WaTopBarDark,
-            contentColor = WaTextPrimary,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = LocalAppColors.current.onSurface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
             Column(
@@ -278,26 +271,26 @@ fun ChatScreen(
                     "مشاركة محتوى",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = WaTextPrimary,
+                    color = LocalAppColors.current.onSurface,
                     modifier = Modifier.padding(bottom = 16.dp)
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceAround
                 ) {
-                    WaAttachmentItem(
+                    ChatAttachmentItem(
                         icon = Icons.Default.Image,
                         label = "المعرض",
-                        bgColor = Color(0xFFAC44CF),
+                        bgColor = MaterialTheme.colorScheme.primary,
                         onClick = {
                             showAttachmentSheet = false
                             imagePickerLauncher.launch("image/*")
                         }
                     )
-                    WaAttachmentItem(
+                    ChatAttachmentItem(
                         icon = Icons.Default.CameraAlt,
                         label = "الكاميرا",
-                        bgColor = Color(0xFFD3396D),
+                        bgColor = MaterialTheme.colorScheme.secondary,
                         onClick = {
                             showAttachmentSheet = false
                             try {
@@ -310,10 +303,10 @@ fun ChatScreen(
                             }
                         }
                     )
-                    WaAttachmentItem(
+                    ChatAttachmentItem(
                         icon = Icons.Default.Storefront,
                         label = "منتج",
-                        bgColor = WaActionGreen,
+                        bgColor = MaterialTheme.colorScheme.primary,
                         onClick = {
                             showAttachmentSheet = false
                             showProductPicker = true
@@ -325,28 +318,28 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceAround
                 ) {
-                    WaAttachmentItem(
+                    ChatAttachmentItem(
                         icon = Icons.AutoMirrored.Filled.InsertDriveFile,
                         label = "مستند",
-                        bgColor = Color(0xFF5F66CD),
+                        bgColor = MaterialTheme.colorScheme.tertiary,
                         onClick = {
                             showAttachmentSheet = false
                             filePickerLauncher.launch("*/*")
                         }
                     )
-                    WaAttachmentItem(
+                    ChatAttachmentItem(
                         icon = Icons.Default.Audiotrack,
                         label = "صوتيات",
-                        bgColor = Color(0xFFE47B25),
+                        bgColor = LocalAppColors.current.warning,
                         onClick = {
                             showAttachmentSheet = false
                             filePickerLauncher.launch("audio/*")
                         }
                     )
-                    WaAttachmentItem(
+                    ChatAttachmentItem(
                         icon = Icons.Default.LocationOn,
                         label = "الموقع",
-                        bgColor = Color(0xFF1FA855),
+                        bgColor = LocalAppColors.current.success,
                         onClick = {
                             showAttachmentSheet = false
                             showLocationPicker = true
@@ -367,7 +360,7 @@ fun ChatScreen(
         )
     }
     Scaffold(
-        containerColor = WaBgDark,
+        containerColor = LocalAppColors.current.background,
         snackbarHost = { SnackbarHost(chatSnackbar) },
         topBar = {
             TopAppBar(
@@ -385,7 +378,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(WaActionGreen.copy(alpha = 0.2f), CircleShape),
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             if (otherUserAvatar.isNotBlank()) {
@@ -398,7 +391,7 @@ fun ChatScreen(
                             } else {
                                 Text(
                                     text = otherUserName.take(1).uppercase(),
-                                    color = WaActionGreen,
+                                    color = MaterialTheme.colorScheme.primary,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -409,40 +402,40 @@ fun ChatScreen(
                             Text(
                                 otherUserName,
                                 fontWeight = FontWeight.SemiBold,
-                                color = WaTextPrimary,
+                                color = LocalAppColors.current.onSurface,
                                 fontSize = 16.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (typingUserId != null) {
-                                Text("يكتب الآن...", color = WaActionGreen, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("يكتب الآن...", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             } else if (!connectionState) {
-                                Text("جارٍ إعادة الاتصال…", color = Color(0xFFF59E0B), fontSize = 11.sp)
+                                Text("جارٍ إعادة الاتصال…", color = LocalAppColors.current.warning, fontSize = 11.sp)
                             } else {
-                                Text("متصل الآن", color = WaActionGreen, fontSize = 12.sp)
+                                Text("متصل الآن", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                             }
                         }
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = WaTextPrimary)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = LocalAppColors.current.onSurface)
                     }
                 },
                 actions = {
                     IconButton(onClick = {
                         onVideoCall(otherUserId, otherUserName, otherUserName.take(1).uppercase(), conversationId)
                     }) {
-                        Icon(Icons.Default.Videocam, contentDescription = "مكالمة فيديو", tint = WaTextPrimary)
+                        Icon(Icons.Default.Videocam, contentDescription = "مكالمة فيديو", tint = LocalAppColors.current.onSurface)
                     }
                     IconButton(onClick = {
                         onVoiceCall(otherUserId, otherUserName, otherUserName.take(1).uppercase(), conversationId)
                     }) {
-                        Icon(Icons.Default.Phone, contentDescription = "مكالمة صوتية", tint = WaTextPrimary)
+                        Icon(Icons.Default.Phone, contentDescription = "مكالمة صوتية", tint = LocalAppColors.current.onSurface)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = WaTopBarDark
+                    containerColor = MaterialTheme.colorScheme.surface
                 )
             )
         }
@@ -451,7 +444,7 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .background(WaBgDark)
+                .background(LocalAppColors.current.background)
         ) {
             val isChatOffline by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(context)) {
                 val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -497,22 +490,22 @@ fun ChatScreen(
                             modifier = Modifier
                                 .size(72.dp)
                                 .clip(CircleShape)
-                                .background(WaActionGreen.copy(alpha = 0.12f)),
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Lock, contentDescription = null, tint = WaActionGreen, modifier = Modifier.size(36.dp))
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
                         }
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
                             "الرسائل مشفرة وآمنة",
-                            color = WaTextPrimary,
+                            color = LocalAppColors.current.onSurface,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             "ابدأ محادثتك التجارية أو شارك منتجاتك مع $otherUserName",
-                            color = WaTextSecondary,
+                            color = LocalAppColors.current.onSurfaceMuted,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center
                         )
@@ -527,7 +520,7 @@ fun ChatScreen(
                     reverseLayout = true
                 ) {
                     items(messages, key = { it.id }) { msg ->
-                        WhatsAppMessageBubble(msg, otherUserId, chatViewModel.currentUserId, onProductClick)
+                        ChatMessageBubble(msg, otherUserId, chatViewModel.currentUserId, onProductClick)
                     }
                     item(key = "__history_loader__") {
                         if (isHistoryReached) {
@@ -552,13 +545,14 @@ fun ChatScreen(
             }
             Surface(
                 modifier = Modifier.fillMaxWidth().imePadding(),
-                color = Color.Transparent
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (isRecording) {
@@ -567,7 +561,7 @@ fun ChatScreen(
                                 .weight(1f)
                                 .height(48.dp)
                                 .clip(RoundedCornerShape(24.dp))
-                                .background(WaInputBarDark)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -575,12 +569,12 @@ fun ChatScreen(
                                 modifier = Modifier
                                     .size(10.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFFEF4444))
+                                    .background(MaterialTheme.colorScheme.error)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 "تسجيل... ${recorderDuration}s",
-                                color = Color(0xFFEF4444),
+                                color = MaterialTheme.colorScheme.error,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -590,7 +584,7 @@ fun ChatScreen(
                                 isRecording = false
                                 try { cancelled?.delete() } catch (_: Exception) {}
                             }) {
-                                Icon(Icons.Default.Delete, contentDescription = "إلغاء", tint = WaTextSecondary)
+                                Icon(Icons.Default.Delete, contentDescription = "إلغاء", tint = LocalAppColors.current.onSurfaceMuted)
                             }
                         }
                         Spacer(modifier = Modifier.width(6.dp))
@@ -598,7 +592,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .background(WaActionGreen)
+                                .background(MaterialTheme.colorScheme.primary)
                                 .clickable {
                                     val dur = recorderDuration.coerceAtLeast(1)
                                     val file = voiceRecorder.stopRecording()
@@ -619,7 +613,7 @@ fun ChatScreen(
                                 .weight(1f)
                                 .height(48.dp)
                                 .clip(RoundedCornerShape(24.dp))
-                                .background(WaInputBarDark)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -627,7 +621,7 @@ fun ChatScreen(
                                 onClick = { showAttachmentSheet = true },
                                 modifier = Modifier.size(36.dp)
                             ) {
-                                Icon(Icons.Default.AttachFile, contentDescription = "إرفاق", tint = WaTextSecondary, modifier = Modifier.size(22.dp))
+                                Icon(Icons.Default.AttachFile, contentDescription = "إرفاق", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(22.dp))
                             }
                             OutlinedTextField(
                                 value = textMessage,
@@ -635,16 +629,16 @@ fun ChatScreen(
                                     textMessage = it
                                     chatViewModel.sendTyping(conversationId, it.isNotEmpty())
                                 },
-                                placeholder = { Text("اكتب رسالة...", color = WaTextSecondary, fontSize = 14.sp) },
+                                placeholder = { Text("اكتب رسالة...", color = LocalAppColors.current.onSurfaceMuted, fontSize = 14.sp) },
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = Color.Transparent,
                                     unfocusedBorderColor = Color.Transparent,
                                     focusedContainerColor = Color.Transparent,
                                     unfocusedContainerColor = Color.Transparent,
-                                    cursorColor = WaActionGreen,
-                                    focusedTextColor = WaTextPrimary,
-                                    unfocusedTextColor = WaTextPrimary
+                                    cursorColor = MaterialTheme.colorScheme.primary,
+                                    focusedTextColor = LocalAppColors.current.onSurface,
+                                    unfocusedTextColor = LocalAppColors.current.onSurface
                                 ),
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -668,7 +662,7 @@ fun ChatScreen(
                                 },
                                 modifier = Modifier.size(36.dp)
                             ) {
-                                Icon(Icons.Default.CameraAlt, contentDescription = "الكاميرا", tint = WaTextSecondary, modifier = Modifier.size(22.dp))
+                                Icon(Icons.Default.CameraAlt, contentDescription = "الكاميرا", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(22.dp))
                             }
                         }
                         Spacer(modifier = Modifier.width(6.dp))
@@ -677,7 +671,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .background(WaActionGreen)
+                                .background(MaterialTheme.colorScheme.primary)
                                 .clickable {
                                     if (hasText) {
                                         chatViewModel.sendTextMessage(conversationId, textMessage)
@@ -712,14 +706,14 @@ fun ChatScreen(
     }
 }
 @Composable
-private fun WhatsAppMessageBubble(
+private fun ChatMessageBubble(
     message: ChatMessageDto,
     otherUserId: String,
     myId: String,
     onProductClick: ((String) -> Unit)? = null
 ) {
     val isMine = message.isMine || (myId.isNotBlank() && message.senderId == myId)
-    val bubbleColor = if (isMine) WaOutgoingDark else WaIncomingDark
+    val bubbleColor = if (isMine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
     val shape = if (isMine) RoundedCornerShape(14.dp, 4.dp, 14.dp, 14.dp)
     else RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp)
     Box(
@@ -727,17 +721,17 @@ private fun WhatsAppMessageBubble(
         contentAlignment = if (isMine) Alignment.CenterEnd else Alignment.CenterStart
     ) {
         when (message.messageType) {
-            "product" -> WaProductBubble(message, bubbleColor, shape, isMine, onProductClick)
-            "location" -> WaLocationBubble(message, bubbleColor, shape, isMine)
-            "voice" -> WaVoiceBubble(message, bubbleColor, shape, isMine)
-            "file" -> WaFileBubble(message, bubbleColor, shape, isMine)
-            "image" -> WaFileBubble(message, bubbleColor, shape, isMine)
-            else -> WaTextBubble(message, bubbleColor, shape, isMine)
+            "product" -> ChatProductBubble(message, bubbleColor, shape, isMine, onProductClick)
+            "location" -> ChatLocationBubble(message, bubbleColor, shape, isMine)
+            "voice" -> ChatVoiceBubble(message, bubbleColor, shape, isMine)
+            "file" -> ChatFileBubble(message, bubbleColor, shape, isMine)
+            "image" -> ChatFileBubble(message, bubbleColor, shape, isMine)
+            else -> ChatTextBubble(message, bubbleColor, shape, isMine)
         }
     }
 }
 @Composable
-private fun WaTextBubble(
+private fun ChatTextBubble(
     msg: ChatMessageDto,
     bubbleColor: Color,
     shape: RoundedCornerShape,
@@ -746,7 +740,6 @@ private fun WaTextBubble(
     Box(
         modifier = Modifier
             .widthIn(min = 80.dp, max = 290.dp)
-            .shadow(1.dp, shape, spotColor = Color.Black.copy(alpha = 0.35f))
             .clip(shape)
             .background(bubbleColor)
             .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 6.dp)
@@ -754,7 +747,7 @@ private fun WaTextBubble(
         Column {
             Text(
                 msg.text,
-                color = WaTextPrimary,
+                color = LocalAppColors.current.onSurface,
                 fontSize = 15.sp,
                 lineHeight = 21.sp
             )
@@ -765,7 +758,7 @@ private fun WaTextBubble(
             ) {
                 Text(
                     msg.createdAt.takeLast(5),
-                    color = WaTextSecondary,
+                    color = LocalAppColors.current.onSurfaceMuted,
                     fontSize = 11.sp
                 )
                 if (isMine) {
@@ -773,7 +766,7 @@ private fun WaTextBubble(
                     Icon(
                         if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
                         contentDescription = null,
-                        tint = if (msg.isRead) WaBlueTick else WaGreyTick,
+                        tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
                         modifier = Modifier.size(15.dp)
                     )
                 }
@@ -782,7 +775,7 @@ private fun WaTextBubble(
     }
 }
 @Composable
-private fun WaProductBubble(
+private fun ChatProductBubble(
     msg: ChatMessageDto,
     bubbleColor: Color,
     shape: RoundedCornerShape,
@@ -793,7 +786,6 @@ private fun WaProductBubble(
     Box(
         modifier = Modifier
             .width(230.dp)
-            .shadow(1.dp, shape, spotColor = Color.Black.copy(alpha = 0.35f))
             .clip(shape)
             .background(bubbleColor)
             .then(if (onProductClick != null && productId.isNotBlank()) Modifier.clickable { onProductClick(productId) } else Modifier)
@@ -812,7 +804,7 @@ private fun WaProductBubble(
                     msg.product?.title ?: "منتج",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = WaTextPrimary,
+                    color = LocalAppColors.current.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -823,7 +815,7 @@ private fun WaProductBubble(
                         "$productPrice ${msg.product.currency}",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = WaActionGreen
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -831,25 +823,25 @@ private fun WaProductBubble(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("🛍️ عرض المنتج", fontSize = 12.sp, color = WaActionGreen, fontWeight = FontWeight.Bold)
+                    Text("عرض المنتج", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.align(Alignment.End),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(msg.createdAt.takeLast(5), color = WaTextSecondary, fontSize = 11.sp)
+                    Text(msg.createdAt.takeLast(5), color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
                     if (isMine) {
                         Spacer(Modifier.width(4.dp))
                         Icon(
                             if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
                             contentDescription = null,
-                            tint = if (msg.isRead) WaBlueTick else WaGreyTick,
+                            tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
                             modifier = Modifier.size(15.dp)
                         )
                     }
@@ -859,7 +851,7 @@ private fun WaProductBubble(
     }
 }
 @Composable
-private fun WaVoiceBubble(
+private fun ChatVoiceBubble(
     msg: ChatMessageDto,
     bubbleColor: Color,
     shape: RoundedCornerShape,
@@ -883,13 +875,13 @@ private fun WaVoiceBubble(
                 progress = 0f
             }
         }
-        WaVoiceManager.observe(onActiveChanged)
+        ChatVoiceManager.observe(onActiveChanged)
         onDispose {
-            WaVoiceManager.unobserve(onActiveChanged)
+            ChatVoiceManager.unobserve(onActiveChanged)
             runCatching { player?.takeIf { it.isPlaying }?.stop() }
             runCatching { player?.release() }
             player = null
-            WaVoiceManager.stopIfActive(msg.id)
+            ChatVoiceManager.stopIfActive(msg.id)
         }
     }
     LaunchedEffect(isPlaying) {
@@ -929,7 +921,7 @@ private fun WaVoiceBubble(
             progress = 0f
             return@LaunchedEffect
         }
-        WaVoiceManager.claim(msg.id, mp)
+        ChatVoiceManager.claim(msg.id, mp)
         mp.setOnCompletionListener {
             playError = false
             isPlaying = false
@@ -958,7 +950,6 @@ private fun WaVoiceBubble(
     Box(
         modifier = Modifier
             .widthIn(min = 180.dp, max = 260.dp)
-            .shadow(1.dp, shape, spotColor = Color.Black.copy(alpha = 0.35f))
             .clip(shape)
             .background(bubbleColor)
             .padding(10.dp)
@@ -969,7 +960,7 @@ private fun WaVoiceBubble(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(WaActionGreen)
+                        .background(MaterialTheme.colorScheme.primary)
                         .clickable { isPlaying = !isPlaying },
                     contentAlignment = Alignment.Center
                 ) {
@@ -994,13 +985,13 @@ private fun WaVoiceBubble(
                                 .fillMaxWidth(if (progress.isNaN()) 0f else progress)
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(WaActionGreen)
+                                .background(MaterialTheme.colorScheme.primary)
                         )
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "${msg.durationSeconds}s",
-                        color = WaTextSecondary,
+                        color = LocalAppColors.current.onSurfaceMuted,
                         fontSize = 11.sp
                     )
                 }
@@ -1009,13 +1000,13 @@ private fun WaVoiceBubble(
                 modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(msg.createdAt.takeLast(5), color = WaTextSecondary, fontSize = 11.sp)
+                Text(msg.createdAt.takeLast(5), color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
                 if (isMine) {
                     Spacer(Modifier.width(4.dp))
                     Icon(
                         if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
                         contentDescription = null,
-                        tint = if (msg.isRead) WaBlueTick else WaGreyTick,
+                        tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
                         modifier = Modifier.size(15.dp)
                     )
                 }
@@ -1024,7 +1015,7 @@ private fun WaVoiceBubble(
     }
 }
 @Composable
-private fun WaFileBubble(
+private fun ChatFileBubble(
     msg: ChatMessageDto,
     bubbleColor: Color,
     shape: RoundedCornerShape,
@@ -1042,8 +1033,7 @@ private fun WaFileBubble(
         Box(
             modifier = Modifier
                 .widthIn(min = 180.dp, max = 260.dp)
-                .shadow(1.dp, shape, spotColor = Color.Black.copy(alpha = 0.35f))
-                .clip(shape)
+                    .clip(shape)
                 .background(bubbleColor)
                 .clickable { showFull = true }
         ) {
@@ -1061,20 +1051,20 @@ private fun WaFileBubble(
                 ) {
                     Text(
                         msg.fileName.ifBlank { "صورة" },
-                        color = WaTextPrimary,
+                        color = LocalAppColors.current.onSurface,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(msg.createdAt.takeLast(5), color = WaTextSecondary, fontSize = 11.sp)
+                        Text(msg.createdAt.takeLast(5), color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
                         if (isMine) {
                             Spacer(Modifier.width(4.dp))
                             Icon(
                                 if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
                                 contentDescription = null,
-                                tint = if (msg.isRead) WaBlueTick else WaGreyTick,
+                                tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
                                 modifier = Modifier.size(15.dp)
                             )
                         }
@@ -1107,18 +1097,17 @@ private fun WaFileBubble(
         Box(
             modifier = Modifier
                 .widthIn(min = 180.dp, max = 260.dp)
-                .shadow(1.dp, shape, spotColor = Color.Black.copy(alpha = 0.35f))
-                .clip(shape)
+                    .clip(shape)
                 .background(bubbleColor)
                 .padding(10.dp)
         ) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.AutoMirrored.Filled.InsertDriveFile, contentDescription = null, tint = WaActionGreen, modifier = Modifier.size(32.dp))
+                    Icon(Icons.AutoMirrored.Filled.InsertDriveFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(msg.fileName.ifBlank { "ملف" }, fontSize = 14.sp, color = WaTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(formatFileSize(msg.fileSize), fontSize = 11.sp, color = WaTextSecondary)
+                        Text(msg.fileName.ifBlank { "ملف" }, fontSize = 14.sp, color = LocalAppColors.current.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(formatFileSize(msg.fileSize), fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted)
                     }
                     if (msg.mediaUrl.isNotBlank()) {
                         IconButton(onClick = {
@@ -1130,7 +1119,7 @@ private fun WaFileBubble(
                                 android.widget.Toast.makeText(context, "تعذر فتح الملف", android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "فتح", tint = WaActionGreen, modifier = Modifier.size(22.dp))
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "فتح", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                         }
                     }
                 }
@@ -1138,13 +1127,13 @@ private fun WaFileBubble(
                     modifier = Modifier.align(Alignment.End).padding(top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(msg.createdAt.takeLast(5), color = WaTextSecondary, fontSize = 11.sp)
+                    Text(msg.createdAt.takeLast(5), color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
                     if (isMine) {
                         Spacer(Modifier.width(4.dp))
                         Icon(
                             if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
                             contentDescription = null,
-                            tint = if (msg.isRead) WaBlueTick else WaGreyTick,
+                            tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
                             modifier = Modifier.size(15.dp)
                         )
                     }
@@ -1154,7 +1143,7 @@ private fun WaFileBubble(
     }
 }
 @Composable
-private fun WaAttachmentItem(
+private fun ChatAttachmentItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     bgColor: Color,
@@ -1174,10 +1163,10 @@ private fun WaAttachmentItem(
             Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(26.dp))
         }
         Spacer(modifier = Modifier.height(6.dp))
-        Text(label, fontSize = 12.sp, color = WaTextPrimary, fontWeight = FontWeight.Medium)
+        Text(label, fontSize = 12.sp, color = LocalAppColors.current.onSurface, fontWeight = FontWeight.Medium)
     }
 }
-private object WaVoiceManager {
+private object ChatVoiceManager {
     @Volatile
     private var currentId: String? = null
     @Volatile
@@ -1330,13 +1319,13 @@ private fun LocationPickerSheet(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
-            color = WaTopBarDark
+            color = MaterialTheme.colorScheme.surface
         ) {
             Column(Modifier.padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "اختر الموقع",
-                        color = WaTextPrimary,
+                        color = LocalAppColors.current.onSurface,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
@@ -1356,7 +1345,7 @@ private fun LocationPickerSheet(
                         Icon(
                             Icons.Default.GpsFixed,
                             contentDescription = null,
-                            tint = WaActionGreen
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -1377,10 +1366,10 @@ private fun LocationPickerSheet(
                     )
                     if (locating) {
                         Box(
-                            modifier = Modifier.fillMaxSize().background(WaIncomingDark.copy(alpha = 0.85f)),
+                            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(color = WaActionGreen)
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -1389,7 +1378,7 @@ private fun LocationPickerSheet(
                     Icon(
                         Icons.Default.LocationOn,
                         contentDescription = null,
-                        tint = WaActionGreen,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
@@ -1397,7 +1386,7 @@ private fun LocationPickerSheet(
                         text = address.ifBlank {
                             if (resolving) "..." else if (locating) "..." else "لم يتم تحديد الموقع بعد"
                         },
-                        color = WaTextPrimary,
+                        color = LocalAppColors.current.onSurface,
                         fontSize = 13.sp,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
@@ -1410,7 +1399,7 @@ private fun LocationPickerSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("الغاء", color = WaTextSecondary)
+                        Text("الغاء", color = LocalAppColors.current.onSurfaceMuted)
                     }
                     Spacer(Modifier.width(8.dp))
                     Button(
@@ -1420,7 +1409,7 @@ private fun LocationPickerSheet(
                             onConfirm(p.latitude, p.longitude, a, a)
                         },
                         enabled = picked != null,
-                        colors = ButtonDefaults.buttonColors(containerColor = WaActionGreen)
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
                         Text("ارسال", color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
@@ -1430,7 +1419,7 @@ private fun LocationPickerSheet(
     }
 }
 @Composable
-private fun WaLocationBubble(
+private fun ChatLocationBubble(
     msg: ChatMessageDto,
     bubbleColor: Color,
     shape: RoundedCornerShape,
@@ -1444,7 +1433,6 @@ private fun WaLocationBubble(
     Column(
         modifier = Modifier
             .width(250.dp)
-            .shadow(1.dp, shape, spotColor = Color.Black.copy(alpha = 0.35f))
             .clip(shape)
             .background(bubbleColor)
     ) {
@@ -1454,7 +1442,7 @@ private fun WaLocationBubble(
                     .fillMaxWidth()
                     .height(150.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(WaIncomingDark)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
                     .clickable { openFull = true },
                 contentAlignment = Alignment.Center
             ) {
@@ -1466,19 +1454,19 @@ private fun WaLocationBubble(
                     Icon(
                         Icons.Default.LocationOn,
                         contentDescription = null,
-                        tint = WaActionGreen,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(40.dp)
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = "موقع",
-                        color = WaTextSecondary,
+                        color = LocalAppColors.current.onSurfaceMuted,
                         fontSize = 13.sp
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = "${point.latitude}, ${point.longitude}",
-                        color = WaTextPrimary,
+                        color = LocalAppColors.current.onSurface,
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1491,14 +1479,14 @@ private fun WaLocationBubble(
                 Icon(
                     Icons.Default.LocationOn,
                     contentDescription = null,
-                    tint = WaActionGreen,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = (loc?.name?.takeIf { it.isNotBlank() } ?: loc?.address).orEmpty()
                         .ifBlank { msg.text },
-                    color = WaTextPrimary,
+                    color = LocalAppColors.current.onSurface,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
@@ -1509,7 +1497,7 @@ private fun WaLocationBubble(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = loc?.address.orEmpty(),
-                    color = WaTextSecondary,
+                    color = LocalAppColors.current.onSurfaceMuted,
                     fontSize = 12.sp,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
@@ -1520,7 +1508,7 @@ private fun WaLocationBubble(
             Dialog(onDismissRequest = { openFull = false }) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = WaTopBarDark
+                    color = MaterialTheme.colorScheme.surface
                 ) {
                     Column(Modifier.padding(12.dp)) {
                         OsmMapView(
@@ -1537,7 +1525,7 @@ private fun WaLocationBubble(
                         Text(
                             text = (loc?.name?.takeIf { it.isNotBlank() } ?: loc?.address).orEmpty()
                                 .ifBlank { msg.text },
-                            color = WaTextPrimary,
+                            color = LocalAppColors.current.onSurface,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
                         )
