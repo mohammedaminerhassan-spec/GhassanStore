@@ -586,7 +586,28 @@ CI (`ci.yml`) runs `actionlint`, shell syntax checks, `compileDebugKotlin`, `tes
 ## 13. About this document
 
 - Generated on **2026-11-23** from a full static read of the repository: 35 Compose screens, all ViewModels/use cases/domain models, the complete data/DI/Room/network/sync/AI/media/push layer, all 16 Drogon controllers and their services/utilities, database migrations 02–46, CI/deploy workflows, tests and assets.
-- **No Gradle build, unit-test execution, device install, Docker build or SQL migration was run.** The last recorded build attempt was blocked because no Android SDK is installed.
+
+### Verification performed (2026-11-23)
+
+- **Backend Docker build — PASS.**
+  ```bash
+  docker build -f backend/Dockerfile -t ghassanstore-backend:local --build-arg BUILD_JOBS=2 backend
+  docker build -f backend/Dockerfile -t ghassanstore-backend:test --build-arg BUILD_TESTS=ON --build-arg BUILD_JOBS=2 backend
+  ```
+  Drogon 1.9.14 + redis++ 1.3.15 built from source, the service binary linked, and `all shared libraries resolve` passed.
+- **Backend unit tests — PASS (1/1, 100%).** The `BUILD_TESTS=ON` image runs `ctest --output-on-failure` during the build: `100% tests passed, 0 tests failed out of 1`. This required linking `${ARGON2_LIB}` into the unit-test target in `backend/CMakeLists.txt`.
+- **Migration dry-run — PASS (schema.sql + migrations 02→46, all verify steps OK).** Run in an isolated throwaway Postgres 15.7 container, with no backup files and without touching any running service:
+  ```bash
+  docker run -d --name gs_migrate_db --network gs_migrate_net \
+    -e POSTGRES_PASSWORD=testpass -e POSTGRES_DB=migratetest postgres:15.7-alpine
+  docker run --rm --network gs_migrate_net \
+    -e DATABASE_URL=postgresql://postgres:testpass@gs_migrate_db:5432/migratetest \
+    -v "$PWD/backend/database:/migrations:ro" postgres:15.7-alpine \
+    sh /migrations/migrate-prod.sh --allow-local --no-backup
+  ```
+- **Android / Gradle — NOT run**, as requested and because no Android SDK is installed. When an SDK is available, run `./gradlew :app:testDebugUnitTest --no-daemon --warning-mode=all -PKEYSTORE_PATH=/tmp/ci-not-used.jks`.
+- **Runtime smoke / route sweep — NOT run** (it would start additional backend/Redis containers; only isolated build and migration verification were performed).
+
 - All `file:line` references point to the code as read at generation time; verify against your checkout before acting on a risk item.
 - Operator docs: [`docs/deploy/oracle-cloud-free-tier.md`](docs/deploy/oracle-cloud-free-tier.md) · backend tests: [`backend/tests/README.md`](backend/tests/README.md).
 

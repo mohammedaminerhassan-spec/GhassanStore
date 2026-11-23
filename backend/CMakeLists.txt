@@ -149,6 +149,7 @@ if(GS_BUILD_TESTS)
         ${JSONCPP_LIBRARIES}
         OpenSSL::SSL OpenSSL::Crypto
         ${SIMDJSON_LIB}
+        ${ARGON2_LIB}
         Threads::Threads
     )
     add_test(NAME backend_unit_tests COMMAND ghassanstore_backend_unit_tests)

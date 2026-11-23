@@ -398,7 +398,6 @@ void scheduleProductVisualModeration(const std::string& id,
                     std::string imageDigest;
                     std::vector<std::string> imageUrls;
                     bool invalidUrl = false;
-                    bool hasStoredMedia = false;
                     auto appendPublicUrl = [&](std::string url) {
                         const auto first = url.find_first_not_of(" \t\r\n");
                         if (first == std::string::npos) return;
@@ -432,7 +431,6 @@ void scheduleProductVisualModeration(const std::string& id,
                         if (imageDigest.empty()) imageDigest = row["image_digest"].as<std::string>();
                         if (!row["url"].isNull()) {
                             const std::string rawUrl = row["url"].as<std::string>();
-                            if (!rawUrl.empty() && rawUrl != "default_logo") hasStoredMedia = true;
                             appendPublicUrl(rawUrl);
                         }
                     }
