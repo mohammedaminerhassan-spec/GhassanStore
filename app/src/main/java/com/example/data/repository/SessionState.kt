@@ -182,9 +182,10 @@ class SessionState(
         secureStorage.remove(StorageKeys.PENDING_PAYPAL_ORDER_ID)
         secureStorage.remove(StorageKeys.PENDING_PAYPAL_PLAN_ID)
         secureStorage.remove(StorageKeys.PENDING_FCM_TOKEN)
-        secureStorage.remove(StorageKeys.BIOMETRIC_ENABLED)
-        secureStorage.remove(StorageKeys.PIN_HASH)
-        secureStorage.remove(StorageKeys.ENCRYPTION_KEY)
+        // BIOMETRIC_ENABLED, PIN_HASH and ENCRYPTION_KEY are device-level
+        // security settings, not session credentials. They intentionally survive
+        // logout so the next account can still unlock the app. An explicit
+        // "reset security / forget this device" flow should clear them instead.
         com.example.core.di.RefreshFailFast.reset()
         com.example.data.ai.remote.TokenStore.clearToken()
         com.example.data.calls.CallSignaling.stop()

@@ -180,11 +180,16 @@ LaunchedEffect(user, currentRoute) {
                 LaunchedEffect(user?.id) {
                     if (user == null) authViewModel.clearResults()
                 }
+                // The drawer/bottom-bar badge reads NotificationViewModel, so
+                // make sure its source is refreshed whenever the session changes.
+                LaunchedEffect(user?.id) {
+                    if (user != null) notificationViewModel.fetchNotifications()
+                }
                 val deepLink by com.example.data.push.DeepLinkManager.pending.collectAsStateWithLifecycle()
                 LaunchedEffect(deepLink, user?.id) {
                     val target = deepLink ?: return@LaunchedEffect
                     val currentUser = user ?: return@LaunchedEffect
-                    try {
+                    val navigated = try {
                         when (target) {
                             is com.example.data.push.DeepLinkManager.Target.Follow -> {
                                 val uid = target.userId
@@ -198,8 +203,14 @@ LaunchedEffect(user, currentRoute) {
                             is com.example.data.push.DeepLinkManager.Target.Chat ->
                                 navController.navigate(Screen.Chat.createRoute(target.conversationId)) { launchSingleTop = true }
                         }
-                    } catch (_: Exception) {}
-                    com.example.data.push.DeepLinkManager.consume()
+                        true
+                    } catch (e: Exception) {
+                        android.util.Log.e("AppNavigation", "Failed to navigate deep link: $target", e)
+                        false
+                    }
+                    // Keep the event pending when navigation failed so it can be
+                    // retried instead of being silently lost.
+                    if (navigated) com.example.data.push.DeepLinkManager.consume()
                 }
                 NavHost(
                     navController = navController,
@@ -480,7 +491,16 @@ LaunchedEffect(user, currentRoute) {
                     composable(Screen.Notifications.route) {
                         NotificationsScreen(
                             viewModel = shopViewModel,
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onNotificationClick = { notif ->
+                                notificationViewModel.markAsRead(notif.id)
+                                when (notif.type) {
+                                    "order" -> navController.navigate(Screen.Orders.route) { launchSingleTop = true }
+                                    "message", "chat" -> navController.navigate(Screen.Messages.route) { launchSingleTop = true }
+                                    "follow" -> navController.navigate(Screen.Merchants.route) { launchSingleTop = true }
+                                    else -> Unit
+                                }
+                            }
                         )
                     }
                     composable(Screen.Messages.route) {
@@ -649,7 +669,6 @@ LaunchedEffect(user, currentRoute) {
                         val allMerchants by shopViewModel.allMerchants.collectAsStateWithLifecycle()
                         val currentUser by shopViewModel.currentUser.collectAsStateWithLifecycle()
                         val followingIds by shopViewModel.followingIds.collectAsStateWithLifecycle()
-                        val expectQrResult = navController.previousBackStackEntry?.savedStateHandle?.get<Boolean>("qr_pending") == true
                         QrScannerScreen(
                             products = allProducts,
                             merchants = allMerchants,
@@ -665,10 +684,9 @@ LaunchedEffect(user, currentRoute) {
                                 navController.popBackStack()
                                 navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
                             },
-                            onQrCaptured = if (expectQrResult) { raw ->
-                                navController.previousBackStackEntry?.savedStateHandle?.set("qr_value", raw)
-                                navController.popBackStack()
-                            } else null
+                            // No screen ever set "qr_pending", so the previous
+                            // result-passing branch was unreachable dead code.
+                            onQrCaptured = null
                         )
                     }
                     composable(Screen.PrivacyPolicy.route) {

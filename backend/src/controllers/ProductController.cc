@@ -18,6 +18,7 @@
 #include <drogon/utils/Utilities.h>
 #include <atomic>
 #include "../utils/JwtUtil.h"
+#include "../utils/Config.h"
 #include "../utils/TextUtil.h"
 #include "../services/GroqService.h"
 #include <fmt/format.h>
@@ -316,8 +317,12 @@ void scheduleProductVisualModeration(const std::string& id,
                     auto db = g_db ? g_db : drogon::app().getDbClient();
                     const auto vision = g_groq;
                     if (!db || !vision) {
-                        const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-                        if (db && !vision && permissive && std::string(permissive) == "1") {
+                        // Strictly parsed once at startup by main.cc; parse again
+                        // here so a direct call can never enable the permissive
+                        // path with a malformed value such as a stray API key.
+                        const bool permissive =
+                            ::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY");
+                        if (db && !vision && permissive) {
                             // Same permissive policy chat already honours: publish
                             // with an audit log instead of hiding every product
                             // forever when the moderation provider is absent.
@@ -763,9 +768,10 @@ void ProductController::create(const HttpRequestPtr& req, std::function<void(con
         std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ProductController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    if (!g_jwt) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
     std::string auth = req->getHeader("Authorization");
     std::string uid;
-    if (auth.rfind("Bearer ",0)==0) { extern std::shared_ptr<::utils::JwtUtil> g_jwt; uid = g_jwt->verifyAccessToken(auth.substr(7)); }
+    if (auth.rfind("Bearer ",0)==0) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     auto j = req->getJsonObject();
@@ -1073,9 +1079,10 @@ void ProductController::update(const HttpRequestPtr& req, std::function<void(con
 }
 void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (!g_jwt) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
     std::string auth = req->getHeader("Authorization");
     std::string uid;
-    if (auth.rfind("Bearer ",0)==0) { extern std::shared_ptr<::utils::JwtUtil> g_jwt; uid = g_jwt->verifyAccessToken(auth.substr(7)); }
+    if (auth.rfind("Bearer ",0)==0) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     auto j = req->getJsonObject();

@@ -8,6 +8,7 @@
 #include "../utils/RequestOffload.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/ModerationRunner.h"
+#include "../utils/Config.h"
 #include <drogon/utils/Utilities.h>
 #include <drogon/orm/DbClient.h>
 #include <json/json.h>
@@ -613,8 +614,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
             "رسالة", "", text, "ar", 4,
             [continuePersistence, cbHolder](services::ModerationResult mod) mutable {
                 if (mod.providerFailed) {
-                    const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-                    if (!permissive || std::string(permissive) != "1") {
+                    if (!::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
                         if (*cbHolder) (*cbHolder)(errorResp(k503ServiceUnavailable, "moderation_unavailable"));
                         return;
                     }
@@ -625,8 +625,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 if (*cbHolder) continuePersistence(std::move(*cbHolder));
             });
         if (!queued) {
-            const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-            if (permissive && std::string(permissive) == "1") {
+            if (::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
                 if (*cbHolder) continuePersistence(std::move(*cbHolder));
             } else {
                 if (*cbHolder) (*cbHolder)(errorResp(k503ServiceUnavailable, "moderation_unavailable"));

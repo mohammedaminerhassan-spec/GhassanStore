@@ -6,8 +6,34 @@
 #include <mutex>
 #include <stdexcept>
 #include <algorithm>
+#include <cstdlib>
+#include <cctype>
 #include "ApiUtil.h"
 namespace utils {
+// Strict boolean environment parsing for safety escape hatches.
+//
+// Accepts only 1/true (case-insensitive) as true and 0/false as false.
+// Unset, empty and whitespace-only values are treated as "not set" (false)
+// without being reported. Any other non-empty value is rejected (false) and
+// flagged through `ignored` so the caller can log a single warning that names
+// the variable but never echoes the value. This fails closed: a Groq key pasted
+// into a boolean variable can never enable a permissive mode.
+inline bool strictEnvBool(const char* name, bool* ignored = nullptr) {
+    if (ignored) *ignored = false;
+    const char* v = std::getenv(name);
+    if (!v || !*v) return false;
+    std::string s(v);
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return false;
+    const auto last = s.find_last_not_of(" \t\r\n");
+    s = s.substr(first, last - first + 1);
+    if (s == "1" || s == "true") return true;
+    if (s == "0" || s == "false") return false;
+    if (ignored) *ignored = true;
+    return false;
+}
 inline std::string escapeConnArg(const std::string& v) {
     std::string o;
     o.reserve(v.size() + 2);

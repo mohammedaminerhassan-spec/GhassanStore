@@ -77,7 +77,6 @@ private val FieldContainerBg = Color(0x35000000)
 fun LoginScreen(
     authViewModel: AuthViewModel = hiltViewModel(),
     onLoginSuccess: () -> Unit = {},
-    onNavigateToSignup: () -> Unit = {},
     onNavigateToForgotPassword: (String) -> Unit = {},
     onOpenPrivacy: () -> Unit = {}
 ) {

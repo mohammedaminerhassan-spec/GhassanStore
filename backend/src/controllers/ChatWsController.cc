@@ -6,6 +6,7 @@
 #include "../utils/AuthGuard.h"
 #include "../utils/Cache.h"
 #include "../utils/TextUtil.h"
+#include "../utils/Config.h"
 #include "../services/FcmService.h"
 #include "../services/GroqService.h"
 #include <json/json.h>
@@ -1049,8 +1050,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             "رسالة", "", text, "ar", 4,
             [senderId, persistTask = std::move(persistTask)](services::ModerationResult mod) {
                 if (mod.providerFailed) {
-                    const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-                    if (!permissive || std::string(permissive) != "1") {
+                    if (!::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
                         Json::Value err;
                         err["type"] = "error";
                         err["code"] = "MODERATION_UNAVAILABLE";
@@ -1076,8 +1076,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                 }
             });
         if (!modQueued) {
-            const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-            if (permissive && std::string(permissive) == "1") {
+            if (::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
                 const bool accepted = ::utils::WorkerPools::chatPool().enqueue(std::move(persistTask));
                 if (!accepted) {
                     Json::Value err;

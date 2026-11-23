@@ -530,7 +530,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_media_assets_storage_kind') THEN
         ALTER TABLE media_assets
             ADD CONSTRAINT chk_media_assets_storage_kind
-            CHECK (storage_kind IN ('local','cloudinary'));
+            CHECK (storage_kind IN ('local','cloudinary','object'));
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_media_assets_kind') THEN
         ALTER TABLE media_assets

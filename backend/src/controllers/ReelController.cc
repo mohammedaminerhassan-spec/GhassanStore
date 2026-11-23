@@ -10,6 +10,7 @@
 #include "../utils/Globals.h"
 #include "../utils/AuthGuard.h"
 #include "../utils/Cache.h"
+#include "../utils/Config.h"
 #include "../utils/AsyncWorker.h"
 #include "../utils/MediaCleanup.h"
 #include "../utils/ModerationRunner.h"
@@ -307,8 +308,7 @@ void scheduleReelModeration(const std::string& id,
                 if (!db || !moderator) {
                     // With no moderation provider, content used to stay hidden
                     // forever. Honour the same permissive flag chat already uses.
-                    const char* permissive = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-                    if (db && !moderator && permissive && std::string(permissive) == "1") {
+                    if (db && !moderator && ::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
                         try {
                             const auto approved = db->execSqlSync(
                                 "UPDATE reels SET is_visible=$5::boolean, moderation_status='approved', "

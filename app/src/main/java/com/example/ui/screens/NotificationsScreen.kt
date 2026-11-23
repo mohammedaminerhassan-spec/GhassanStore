@@ -40,9 +40,14 @@ import com.example.ui.viewmodel.NotificationIntelligenceViewModel
 @Composable
 fun NotificationsScreen(
     viewModel: ShopViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onNotificationClick: (InAppNotification) -> Unit = {}
 ) {
     val notifications by viewModel.notifications.collectAsStateWithLifecycle(initialValue = emptyList())
+    // The drawer badge is backed by NotificationViewModel; refresh that source
+    // when the user opens this screen so the badge and the list stay in sync.
+    val notificationViewModel: com.example.ui.viewmodel.NotificationViewModel = hiltViewModel()
+    LaunchedEffect(Unit) { notificationViewModel.fetchNotifications() }
     val aiViewModel: NotificationIntelligenceViewModel = hiltViewModel()
     val aiState by aiViewModel.state.collectAsStateWithLifecycle()
     val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
@@ -156,16 +161,6 @@ fun NotificationsScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
                 ) {
-                    val infiniteTransition = rememberInfiniteTransition(label = "bell")
-                    val bellRotation by infiniteTransition.animateFloat(
-                        initialValue = -8f,
-                        targetValue = 8f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(600, easing = FastOutSlowInEasing),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "bell_rotation"
-                    )
                     Box(
                         modifier = Modifier
                             .size(120.dp)
@@ -268,7 +263,7 @@ fun NotificationsScreen(
                     state = dismissState,
                     backgroundContent = { SwipeBackground(dismissState) }
                 ) {
-                    NotificationCard(notification = notif)
+                    NotificationCard(notification = notif, onClick = { onNotificationClick(notif) })
                 }
                     }
                 }
@@ -300,7 +295,7 @@ fun NotificationsScreen(
                     state = dismissState,
                     backgroundContent = { SwipeBackground(dismissState) }
                 ) {
-                    NotificationCard(notification = notif)
+                    NotificationCard(notification = notif, onClick = { onNotificationClick(notif) })
                 }
                     }
                 }
@@ -310,7 +305,7 @@ fun NotificationsScreen(
     }
 }
 @Composable
-private fun NotificationCard(notification: InAppNotification) {
+private fun NotificationCard(notification: InAppNotification, onClick: () -> Unit) {
     val isUnread = !notification.isRead
     val (icon, iconColor) = remember(notification.type, notification.text) {
         when (notification.type) {
@@ -338,6 +333,7 @@ private fun NotificationCard(notification: InAppNotification) {
         enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 })
     ) {
         Card(
+            onClick = onClick,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(AppRadius.md),
             colors = CardDefaults.cardColors(

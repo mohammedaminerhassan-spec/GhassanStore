@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -155,11 +154,17 @@ fun MerchantProfileScreen(
             }
         }
     }
-    var showEditSheet by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("ghassanstore_settings", android.content.Context.MODE_PRIVATE) }
     val verifiedMerchantName = merchant?.name ?: "التاجر المغربي"
-    val merchantBadgeText = "بائع معتمد"
+    // Bind the badge to the merchant's real verification/subscription state
+    // instead of claiming every visited store is a certified seller.
+    val isVerifiedMerchant = merchant?.isVerified == true
+    val merchantBadgeText = when {
+        isVerifiedMerchant -> if (lang == AppLanguage.ENGLISH) "Verified seller" else "بائع معتمد"
+        merchant?.hasSubscription == true || isPremium -> if (lang == AppLanguage.ENGLISH) "Premium seller" else "تاجر مميز"
+        else -> if (lang == AppLanguage.ENGLISH) "Seller" else "تاجر"
+    }
     val merchantPhone = merchant?.phone ?: ""
     val phoneInfo = "واتساب: $merchantPhone"
     val averageRating = remember(activeProducts) {
@@ -220,7 +225,9 @@ fun MerchantProfileScreen(
             ) {
                 ProfileStat("${merchant?.productsCount ?: activeProducts.size}", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
                 ProfileStat("$liveFollowers", if (lang == AppLanguage.ENGLISH) "Followers" else "متابعون")
-                ProfileStat("0", if (lang == AppLanguage.ENGLISH) "Following" else "أتابع")
+                // MerchantEntity has no "following" count. Show the real reels
+                // count rather than a fabricated zero.
+                ProfileStat("${merchant?.reelsCount ?: activeReels.size}", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
             }
         }
         Column(
@@ -231,26 +238,28 @@ fun MerchantProfileScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(verifiedMerchantName, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LocalAppColors.current.onBackground)
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .background(
-                            when {
-                                isPremium && subscriptionTier.isGold -> Brush.linearGradient(listOf(Color(0xFFF59E0B), Color(0xFFF97316)))
-                                isPremium -> Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFF6366F1)))
-                                else -> Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF2563EB)))
-                            },
-                            CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp)
-                    )
+                if (isVerifiedMerchant || isPremium || merchant?.hasSubscription == true) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .background(
+                                when {
+                                    isPremium && subscriptionTier.isGold -> Brush.linearGradient(listOf(Color(0xFFF59E0B), Color(0xFFF97316)))
+                                    isPremium -> Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFF6366F1)))
+                                    else -> Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF2563EB)))
+                                },
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp)
+                        )
+                    }
                 }
             }
-            Text(merchantBadgeText, fontSize = 12.sp, color = Color(0xFF10B981))
+            Text(merchantBadgeText, fontSize = 12.sp, color = LocalAppColors.current.success)
             val displayBio = "تاجر مغربي موثوق على منصة غسان ستور"
             Text(
                 text = displayBio,
@@ -393,26 +402,6 @@ fun MerchantProfileScreen(
             }
         }
     }
-    if (showEditSheet) {
-        EditProfileSheet(
-            currentName = user?.name ?: "",
-            currentPhone = user?.phone ?: "",
-            currentBio = prefs.getString("store_bio_${merchant?.id ?: user?.id}", null) ?: prefs.getString("merchant_bio_${merchant?.id ?: user?.id}", null) ?: "تاجر مغربي موثوق على منصة غسان ستور",
-            currentResponseTime = prefs.getString("store_response_${merchant?.id ?: user?.id}", null) ?: prefs.getString("merchant_response_${merchant?.id ?: user?.id}", null) ?: "يرد خلال ساعات",
-            currentPaymentMethod = prefs.getString("store_payment_${merchant?.id ?: user?.id}", null) ?: prefs.getString("merchant_payment_${merchant?.id ?: user?.id}", null) ?: "الدفع عند الاستلام / تحويل بنكي آمن",
-            onDismiss = { showEditSheet = false },
-            onSave = { name, phone, bio, response, payment ->
-                profileViewModel.updateProfile(name, phone, user?.avatarUri ?: "", user?.coverUri ?: "")
-                prefs.edit()
-                    .putString("store_bio_${merchant?.id ?: user?.id}", bio)
-                    .putString("store_response_${merchant?.id ?: user?.id}", response)
-                    .putString("store_payment_${merchant?.id ?: user?.id}", payment)
-                    .apply()
-                showEditSheet = false
-                Toast.makeText(context, "✓ تم حفظ التغييرات", Toast.LENGTH_SHORT).show()
-            }
-        )
-    }
 }
 @Composable
 private fun ProfileStat(value: String, label: String) {
@@ -455,113 +444,6 @@ private fun StoreInfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, 
         Column {
             Text(label, fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted)
             Text(value, fontSize = 13.sp, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Medium)
-        }
-    }
-}
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun EditProfileSheet(
-    currentName: String,
-    currentPhone: String,
-    currentBio: String,
-    currentResponseTime: String,
-    currentPaymentMethod: String,
-    onDismiss: () -> Unit,
-    onSave: (name: String, phone: String, bio: String, responseTime: String, paymentMethod: String) -> Unit
-) {
-    var name by remember { mutableStateOf(currentName) }
-    var phone by remember { mutableStateOf(currentPhone) }
-    var bio by remember { mutableStateOf(currentBio) }
-    var responseTime by remember { mutableStateOf(currentResponseTime) }
-    var paymentMethod by remember { mutableStateOf(currentPaymentMethod) }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = LocalAppColors.current.surface,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(
-                "تعديل الملف الشخصي",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = LocalAppColors.current.onBackground
-            )
-            GsTextField(value = name, onValueChange = { name = it }, label = "الاسم الكامل / اسم المتجر", modifier = Modifier.fillMaxWidth())
-            GsTextField(value = phone, onValueChange = { phone = it }, label = "رقم الهاتف (واتساب)", modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(
-                value = bio,
-                onValueChange = { bio = it },
-                label = { Text("الوصف (البيو)", color = LocalAppColors.current.onSurfaceMuted, fontSize = 13.sp) },
-                modifier = Modifier.fillMaxWidth().height(100.dp),
-                singleLine = false,
-                maxLines = 4,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = BrandLight,
-                    unfocusedBorderColor = LocalAppColors.current.border,
-                    focusedTextColor = LocalAppColors.current.onBackground,
-                    unfocusedTextColor = LocalAppColors.current.onBackground,
-                    cursorColor = BrandLight
-                )
-            )
-            Text("طريقة الدفع", fontSize = 13.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Medium)
-            val paymentOptions = listOf(
-                "الدفع عند الاستلام / تحويل بنكي آمن",
-                "الدفع عند الاستلام فقط",
-                "تحويل بنكي / PayPal",
-                "بيتكوين / USDT"
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                paymentOptions.forEach { option ->
-                    val selected = paymentMethod == option
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) BrandLight.copy(alpha = 0.15f) else LocalAppColors.current.surfaceVariant)
-                            .border(1.dp, if (selected) BrandLight.copy(alpha = 0.5f) else Color.Transparent, RoundedCornerShape(10.dp))
-                            .clickable { paymentMethod = option }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(option, fontSize = 13.sp, color = if (selected) BrandLight else LocalAppColors.current.onBackground)
-                        if (selected) Icon(Icons.Default.CheckCircle, null, tint = BrandLight, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-            Text("وقت الاستجابة", fontSize = 13.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Medium)
-            val responseOptions = listOf("يرد فوراً 🟢", "يرد خلال ساعات", "يرد خلال يوم", "يرد خلال أيام")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                responseOptions.forEach { option ->
-                    val selected = responseTime == option
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) BrandLight.copy(alpha = 0.2f) else LocalAppColors.current.surfaceVariant)
-                            .border(1.dp, if (selected) BrandLight else Color.Transparent, RoundedCornerShape(8.dp))
-                            .clickable { responseTime = option }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(option, fontSize = 10.sp, color = if (selected) BrandLight else LocalAppColors.current.onSurfaceMuted, textAlign = TextAlign.Center)
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            PrimaryButton(
-                text = "حفظ التغييرات",
-                onClick = { onSave(name, phone, bio, responseTime, paymentMethod) },
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

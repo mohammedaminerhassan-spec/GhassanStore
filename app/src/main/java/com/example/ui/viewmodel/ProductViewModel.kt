@@ -133,7 +133,12 @@ class ProductViewModel @Inject constructor(
             repository.getRecentProducts(300)
                 .catch {
                     _isLoading.value = false
-                    _error.value = "تعذر تحميل المنتجات"
+                    // This is a generic catalogue message. It must not replace a
+                    // specific error from another in-flight operation (add,
+                    // merchant load, refresh) that the UI still needs to show.
+                    if (_error.value.isNullOrBlank()) {
+                        _error.value = "تعذر تحميل المنتجات"
+                    }
                 }
                 .collect { products ->
                     _allProducts.value = products
@@ -207,6 +212,11 @@ class ProductViewModel @Inject constructor(
             }
         }
     }
+    // Delivery-company selection is collected in AddProductScreen but there is
+    // no delivery-company field in ProductEntity, ProductStore.addProduct or the
+    // server product DTO. Forwarding it would require a data-layer and backend
+    // schema change, so it is deliberately not exposed here instead of being
+    // accepted and silently dropped.
     fun addProduct(
         title: String,
         description: String,
@@ -241,6 +251,8 @@ class ProductViewModel @Inject constructor(
                     _error.value = "تعذر إرسال المنتج إلى الخادم"
                 }
                 onResult?.invoke(result)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _error.value = e.message
                 onResult?.invoke(ProductAddResult(false, false, "error", false))

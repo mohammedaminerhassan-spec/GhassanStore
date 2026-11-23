@@ -90,30 +90,33 @@ fun OtpBoxes(
                 onValueChange = { v ->
                     if (!enabled) return@BasicTextField
                     val clean = v.filter(Char::isDigit)
-                    if (clean.isEmpty()) {
-                        if (digit.isEmpty() && index > 0) {
-                            focusRequesters[index - 1].requestFocus()
-                            if (otp.length == index) {
-                                onOtpChange(otp.dropLast(1))
-                            }
-                        } else {
-                            val newOtp = otp.toCharArray().toMutableList()
-                            if (index < newOtp.size) {
-                                newOtp.removeAt(index)
-                                onOtpChange(newOtp.joinToString(""))
+                    when {
+                        clean.isEmpty() -> {
+                            if (index < otp.length) {
+                                // A filled box: remove exactly this digit. The
+                                // trailing digits keep their order and simply
+                                // shift one slot left - no space padding/filtering
+                                // that could lose or reorder them.
+                                onOtpChange(otp.removeRange(index, index + 1))
+                            } else if (index > 0) {
+                                focusRequesters[index - 1].requestFocus()
+                                if (otp.length == index) onOtpChange(otp.dropLast(1))
                             }
                         }
-                    } else if (clean.length == 1) {
-                        val chars = otp.toCharArray().toMutableList()
-                        while (chars.size < 6) chars.add(' ')
-                        chars[index] = clean[0]
-                        onOtpChange(chars.joinToString("").trim().filter(Char::isDigit).take(6))
-                        if (index < 5) focusRequesters[index + 1].requestFocus()
-                    } else {
-                        val pasted = (otp.take(index) + clean).filter(Char::isDigit).take(6)
-                        onOtpChange(pasted)
-                        val next = (pasted.length).coerceAtMost(5)
-                        focusRequesters[next].requestFocus()
+                        clean.length == 1 -> {
+                            val newOtp = if (index < otp.length) {
+                                otp.replaceRange(index, index + 1, clean)
+                            } else {
+                                (otp + clean).take(6)
+                            }
+                            onOtpChange(newOtp)
+                            if (index < 5) focusRequesters[(index + 1).coerceAtMost(newOtp.length)].requestFocus()
+                        }
+                        else -> {
+                            val pasted = (otp.take(index) + clean).take(6)
+                            onOtpChange(pasted)
+                            focusRequesters[pasted.length.coerceAtMost(5)].requestFocus()
+                        }
                     }
                 },
                 modifier = Modifier

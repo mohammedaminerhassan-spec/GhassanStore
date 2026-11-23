@@ -538,6 +538,9 @@ CI (`ci.yml`) runs `actionlint`, shell syntax checks, `compileDebugKotlin`, `tes
 > [!CAUTION]
 > Findings are from static reading only. Severity is a review opinion, not a measured incident.
 
+> [!NOTE]
+> **Resolved in the fix pass (2026-11-23):** Groq env wiring and strict permissive-flag parsing; `Config` now wired into startup; `ShopDatabase.kt:484` destructive-migration argument; `AiContentModerationService` Moshi adapters; AI ViewModels now Hilt-injected; swallowed sync errors in `ShopViewModel`; `ProfileViewModel` job cleanup; Firebase callback structured concurrency in `AuthViewModel`; chat save/reconnect handling; notification fetch + read; OTP deletion; forgot-password retry guard; delivery/merchant dead UI; reactive offline banner; idle animations; deep-link error handling; FCM avatar host/redirect checks; logout security-key preservation; `HealthController` atomic probe; `g_jwt` null guards; `schema.sql` object-storage CHECK. Remaining items below are the ones still open.
+
 - **Critical — `backend/.env` / `backend/src/main.cc:270-275`**: the Groq key sits in legacy `GROQ_API_KEY` while code reads `GROQ_ASSISTANT_API_KEY`/`GROQ_MODERATION_API_KEY`; a live `gsk_…` value is also in `MODERATION_PERMISSIVE_WITHOUT_KEY`. Result: no moderation provider and no permissive fallback → new products/reels stay `pending`, chat rejected with `MODERATION_UNAVAILABLE`. Move the key into both GROQ vars and set the flag explicitly to `1` or `0`.
 - **High — `ShopDatabase.kt:484`**: `fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4)` passes a `Boolean` to `vararg Int`, likely a Kotlin compile error. Replace `true` with the intended start version(s).
 - **High — `app/schemas/.../20.json`**: the schema JSON was deleted in the working tree in an earlier session; it has been restored and must stay committed because `exportSchema=true`.

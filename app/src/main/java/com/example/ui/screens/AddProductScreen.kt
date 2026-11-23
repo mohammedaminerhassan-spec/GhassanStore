@@ -68,7 +68,6 @@ fun AddProductScreen(
     var categoryExpanded by rememberSaveable { mutableStateOf(false) }
     var currencyExpanded by rememberSaveable { mutableStateOf(false) }
     var productImages by rememberSaveable(stateSaver = listSaver<List<String>, String>(save = { it }, restore = { it })) { mutableStateOf(listOf<String>()) }
-    var useDelivery by rememberSaveable { mutableStateOf(false) }
     var facebookLink by rememberSaveable { mutableStateOf("") }
     var instagramLink by rememberSaveable { mutableStateOf("") }
     var geoLat by rememberSaveable { mutableStateOf(0.0) }
@@ -77,7 +76,6 @@ fun AddProductScreen(
     var geoZone by rememberSaveable { mutableStateOf("") }
     var zoneExpanded by rememberSaveable { mutableStateOf(false) }
     var isLocating by rememberSaveable { mutableStateOf(false) }
-    var selectedCompanies by remember { mutableStateOf(setOf<String>()) }
     var hasLocationPermission by remember {
         mutableStateOf(com.example.core.util.GeoUtils.hasLocationPermission(context))
     }
@@ -148,12 +146,6 @@ fun AddProductScreen(
     }
     val categories = listOf("إلكترونيات", "سيارات", "ملابس", "منازل", "هواتف", "حواسيب", "ساعات", "عقارات", "أدوات", "صحة وجمال", "رياضة", "كتب", "ألعاب", "خدمات", "أخرى")
     val currencies = listOf("MAD", "USD", "EUR", "GBP", "SAR")
-    val companies = remember {
-        listOf(
-            Triple("catm", "CATM", "212522000000"),
-            Triple("amana", "أمانة", "212522111111")
-        )
-    }
     // Four sections, four steps. The previous counter only tracked two of
     // them while the header advertised "4 خطوات", so the progress ring could
     // never leave 3/3 and told the user nothing.
@@ -220,7 +212,11 @@ fun AddProductScreen(
                         else ->
                             Toast.makeText(context, "تعذر إرسال المنتج، حاول مرة أخرى", Toast.LENGTH_LONG).show()
                     }
-                    onSuccess()
+                    // Navigating Home on a rejected send made the error toast
+                    // pointless - the user lost the form and their input. Only
+                    // leave when the server accepted the product or it was
+                    // queued locally for later sync.
+                    if (result.acceptedByServer || result.savedLocally) onSuccess()
                 }
             }
         }
@@ -579,71 +575,8 @@ fun AddProductScreen(
                     )
                 }
             }
-            EditorSectionCard(number = "4", title = "التوصيل والتواصل", subtitle = "اختياري — زيد ثقة المشتري") {
+            EditorSectionCard(number = "4", title = "التواصل", subtitle = "اختياري — زيد ثقة المشتري") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                modifier = Modifier.size(38.dp)
-                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(11.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.LocalShipping, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                            }
-                            Text("شركات التوصيل", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        }
-                        Switch(
-                            checked = useDelivery,
-                            onCheckedChange = { useDelivery = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary, checkedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
-                        )
-                    }
-                    AnimatedVisibility(visible = useDelivery, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            companies.forEach { (id, name, phone) ->
-                                val selected = id in selectedCompanies
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else LocalAppColors.current.surfaceVariant)
-                                        .border(1.5.dp, if (selected) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            selectedCompanies = if (selected) selectedCompanies - id else selectedCompanies + id
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier.size(38.dp)
-                                            .background(
-                                            if (selected) MaterialTheme.colorScheme.primary
-                                            else LocalAppColors.current.surfaceHigh,
-                                            CircleShape
-                                        ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(name.take(1), color = Color.White, fontWeight = FontWeight.Bold)
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(name, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        Text(phone, color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
-                                    }
-                                    Icon(
-                                        if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                        null,
-                                        tint = if (selected) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceMuted,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
                     GsTextField(
                         value = facebookLink,
                         onValueChange = { facebookLink = it },

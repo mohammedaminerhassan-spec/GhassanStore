@@ -17,6 +17,7 @@
 #include "utils/FastJson.h"
 #include "utils/Governor.h"
 #include "utils/MemoryManager.h"
+#include "utils/Config.h"
 #include <stdexcept>
 #include "controllers/AuthController.h"
 #include "controllers/ChatWsController.h"
@@ -234,6 +235,35 @@ int main() {
             },
             []() { logSink().flush(); });
     }
+    // Config is the single source of truth for startup settings. loadFromEnv()
+    // only reads environment variables and never throws. validate() is
+    // advisory here: the inline checks below remain authoritative, and
+    // dev/staging deployments may legitimately omit optional integrations
+    // (PayPal, FCM, Redis password, Groq). A validation note must therefore
+    // never abort an otherwise valid startup — only the explicit checks below
+    // are fatal. validate() itself already scopes most requirements to prod.
+    ::utils::Config::instance().loadFromEnv();
+    try {
+        ::utils::Config::instance().validate();
+    } catch (const std::exception& e) {
+        // Exception text names variables and rules only, never secret values.
+        LOG_WARN << "Config validation note: " << e.what();
+    }
+    // MODERATION_PERMISSIVE_WITHOUT_KEY is a safety escape hatch, not a free
+    // text field. Parse it strictly once here and normalise the variable so
+    // every reader (including controllers that compare against "1" directly)
+    // shares the same decision. An unrecognised value is ignored, logged by
+    // variable name only, and forced to "0" so moderation fails closed.
+    {
+        bool ignoredValue = false;
+        const bool permissive =
+            ::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY", &ignoredValue);
+        if (ignoredValue) {
+            LOG_WARN << "MODERATION_PERMISSIVE_WITHOUT_KEY has an unrecognised value; "
+                        "ignoring it and failing closed (use 0 or 1)";
+        }
+        ::setenv("MODERATION_PERMISSIVE_WITHOUT_KEY", permissive ? "1" : "0", 1);
+    }
     const char* jwtEnv = std::getenv("JWT_SECRET");
     std::string jwtSecret;
     auto isHex64 = [](const std::string& s) {
@@ -269,25 +299,27 @@ int main() {
     }
     const char* eGroqAssistant = std::getenv("GROQ_ASSISTANT_API_KEY");
     const char* eGroqModeration = std::getenv("GROQ_MODERATION_API_KEY");
-    const std::string groqAssistantKey = eGroqAssistant ? eGroqAssistant : "";
-    const std::string groqModerationKey = eGroqModeration ? eGroqModeration : "";
+    std::string groqAssistantKey = eGroqAssistant ? eGroqAssistant : "";
+    std::string groqModerationKey = eGroqModeration ? eGroqModeration : "";
+    // Older deployments were provisioned with only GROQ_API_KEY. Keep them
+    // working by using it for whichever dedicated key is absent; the two
+    // dedicated keys are always preferred. Only variable names are logged.
+    const char* eGroqLegacy = std::getenv("GROQ_API_KEY");
+    const std::string groqLegacyKey = eGroqLegacy ? eGroqLegacy : "";
+    if (!groqLegacyKey.empty() && (groqAssistantKey.empty() || groqModerationKey.empty())) {
+        LOG_WARN << "GROQ_ASSISTANT_API_KEY and/or GROQ_MODERATION_API_KEY are unset; "
+                    "using the legacy GROQ_API_KEY variable as a fallback for the missing key(s). "
+                    "Set the two dedicated variables explicitly to remove this fallback.";
+        if (groqAssistantKey.empty()) groqAssistantKey = groqLegacyKey;
+        if (groqModerationKey.empty()) groqModerationKey = groqLegacyKey;
+    }
     if (groqAssistantKey.empty()) LOG_WARN << "GROQ_ASSISTANT_API_KEY not set — assistant is disabled";
     if (groqModerationKey.empty()) LOG_WARN << "GROQ_MODERATION_API_KEY not set — content remains pending until moderation is configured";
-    // The direct upload path is optional. When it is configured the device
-    // uploads the bytes straight to the object store and the backend only
-    // handles the metadata.
-    ::utils::Presigner::instance().configureFromEnv();
-    if (::utils::Presigner::instance().enabled()) {
-        LOG_INFO << "Direct object storage uploads enabled: endpoint="
-                  << ::utils::Presigner::instance().config().endpoint
-                  << " bucket=" << ::utils::Presigner::instance().config().bucket
-                  << " max=" << ::utils::Presigner::instance().config().maxBytes << "B"
-                  << " (the backend never receives the media bytes)";
-    } else {
-        LOG_INFO << "Direct object storage uploads disabled (set STORAGE_UPLOAD_ENDPOINT,"
-                    " STORAGE_UPLOAD_BUCKET, STORAGE_UPLOAD_ACCESS_KEY_ID and"
-                    " STORAGE_UPLOAD_SECRET_ACCESS_KEY to enable them)";
-    }
+    // STORAGE_MODE is accepted as local/object/s3 for compatibility, but this
+    // build always writes media bytes locally. Direct-to-object uploads are a
+    // separate, optional path that is enabled only by the STORAGE_UPLOAD_*
+    // credentials — not by STORAGE_MODE. Keep configureFromEnv() as the single
+    // source of truth for that decision and make the logs state it explicitly.
     const std::string storageMode = ::utils::MediaCleanup::storageMode();
     if (storageMode != "local" && storageMode != "object" && storageMode != "s3") {
         LOG_FATAL << "STORAGE_MODE=" << storageMode
@@ -295,8 +327,32 @@ int main() {
                   << " so CDN_BASE_URL cannot advertise unreachable URLs";
         return 1;
     }
-    LOG_INFO << "Media storage mode: local (bytes under " << ::utils::MediaCleanup::uploadBase()
-             << ", CDN_BASE_URL is a URL prefix only)";
+    ::utils::Presigner::instance().configureFromEnv();
+    const bool directUploadEnabled = ::utils::Presigner::instance().enabled();
+    if (directUploadEnabled) {
+        LOG_INFO << "Direct object storage uploads enabled: endpoint="
+                  << ::utils::Presigner::instance().config().endpoint
+                  << " bucket=" << ::utils::Presigner::instance().config().bucket
+                  << " max=" << ::utils::Presigner::instance().config().maxBytes << "B"
+                  << " (the backend never receives the media bytes)";
+        if (storageMode != "local") {
+            LOG_INFO << "STORAGE_MODE=" << storageMode
+                     << " with STORAGE_UPLOAD_* configured: the direct-upload/presign path is active";
+        }
+    } else {
+        LOG_INFO << "Direct object storage uploads disabled; storage remains local."
+                    " Direct upload is gated by STORAGE_UPLOAD_* (not STORAGE_MODE): set"
+                    " STORAGE_UPLOAD_ENDPOINT, STORAGE_UPLOAD_BUCKET, STORAGE_UPLOAD_ACCESS_KEY_ID"
+                    " and STORAGE_UPLOAD_SECRET_ACCESS_KEY to enable it";
+        if (storageMode != "local") {
+            LOG_WARN << "STORAGE_MODE=" << storageMode
+                     << " was requested but the STORAGE_UPLOAD_* keys are incomplete;"
+                        " direct upload stays disabled and media bytes remain stored locally";
+        }
+    }
+    LOG_INFO << "Media bytes are always stored locally by this build under "
+             << ::utils::MediaCleanup::uploadBase()
+             << " (CDN_BASE_URL is a URL prefix only, not a storage backend)";
     const char* eAgora = std::getenv("AGORA_APP_ID"); std::string agoraId = eAgora ? eAgora : "";
     const char* eAgoraCert = std::getenv("AGORA_APP_CERTIFICATE"); std::string agoraCert = eAgoraCert ? eAgoraCert : "";
     const char* eFcmProj = std::getenv("FCM_PROJECT_ID"); std::string fcmProject = eFcmProj ? eFcmProj : "";
@@ -448,19 +504,23 @@ int main() {
             LOG_WARN << "DATABASE_URL missing: using development-only local database credentials from POSTGRES_PASSWORD";
         }
         try {
-            int dbConns = 10;
+            // Config owns DB_CONNS and already clamps it to 1..32 — the same
+            // bound as kMaxDbConns — so consume that value instead of parsing
+            // the variable a second time. The raw value is only inspected to
+            // keep the explanatory warning when an operator oversubscribes.
+            const int dbConns = ::utils::Config::instance().get().database.maxConnections;
             if (const char* envConns = std::getenv("DB_CONNS")) {
                 try {
-                    dbConns = std::stoi(envConns);
-                    if (dbConns < 1) dbConns = 1;
-                    if (dbConns > kMaxDbConns) {
-                        LOG_ERROR << "DB_CONNS=" << dbConns << " clamped to " << kMaxDbConns
+                    const int requested = std::stoi(envConns);
+                    if (requested > kMaxDbConns) {
+                        LOG_ERROR << "DB_CONNS=" << requested << " clamped to " << kMaxDbConns
                                   << ": every extra connection is a separate Postgres backend process"
                                      " (~5-8 MB each) and a managed plan will start terminating"
                                      " connections once its budget is exceeded";
-                        dbConns = kMaxDbConns;
+                    } else if (requested < 1) {
+                        LOG_ERROR << "Invalid DB_CONNS=" << requested << ", using " << dbConns;
                     }
-                } catch (...) { LOG_ERROR << "Invalid DB_CONNS, using 10"; dbConns = 10; }
+                } catch (...) { LOG_ERROR << "Invalid DB_CONNS, using " << dbConns; }
             }
             g_db = drogon::orm::DbClient::newPgClient(connInfo, dbConns);
             LOG_INFO << "DB client created (" << dbConns << " conns) -> " << connInfo.substr(0, connInfo.find("password")) << "***";
@@ -471,8 +531,10 @@ int main() {
     }
     if (!g_db) { LOG_FATAL << "DB client null after newPgClient"; return 1; }
     g_authService = std::make_shared<services::AuthService>(g_db, g_jwt);
-    if (const char* envThreads = std::getenv("DROGON_THREADS")) {
-        try { int t = std::stoi(envThreads); if(t>=1 && t<=32) drogon::app().setThreadNum(t); } catch(...){ LOG_ERROR<<"Invalid DROGON_THREADS, using default"; }
+    if (std::getenv("DROGON_THREADS")) {
+        // Config owns DROGON_THREADS and clamps it to 1..32; when the variable
+        // is absent we keep the hardware-aware default below.
+        drogon::app().setThreadNum(::utils::Config::instance().get().server.drogonThreads);
     } else {
         // For Oracle Cloud Free Tier (2 vCPU): 2 I/O threads is optimal.
         // Drogon I/O threads should match physical cores, not over-subscribe.

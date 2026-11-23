@@ -12,10 +12,13 @@ import com.example.data.repository.ShopRepository
 import com.example.data.repository.SignupResult
 import com.example.domain.repository.AuthRepositoryInterface
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 @HiltViewModel
 class AuthViewModel @Inject constructor(
@@ -119,19 +122,24 @@ class AuthViewModel @Inject constructor(
     }
 
     private fun registerPushTokenForCurrentUser() {
+        // The old addOnCompleteListener could launch on viewModelScope after
+        // the ViewModel was cleared. `await()` keeps token lookup and backend
+        // registration inside this one coroutine, so both are cancelled with
+        // the ViewModel and no callback can outlive it.
         viewModelScope.launch {
             try {
-                com.google.firebase.messaging.FirebaseMessaging.getInstance().token
-                    .addOnCompleteListener { task ->
-                        if (task.isSuccessful) {
-                            task.result?.let { token ->
-                                viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    com.example.data.calls.CallRepository.registerPushToken(token)
-                                }
-                            }
-                        }
+                val token = com.google.firebase.messaging.FirebaseMessaging.getInstance().token.await()
+                if (!token.isNullOrBlank()) {
+                    withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.data.calls.CallRepository.registerPushToken(token)
                     }
-            } catch (_: Exception) {}
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort: push registration failure must not alter the
+                // login result the UI observes.
+            }
         }
     }
     fun googleSignIn(idToken: String, email: String, name: String, avatarUrl: String) {

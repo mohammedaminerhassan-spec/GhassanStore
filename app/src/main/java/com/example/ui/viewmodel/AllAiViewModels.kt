@@ -1,13 +1,7 @@
 package com.example.ui.viewmodel
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.core.security.SecureStorage
-import com.example.data.ai.local.AiCacheType
-import com.example.data.ai.remote.AiApiService
-import com.example.data.ai.repository.*
 import com.example.data.database.ProductEntity
-import com.example.data.database.ShopDatabase
 import com.example.domain.model.ai.*
 import com.example.domain.repository.ai.SignalType
 import com.example.domain.usecase.ai.*
@@ -20,19 +14,15 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 @HiltViewModel
 class AiProductAnalysisViewModel @Inject constructor(
-    application: Application,
-    private val aiApiService: AiApiService
-) : AndroidViewModel(application) {
-    private val database by lazy { ShopDatabase.getDatabase(application) }
-    private var localProductsProvider: () -> List<ProductEntity> = { emptyList() }
-    fun setProductsProvider(provider: () -> List<ProductEntity>) { localProductsProvider = provider }
-    private val repository by lazy { AiProductAnalysisRepositoryImpl(
-        cacheDao = database.aiCacheDao(),
-        aiApiService = aiApiService,
-        geminiApiKey = "",
-        localProductsProvider = localProductsProvider
-    ) }
-    private val useCase by lazy { AnalyzeProductUseCase(repository) }
+    private val useCase: AnalyzeProductUseCase
+) : ViewModel() {
+    /**
+     * Kept for source compatibility only. The injected repository now reads the
+     * product list from the local database via its ShopDao-backed provider, so
+     * callers no longer need to push a snapshot into the ViewModel.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun setProductsProvider(provider: () -> List<ProductEntity>) = Unit
     private val _state = MutableStateFlow<ProductAnalysisState>(ProductAnalysisState.Idle)
     val state: StateFlow<ProductAnalysisState> = _state.asStateFlow()
     private val _productScores = MutableStateFlow<Map<String, Float>>(emptyMap())
@@ -56,7 +46,7 @@ class AiProductAnalysisViewModel @Inject constructor(
             val semaphore = kotlinx.coroutines.sync.Semaphore(3)
             val failures = java.util.Collections.synchronizedList(mutableListOf<String>())
             kotlinx.coroutines.supervisorScope {
-                val jobs: List<kotlinx.coroutines.Deferred<kotlin.Result<com.example.domain.model.ai.ProductAnalysisResult>>> = products.take(100).map { product ->
+                val jobs: List<kotlin.Result<com.example.domain.model.ai.ProductAnalysisResult>> = products.take(100).map { product ->
                     async {
                         semaphore.withPermit {
                             val result = useCase(product)
@@ -91,12 +81,8 @@ class AiProductAnalysisViewModel @Inject constructor(
 }
 @HiltViewModel
 class SearchRankingViewModel @Inject constructor(
-    application: Application,
-    private val aiApiService: AiApiService
-) : AndroidViewModel(application) {
-    private val database by lazy { ShopDatabase.getDatabase(application) }
-    private val repository = SearchRankingRepositoryImpl(cacheDao = database.aiCacheDao(), aiApiService = aiApiService)
-    private val useCase = RankProductFeedUseCase(repository)
+    private val useCase: RankProductFeedUseCase
+) : ViewModel() {
     private val _state = MutableStateFlow<SearchRankingState>(SearchRankingState.Idle)
     val state: StateFlow<SearchRankingState> = _state.asStateFlow()
     fun rankFeed(
@@ -132,12 +118,8 @@ class SearchRankingViewModel @Inject constructor(
 }
 @HiltViewModel
 class MarketplaceAnalyticsViewModel @Inject constructor(
-    application: Application,
-    private val aiApiService: AiApiService
-) : AndroidViewModel(application) {
-    private val database by lazy { ShopDatabase.getDatabase(application) }
-    private val repository = MarketplaceAnalyticsRepositoryImpl(cacheDao = database.aiCacheDao(), aiApiService = aiApiService)
-    private val useCase = GetMarketplaceAnalyticsUseCase(repository)
+    private val useCase: GetMarketplaceAnalyticsUseCase
+) : ViewModel() {
     private val _state = MutableStateFlow<AnalyticsState>(AnalyticsState.Idle)
     val state: StateFlow<AnalyticsState> = _state.asStateFlow()
     fun loadReport(type: ReportType = ReportType.WEEKLY) {
@@ -161,18 +143,14 @@ class MarketplaceAnalyticsViewModel @Inject constructor(
 }
 @HiltViewModel
 class RecommendationViewModel @Inject constructor(
-    application: Application,
-    private val aiApiService: AiApiService
-) : AndroidViewModel(application) {
-    private val database by lazy { ShopDatabase.getDatabase(application) }
-    private var localProductsProvider: () -> List<ProductEntity> = { emptyList() }
-    fun setProductsProvider(provider: () -> List<ProductEntity>) { localProductsProvider = provider }
-    private val repositoryFactory by lazy { RecommendationRepositoryImpl(
-        cacheDao = database.aiCacheDao(),
-        aiApiService = aiApiService,
-        localProductsProvider = localProductsProvider
-    ) }
-    private val useCaseFactory by lazy { GetRecommendationsUseCase(repositoryFactory) }
+    private val useCaseFactory: GetRecommendationsUseCase
+) : ViewModel() {
+    /**
+     * Kept for source compatibility only. The injected repository now reads the
+     * product list from the local database via its ShopDao-backed provider.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun setProductsProvider(provider: () -> List<ProductEntity>) = Unit
     private val _state = MutableStateFlow<RecommendationState>(RecommendationState.Idle)
     val state: StateFlow<RecommendationState> = _state.asStateFlow()
     fun loadRecommendations(
@@ -204,18 +182,14 @@ class RecommendationViewModel @Inject constructor(
 }
 @HiltViewModel
 class SemanticSearchViewModel @Inject constructor(
-    application: Application,
-    private val aiApiService: AiApiService
-) : AndroidViewModel(application) {
-    private val database by lazy { ShopDatabase.getDatabase(application) }
-    private var localProductsProvider: () -> List<ProductEntity> = { emptyList() }
-    fun setProductsProvider(provider: () -> List<ProductEntity>) { localProductsProvider = provider }
-    private val repositoryFactory by lazy { SemanticSearchRepositoryImpl(
-        cacheDao = database.aiCacheDao(),
-        aiApiService = aiApiService,
-        localProductsProvider = localProductsProvider
-    ) }
-    private val useCaseFactory by lazy { SemanticSearchUseCase(repositoryFactory) }
+    private val useCaseFactory: SemanticSearchUseCase
+) : ViewModel() {
+    /**
+     * Kept for source compatibility only. The injected repository now reads the
+     * product list from the local database via its ShopDao-backed provider.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun setProductsProvider(provider: () -> List<ProductEntity>) = Unit
     private val _state = MutableStateFlow<SemanticSearchState>(SemanticSearchState.Idle)
     val state: StateFlow<SemanticSearchState> = _state.asStateFlow()
     private val _suggestions = MutableStateFlow<List<SearchSuggestion>>(emptyList())
@@ -247,25 +221,14 @@ class SemanticSearchViewModel @Inject constructor(
 }
 @HiltViewModel
 class NotificationIntelligenceViewModel @Inject constructor(
-    application: Application,
-    private val aiApiService: AiApiService
-) : AndroidViewModel(application) {
-    private val database by lazy { ShopDatabase.getDatabase(application) }
-    private var localProductsProvider: () -> List<ProductEntity> = { emptyList() }
-    fun setProductsProvider(provider: () -> List<ProductEntity>) { localProductsProvider = provider }
-    private val analysisRepoFactory by lazy { AiProductAnalysisRepositoryImpl(
-        cacheDao = database.aiCacheDao(),
-        aiApiService = aiApiService,
-        geminiApiKey = "",
-        localProductsProvider = localProductsProvider
-    ) }
-    private val repositoryFactory by lazy { NotificationIntelligenceRepositoryImpl(
-        cacheDao = database.aiCacheDao(),
-        productAnalysisRepo = analysisRepoFactory,
-        aiApiService = aiApiService,
-        localProductsProvider = localProductsProvider
-    ) }
-    private val useCaseFactory by lazy { GenerateSmartNotificationUseCase(repositoryFactory) }
+    private val useCaseFactory: GenerateSmartNotificationUseCase
+) : ViewModel() {
+    /**
+     * Kept for source compatibility only. The injected repository now reads the
+     * product list from the local database via its ShopDao-backed provider.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun setProductsProvider(provider: () -> List<ProductEntity>) = Unit
     private val _state = MutableStateFlow<NotificationState>(NotificationState.Idle)
     val state: StateFlow<NotificationState> = _state.asStateFlow()
     fun generateNotifications(merchantId: String) {

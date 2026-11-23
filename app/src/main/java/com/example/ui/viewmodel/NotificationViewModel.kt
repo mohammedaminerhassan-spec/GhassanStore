@@ -25,31 +25,53 @@ class NotificationViewModel @Inject constructor(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
     private val operationMutex = Mutex()
+    init {
+        // The drawer badge observes `notifications`, but no screen called the
+        // public fetch path, so it stayed at zero. Load once at creation;
+        // fetchNotifications() remains public for explicit UI refreshes.
+        fetchNotifications()
+    }
     fun fetchNotifications() {
         _isLoading.value = true
+        _error.value = null
         viewModelScope.launch {
-            val result = notificationRepository.getNotifications()
-            _isLoading.value = false
-            when (result) {
-                is Result.Success -> {
-                    _notifications.value = result.data
-                    _unreadCount.value = result.data.count { !it.isRead }
+            try {
+                when (val result = notificationRepository.getNotifications()) {
+                    is Result.Success -> {
+                        _notifications.value = result.data
+                        _unreadCount.value = result.data.count { !it.isRead }
+                    }
+                    is Result.Error -> _error.value = result.error.message ?: "تعذر تحميل الإشعارات"
+                    else -> {}
                 }
-                is Result.Error -> _error.value = result.error.message
-                else -> {}
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _error.value = "تعذر تحميل الإشعارات"
+            } finally {
+                _isLoading.value = false
             }
         }
     }
     fun markAsRead(notificationId: String) {
         viewModelScope.launch {
             operationMutex.withLock {
-                val result = notificationRepository.markAsRead(notificationId)
-                if (result is Result.Success) {
-                    val updated = _notifications.value.map {
-                        if (it.id == notificationId) it.copy(isRead = true) else it
+                try {
+                    when (val result = notificationRepository.markAsRead(notificationId)) {
+                        is Result.Success -> {
+                            val updated = _notifications.value.map {
+                                if (it.id == notificationId) it.copy(isRead = true) else it
+                            }
+                            _notifications.value = updated
+                            _unreadCount.value = updated.count { !it.isRead }
+                        }
+                        is Result.Error -> _error.value = result.error.message ?: "تعذر تحديث الإشعار"
+                        else -> {}
                     }
-                    _notifications.value = updated
-                    _unreadCount.value = updated.count { !it.isRead }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _error.value = "تعذر تحديث الإشعار"
                 }
             }
         }
@@ -57,21 +79,39 @@ class NotificationViewModel @Inject constructor(
     fun markAllAsRead() {
         viewModelScope.launch {
             operationMutex.withLock {
-                val result = notificationRepository.markAllAsRead()
-                if (result is Result.Success) {
-                    val updated = _notifications.value.map { it.copy(isRead = true) }
-                    _notifications.value = updated
-                    _unreadCount.value = 0
+                try {
+                    when (val result = notificationRepository.markAllAsRead()) {
+                        is Result.Success -> {
+                            val updated = _notifications.value.map { it.copy(isRead = true) }
+                            _notifications.value = updated
+                            _unreadCount.value = 0
+                        }
+                        is Result.Error -> _error.value = result.error.message ?: "تعذر تحديد الإشعارات كمقروءة"
+                        else -> {}
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _error.value = "تعذر تحديد الإشعارات كمقروءة"
                 }
             }
         }
     }
     fun deleteNotification(notificationId: String) {
         viewModelScope.launch {
-            val result = notificationRepository.deleteNotification(notificationId)
-            if (result is Result.Success) {
-                _notifications.value = _notifications.value.filter { it.id != notificationId }
-                _unreadCount.value = _notifications.value.count { !it.isRead }
+            try {
+                when (val result = notificationRepository.deleteNotification(notificationId)) {
+                    is Result.Success -> {
+                        _notifications.value = _notifications.value.filter { it.id != notificationId }
+                        _unreadCount.value = _notifications.value.count { !it.isRead }
+                    }
+                    is Result.Error -> _error.value = result.error.message ?: "تعذر حذف الإشعار"
+                    else -> {}
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _error.value = "تعذر حذف الإشعار"
             }
         }
     }

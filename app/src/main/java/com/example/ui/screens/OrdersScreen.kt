@@ -52,11 +52,29 @@ fun OrdersScreen(
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             val bannerCtx = androidx.compose.ui.platform.LocalContext.current
-            var offlineTick by remember { mutableStateOf(0) }
-            val isOfflineNow = remember(offlineTick) {
-                !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
+            var retryTick by remember { mutableIntStateOf(0) }
+            // Mirror HomeScreen: observe connectivity changes instead of
+            // sampling it once per recomposition. Retry re-evaluates it.
+            val isOfflineNow by produceState(
+                initialValue = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx),
+                retryTick
+            ) {
+                value = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
+                val cm = bannerCtx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: android.net.Network) { value = false }
+                    override fun onLost(network: android.net.Network) {
+                        value = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
+                    }
+                }
+                try {
+                    cm.registerDefaultNetworkCallback(cb)
+                } catch (_: Exception) { }
+                awaitDispose {
+                    try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
+                }
             }
-            com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { offlineTick++ })
+            com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { retryTick++ })
             if (orders.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyState(

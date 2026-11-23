@@ -111,6 +111,10 @@ fun ForgotPasswordFlow(
     var otpErrorTrigger by remember { mutableStateOf(0) }
     var resendSeconds by remember { mutableIntStateOf(0) }
     var awaitingAutoLogin by remember { mutableStateOf(false) }
+    // Once the password has actually been changed we must not depend on
+    // passwordUpdateResult re-emitting: StateFlow conflates equal values, so a
+    // second "true" would never reach the effect and the retry would be dead.
+    var passwordChanged by remember { mutableStateOf(false) }
     val backButtonInteractionSource = remember { MutableInteractionSource() }
     val busy = isLoading || firebaseLoading
     val identifier = email.trim()
@@ -124,10 +128,26 @@ fun ForgotPasswordFlow(
         }
     }
     LaunchedEffect(loginResult) {
-        if (awaitingAutoLogin && loginResult == LoginResult.SUCCESS) {
+        if (!awaitingAutoLogin || loginResult == null) return@LaunchedEffect
+        if (loginResult == LoginResult.SUCCESS) {
             awaitingAutoLogin = false
             Toast.makeText(context, "تمت استعادة حسابك بنجاح ✓", Toast.LENGTH_LONG).show()
             onResetComplete()
+        } else {
+            // Never leave the flow stuck on "جاري تسجيل الدخول...". Release the
+            // button so the user can retry instead of restarting the whole flow.
+            awaitingAutoLogin = false
+            toast("تعذر تسجيل الدخول تلقائياً بعد تغيير كلمة المرور. اضغط استعادة للمحاولة مجدداً.", true)
+        }
+    }
+    // Watchdog: loginWithEmail swallows its own exceptions and may never emit
+    // a result, so never leave the restore button stuck in "logging in".
+    LaunchedEffect(awaitingAutoLogin) {
+        if (!awaitingAutoLogin) return@LaunchedEffect
+        delay(20_000)
+        if (awaitingAutoLogin) {
+            awaitingAutoLogin = false
+            toast("تعذر تسجيل الدخول تلقائياً. اضغط استعادة للمحاولة مجدداً.", true)
         }
     }
     LaunchedEffect(passwordResetResult) {
@@ -150,6 +170,7 @@ fun ForgotPasswordFlow(
     }
     LaunchedEffect(passwordUpdateResult) {
         if (passwordUpdateResult == true) {
+            passwordChanged = true
             toast("تم تغيير كلمة المرور، جاري تسجيل الدخول...", true)
             awaitingAutoLogin = true
             val target = email.trim()
@@ -158,8 +179,13 @@ fun ForgotPasswordFlow(
             } else {
                 try { normalizeMoroccanPhone(target) } catch (_: Exception) { target }
             }
+            // Clear the previous result first: loginWithEmail does not reset it,
+            // and an equal result would not re-emit from the StateFlow.
+            authViewModel.clearResults()
             authViewModel.loginWithEmail(backendId, newPassword)
         } else if (passwordUpdateResult == false) {
+            passwordChanged = false
+            awaitingAutoLogin = false
             toast("تعذر تغيير كلمة المرور", true)
         }
     }
@@ -366,6 +392,15 @@ fun ForgotPasswordFlow(
         }
         if (backendId.isBlank()) {
             toast("المعرّف غير صالح")
+            return
+        }
+        if (passwordChanged) {
+            // The password was already updated on the server. A failed
+            // auto-login only reset awaitingAutoLogin, so retry the login
+            // directly instead of re-posting the password change.
+            awaitingAutoLogin = true
+            authViewModel.clearResults()
+            authViewModel.loginWithEmail(backendId, newPassword)
             return
         }
         scope.launch {

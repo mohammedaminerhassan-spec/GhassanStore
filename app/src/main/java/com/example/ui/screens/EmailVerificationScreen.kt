@@ -62,12 +62,6 @@ fun EmailVerificationScreen(
             canResend = true
         }
     }
-    val infiniteTransition = rememberInfiniteTransition(label = "bg")
-    val glowOffset by infiniteTransition.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(6000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "glow"
-    )
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -80,7 +74,9 @@ fun EmailVerificationScreen(
         Box(
             modifier = Modifier
                 .size(360.dp)
-                .offset(x = (-60 + glowOffset * 50).dp, y = (60 + glowOffset * 40).dp)
+                // Static ambient glow: a 6s infinite animation here would keep
+                // rendering while the screen is idle or in the background.
+                .offset(x = (-35).dp, y = 80.dp)
                 .blur(64.dp)
                 .background(
                     Brush.radialGradient(listOf(Color(0xFF7C3AED).copy(alpha = 0.22f), Color.Transparent)),

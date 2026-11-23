@@ -79,31 +79,33 @@ fun CallIncomingOverlay(
             onOpenCall(s)
         }
     }
-    val infiniteTransition = rememberInfiniteTransition(label = "incoming_pulse")
-    val pulse by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.1f,
-        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "pulse"
-    )
-    val ringScale by infiniteTransition.animateFloat(
-        initialValue = 0.8f,
-        targetValue = 1.6f,
-        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Restart),
-        label = "ring"
-    )
-    val ringAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.5f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Restart),
-        label = "ring_alpha"
-    )
     val current = session
     AnimatedVisibility(
         visible = show,
         enter = fadeIn() + scaleIn(initialScale = 0.95f),
         exit = fadeOut()
     ) {
+        // Hosted inside the visible content so the pulse/ring animations only
+        // run while an incoming call is actually on screen.
+        val infiniteTransition = rememberInfiniteTransition(label = "incoming_pulse")
+        val pulse by infiniteTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.1f,
+            animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "pulse"
+        )
+        val ringScale by infiniteTransition.animateFloat(
+            initialValue = 0.8f,
+            targetValue = 1.6f,
+            animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Restart),
+            label = "ring"
+        )
+        val ringAlpha by infiniteTransition.animateFloat(
+            initialValue = 0.5f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Restart),
+            label = "ring_alpha"
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()

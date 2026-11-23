@@ -72,6 +72,14 @@ void Config::loadFromEnv() {
     c.neonRealtime.secret = getEnv("NEON_REALTIME_SECRET", "");
     c.groq.assistantApiKey = getEnv("GROQ_ASSISTANT_API_KEY", "");
     c.groq.moderationApiKey = getEnv("GROQ_MODERATION_API_KEY", "");
+    // Legacy deployments only define GROQ_API_KEY. Use it for whichever
+    // specific key is missing; the two dedicated keys are always preferred.
+    // No value is logged here (main.cc owns the startup warning).
+    const std::string legacyGroqKey = getEnv("GROQ_API_KEY", "");
+    if (!legacyGroqKey.empty()) {
+        if (c.groq.assistantApiKey.empty()) c.groq.assistantApiKey = legacyGroqKey;
+        if (c.groq.moderationApiKey.empty()) c.groq.moderationApiKey = legacyGroqKey;
+    }
     c.groq.chatModel = getEnv("GROQ_CHAT_MODEL", "qwen/qwen3.8-27b");
     c.groq.visionModel = getEnv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b");
     c.groq.moderationModel = getEnv("GROQ_MODERATION_MODEL", "openai/gpt-oss-safeguard-20b");

@@ -142,7 +142,7 @@ fun ContentManagementScreen(
                         Toast.makeText(context, "تم حذف المنتج", Toast.LENGTH_SHORT).show()
                         onPublishSuccess()
                     },
-                    onAdd = { onNavigateToAddProduct() },
+                    onAdd = { showAddProductSheet = true },
                     animProgress = animProgress.value)
             } else {
                 ReelsList(reels = reels,

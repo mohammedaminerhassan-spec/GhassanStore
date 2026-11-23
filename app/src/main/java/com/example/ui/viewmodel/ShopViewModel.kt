@@ -39,6 +39,12 @@ class ShopViewModel @Inject constructor(
     private val aiCoach = ShopAiCoachController(viewModelScope, getSalesCoachResponse, _appLanguage)
     private val uploadTracker = ShopReelUploadTracker(viewModelScope)
     val currentUser: StateFlow<MerchantEntity?> = repository.currentUser
+    // Sync failures used to be swallowed by empty catch blocks. They are now
+    // surfaced here, following the same String? error-state pattern as the
+    // other ViewModels, while the feed keeps serving its local Room cache.
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
+    fun clearError() { _error.value = null }
     suspend fun fetchCurrentAccount(): com.example.data.ai.remote.UserDto? = repository.fetchMe()
     // Lightweight snapshots are used for selectors/recommendation hints only.
     // The actual Home and Reels feeds use PagingSource and never retain the
@@ -110,9 +116,25 @@ class ShopViewModel @Inject constructor(
                 repository.resetMerchantPagination()
                 repository.syncMerchantsFromServer(maxPages = 1)
                 if (!repository.hasMoreMerchantPages()) merchantsExhausted = true
-            } catch (_: Exception) { }
-            try { repository.syncProductsFromServer(maxPages = 1) } catch (_: Exception) { }
-            try { repository.syncReelsFromServer(maxPages = 1) } catch (_: Exception) { }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _error.value = "تعذر مزامنة المتاجر، تحقق من الاتصال"
+            }
+            try {
+                repository.syncProductsFromServer(maxPages = 1)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _error.value = "تعذر مزامنة المنتجات، تحقق من الاتصال"
+            }
+            try {
+                repository.syncReelsFromServer(maxPages = 1)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _error.value = "تعذر مزامنة الريلز، تحقق من الاتصال"
+            }
         }
     }
     fun onSessionEnded() {
@@ -131,7 +153,10 @@ class ShopViewModel @Inject constructor(
             try {
                 repository.syncMerchantsFromServer(maxPages = 1)
                 if (!repository.hasMoreMerchantPages()) merchantsExhausted = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
+                _error.value = "تعذر تحميل المزيد من المتاجر"
             } finally {
                 loadingMoreMerchants = false
             }
@@ -146,7 +171,10 @@ class ShopViewModel @Inject constructor(
             try {
                 val more = repository.loadMoreProducts()
                 if (!more && !repository.hasMoreProductPages()) productsExhausted = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
+                _error.value = "تعذر تحميل المزيد من المنتجات"
             } finally {
                 loadingMoreProducts = false
             }
@@ -161,7 +189,10 @@ class ShopViewModel @Inject constructor(
             try {
                 val more = repository.loadMoreReels()
                 if (!more && !repository.hasMoreReelPages()) reelsExhausted = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
+                _error.value = "تعذر تحميل المزيد من الريلز"
             } finally {
                 loadingMoreReels = false
             }
@@ -250,7 +281,9 @@ class ShopViewModel @Inject constructor(
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+                _error.value = "تعذر تحميل الريلز، تحقق من الاتصال"
+            }
             _reelsLoading.value = false
         }
     }
@@ -260,7 +293,10 @@ class ShopViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 repository.syncReelsFromServer(maxPages = 1)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
+                _error.value = "تعذر تحديث الريلز، تحقق من الاتصال"
             } finally {
                 _reelsLoading.value = false
             }

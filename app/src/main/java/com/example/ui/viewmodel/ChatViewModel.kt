@@ -61,8 +61,27 @@ class ChatViewModel @Inject constructor(
         synchronized(timeFmt) { timeFmt.format(millis) }
     private fun otherName(senderId: String): String =
         if (senderId == myId) "أنا" else "—"
+    // wsClient.onReconnected is a single mutable callback. Dispatch through one
+    // stable lambda so more than one subscriber can react to a reconnect, and
+    // clear it only if it is still ours (the client could be shared/reassigned).
+    private val reconnectedSubscribers = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    private val reconnectedDispatcher: () -> Unit = {
+        reconnectedSubscribers.toList().forEach { subscriber ->
+            try {
+                subscriber()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // One failing subscriber must not block the others.
+            }
+        }
+    }
+    private fun addReconnectedSubscriber(subscriber: () -> Unit) {
+        reconnectedSubscribers.add(subscriber)
+        wsClient.onReconnected = reconnectedDispatcher
+    }
     init {
-        wsClient.onReconnected = {
+        addReconnectedSubscriber {
             val active = _activeConversationId.value
             if (active != null) {
                 viewModelScope.launch {
@@ -79,7 +98,25 @@ class ChatViewModel @Inject constructor(
             wsClient.events.collect { event ->
                 when (event) {
                     is ChatWsEvent.NewMessage -> {
-                        messageRepository.saveIncomingMessage(event.conversationId, event.message)
+                        try {
+                            messageRepository.saveIncomingMessage(event.conversationId, event.message)
+                                .onError { err ->
+                                    android.util.Log.e(
+                                        "ChatVM",
+                                        "saveIncomingMessage failed conversation=${event.conversationId}: ${err.message}"
+                                    )
+                                    _error.value = "تعذر حفظ الرسالة الواردة"
+                                }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            android.util.Log.e(
+                                "ChatVM",
+                                "saveIncomingMessage threw for ${event.conversationId}",
+                                e
+                            )
+                            _error.value = "تعذر حفظ الرسالة الواردة"
+                        }
                         val nowTime = formatTime(System.currentTimeMillis())
                         val previewText = event.message.text.ifBlank { "📎 مرفق" }
                         val currentActiveId = _activeConversationId.value
@@ -565,7 +602,10 @@ class ChatViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
         messagesJob?.cancel()
-        wsClient.onReconnected = null
+        typingClearJob?.cancel()
+        reconnectedSubscribers.clear()
+        // Never clobber a hook installed after this ViewModel owned it.
+        if (wsClient.onReconnected === reconnectedDispatcher) wsClient.onReconnected = null
         _activeConversationId.value?.let { wsClient.unsubscribeFromConversation(it) }
         _activeConversationId.value = null
         secureStorage.putString("active_conversation_id", "")

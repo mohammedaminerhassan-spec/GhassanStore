@@ -319,6 +319,8 @@ class ProfileViewModel @Inject constructor(
         productsJob?.cancel()
         reelsJob?.cancel()
         profileJob?.cancel()
+        productMoreJob?.cancel()
+        reelMoreJob?.cancel()
     }
     fun updateProfile(name: String, phone: String, avatar: String, cover: String) {
         _isLoading.value = true

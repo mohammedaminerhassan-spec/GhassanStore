@@ -45,6 +45,16 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         const val EXTRA_AUTO_ACCEPT = "auto_accept"
         const val ACTION_DECLINE = "com.example.action.DECLINE_CALL"
         fun callTag(callId: Long): String = "call_$callId"
+        // Avatar URLs arrive in a push payload, so they are untrusted input.
+        // Production only ever serves avatars from these first-party hosts.
+        private val RELEASE_AVATAR_HOSTS = setOf(
+            "ghassanstore.ma", "api.ghassanstore.ma", "cdn.ghassanstore.ma"
+        )
+        private fun isAllowedReleaseAvatarHost(host: String): Boolean =
+            host in RELEASE_AVATAR_HOSTS || host.endsWith(".ghassanstore.ma")
+        private fun isLocalDebugHttpHost(host: String): Boolean =
+            host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" ||
+                host.startsWith("192.168.")
         fun ensureChannels(context: Context) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -399,10 +409,22 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     }
     private suspend fun fetchAvatar(url: String): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank() || url.length > 2048) return@withContext null
-        val isHttps = url.startsWith("https://")
-        val isHttp = url.startsWith("http://")
+        // Parse the URL instead of trusting a string prefix: an attacker can
+        // otherwise smuggle a scheme/host past a naive startsWith() check.
+        val parsed = try { java.net.URI(url) } catch (_: Exception) { return@withContext null }
+        val scheme = parsed.scheme?.lowercase()
+        val host = parsed.host?.lowercase()
+        if (scheme.isNullOrBlank() || host.isNullOrBlank()) return@withContext null
+        val isHttps = scheme == "https"
+        val isHttp = scheme == "http"
         if (!isHttps && !isHttp) return@withContext null
-        if (isHttp && !BuildConfig.DEBUG) return@withContext null
+        if (BuildConfig.DEBUG) {
+            // Debug: https is unrestricted, http is only for local/dev servers.
+            if (isHttp && !isLocalDebugHttpHost(host)) return@withContext null
+        } else {
+            // Release: https only, and only for the first-party avatar hosts.
+            if (!isHttps || !isAllowedReleaseAvatarHost(host)) return@withContext null
+        }
         var conn: HttpURLConnection? = null
         try {
             conn = URL(url).openConnection() as HttpURLConnection
@@ -413,6 +435,18 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             val len = conn.contentLength
             if (len > 1_048_576) return@withContext null
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
+            // Re-check the FINAL URL: a first-party https URL may redirect to an
+            // arbitrary host, which would bypass the allowlist above.
+            val finalUrl = conn.url
+            val finalScheme = finalUrl.protocol?.lowercase()
+            val finalHost = finalUrl.host?.lowercase()
+            if (finalScheme.isNullOrBlank() || finalHost.isNullOrBlank()) return@withContext null
+            if (BuildConfig.DEBUG) {
+                if (finalScheme != "https" && finalScheme != "http") return@withContext null
+                if (finalScheme == "http" && !isLocalDebugHttpHost(finalHost)) return@withContext null
+            } else {
+                if (finalScheme != "https" || !isAllowedReleaseAvatarHost(finalHost)) return@withContext null
+            }
             val tmp = java.io.File.createTempFile("avatar_", ".img", cacheDir)
             try {
                 var total = 0L

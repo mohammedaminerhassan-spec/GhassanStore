@@ -165,11 +165,17 @@ var editTitle by rememberSaveable { mutableStateOf("") }
     }
 }
 @Composable
-private fun ReelTrackingTopBar(onBack: () -> Unit, isDone: Boolean, hasFailed: Boolean) {
+private fun UploadingDot() {
+    // Created only while an upload is actually in progress, so no animation
+    // keeps running when the screen is idle or the upload finished/failed.
     val pulse by rememberInfiniteTransition(label = "pulse").animateFloat(
         initialValue = 0.5f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulsed"
     )
+    Box(modifier = Modifier.size(8.dp).background(Color(0xFF22D3EE).copy(alpha = pulse), CircleShape))
+}
+@Composable
+private fun ReelTrackingTopBar(onBack: () -> Unit, isDone: Boolean, hasFailed: Boolean) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -186,7 +192,7 @@ private fun ReelTrackingTopBar(onBack: () -> Unit, isDone: Boolean, hasFailed: B
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("متابعة الريلز", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White)
                     if (!isDone && !hasFailed) {
-                        Box(modifier = Modifier.size(8.dp).background(Color(0xFF22D3EE).copy(alpha = pulse), CircleShape))
+                        UploadingDot()
                     }
                 }
                 Text(
