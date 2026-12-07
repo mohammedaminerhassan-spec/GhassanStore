@@ -41,7 +41,8 @@ class MediaStore(
         fileUri: String,
         mimeType: String,
         privateMedia: Boolean = false,
-        onProgress: ((Float) -> Unit)? = null
+        onProgress: ((Float) -> Unit)? = null,
+        kind: String = "product"
     ): String? = withContext(Dispatchers.IO) {
         var tempPath: String? = null
         fun discardTemp() {
@@ -55,7 +56,7 @@ class MediaStore(
             // which is what keeps a reel from costing the backend 16 MB of
             // memory and 32 MB of disk.
             if (!privateMedia) {
-                when (val direct = uploadDirect(fileUri, mimeType, onProgress)) {
+                when (val direct = uploadDirect(fileUri, mimeType, onProgress, kind)) {
                     is DirectOutcome.Done -> return@withContext direct.url
                     is DirectOutcome.Failed -> {
                         android.util.Log.w(TAG, "direct upload failed: ${direct.reason}")
@@ -96,7 +97,8 @@ class MediaStore(
     private suspend fun uploadDirect(
         sourceUri: String,
         mimeType: String,
-        onProgress: ((Float) -> Unit)?
+        onProgress: ((Float) -> Unit)?,
+        kind: String
     ): DirectOutcome {
         // The size is needed for the signature. A content:// URI that the
         // resolver can measure is streamed straight from the provider,
@@ -126,8 +128,8 @@ class MediaStore(
         val presign = try {
             aiApiService.presignMedia(
                 PresignMediaRequestDto(
-                    type = "product",
-                    kind = "product",
+                    type = kind,
+                    kind = kind,
                     contentType = mimeType,
                     sizeBytes = size
                 )
@@ -178,6 +180,9 @@ class MediaStore(
             .url(signed.uploadUrl)
             .put(requestBody)
             .header("Content-Type", contentType)
+            // Stored as object metadata: viewers then get a one-year immutable
+            // cache instead of the provider default.
+            .header("Cache-Control", "public, max-age=31536000, immutable")
             .build()
         try {
             storageClient.newCall(request).execute().use { response ->
@@ -237,7 +242,7 @@ class MediaStore(
     } catch (t: Throwable) {
         null
     }
-    suspend fun uploadToCdn(localUri: String, onProgress: ((Float) -> Unit)? = null): String {
+    suspend fun uploadToCdn(localUri: String, kind: String = "product", onProgress: ((Float) -> Unit)? = null): String {
         if (localUri.isBlank()) return ""
         if (isRemoteUri(localUri)) return localUri
         val mime = detectMimeType(localUri)
@@ -245,7 +250,7 @@ class MediaStore(
             android.util.Log.w(TAG, "unsupported media, refusing to upload: $localUri")
             return ""
         }
-        return uploadMedia(localUri, mime, privateMedia = false, onProgress = onProgress)
+        return uploadMedia(localUri, mime, privateMedia = false, onProgress = onProgress, kind = kind)
             ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("/uploads/") }
             ?: ""
     }
@@ -278,6 +283,9 @@ class MediaStore(
                     sink.write(buffer, 0, read)
                     if (remaining > 0) remaining -= read
                 }
+                // A provider that yields fewer bytes than it advertised would
+                // otherwise send a truncated object that still "succeeds".
+                if (remaining > 0) throw java.io.IOException("stream ended $remaining bytes early")
             }
         }
     }

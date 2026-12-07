@@ -212,7 +212,11 @@ object NetworkModule {
                     RefreshFailFast.mark(refreshToken)
                     return null
                 }
-                val json = try { JSONObject(raw) } catch (_: Exception) { null } ?: return@use null
+                val json = try { JSONObject(raw) } catch (_: Exception) { null }
+                if (json == null) {
+                    RefreshFailFast.mark(refreshToken)
+                    return@use null
+                }
                 val access = json.optString("token", "").ifBlank {
                     json.optString("access_token", "")
                 }
@@ -224,6 +228,9 @@ object NetworkModule {
                 access to nextRefresh.ifBlank { null }
             }
         } catch (_: Exception) {
+            // A network failure must also back off: without this every 401
+            // retried the refresh immediately.
+            RefreshFailFast.mark(refreshToken)
             null
         }
     }
@@ -379,7 +386,17 @@ object NetworkModule {
         if (configured != null && host == configured.lowercase()) return true
         if (BuildConfig.DEBUG) {
             if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
-            if (host.startsWith("192.168.") || host.startsWith("10.")) return true
+            // Match real private IPv4 literals only: the old prefix checks
+            // accepted host names like 192.168.evil.com and leaked the bearer.
+            val octets = host.split('.')
+            if (octets.size == 4) {
+                val nums = octets.map { it.toIntOrNull() }
+                if (nums.all { it != null && it in 0..255 }) {
+                    val a = nums[0]!!
+                    val b = nums[1]!!
+                    if (a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31)) return true
+                }
+            }
             if (host.endsWith(".ngrok.io") || host.endsWith(".ngrok-free.app") ||
                 host.endsWith(".ngrok-free.dev") ||
                 host.endsWith(".loca.lt") || host.endsWith(".serveo.net")) return true

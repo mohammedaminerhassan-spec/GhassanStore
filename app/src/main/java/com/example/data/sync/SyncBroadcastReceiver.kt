@@ -69,6 +69,9 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
             }
             val callback = networkCallback ?: return
             try { cm.registerNetworkCallback(request, callback) } catch (e: Exception) {
+                // Do not keep a callback that was never registered: it could
+                // never be unregistered and would block every retry.
+                networkCallback = null
                 Log.e("SyncNetworkCallback", "Failed to register callback", e)
             }
         }

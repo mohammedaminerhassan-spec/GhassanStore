@@ -5,6 +5,8 @@
 #include "../utils/CircuitBreaker.h"
 #include "../utils/Globals.h"
 #include "../utils/ApiUtil.h"
+#include "../utils/FastJson.h"
+#include "../utils/JsonIn.h"
 #include <drogon/orm/Criteria.h>
 #include <drogon/orm/Mapper.h>
 #include <drogon/drogon.h>
@@ -333,10 +335,10 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
             auto dbg = hc.getWithHeaders(debugUrl, {"Authorization: Bearer " + appToken});
             noteFbResult(dbg.code);
             if (dbg.code != 200 || dbg.body.empty()) return false;
-            Json::Value dj; std::string errs; std::istringstream dss(dbg.body);
-            if (!Json::parseFromStream(Json::CharReaderBuilder(), dss, &dj, &errs)) return false;
-            if (!dj["data"]["is_valid"].asBool()) return false;
-            const std::string dbgAppId = dj["data"]["app_id"].asString();
+            const auto dj = ::utils::JsonIn::parse(dbg.body);
+            if (!dj) return false;
+            if (!(*dj)["data"]["is_valid"].asBool()) return false;
+            const std::string dbgAppId = (*dj)["data"]["app_id"].asString();
             return dbgAppId == fbAppId;
         };
         if (resp.code != 200 || resp.body.empty()) {
@@ -346,12 +348,12 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
             auto dbg = hc.getWithHeaders(debugUrl, {"Authorization: Bearer " + appToken});
             noteFbResult(dbg.code);
             if (dbg.code != 200) return {false,"","","","Invalid Facebook token",{}};
-            Json::Value dj; std::string errs; std::istringstream dss(dbg.body);
-            if (!Json::parseFromStream(Json::CharReaderBuilder(), dss, &dj, &errs)) return {false,"","","","Invalid Facebook token",{}};
-            bool isValid = dj["data"]["is_valid"].asBool();
-            std::string dbgAppId = dj["data"]["app_id"].asString();
+            const auto dj = ::utils::JsonIn::parse(dbg.body);
+            if (!dj) return {false,"","","","Invalid Facebook token",{}};
+            bool isValid = (*dj)["data"]["is_valid"].asBool();
+            std::string dbgAppId = (*dj)["data"]["app_id"].asString();
             if (!isValid || dbgAppId != fbAppId) return {false,"","","","Invalid Facebook token",{}};
-            std::string userId = dj["data"]["user_id"].asString();
+            std::string userId = (*dj)["data"]["user_id"].asString();
             if (userId.empty()) return {false,"","","","Invalid Facebook token",{}};
             url = "https://graph.facebook.com/v21.0/" + userId + "?fields=id,name,email,picture.width(200).height(200)";
             resp = hc.getWithHeaders(url, fbAuth);
@@ -363,8 +365,9 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                 return {false,"","","","Invalid Facebook token: wrong app",{}};
             }
         }
-        Json::Value j; std::string errs; std::istringstream iss(resp.body);
-        if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) return {false,"","","","Invalid Facebook token",{}};
+        const auto jDoc = ::utils::JsonIn::parse(resp.body);
+        if (!jDoc) return {false,"","","","Invalid Facebook token",{}};
+        const ::utils::JsonIn j = *jDoc;
         std::string fbId = j.get("id","").asString();
         std::string fbName = j.get("name","").asString();
         std::string fbEmail = j.get("email","").asString();
@@ -495,10 +498,7 @@ static long epochSeconds() {
 }
 static Json::Value parseJson(const std::string& raw, std::string* errsOut = nullptr) {
     Json::Value v;
-    std::string errs;
-    std::istringstream is(raw);
-    Json::parseFromStream(Json::CharReaderBuilder(), is, &v, &errs);
-    if (errsOut) *errsOut = errs;
+    if (!::utils::parseFast(raw, v) && errsOut) *errsOut = "invalid json";
     return v;
 }
 static const char* kGoogleCertsV1 = "https://www.googleapis.com/oauth2/v1/certs";
@@ -651,9 +651,11 @@ bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string&
         std::string headerJson = ::utils::JwtUtil::base64UrlDecode(encH);
         std::string payload = ::utils::JwtUtil::base64UrlDecode(encP);
         if (headerJson.empty() || payload.empty() || encSig.empty()) { LOG_WARN << "firebase-verify: bad b64"; return false; }
-        Json::Value jh, j; std::string errs;
-        { std::istringstream hss(headerJson); if (!Json::parseFromStream(Json::CharReaderBuilder(), hss, &jh, &errs)) { LOG_WARN << "firebase-verify: bad header"; return false; } }
-        { std::istringstream iss(payload); if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) { LOG_WARN << "firebase-verify: bad payload"; return false; } }
+        const auto jhDoc = ::utils::JsonIn::parse(headerJson);
+        const auto jDoc = ::utils::JsonIn::parse(payload);
+        if (!jhDoc || !jDoc) { LOG_WARN << "firebase-verify: bad header/payload json"; return false; }
+        const ::utils::JsonIn jh = *jhDoc;
+        const ::utils::JsonIn j = *jDoc;
         if (jh.get("alg","").asString() != "RS256") { LOG_WARN << "firebase-verify: alg=" << jh.get("alg","").asString(); return false; }
         const char* pidEnv = std::getenv("FCM_PROJECT_ID");
         const std::string projectId = (pidEnv && *pidEnv) ? pidEnv : "";
@@ -685,13 +687,13 @@ bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string&
         std::string certsJson = fetchFirebaseCerts(false);
         std::string certPem;
         if (!certsJson.empty()) {
-            Json::Value certs = parseJson(certsJson, &errs);
+            Json::Value certs = parseJson(certsJson, nullptr);
             if (certs.isMember(kid)) certPem = certs[kid].asString();
         }
         if (certPem.empty()) {
             certsJson = fetchFirebaseCerts(true);
             if (!certsJson.empty()) {
-                Json::Value fc = parseJson(certsJson, &errs);
+                Json::Value fc = parseJson(certsJson, nullptr);
                 if (fc.isMember(kid)) certPem = fc[kid].asString();
             }
         }
@@ -724,11 +726,12 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
         std::string sub;
         std::string phoneClaim;
         { size_t a=idToken.find('.'), b=idToken.find('.',a+1);
-          std::string pl = ::utils::JwtUtil::base64UrlDecode(idToken.substr(a+1,b-a-1));
-          Json::Value jj; std::string perr; std::istringstream is(pl);
-          if (Json::parseFromStream(Json::CharReaderBuilder(), is, &jj, &perr)) {
-              sub = jj.get("sub","").asString();
-              phoneClaim = jj.get("phone_number","").asString();
+          if (a != std::string::npos && b != std::string::npos) {
+              std::string pl = ::utils::JwtUtil::base64UrlDecode(idToken.substr(a+1,b-a-1));
+              if (const auto jj = ::utils::JsonIn::parse(pl)) {
+                  sub = jj->get("sub","").asString();
+                  phoneClaim = jj->get("phone_number","").asString();
+              }
           } }
         if (sub.empty()) return {false,"","","","Invalid Firebase token",{}};
         std::string id;
@@ -800,6 +803,18 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
         return buildSuccess(id, u);
     } catch (...) { return {false,"","","","internal_error",{}}; }
 }
+// Same JWT_REFRESH_TTL_DAYS clamp as JwtUtil::refreshTtl(): the database row
+// and the signed token must expire together.
+static long long refreshTokenTtlDays() {
+    static const long long days = [] {
+        long long d = 7;
+        if (const char* e = std::getenv("JWT_REFRESH_TTL_DAYS")) {
+            try { d = std::stoll(e); } catch (...) {}
+        }
+        return d < 1 ? 1 : (d > 365 ? 365 : d);
+    }();
+    return days;
+}
 static std::string sha256Hex(const std::string& s){
     unsigned char h[SHA256_DIGEST_LENGTH];
     SHA256(reinterpret_cast<const unsigned char*>(s.data()), s.size(), h);
@@ -836,10 +851,10 @@ bool AuthService::storeRefreshToken(const std::string& userId, const std::string
         std::string hash = sha256Hex(token);
         if (hasRefreshFamilyColumn()) {
             const std::string family = jtiOf(token);
-            db_->execSqlSync("INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,family_id) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days',$4)",
+            db_->execSqlSync("INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,family_id) VALUES ($1,$2,$3,NOW() + INTERVAL '" + std::to_string(refreshTokenTtlDays()) + " days',$4)",
                              id, userId, hash, family);
         } else {
-            db_->execSqlSync("INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days')",
+            db_->execSqlSync("INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at) VALUES ($1,$2,$3,NOW() + INTERVAL '" + std::to_string(refreshTokenTtlDays()) + " days')",
                              id, userId, hash);
         }
         return true;
@@ -854,12 +869,9 @@ std::string AuthService::jtiOf(const std::string& token) {
         const size_t secondDot = token.find('.', firstDot + 1);
         if (secondDot == std::string::npos) return "";
         const std::string decoded = ::utils::JwtUtil::base64UrlDecode(token.substr(firstDot + 1, secondDot - firstDot - 1));
-        Json::Value j;
-        Json::CharReaderBuilder rb;
-        std::unique_ptr<Json::CharReader> r(rb.newCharReader());
-        std::string errs;
-        if (!r->parse(decoded.data(), decoded.data() + decoded.size(), &j, &errs)) return "";
-        std::string jti = j.get("jti", "").asString();
+        const auto j = ::utils::JsonIn::parse(decoded);
+        if (!j) return "";
+        std::string jti = j->get("jti", "").asString();
         if (jti.size() > 128) return "";
         return jti;
     } catch (...) {
@@ -887,12 +899,14 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
         if (expected.size()!=sig.size() || CRYPTO_memcmp(expected.data(), sig.data(), expected.size())!=0) return out;
         std::string hJson = ::utils::JwtUtil::base64UrlDecode(encH);
         if (hJson.empty()) return out;
-        Json::Value h; std::string e; std::istringstream hs(hJson);
-        if (!Json::parseFromStream(Json::CharReaderBuilder(), hs, &h, &e)) return out;
+        const auto hDoc = ::utils::JsonIn::parse(hJson);
+        if (!hDoc) return out;
+        const ::utils::JsonIn h = *hDoc;
         if (h.get("alg","").asString()!="HS256" || h.get("typ","").asString()!="JWT") return out;
         std::string payload = ::utils::JwtUtil::base64UrlDecode(encP);
-        Json::Value j; std::string errs; std::istringstream iss(payload);
-        if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) return out;
+        const auto jDoc = ::utils::JsonIn::parse(payload);
+        if (!jDoc) return out;
+        const ::utils::JsonIn j = *jDoc;
         long exp = j.get("exp",0).asInt64();
         long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         if (exp < now) return out;
@@ -1026,11 +1040,11 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             try {
                 if (familyCol) {
                     trx->execSqlSync(
-                        "INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,family_id) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days',$4)",
+                        "INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,family_id) VALUES ($1,$2,$3,NOW() + INTERVAL '" + std::to_string(refreshTokenTtlDays()) + " days',$4)",
                         drogon::utils::getUuid(), userId, newHash, familyId);
                 } else {
                     trx->execSqlSync(
-                        "INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at) VALUES ($1,$2,$3,NOW() + INTERVAL '7 days')",
+                        "INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at) VALUES ($1,$2,$3,NOW() + INTERVAL '" + std::to_string(refreshTokenTtlDays()) + " days')",
                         drogon::utils::getUuid(), userId, newHash);
                 }
                 inserted = true;
@@ -1068,9 +1082,11 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
         std::string headerJson = ::utils::JwtUtil::base64UrlDecode(encH);
         std::string payload = ::utils::JwtUtil::base64UrlDecode(encP);
         if (headerJson.empty() || payload.empty() || encSig.empty()) { LOG_WARN << "google-verify: bad token shape"; return false; }
-        Json::Value jh, j; std::string errs;
-        { std::istringstream hss(headerJson); if (!Json::parseFromStream(Json::CharReaderBuilder(), hss, &jh, &errs)) { LOG_WARN << "google-verify: bad header json"; return false; } }
-        { std::istringstream iss(payload); if (!Json::parseFromStream(Json::CharReaderBuilder(), iss, &j, &errs)) { LOG_WARN << "google-verify: bad payload json"; return false; } }
+        const auto jhDoc = ::utils::JsonIn::parse(headerJson);
+        const auto jDoc = ::utils::JsonIn::parse(payload);
+        if (!jhDoc || !jDoc) { LOG_WARN << "google-verify: bad header/payload json"; return false; }
+        const ::utils::JsonIn jh = *jhDoc;
+        const ::utils::JsonIn j = *jDoc;
         if (jh.get("alg","").asString() != "RS256") { LOG_WARN << "google-verify: alg=" << jh.get("alg","").asString(); return false; }
         outEmail = j.get("email","").asString();
         outSubject = j.get("sub","").asString();

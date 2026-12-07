@@ -56,8 +56,10 @@ class AuthStore(
                 val code = response.code()
                 return@withContext when (code) {
                     401 -> LoginResult.WRONG_PASSWORD
+                    403 -> LoginResult.ACCOUNT_SUSPENDED
                     404 -> LoginResult.USER_NOT_FOUND
                     409 -> LoginResult.GOOGLE_ACCOUNT
+                    429 -> LoginResult.TOO_MANY_REQUESTS
                     else -> LoginResult.NETWORK_ERROR
                 }
             }
@@ -149,19 +151,24 @@ class AuthStore(
      * `user` object of a successful login response is missing or partial
      * (an older proxy or a truncated body used to strip it).
      */
-    private fun idFromToken(token: String): String? = try {
-        val parts = token.split('.')
-        if (parts.size < 2) return null
-        val payload = String(
-            android.util.Base64.decode(
-                parts[1],
-                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
-            ),
-            Charsets.UTF_8
-        )
-        org.json.JSONObject(payload).optString("sub").takeIf { it.isNotBlank() }
-    } catch (_: Exception) {
-        null
+    private fun idFromToken(token: String): String? {
+        return try {
+            val parts = token.split('.')
+            if (parts.size < 2) {
+                null
+            } else {
+                val payload = String(
+                    android.util.Base64.decode(
+                        parts[1],
+                        android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                    ),
+                    Charsets.UTF_8
+                )
+                org.json.JSONObject(payload).optString("sub").takeIf { it.isNotBlank() }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private suspend fun applySession(token: String, refreshToken: String?, user: UserDto?) {
@@ -304,8 +311,8 @@ class AuthStore(
             android.util.Log.e("AuthStore", "session persist failed for ${merchant.id}", e)
         }
     }
-    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) {
-        val current = session.currentUserValue() ?: return
+    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) = withContext(Dispatchers.IO) {
+        val current = session.currentUserValue() ?: return@withContext
         val persistentAvatar = if (avatar.startsWith("content://")) {
             MediaStorage.copyUriToPersistent(context, Uri.parse(avatar), "profile_avatar")
         } else avatar
@@ -321,6 +328,7 @@ class AuthStore(
         shopDao.insertMerchant(updated)
         persistUserSession(updated)
         session.setCurrentUser(updated)
+        Unit
     }
     suspend fun updatePremiumStatus(planId: String, active: Boolean) {
         val user = session.currentUserValue() ?: return

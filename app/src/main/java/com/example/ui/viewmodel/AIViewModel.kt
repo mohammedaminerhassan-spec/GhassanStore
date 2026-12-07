@@ -78,45 +78,54 @@ class AIViewModel @Inject constructor(
         _isAnalyzing.value = true
         _error.value = null
         viewModelScope.launch {
-            val result = analyzeProductUseCase(product)
-            result.onSuccess { _analysisResult.value = it }
-                .onFailure { _error.value = it.message }
-            _isAnalyzing.value = false
+            try {
+                val result = analyzeProductUseCase(product)
+                result.onSuccess { _analysisResult.value = it }
+                    .onFailure { _error.value = it.message }
+            } finally {
+                _isAnalyzing.value = false
+            }
         }
     }
     fun moderateContent(title: String, category: String, description: String, videoUrl: String?) {
         _isModerating.value = true
         viewModelScope.launch {
-            val result = moderateContentUseCase(title, category, description, videoUrl)
-            _isModerating.value = false
-            when (result) {
-                is AppResult.Success -> _moderationResult.value = result.data
-                is AppResult.Error -> _error.value = result.error.message
-                else -> {}
+            try {
+                when (val result = moderateContentUseCase(title, category, description, videoUrl)) {
+                    is AppResult.Success -> _moderationResult.value = result.data
+                    is AppResult.Error -> _error.value = result.error.message
+                    else -> {}
+                }
+            } finally {
+                _isModerating.value = false
             }
         }
     }
     fun analyzeReelVideo(videoUrl: String, title: String, description: String) {
         _isModerating.value = true
         viewModelScope.launch {
-            val result = analyzeReelVideoUseCase(videoUrl, title, description)
-            _isModerating.value = false
-            when (result) {
-                is AppResult.Success -> _moderationResult.value = result.data
-                is AppResult.Error -> _error.value = result.error.message
-                else -> {}
+            try {
+                when (val result = analyzeReelVideoUseCase(videoUrl, title, description)) {
+                    is AppResult.Success -> _moderationResult.value = result.data
+                    is AppResult.Error -> _error.value = result.error.message
+                    else -> {}
+                }
+            } finally {
+                _isModerating.value = false
             }
         }
     }
     fun analyzeProductImages(imageUrls: List<String>, title: String, description: String) {
         _isModerating.value = true
         viewModelScope.launch {
-            val result = analyzeProductImagesUseCase(imageUrls, title, description)
-            _isModerating.value = false
-            when (result) {
-                is AppResult.Success -> _moderationResult.value = result.data
-                is AppResult.Error -> _error.value = result.error.message
-                else -> {}
+            try {
+                when (val result = analyzeProductImagesUseCase(imageUrls, title, description)) {
+                    is AppResult.Success -> _moderationResult.value = result.data
+                    is AppResult.Error -> _error.value = result.error.message
+                    else -> {}
+                }
+            } finally {
+                _isModerating.value = false
             }
         }
     }
@@ -151,29 +160,32 @@ class AIViewModel @Inject constructor(
         if (query.isBlank()) return
         _isSearching.value = true
         viewModelScope.launch {
-            val request = SemanticSearchRequest(query = query, categoryFilter = category)
-            val result = semanticSearchUseCase(request)
-            _isSearching.value = false
-            result.onSuccess { searchResult ->
-                val products = searchResult.results.map { hit ->
-                    ProductEntity(
-                        id = hit.productId,
-                        title = hit.title,
-                        description = hit.description,
-                        category = hit.category,
-                        quantity = 0,
-                        price = hit.price,
-                        currency = hit.currency,
-                        logoUri = hit.logoUri,
-                        imagesUris = "",
-                        reelsUri = "",
-                        merchantId = "",
-                        merchantName = hit.merchantName,
-                        merchantPhone = ""
-                    ).resolved()
-                }
-                _searchResults.value = products
-            }.onFailure { _error.value = it.message }
+            try {
+                val request = SemanticSearchRequest(query = query, categoryFilter = category)
+                val result = semanticSearchUseCase(request)
+                result.onSuccess { searchResult ->
+                    val products = searchResult.results.map { hit ->
+                        ProductEntity(
+                            id = hit.productId,
+                            title = hit.title,
+                            description = hit.description,
+                            category = hit.category,
+                            quantity = 0,
+                            price = hit.price,
+                            currency = hit.currency,
+                            logoUri = hit.logoUri,
+                            imagesUris = "",
+                            reelsUri = "",
+                            merchantId = "",
+                            merchantName = hit.merchantName,
+                            merchantPhone = ""
+                        ).resolved()
+                    }
+                    _searchResults.value = products
+                }.onFailure { _error.value = it.message }
+            } finally {
+                _isSearching.value = false
+            }
         }
     }
     fun rankFeed() {
@@ -186,16 +198,21 @@ class AIViewModel @Inject constructor(
     fun getMarketplaceAnalytics(type: String = "WEEKLY") {
         _isLoadingAnalytics.value = true
         viewModelScope.launch {
-            val reportType = when (type) {
-                "DAILY" -> ReportType.DAILY
-                "WEEKLY" -> ReportType.WEEKLY
-                "MONTHLY" -> ReportType.MONTHLY
-                else -> ReportType.WEEKLY
+            try {
+                val reportType = when (type) {
+                    "DAILY" -> ReportType.DAILY
+                    "WEEKLY" -> ReportType.WEEKLY
+                    "MONTHLY" -> ReportType.MONTHLY
+                    else -> ReportType.WEEKLY
+                }
+                val result = getMarketplaceAnalyticsUseCase(reportType)
+                result.onSuccess { report ->
+                    // Store the real report, not a placeholder string.
+                    _analyticsReport.value = report.toString()
+                }.onFailure { _error.value = it.message }
+            } finally {
+                _isLoadingAnalytics.value = false
             }
-            val result = getMarketplaceAnalyticsUseCase(reportType)
-            _isLoadingAnalytics.value = false
-            result.onSuccess { _analyticsReport.value = "Report generated" }
-                .onFailure { _error.value = it.message }
         }
     }
     fun generateSmartNotification(userId: String) {
@@ -231,28 +248,32 @@ class AIViewModel @Inject constructor(
         currentHistory.add("user" to message)
         _coachMessages.value = currentHistory
         viewModelScope.launch {
-            val response = getSalesCoachResponseUseCase.getCoachResponse(
-                merchantName = merchantName,
-                productsCount = productsCount,
-                reelsCount = reelsCount,
-                followersCount = followersCount,
-                userMessage = message,
-                chatHistory = currentHistory.dropLast(1),
-                targetLanguageName = language,
-                products = products,
-                reels = reels,
-                totalViews = totalViews,
-                totalLikes = totalLikes
-            )
-            _isCoachLoading.value = false
-            val responseText = when (response) {
-                is AppResult.Success -> response.data
-                is AppResult.Error -> "عذراً، حدث خطأ: ${response.error.message}"
-                is AppResult.Loading -> ""
+            try {
+                val response = getSalesCoachResponseUseCase.getCoachResponse(
+                    merchantName = merchantName,
+                    productsCount = productsCount,
+                    reelsCount = reelsCount,
+                    followersCount = followersCount,
+                    userMessage = message,
+                    chatHistory = currentHistory.dropLast(1),
+                    targetLanguageName = language,
+                    products = products,
+                    reels = reels,
+                    totalViews = totalViews,
+                    totalLikes = totalLikes
+                )
+                val responseText = when (response) {
+                    is AppResult.Success -> response.data
+                    is AppResult.Error -> "عذراً، حدث خطأ: ${response.error.message}"
+                    is AppResult.Loading -> ""
+                }
+                val updatedHistory = _coachMessages.value.toMutableList()
+                updatedHistory.add("assistant" to responseText)
+                _coachMessages.value = updatedHistory
+            } finally {
+                // A thrown use case used to leave the typing indicator on forever.
+                _isCoachLoading.value = false
             }
-            val updatedHistory = _coachMessages.value.toMutableList()
-            updatedHistory.add("assistant" to responseText)
-            _coachMessages.value = updatedHistory
         }
     }
     fun clearCoachChat() {
@@ -261,17 +282,20 @@ class AIViewModel @Inject constructor(
     fun getPriceSuggestion(title: String, description: String, category: String, language: String) {
         _isGettingPrice.value = true
         viewModelScope.launch {
-            val suggestion = getSalesCoachResponseUseCase.getPriceSuggestion(
-                title = title,
-                description = description,
-                category = category,
-                targetLanguageName = language
-            )
-            _isGettingPrice.value = false
-            _priceSuggestion.value = when (suggestion) {
-                is AppResult.Success -> suggestion.data
-                is AppResult.Error -> "خطأ: ${suggestion.error.message}"
-                is AppResult.Loading -> null
+            try {
+                val suggestion = getSalesCoachResponseUseCase.getPriceSuggestion(
+                    title = title,
+                    description = description,
+                    category = category,
+                    targetLanguageName = language
+                )
+                _priceSuggestion.value = when (suggestion) {
+                    is AppResult.Success -> suggestion.data
+                    is AppResult.Error -> "خطأ: ${suggestion.error.message}"
+                    is AppResult.Loading -> null
+                }
+            } finally {
+                _isGettingPrice.value = false
             }
         }
     }

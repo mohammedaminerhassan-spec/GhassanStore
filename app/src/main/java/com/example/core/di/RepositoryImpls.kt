@@ -53,8 +53,8 @@ class ReelRepositoryImpl(
         engagementRepository.setReaction(reelId, reaction)
     }
     override fun getReaction(reelId: String): String? = engagementRepository.reelReactions.value[reelId]
-    override suspend fun softDeleteReel(reelId: String) {
-        shopRepository.softDeleteReel(reelId)
+    override suspend fun softDeleteReel(reelId: String): Boolean {
+        return shopRepository.softDeleteReel(reelId)
     }
     override suspend fun updateReelDescription(reelId: String, newDescription: String): Boolean =
         shopRepository.updateReelDescription(reelId, newDescription)
@@ -179,20 +179,26 @@ class NotificationRepositoryImpl(
     }
     override suspend fun markAsRead(id: String): Result<Unit> {
         return try {
-            aiApiService.markNotificationRead(id)
-            Result.Success(Unit)
+            val response = aiApiService.markNotificationRead(id)
+            if (response.isSuccessful) Result.Success(Unit)
+            else if (response.code() == 401) Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
+            else Result.Error(com.example.core.domain.AppError.Network.ServerError(response.code(), response.message()))
         } catch (e: Exception) { Result.Error(com.example.core.domain.AppError.Unknown(e)) }
     }
     override suspend fun markAllAsRead(): Result<Unit> {
         return try {
-            aiApiService.markAllNotificationsRead()
-            Result.Success(Unit)
+            val response = aiApiService.markAllNotificationsRead()
+            if (response.isSuccessful) Result.Success(Unit)
+            else if (response.code() == 401) Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
+            else Result.Error(com.example.core.domain.AppError.Network.ServerError(response.code(), response.message()))
         } catch (e: Exception) { Result.Error(com.example.core.domain.AppError.Unknown(e)) }
     }
     override suspend fun deleteNotification(id: String): Result<Unit> {
         return try {
-            aiApiService.deleteNotification(id)
-            Result.Success(Unit)
+            val response = aiApiService.deleteNotification(id)
+            if (response.isSuccessful) Result.Success(Unit)
+            else if (response.code() == 401) Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
+            else Result.Error(com.example.core.domain.AppError.Network.ServerError(response.code(), response.message()))
         } catch (e: Exception) { Result.Error(com.example.core.domain.AppError.Unknown(e)) }
     }
 }

@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -22,12 +23,25 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.GsCard
 import com.example.ui.components.OfflineBanner
 import com.example.ui.components.PrimaryButton
-import com.example.ui.theme.AppRadius
-import com.example.ui.theme.AppSpacing
+import com.example.ui.components.AppRadius
+import com.example.ui.components.AppSpacing
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ShopViewModel
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+// Keep in sync with PAYPAL_MONTHLY_AMOUNT / PAYPAL_YEARLY_AMOUNT on the backend.
+private const val MONTHLY_PRICE_MAD = 49.0
+private const val YEARLY_PRICE_MAD = 499.0
+private const val MONTHS_PER_YEAR = 12
+// Derived, never hardcoded: 49*12-499 = 89 MAD saved, 15% off, 7.4 MAD/month.
+private val YEARLY_SAVINGS_MAD = MONTHLY_PRICE_MAD * MONTHS_PER_YEAR - YEARLY_PRICE_MAD
+private val YEARLY_SAVINGS_PCT =
+    (YEARLY_SAVINGS_MAD / (MONTHLY_PRICE_MAD * MONTHS_PER_YEAR) * 100).roundToInt()
+private val YEARLY_SAVINGS_PER_MONTH = YEARLY_SAVINGS_MAD / MONTHS_PER_YEAR
+private val YEARLY_SAVINGS_PER_MONTH_TEXT =
+    "%.1f".format(java.util.Locale.US, YEARLY_SAVINGS_PER_MONTH)
 
 private data class Plan(
     val id: String,
@@ -64,11 +78,11 @@ private val PLANS = listOf(
         subtitle = "للمؤسسات والعلامات الطموحة",
         price = "499",
         period = "MAD / سنة",
-        badge = "توفير 182 درهم — 31% خصم",
+        badge = "توفير ${YEARLY_SAVINGS_MAD.toInt()} درهم — $YEARLY_SAVINGS_PCT% خصم",
         recommended = false,
         features = listOf(
             "كل مزايا الاحترافية الشهرية",
-            "توفير 15.2 درهم/شهر مقابل الشهري",
+            "توفير $YEARLY_SAVINGS_PER_MONTH_TEXT درهم/شهر مقابل الشهري",
             "دعم مخصص 24/7 (هاتف + واتساب)",
             "شارة ذهبية للمؤسسات",
             "وصول غير محدود لنماذج AI المتقدمة",
@@ -98,7 +112,8 @@ fun SubscriptionScreen(
 
     // A payment needs the server. Show the shared offline banner (the same
     // behaviour as dashboard/chat) and keep the action disabled while offline.
-    val isOffline by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(context)) {
+    var connectivityRetry by remember { mutableIntStateOf(0) }
+    val isOffline by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(context), connectivityRetry) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         val cb = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) { value = false }
@@ -148,7 +163,11 @@ fun SubscriptionScreen(
                 .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
         ) {
-            OfflineBanner(isOffline = isOffline, onRetry = { viewModel.checkSubscriptionStatus() })
+            OfflineBanner(isOffline = isOffline, onRetry = {
+                // Re-evaluate connectivity as well: the network callback can be missed.
+                connectivityRetry++
+                viewModel.checkSubscriptionStatus()
+            })
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -237,8 +256,14 @@ fun SubscriptionScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmCancel = false
-                    viewModel.cancelSubscription()
-                    scope.launch { snackbar.showSnackbar("تم إلغاء الاشتراك") }
+                    viewModel.cancelSubscription { ok ->
+                        scope.launch {
+                            snackbar.showSnackbar(
+                                if (ok) "تم إلغاء الاشتراك"
+                                else "تعذر إلغاء الاشتراك، تحقق من الاتصال وحاول مرة أخرى"
+                            )
+                        }
+                    }
                 }) { Text("إلغاء الاشتراك", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text("تراجع") } }

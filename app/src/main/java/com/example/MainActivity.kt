@@ -22,6 +22,8 @@ import com.example.data.calls.CallRepository
 import com.example.data.calls.CallSessionManager
 import com.example.data.calls.CallSignaling
 import com.example.data.push.MyFirebaseMessagingService
+import com.example.data.websocket.ChatInboxPersister
+import com.example.data.websocket.ChatWebSocketClient
 import com.example.ui.navigation.AppNavigation
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.AuthViewModel
@@ -45,6 +47,10 @@ class MainActivity : ComponentActivity() {
     @Named("ws_client")
     lateinit var wsClient: okhttp3.OkHttpClient
     @Inject
+    lateinit var chatInboxPersister: ChatInboxPersister
+    @Inject
+    lateinit var chatWsClient: ChatWebSocketClient
+    @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
     private var callIntentState = mutableStateOf<Intent?>(null)
@@ -60,6 +66,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         CallSignaling.init(secureStorage, wsClient, appScope)
+        // Collects WS events for the whole process lifetime so an incoming
+        // message is stored in Room even when no chat screen is open.
+        chatInboxPersister.start()
         MyFirebaseMessagingService.ensureChannels(this)
         callIntentState.value = intent
         setContent {
@@ -110,10 +119,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         com.example.data.calls.AppForeground.isForeground = true
+        chatWsClient.onAppForeground()
     }
     override fun onStop() {
         super.onStop()
         com.example.data.calls.AppForeground.isForeground = false
+        chatWsClient.onAppBackground()
     }
     private fun handleOpenCall(intent: Intent) {
         var callId = intent.getLongExtra(MyFirebaseMessagingService.EXTRA_CALL_ID, 0L)

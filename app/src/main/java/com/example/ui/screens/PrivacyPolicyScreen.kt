@@ -45,6 +45,9 @@ fun PrivacyPolicyScreen(
     var isLoading by remember { mutableStateOf(true) }
     var loadFailed by remember { mutableStateOf(false) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    // What is actually loaded. Comparing against WebView.url was wrong: a
+    // redirect or an error page changes url and retriggered loadUrl forever.
+    var loadedUrl by remember { mutableStateOf<String?>(null) }
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -126,14 +129,26 @@ fun PrivacyPolicyScreen(
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
                             settings.textZoom = 100
+                            loadedUrl = currentUrl
                             loadUrl(currentUrl)
                         }
                     },
-                    update = { webView ->
-                        if (webView.url != currentUrl) {
+                    update = { view ->
+                        if (loadedUrl != currentUrl) {
+                            loadedUrl = currentUrl
                             isLoading = true
-                            webView.loadUrl(currentUrl)
+                            view.loadUrl(currentUrl)
                         }
+                    },
+                    onRelease = { view ->
+                        // AndroidView does not dispose the WebView by itself:
+                        // it holds the Activity context and leaks it.
+                        try {
+                            view.stopLoading()
+                            view.loadUrl("about:blank")
+                            view.destroy()
+                        } catch (_: Exception) { }
+                        if (webView === view) webView = null
                     }
                 )
                 if (isLoading) {

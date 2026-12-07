@@ -21,6 +21,8 @@
 #include <sstream>
 #include <vector>
 #include "../utils/JsonWrite.h"
+#include "../utils/JsonIn.h"
+#include "../utils/FastJson.h"
 namespace {
 using namespace drogon;
 std::string uidFrom(const HttpRequestPtr& req) {
@@ -50,20 +52,18 @@ long long nowMs() {
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 std::string compactJson(const Json::Value& value) {
-    thread_local Json::StreamWriterBuilder wb;
-    wb["indentation"] = "";
-    return Json::writeString(wb, value);
+    return ::utils::jsonString(value);
 }
 Json::Value parseProductJson(const std::string& raw) {
     Json::Value value;
     if (raw.empty() || raw.size() > 65536) return value;
-    std::istringstream iss(raw);
-    std::string errs;
-    if (Json::parseFromStream(Json::CharReaderBuilder(), iss, &value, &errs) && value.isObject()) return value;
+    // simdjson instead of jsoncpp's stream parser: this runs for every
+    // product/location message that a page of chat history returns.
+    if (::utils::parseFast(raw, value) && value.isObject()) return value;
     return Json::Value();
     }
     std::string truncateUtf8(const std::string& s, size_t maxChars);
-bool extractLocation(const Json::Value& src, Json::Value& out) {
+bool extractLocation(const ::utils::JsonIn& src, Json::Value& out) {
     if (!src.isObject()) return false;
     Json::Value d;
     try {
@@ -120,9 +120,7 @@ void pushChatNotification(const std::string& senderId, const std::string& target
                 ex["actor_id"] = senderId;
                 ex["actor_name"] = senderName;
                 ex["actor_avatar"] = senderAvatar;
-                thread_local Json::StreamWriterBuilder wb;
-                wb["indentation"] = "";
-                const std::string extra = Json::writeString(wb, ex);
+                const std::string extra = ::utils::jsonString(ex);
                 const std::string body = truncateUtf8(preview, 120);
                 try {
                     Json::Value meta;
@@ -132,7 +130,7 @@ void pushChatNotification(const std::string& senderId, const std::string& target
                     db->execSqlSync(
                         "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
                         drogon::utils::getUuid(), targetId, senderName, body, "message",
-                        Json::writeString(wb, meta));
+                        ::utils::jsonString(meta));
                 } catch (...) {}
                 if (!g_fcm) return;
                 std::vector<std::string> tokens;
@@ -400,7 +398,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
     if (!validId(id)) { cb(errorResp(k400BadRequest, "invalid_conversation")); return; }
-    auto body = req->getJsonObject();
+    auto body = ::utils::JsonIn::parseBody(req);
     if (!body) { cb(errorResp(k400BadRequest, "invalid_json")); return; }
     auto json = *body;
     const std::string idem = json.get("idempotency_key", json.get("idempotencyKey", "")).asString();
@@ -415,7 +413,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     const long long fileSize = ::utils::asInt64Exact(json.get("fileSize", json.get("file_size", Json::Value())), 0, 0, 16777216, fileSizeOk);
     if (!fileSizeOk) { cb(errorResp(k400BadRequest, "file_too_large")); return; }
     const std::string productJson =
-        (json.isMember("product") && json["product"].isObject()) ? compactJson(json["product"]) : std::string{};
+        (json.isMember("product") && json["product"].isObject()) ? compactJson(json["product"].toValue()) : std::string{};
     Json::Value locObj;
     const bool wantsLocation = (type == "location");
     if (wantsLocation && !extractLocation(json.isMember("location") ? json["location"] : json, locObj)) {

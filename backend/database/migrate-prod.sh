@@ -21,12 +21,19 @@ set -e
 umask 077
 DO_BACKUP=1
 ALLOW_LOCAL=0
+BASELINE=0
 for arg in "$@"; do
   case "$arg" in
     --no-backup) DO_BACKUP=0 ;;
     --allow-local) ALLOW_LOCAL=1 ;;
+    --baseline)
+      # Marks every file as already applied WITHOUT running it. Only for a
+      # database that is already at the end of the chain (e.g. right after
+      # upgrading to this ledger-aware runner): running it on a fresh or
+      # half-migrated database would skip real migrations.
+      BASELINE=1 ;;
     -h|--help)
-      echo "Usage: DATABASE_URL=postgresql://... $0 [--no-backup] [--allow-local]"
+      echo "Usage: DATABASE_URL=postgresql://... $0 [--no-backup] [--allow-local] [--baseline]"
       exit 0 ;;
     *) echo "Unknown arg: $arg" >&2; exit 2 ;;
   esac
@@ -59,8 +66,60 @@ if [ "$DO_BACKUP" = "1" ]; then
 else
   echo "[migrate] 0/46 backup SKIPPED (--no-backup)"
 fi
+# Filename-based ledger: every file is applied once, no matter how many times
+# the runner is invoked. Before this, each run re-executed the whole chain
+# (schema.sql to 46), rebuilding indexes that later migrations drop and
+# repeating full-table backfills on a live database.
+#
+# Two safety checks keep the ledger from suppressing real migrations:
+#   * --baseline is refused unless the database is demonstrably at the end of
+#     the chain (end-of-chain markers below).
+#   * an already-migrated database without a usable ledger is refused instead
+#     of silently replaying every migration (or, worse, being baselined).
+at_end_of_chain=$(psql "$DATABASE_URL" -tAX -c \
+  "SELECT CASE WHEN to_regclass('public.merchants') IS NOT NULL
+               AND to_regclass('public.reels') IS NOT NULL
+               AND EXISTS (SELECT 1 FROM information_schema.columns
+                            WHERE table_schema='public' AND table_name='reels'
+                              AND column_name='views_last_batch_seq')
+               AND EXISTS (SELECT 1 FROM pg_indexes WHERE indexname='idx_messages_unread')
+          THEN 't' ELSE 'f' END")
+if [ "$BASELINE" = "1" ] && [ "$at_end_of_chain" != "t" ]; then
+  echo "[migrate] FATAL: --baseline refused: this database does not look like it is at the end of the chain" >&2
+  echo "[migrate] (missing reels.views_last_batch_seq or idx_messages_unread). Run without --baseline." >&2
+  exit 1
+fi
+ledger_usable=0
+if [ "$(psql "$DATABASE_URL" -tAX -c "SELECT to_regclass('public.migration_ledger') IS NOT NULL")" = "t" ] \
+   && [ "$(psql "$DATABASE_URL" -tAX -c "SELECT count(*) FROM migration_ledger")" != "0" ]; then
+  ledger_usable=1
+fi
+if [ "$at_end_of_chain" = "t" ] && [ "$ledger_usable" = "0" ] && [ "$BASELINE" != "1" ]; then
+  echo "[migrate] FATAL: the schema is already migrated but migration_ledger is missing or empty." >&2
+  echo "[migrate] Verify the database is at the end of the chain, then run once with --baseline;" >&2
+  echo "[migrate] without that, this run would replay every migration (backfills included)." >&2
+  exit 1
+fi
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \
+  "CREATE TABLE IF NOT EXISTS migration_ledger (filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT NOW())"
+is_applied() {
+  psql "$DATABASE_URL" -tAX -c "SELECT 1 FROM migration_ledger WHERE filename = '$1'" | grep -q 1
+}
+record_applied() {
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \
+    "INSERT INTO migration_ledger(filename) VALUES ('$1') ON CONFLICT DO NOTHING"
+}
 apply() {
   label="$1"; file="$2"; verify_sql="$3"; expected="$4"
+  if is_applied "$file"; then
+    echo "[migrate] $label $file (already applied, skipped)"
+    return
+  fi
+  if [ "$BASELINE" = "1" ]; then
+    record_applied "$file"
+    echo "[migrate] $label $file (baselined without running)"
+    return
+  fi
   echo "[migrate] $label $file"
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$SCRIPT_DIR/$file"
   if [ -n "$verify_sql" ]; then
@@ -71,6 +130,7 @@ apply() {
     fi
     echo "[migrate] verify OK ($file → $got)"
   fi
+  record_applied "$file"
 }
 apply "schema" "schema.sql" "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('merchants','schema_migrations')" "2"
 apply "02/45" "02_hardening.sql"      "SELECT count(*) FROM pg_indexes WHERE indexname='ux_conversations_pair'" "1"
@@ -118,6 +178,8 @@ apply "43/45" "43_reel_moderation_publish_intent.sql" "SELECT count(*) FROM info
 apply "44/45" "44_reel_moderation_claim_lease.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name IN ('moderation_claimed_at','moderation_claim_token')" "2"
 apply "45/46" "45_durable_reel_view_batches.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name='views_last_batch_seq' AND data_type='bigint'" "1"
 apply "46/46" "46_product_images_and_seq_hardening.sql" "SELECT count(*) FROM pg_trigger WHERE tgname='trg_products_images_json_sync'" "1"
-echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 46, including product image synchronisation and conversation sequence hardening."
+apply "47/47" "47_index_and_integrity_safety.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_payments_subscription'" "1"
+apply "48/48" "48_fts_and_unread_index.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_messages_unread'" "1"
+echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 48, including product image synchronisation, conversation sequence hardening, index/integrity safety and FTS trigger scoping."
 
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"

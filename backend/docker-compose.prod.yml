@@ -56,7 +56,7 @@ services:
       - READ_THREADS=4
       - CHAT_THREADS=1
       - NOTIF_THREADS=1
-      - MEDIA_THREADS=1
+      - MEDIA_THREADS=2
       - WEBHOOK_THREADS=1
       - AI_THREADS=1
       - MODERATION_THREADS=1

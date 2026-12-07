@@ -21,6 +21,7 @@
 #include "../utils/RowJson.h"
 #include "../utils/Coalescer.h"
 #include "../utils/FastJson.h"
+#include "../utils/JsonIn.h"
 using namespace drogon;
 namespace {
 const char* const kReelSelect =
@@ -116,9 +117,9 @@ bool mediaUrlOk(const std::string& u, bool allowEmpty) {
     // which the old Reel-only host list accidentally rejected.
     return ::utils::MediaCleanup::isAllowedPublicMediaUrl(u, false);
 }
-int readBoundedInt(const Json::Value& j, const char* key, int lo, int hi, int def) {
+int readBoundedInt(const ::utils::JsonIn& j, const char* key, int lo, int hi, int def) {
     if (!j.isMember(key)) return def;
-    const Json::Value& v = j[key];
+    const ::utils::JsonIn v = j[key];
     if (!v.isNumeric()) return def;
     double d = 0;
     try { d = v.asDouble(); } catch (...) { return def; }
@@ -639,7 +640,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     try {
         std::string id = (*j).get("id","").asString();
@@ -673,7 +674,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         if (!mediaUrlOk(audio, true)) { Json::Value e; e["error"]="invalid audio"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
         std::vector<std::string> moderationFrameUrls;
         if (j->isMember("moderation_frame_urls")) {
-            const Json::Value& suppliedFrames = (*j)["moderation_frame_urls"];
+            const auto& suppliedFrames = (*j)["moderation_frame_urls"];
             if (!suppliedFrames.isArray() || suppliedFrames.size() > 3) {
                 Json::Value e; e["error"]="invalid_moderation_frames";
                 auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -1000,7 +1001,7 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         Json::Value e; e["error"] = "invalid_id";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     if (!j) {
         Json::Value e; e["error"] = "invalid json";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;

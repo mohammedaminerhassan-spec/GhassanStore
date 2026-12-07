@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cctype>
 #include "../utils/JsonWrite.h"
+#include "../utils/JsonIn.h"
 #include "../utils/TextUtil.h"
 using namespace drogon;
 namespace {
@@ -110,7 +111,7 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     std::string cat = req->getParameter("category");
     std::string desc = req->getParameter("description");
     std::string lang = req->getParameter("language");
-    if (auto j = req->getJsonObject()) {
+    if (auto j = ::utils::JsonIn::parseBody(req)) {
         const std::string jt = (*j).get("title", "").asString();
         const std::string jc = (*j).get("category", "").asString();
         const std::string jd = (*j).get("description", (*j).get("caption", "")).asString();
@@ -156,7 +157,7 @@ void ModerationController::salesCoach(const HttpRequestPtr& req, std::function<v
 }
 void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!aiQuotaAllow(req, cb, 200, "chat")) return;
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     std::string merchant = j?(*j)["merchant_name"].asString():"";
     int products = j?::utils::asIntClamped((*j)["products_count"], 0, 0, 1000000000):0;
     int reels = j?::utils::asIntClamped((*j)["reels_count"], 0, 0, 1000000000):0;
@@ -184,8 +185,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
             groqHist.append(std::move(m));
         }
     }
-    thread_local Json::StreamWriterBuilder hwb; hwb["indentation"]="";
-    std::string histStr = Json::writeString(hwb, groqHist);
+    std::string histStr = ::utils::jsonString(groqHist);
     std::string storeCtx = "Merchant: " + merchant +
         " | products:" + std::to_string(products) +
         " reels:" + std::to_string(reels) +
@@ -194,8 +194,9 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
         " total_likes:" + std::to_string(totalLikes) +
         " language:" + (language.empty() ? "ar" : language);
     auto appendItems = [&](const char* key, const char* label, int maxItems) {
-        if (!j || !(*j).isMember(key) || !(*j)[key].isArray()) return;
+        if (!j) return;
         const auto& arr = (*j)[key];
+        if (!arr.isArray()) return;
         std::string s = std::string(" ") + label + ":";
         int n = 0;
         for (Json::ArrayIndex i = 0; i < arr.size() && n < maxItems; ++i) {
@@ -267,15 +268,14 @@ void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::func
         Json::Value e; e["error"]="ai_unavailable";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
     }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     std::string msg = j?(*j)["message"].asString():"";
     std::string storeCtx = j?(*j)["store_context"].asString():"";
     std::string history = "[]";
     if (j && (*j).isMember("history")) {
         const auto& h = (*j)["history"];
         if (h.isArray()) {
-            thread_local Json::StreamWriterBuilder wb; wb["indentation"]="";
-            history = Json::writeString(wb, h);
+            history = ::utils::jsonString(h.toValue());
             if (history.size() > 16000) history.resize(16000);
         } else if (h.isString()) {
             history = h.asString();
@@ -299,7 +299,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
     // because up to 12 images may require four provider calls.
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [req](auto&& done) {
         if (!aiQuotaAllow(req, done, 60, "analyze_images")) return;
-        const auto j = req->getJsonObject();
+        const auto j = ::utils::JsonIn::parseBody(req);
         if (!j || !j->isObject()) {
             Json::Value e; e["error"] = "invalid_json";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;
@@ -314,7 +314,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
 
         std::vector<std::string> imageUrls;
         if (j->isMember("image_urls")) {
-            const Json::Value& supplied = (*j)["image_urls"];
+            const auto& supplied = (*j)["image_urls"];
             if (!supplied.isArray()) {
                 Json::Value e; e["error"] = "invalid_image_urls";
                 auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;

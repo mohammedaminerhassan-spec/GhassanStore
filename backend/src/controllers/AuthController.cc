@@ -9,6 +9,7 @@
 #include "../utils/ClientIp.h"
 #include "../utils/ApiUtil.h"
 #include "../utils/AuthGuard.h"
+#include "../utils/JsonIn.h"
 #include "../services/AgoraService.h"
 #include "../services/EmailService.h"
 #include "../services/PasswordService.h"
@@ -185,7 +186,7 @@ inline bool constantTimeEq(const std::string& a, const std::string& b) {
     if (a.empty()) return false;
     return CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
 }
-std::string extractIdentifier(const Json::Value* json, const HttpRequestPtr& req) {
+std::string extractIdentifier(const ::utils::JsonIn* json, const HttpRequestPtr& req) {
     std::string v;
     if (json) {
         v = (*json).get("identifier", "").asString();
@@ -245,7 +246,7 @@ void queueVerificationEmail(const std::string& userId, const std::string& email)
 }
 void AuthController::login(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    auto json = req->getJsonObject();
+    auto json = ::utils::JsonIn::parseBody(req);
     std::string identifier;
     if (json) {
         identifier = (*json).get("identifier", "").asString();
@@ -294,7 +295,7 @@ void AuthController::login(const HttpRequestPtr& req, std::function<void(const H
 }
 void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    auto json = req->getJsonObject();
+    auto json = ::utils::JsonIn::parseBody(req);
     const std::string email = json ? (*json)["email"].asString() : "";
     const std::string name = json ? (*json)["name"].asString() : "";
     const std::string phone = json ? (*json)["phone"].asString() : "";
@@ -325,7 +326,7 @@ void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(
 }
 void AuthController::googleLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    auto json = req->getJsonObject();
+    auto json = ::utils::JsonIn::parseBody(req);
     const std::string idToken = json ? (json->isMember("id_token") ? (*json)["id_token"].asString() : (*json)["idToken"].asString()) : "";
     const std::string email = json ? (*json)["email"].asString() : "";
     const std::string name = json ? (*json)["name"].asString() : "";
@@ -347,7 +348,7 @@ void AuthController::googleLogin(const HttpRequestPtr& req, std::function<void(c
 }
 void AuthController::facebookLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    auto json = req->getJsonObject();
+    auto json = ::utils::JsonIn::parseBody(req);
     std::string accessToken;
     if (json) {
         if (json->isMember("access_token")) accessToken = (*json)["access_token"].asString();
@@ -371,7 +372,7 @@ void AuthController::facebookLogin(const HttpRequestPtr& req, std::function<void
 }
 void AuthController::firebaseLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    auto json = req->getJsonObject();
+    auto json = ::utils::JsonIn::parseBody(req);
     std::string idToken;
     if (json) {
         if (json->isMember("id_token") && (*json)["id_token"].isString()) idToken = (*json)["id_token"].asString();
@@ -398,7 +399,7 @@ void AuthController::firebaseLogin(const HttpRequestPtr& req, std::function<void
     }, std::move(cb));
 }
 void AuthController::logout(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    const auto json = req->getJsonObject();
+    const auto json = ::utils::JsonIn::parseBody(req);
     const std::string refresh = json ? (*json).get("refresh_token", "").asString() : "";
     std::string pushToken;
     if (json) {
@@ -428,7 +429,7 @@ void AuthController::logout(const HttpRequestPtr& req, std::function<void(const 
     }, std::move(cb));
 }
 void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    auto json = req->getJsonObject();
+    auto json = ::utils::JsonIn::parseBody(req);
     const std::string ip = requestIp(req);
     std::string refresh;
     if (json) {
@@ -595,7 +596,7 @@ void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(co
 }
 void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    auto json = req->getJsonObject();
+    auto json = ::utils::JsonIn::parseBody(req);
     std::string email = json ? (*json).get("email", "").asString() : req->getParameter("email");
     std::string code = json ? (*json).get("code", "").asString() : req->getParameter("code");
     email = normalizeEmail(email);
@@ -660,7 +661,7 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
 }
 void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    auto json = req->getJsonObject();
+    auto json = ::utils::JsonIn::parseBody(req);
     const std::string rawIdent = extractIdentifier(json ? json.get() : nullptr, req);
     const bool wantEmail = isEmailIdent(rawIdent);
     const std::string normEmail = wantEmail ? normalizeEmail(rawIdent) : std::string{};
@@ -707,7 +708,7 @@ void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::functi
 }
 void AuthController::verifyResetCode(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    auto json=req->getJsonObject();
+    auto json=::utils::JsonIn::parseBody(req);
     const std::string rawIdent = extractIdentifier(json ? json.get() : nullptr, req);
     std::string code=json ? (*json).get("code","").asString() : req->getParameter("code");
     if (rawIdent.empty() || rawIdent.size() > 320 || code.size()!=6) { Json::Value e; e["error"]="invalid_code"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
@@ -762,7 +763,7 @@ void AuthController::verifyResetCode(const HttpRequestPtr& req, std::function<vo
 }
 void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    auto json=req->getJsonObject();
+    auto json=::utils::JsonIn::parseBody(req);
     const std::string rawIdent = extractIdentifier(json ? json.get() : nullptr, req);
     const std::string code=json ? (*json).get("code","").asString() : req->getParameter("code");
     std::string newPassword;
@@ -840,7 +841,7 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
 }
 void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string ip = requestIp(req);
-    const auto json = req->getJsonObject();
+    const auto json = ::utils::JsonIn::parseBody(req);
     const std::string token = [&]() {
         if (!json) return std::string{};
         const auto direct = (*json).get("token", "").asString();
@@ -886,7 +887,7 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
     std::string uidStr;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uidStr = g_jwt->verifyAccessToken(auth.substr(7));
     if (uidStr.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
-    auto json = req->getJsonObject();
+    auto json = ::utils::JsonIn::parseBody(req);
     std::string channel;
     if (json) {
         channel = (*json).get("channel", "").asString();

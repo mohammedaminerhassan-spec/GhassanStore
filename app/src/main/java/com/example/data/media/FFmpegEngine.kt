@@ -126,12 +126,32 @@ object FFmpegEngine {
             }
         }
     }
+    // Presentation.createForShortSide was removed in media3 1.7; this computes
+    // the same capped size (short edge <= 480, long edge <= 854, aspect kept,
+    // never upscaled) and expresses it with createForWidthAndHeight.
+    private fun presentationForReel(sourceWidth: Int, sourceHeight: Int): Presentation? {
+        if (sourceWidth <= 0 || sourceHeight <= 0) return null
+        val shortEdge = minOf(sourceWidth, sourceHeight).toFloat()
+        val longEdge = maxOf(sourceWidth, sourceHeight).toFloat()
+        val scale = minOf(REEL_MAX_SHORT_EDGE / shortEdge, REEL_MAX_LONG_EDGE / longEdge, 1f)
+        fun even(v: Float): Int {
+            val r = (v + 0.5f).toInt()
+            return (if (r % 2 == 0) r else r + 1).coerceAtLeast(2)
+        }
+        return Presentation.createForWidthAndHeight(
+            even(sourceWidth * scale),
+            even(sourceHeight * scale),
+            Presentation.LAYOUT_SCALE_TO_FIT
+        )
+    }
     private suspend fun runTransformer(
         context: Context,
         inputUri: Uri,
         outputFile: File,
         targetFps: Int,
-        onProgress: ((Float) -> Unit)?
+        onProgress: ((Float) -> Unit)?,
+        sourceWidth: Int = 0,
+        sourceHeight: Int = 0
     ): Result<Unit> {
         var transformer: Transformer? = null
         return try {
@@ -146,6 +166,7 @@ object FFmpegEngine {
                     val listener = object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                             progressJob?.cancel()
+                            pollScope.cancel()
                             if (outputFile.exists() && outputFile.length() > 0L) {
                                 if (onProgress != null) onProgress(1f)
                                 if (cont.isActive) cont.resume(Result.success(Unit))
@@ -160,6 +181,7 @@ object FFmpegEngine {
                             exportException: ExportException
                         ) {
                             progressJob?.cancel()
+                            pollScope.cancel()
                             if (outputFile.exists()) outputFile.delete()
                             if (cont.isActive) cont.resume(
                                 Result.failure(Exception("Transform failed: ${exportException.message ?: "unknown"}"))
@@ -181,11 +203,12 @@ object FFmpegEngine {
                         return@suspendCancellableCoroutine
                     }
                     transformer = built
+                    val presentation = presentationForReel(sourceWidth, sourceHeight)
                     val edited = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
                         .setEffects(
                             Effects(
                                 emptyList<AudioProcessor>(),
-                                listOf(Presentation.createForShortSide(REEL_MAX_SHORT_EDGE))
+                                listOfNotNull(presentation)
                             )
                         )
                         .setFrameRate(targetFps)
@@ -301,7 +324,7 @@ object FFmpegEngine {
                 "reel_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
             Log.i(TAG, "Reel transcode (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps -> ${REEL_MAX_SHORT_EDGE}p @ ${targetFps}fps, H264/AAC, mode=${if (needsDownscale) "downscale" else "size-only"})")
-            val transformResult = runTransformer(context, inputUri, outputFile, targetFps, onProgress)
+            val transformResult = runTransformer(context, inputUri, outputFile, targetFps, onProgress, origWidth, origHeight)
             if (transformResult.isFailure) {
                 outputFile.let { if (it.exists()) it.delete() }
                 return@withContext Result.failure(transformResult.exceptionOrNull() ?: Exception("Transform failed"))
@@ -546,7 +569,7 @@ object FFmpegEngine {
                 "reel480_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
             )
             Log.i(TAG, "Reel COMPACT transcode (${origWidth}x$origHeight → 480p/24fps/H264): hardware encode")
-            val transformResult = runTransformer(context, inputUri, outputFile, targetFps, onProgress)
+            val transformResult = runTransformer(context, inputUri, outputFile, targetFps, onProgress, origWidth, origHeight)
             if (transformResult.isFailure) {
                 outputFile.let { if (it.exists()) it.delete() }
                 return@withContext Result.failure(transformResult.exceptionOrNull() ?: Exception("Compact compression failed"))

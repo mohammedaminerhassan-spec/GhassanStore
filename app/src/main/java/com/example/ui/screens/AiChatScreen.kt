@@ -68,6 +68,10 @@ fun AiChatScreen(
     onNavigateToSubscription: () -> Unit
 ) {
     val isPremium by authViewModel.isPremium.collectAsStateWithLifecycle()
+    // Refresh from the server on every entry: the value used to be loaded only
+    // at login, so the AI assistant stayed locked after subscribing until an
+    // app restart.
+    LaunchedEffect(Unit) { authViewModel.refreshPremiumStatus() }
     val messages by aiViewModel.coachMessages.collectAsStateWithLifecycle()
     val isLoading by aiViewModel.isCoachLoading.collectAsStateWithLifecycle()
     val allProductsState by productViewModel.allProducts.collectAsStateWithLifecycle()

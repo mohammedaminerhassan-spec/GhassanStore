@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <vector>
 #include "../utils/JsonWrite.h"
+#include "../utils/JsonIn.h"
 using namespace drogon;
 namespace {
 std::string env(const char* k, const std::string& fallback = {}) {
@@ -174,8 +175,7 @@ std::string paypalAccessToken(::utils::HttpClient& http) {
                          "Authorization: Basic " + auth,
                          "Content-Type: application/x-www-form-urlencoded"});
                     if (r.code >= 200 && r.code < 300) {
-                        Json::Value j; std::string errs; Json::CharReaderBuilder rb;
-                        std::istringstream is(r.body);
+                        Json::Value j;
                         if (::utils::parseFast(r.body, j)) {
                             const std::string token = j.get("access_token", "").asString();
                             long expiresIn = 0;
@@ -284,7 +284,7 @@ void PaymentController::plans(const drogon::HttpRequestPtr&, std::function<void(
 void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     const std::string uid = authUser(req);
     if (uid.empty()) { cb(errorResponse(drogon::k401Unauthorized, "unauthorized")); return; }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     const std::string plan = j ? (*j).get("plan_id", "").asString() : "";
     const std::string amount = planAmount(plan);
     if (amount.empty()) { cb(errorResponse(drogon::k400BadRequest, "invalid_plan")); return; }
@@ -311,13 +311,12 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
         appCtx["return_url"] = env("PAYPAL_RETURN_URL", joinUrl(env("BASE_URL", ""), "payment/success"));
         appCtx["cancel_url"] = env("PAYPAL_CANCEL_URL", joinUrl(env("BASE_URL", ""), "payment/cancel"));
         payload["application_context"] = appCtx;
-        thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
-        auto r = http.postJson(paypalBase() + "/v2/checkout/orders", Json::writeString(wb, payload), token, true);
+        auto r = http.postJson(paypalBase() + "/v2/checkout/orders", ::utils::jsonString(payload), token, true);
         if (r.code < 200 || r.code >= 300) {
             try { LOG_ERROR << "PayPal create-order failed: HTTP " << r.code; } catch (...) {}
             return errorResponse(drogon::k502BadGateway, "paypal_create_order_failed");
         }
-        Json::Value body; std::string errs; std::istringstream is(r.body);
+        Json::Value body;
         if (!::utils::parseFast(r.body, body)) return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
         const std::string createdOrderId = body.get("id", "").asString();
         if (!validPaypalOrderId(createdOrderId)) return errorResponse(drogon::k502BadGateway, "paypal_order_id_missing");
@@ -359,7 +358,7 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
 void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     const std::string uid = authUser(req);
     if (uid.empty()) { cb(errorResponse(drogon::k401Unauthorized, "unauthorized")); return; }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     const std::string orderId = j ? (*j).get("order_id", "").asString() : "";
     if (orderId.empty()) { cb(errorResponse(drogon::k400BadRequest, "missing_order_id")); return; }
     if (!validPaypalOrderId(orderId)) { cb(errorResponse(drogon::k400BadRequest, "invalid_order_id")); return; }
@@ -387,7 +386,7 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
         if (token.empty()) return errorResponse(drogon::k503ServiceUnavailable, "paypal_unavailable");
         auto r = http.postJson(paypalBase() + "/v2/checkout/orders/" + orderId + "/capture", "{}", token, true);
         if (r.code < 200 || r.code >= 300) return errorResponse(drogon::k502BadGateway, "paypal_capture_failed");
-        Json::Value body; std::string errs; std::istringstream is(r.body);
+        Json::Value body;
         if (!::utils::parseFast(r.body, body))
             return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
         const std::string status = body.get("status", "").asString();
@@ -397,7 +396,12 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
         out["authoritative"] = true;
         if (status != "COMPLETED") {
             out["message"] = "paypal_order_not_completed";
-            return ::utils::jsonResponse(out);
+            // Must not be a 200 for the same reason as the verification failure
+            // below: a client that only inspects the status code would treat an
+            // uncaptured order as a successful purchase.
+            auto r = ::utils::jsonResponse(out);
+            r->setStatusCode(k402PaymentRequired);
+            return r;
         }
         long long capturedCents = -1;
         std::string capturedCurrency;
@@ -591,7 +595,7 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
         ::utils::HttpClient http;
         const auto token = paypalAccessToken(http);
         if (token.empty()) return errorResponse(drogon::k503ServiceUnavailable, "paypal_unavailable");
-        Json::Value event; std::string errs; std::istringstream is(payload);
+        Json::Value event;
         if (!::utils::parseFast(payload, event) || !event.isObject())
             return errorResponse(drogon::k400BadRequest, "invalid_json");
         Json::Value verify;
@@ -602,14 +606,13 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
         verify["transmission_time"] = transmissionTime;
         verify["webhook_id"] = webhookId;
         verify["webhook_event"] = event;
-        thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
         auto vr = http.postJson(paypalBase() + "/v1/notifications/verify-webhook-signature",
-                                Json::writeString(wb, verify), token, true);
+                                ::utils::jsonString(verify), token, true);
         if (vr.code < 200 || vr.code >= 300) {
             try { LOG_ERROR << "PayPal webhook verify transport failure: HTTP " << vr.code; } catch (...) {}
             return errorResponse(drogon::k502BadGateway, "webhook_verification_failed");
         }
-        Json::Value v; std::string verrs; std::istringstream vis(vr.body);
+        Json::Value v;
         if (!::utils::parseFast(vr.body, v) ||
             v.get("verification_status", "").asString() != "SUCCESS") {
             try { LOG_ERROR << "PayPal webhook signature REJECTED transmission=" << transmissionId; } catch (...) {}
@@ -699,8 +702,9 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                 // existing row instead of inserting a second one (ON CONFLICT
                 // DO NOTHING would have silently discarded the refund record).
                 auto updatedPay = trx->execSqlSync(
-                    "UPDATE payments SET status=$1 WHERE paypal_order_id=$2 AND status<>'refunded' RETURNING id",
-                    payStatus, orderId);
+                    "UPDATE payments SET status=$1, paypal_event_id=COALESCE(paypal_event_id,$3) "
+                    "WHERE paypal_order_id=$2 AND status<>'refunded' RETURNING id",
+                    payStatus, orderId, eventId);
                 if (updatedPay.empty()) {
                     trx->execSqlSync(
                         "INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_event_id,paypal_order_id) "

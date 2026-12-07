@@ -67,8 +67,6 @@ fun MerchantProfileScreen(
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val merchant by profileViewModel.visitingProfile.collectAsStateWithLifecycle()
-    val isPremium by profileViewModel.isPremium.collectAsStateWithLifecycle()
-    val subscriptionTier by profileViewModel.subscriptionTier.collectAsStateWithLifecycle()
     val profileLoading by profileViewModel.isProfileLoading.collectAsStateWithLifecycle()
     var isCreatingChat by remember { mutableStateOf(false) }
     LaunchedEffect(merchantId) {
@@ -162,15 +160,10 @@ fun MerchantProfileScreen(
     val isVerifiedMerchant = merchant?.isVerified == true
     val merchantBadgeText = when {
         isVerifiedMerchant -> if (lang == AppLanguage.ENGLISH) "Verified seller" else "بائع معتمد"
-        merchant?.hasSubscription == true || isPremium -> if (lang == AppLanguage.ENGLISH) "Premium seller" else "تاجر مميز"
+        merchant?.hasSubscription == true -> if (lang == AppLanguage.ENGLISH) "Premium seller" else "تاجر مميز"
         else -> if (lang == AppLanguage.ENGLISH) "Seller" else "تاجر"
     }
-    val merchantPhone = merchant?.phone ?: ""
-    val phoneInfo = "واتساب: $merchantPhone"
-    val averageRating = remember(activeProducts) {
-        if (activeProducts.isEmpty()) 4.8
-        else activeProducts.map { it.rating.toDouble() }.average().let { if (it.isNaN()) 4.8 else it }
-    }
+    val likedReelIds by reelViewModel.likedReelIds.collectAsStateWithLifecycle()
     if (profileLoading) {
         SkeletonProfileScreen()
         return
@@ -238,16 +231,17 @@ fun MerchantProfileScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(verifiedMerchantName, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LocalAppColors.current.onBackground)
-                if (isVerifiedMerchant || isPremium || merchant?.hasSubscription == true) {
+                if (isVerifiedMerchant || merchant?.hasSubscription == true) {
                     Box(
                         modifier = Modifier
                             .size(16.dp)
                             .background(
-                                when {
-                                    isPremium && subscriptionTier.isGold -> Brush.linearGradient(listOf(Color(0xFFF59E0B), Color(0xFFF97316)))
-                                    isPremium -> Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFF6366F1)))
-                                    else -> Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF2563EB)))
-                                },
+                                // The badge describes THIS merchant, never the
+                                // viewer's own subscription.
+                                if (merchant?.hasSubscription == true)
+                                    Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFF6366F1)))
+                                else
+                                    Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF2563EB))),
                                 CircleShape
                             ),
                         contentAlignment = Alignment.Center
@@ -364,7 +358,11 @@ fun MerchantProfileScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             items(activeReels, key = { it.id }) { reel ->
-                                ReelProfileThumbnail(reel = reel) {
+                                ReelProfileThumbnail(
+                                    reel = reel,
+                                    isLiked = reel.id in likedReelIds,
+                                    onLike = { reelViewModel.toggleLike(reel.id, null) }
+                                ) {
                                     onReelClick(reel.id)
                                 }
                             }
@@ -388,11 +386,11 @@ fun MerchantProfileScreen(
                                     fontSize = 14.sp
                                 )
                                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.3f))
-                                val displayPhone = merchant?.phone ?: user?.phone ?: "غير محدد"
+                                val displayPhone = merchant?.phone?.takeIf { it.isNotBlank() } ?: "غير محدد"
                                 StoreInfoRow(Icons.Default.Phone, "رقم الهاتف (واتساب)", displayPhone, Color(0xFF25D366))
-                                val displayResponse = remember(merchant?.id) { prefs.getString("store_response_${merchant?.id ?: user?.id}", null) ?: prefs.getString("merchant_response_${merchant?.id ?: user?.id}", null) ?: "يرد خلال ساعات" }
+                                val displayResponse = remember(merchant?.id) { prefs.getString("store_response_${merchant?.id}", null) ?: prefs.getString("merchant_response_${merchant?.id}", null) ?: "يرد خلال ساعات" }
                                 StoreInfoRow(Icons.Default.Schedule, "أوقات الاستجابة", displayResponse, Color(0xFF8B5CF6))
-                                val displayPayment = remember(merchant?.id) { prefs.getString("store_payment_${merchant?.id ?: user?.id}", null) ?: prefs.getString("merchant_payment_${merchant?.id ?: user?.id}", null) ?: "الدفع عند الاستلام / تحويل بنكي" }
+                                val displayPayment = remember(merchant?.id) { prefs.getString("store_payment_${merchant?.id}", null) ?: prefs.getString("merchant_payment_${merchant?.id}", null) ?: "الدفع عند الاستلام / تحويل بنكي" }
                                 StoreInfoRow(Icons.Default.Payment, "طريقة الدفع", displayPayment, Color(0xFF10B981))
                                 StoreInfoRow(Icons.Default.VerifiedUser, "حالة الحساب", merchantBadgeText, Color(0xFF3B82F6))
                             }
@@ -488,11 +486,10 @@ private fun ProductProfileThumbnail(
 @Composable
 private fun ReelProfileThumbnail(
     reel: com.example.data.database.ReelEntity,
+    isLiked: Boolean,
+    onLike: () -> Unit,
     onClick: () -> Unit
 ) {
-    val reelViewModel: com.example.ui.viewmodel.ReelViewModel = hiltViewModel()
-    val likedReelIds by reelViewModel.likedReelIds.collectAsStateWithLifecycle()
-    val isLiked = reel.id in likedReelIds
     Box(
         modifier = Modifier
             .aspectRatio(1f)
@@ -518,7 +515,7 @@ private fun ReelProfileThumbnail(
                 Text("${reel.viewsCount}", color = Color.White, fontSize = 10.sp)
             }
         }
-        IconButton(onClick = { reelViewModel.toggleLike(reel.id, null) }, modifier = Modifier.align(Alignment.TopEnd).size(30.dp)) {
+        IconButton(onClick = onLike, modifier = Modifier.align(Alignment.TopEnd).size(30.dp)) {
             Icon(
                 if (isLiked) Icons.Filled.Favorite else Icons.Default.FavoriteBorder,
                 "Like", tint = if (isLiked) Color.Red else Color.White

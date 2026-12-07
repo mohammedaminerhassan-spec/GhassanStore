@@ -75,7 +75,6 @@ fun HomeScreen(
     val orders by ordersViewModel.orders.collectAsStateWithLifecycle()
     val ordersCount = orders.size
     val serverSearchQuery by productViewModel.searchQuery.collectAsStateWithLifecycle()
-    val pagedProducts = productViewModel.pagedProducts.collectAsLazyPagingItems()
     val bannerContext = LocalContext.current
     val isOffline by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(bannerContext)) {
         val cm = bannerContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -96,7 +95,8 @@ fun HomeScreen(
     LaunchedEffect(searchQuery) {
         delay(300)
         productViewModel.setSearchQuery(searchQuery)
-        if (searchQuery.trim().length >= 2) productViewModel.addSearchQuery(searchQuery.trim())
+        // The search history is recorded on submit / suggestion click, not on
+        // every debounce: typing "ip" -> "iph" -> "ipho" stored three entries.
     }
     var activeCategory by rememberSaveable { mutableStateOf("الكل") }
     val localProductsFlow = remember(activeCategory) {
@@ -204,6 +204,15 @@ fun HomeScreen(
                         }
                     },
                     singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Search
+                    ),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                        onSearch = {
+                            val q = searchQuery.trim()
+                            if (q.length >= 2) productViewModel.addSearchQuery(q)
+                        }
+                    ),
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -217,6 +226,10 @@ fun HomeScreen(
             }
             if (serverSearchQuery.isNotBlank()) {
                 item {
+                    // Collected only while the server-search row is on screen:
+                    // the pager used to run for every Home visit even with an
+                    // empty query.
+                    val pagedProducts = productViewModel.pagedProducts.collectAsLazyPagingItems()
                     androidx.compose.foundation.lazy.LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -233,10 +246,24 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        pagedProducts.apply {
-                            when {
-                                loadState.refresh is androidx.paging.LoadState.Loading -> item { Box(modifier = Modifier.size(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary) } }
-                                loadState.append is androidx.paging.LoadState.Loading -> item { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp)) }
+                        when {
+                            pagedProducts.loadState.refresh is androidx.paging.LoadState.Loading ->
+                                item { Box(modifier = Modifier.size(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary) } }
+                            pagedProducts.loadState.refresh is androidx.paging.LoadState.Error ->
+                                item {
+                                    TextButton(onClick = { pagedProducts.retry() }) {
+                                        Text("تعذر التحميل — إعادة المحاولة")
+                                    }
+                                }
+                        }
+                        if (pagedProducts.loadState.append is androidx.paging.LoadState.Loading) {
+                            item { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp)) }
+                        }
+                        if (pagedProducts.loadState.append is androidx.paging.LoadState.Error) {
+                            item {
+                                TextButton(onClick = { pagedProducts.retry() }) {
+                                    Text("تعذر تحميل المزيد — إعادة المحاولة")
+                                }
                             }
                         }
                     }
@@ -312,6 +339,18 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     ProductGridShimmer(count = 6)
                 }
+            } else if (usePagedFeed && localPagedProducts.itemCount == 0 &&
+                       localPagedProducts.loadState.refresh is androidx.paging.LoadState.Error) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("تعذر تحميل المنتجات", color = LocalAppColors.current.onBackground)
+                        TextButton(onClick = { localPagedProducts.retry() }) { Text("إعادة المحاولة") }
+                    }
+                }
             } else if ((usePagedFeed && localPagedProducts.itemCount == 0 && !isLoading) ||
                        (!usePagedFeed && filteredProducts.isEmpty())) {
                 item { EmptyProductsState(showOnlyFavorites = showOnlyFavorites) }
@@ -377,9 +416,11 @@ fun HomeScreen(
                 if (usePagedFeed) {
                     items(
                         (localPagedProducts.itemCount + 1) / 2,
-                        key = { rowIndex ->
-                            "paged_product_row_" + (localPagedProducts.peek(rowIndex * 2)?.id ?: rowIndex.toString())
-                        }
+                        // Stable key by row index. Keying on the peeked product id
+                        // changed as soon as a paging placeholder resolved, which
+                        // disposed and recreated every row (lost scroll state and
+                        // animations).
+                        key = { rowIndex -> "paged_product_row_$rowIndex" }
                     ) { rowIndex ->
                         val firstIndex = rowIndex * 2
                         val first = localPagedProducts[firstIndex]
@@ -421,6 +462,14 @@ fun HomeScreen(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                                 contentAlignment = Alignment.Center
                             ) { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary) }
+                        }
+                    }
+                    if (localPagedProducts.loadState.append is androidx.paging.LoadState.Error) {
+                        item {
+                            TextButton(
+                                onClick = { localPagedProducts.retry() },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("تعذر تحميل المزيد — إعادة المحاولة") }
                         }
                     }
                     if (
@@ -489,13 +538,16 @@ data class BannerData(
 fun HeroBannerCarousel(onBannerClick: (String) -> Unit = {}) {
     // Keyed on the colour scheme so switching light/dark refreshes the banner
     // gradients instead of keeping stale colours from the first composition.
-    val banners = remember(MaterialTheme.colorScheme) {
+    // The scheme is read here, in composable context: reading
+    // MaterialTheme.colorScheme inside remember{} is illegal.
+    val scheme = MaterialTheme.colorScheme
+    val banners = remember(scheme) {
         listOf(
             BannerData(
                 title = "تسوق كل ما تحتاجه\nمن المغرب",
                 subtitle = "ادعم تجارنا المحليين",
                 cta = "اكتشف الآن",
-                gradient = listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer),
+                gradient = listOf(scheme.primary, scheme.primaryContainer),
                 drawableRes = com.example.R.drawable.banner_shop,
                 category = "الكل"
             ),
@@ -503,7 +555,7 @@ fun HeroBannerCarousel(onBannerClick: (String) -> Unit = {}) {
                 title = "أحدث الإلكترونيات\nبأسعار مميزة",
                 subtitle = "اكتشف الأجهزة والإلكترونيات",
                 cta = "تسوق الآن",
-                gradient = listOf(MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer),
+                gradient = listOf(scheme.secondary, scheme.secondaryContainer),
                 drawableRes = com.example.R.drawable.banner_electronics,
                 category = "إلكترونيات"
             ),
@@ -511,7 +563,7 @@ fun HeroBannerCarousel(onBannerClick: (String) -> Unit = {}) {
                 title = "أزياء عصرية\nلكل المناسبات",
                 subtitle = "تشكيلة واسعة من الملابس",
                 cta = "تصفح المجموعة",
-                gradient = listOf(MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.tertiaryContainer),
+                gradient = listOf(scheme.tertiary, scheme.tertiaryContainer),
                 drawableRes = com.example.R.drawable.banner_fashion,
                 category = "ملابس"
             ),
@@ -519,7 +571,7 @@ fun HeroBannerCarousel(onBannerClick: (String) -> Unit = {}) {
                 title = "لمنزلك الأحلام\nكل ما تحتاجه",
                 subtitle = "أثاث وديكور واحتياجات يومية",
                 cta = "اكتشف المنتجات",
-                gradient = listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer),
+                gradient = listOf(scheme.primary, scheme.primaryContainer),
                 drawableRes = com.example.R.drawable.banner_home_deals,
                 category = "منازل"
             )
@@ -865,13 +917,14 @@ fun CategoryRow(
     lang: AppLanguage
 ) {
     val surfaceVariant = LocalAppColors.current.surfaceVariant
-    val categories = remember(surfaceVariant) {
+    val primary = MaterialTheme.colorScheme.primary
+    val categories = remember(surfaceVariant, primary) {
         listOf(
-            CategoryData("سيارات", Icons.Default.DirectionsCar, MaterialTheme.colorScheme.primary, surfaceVariant),
-            CategoryData("إلكترونيات", Icons.Default.PhoneAndroid, MaterialTheme.colorScheme.primary, surfaceVariant),
-            CategoryData("ملابس", Icons.Default.Checkroom, MaterialTheme.colorScheme.primary, surfaceVariant),
-            CategoryData("منازل", Icons.Default.Home, MaterialTheme.colorScheme.primary, surfaceVariant),
-            CategoryData("المزيد", Icons.Default.GridView, MaterialTheme.colorScheme.primary, surfaceVariant)
+            CategoryData("سيارات", Icons.Default.DirectionsCar, primary, surfaceVariant),
+            CategoryData("إلكترونيات", Icons.Default.PhoneAndroid, primary, surfaceVariant),
+            CategoryData("ملابس", Icons.Default.Checkroom, primary, surfaceVariant),
+            CategoryData("منازل", Icons.Default.Home, primary, surfaceVariant),
+            CategoryData("المزيد", Icons.Default.GridView, primary, surfaceVariant)
         )
     }
     Column {

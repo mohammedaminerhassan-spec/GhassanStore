@@ -234,6 +234,7 @@ interface ShopDao {
     suspend fun clearAllData() {
         clearProducts()
         clearReels()
+        clearReelOutbox()
         clearMerchants()
         clearChatHistory()
         clearComments()
@@ -284,6 +285,9 @@ interface ShopDao {
     fun getAllReels(): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels WHERE id = :id")
     suspend fun getReelById(id: String): ReelEntity?
+    // Batch lookup for a whole page (avoids one query per reel).
+    @Query("SELECT * FROM reels WHERE id IN (:ids)")
+    suspend fun getReelsByIds(ids: List<String>): List<ReelEntity>
     @Query("SELECT * FROM reels WHERE id = :id LIMIT 1")
     fun observeReelById(id: String): Flow<ReelEntity?>
     @Query("SELECT * FROM reels WHERE id IN (:ids) ORDER BY dateAdded DESC LIMIT 500")
@@ -364,6 +368,9 @@ interface ShopDao {
     fun getRecentMessages(conversationId: String, limit: Int = 60): Flow<List<MessageEntity>>
     @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
     suspend fun findMessageById(id: String): MessageEntity?
+    // One query for a whole page instead of one findMessageById() per message.
+    @Query("SELECT id FROM messages WHERE id IN (:ids)")
+    suspend fun findExistingMessageIds(ids: List<String>): List<String>
     @Query("SELECT MAX(conversationSeq) FROM messages WHERE conversationId = :conversationId")
     suspend fun maxConversationSeq(conversationId: String): Long?
     @Query("SELECT conversationSeq FROM messages WHERE conversationId = :conversationId AND conversationSeq > 0 ORDER BY conversationSeq DESC LIMIT 1")
@@ -434,6 +441,8 @@ interface ShopDao {
     suspend fun updateReelOutboxProductId(oldProductId: String, newProductId: String, now: Long = System.currentTimeMillis())
     @Query("DELETE FROM reel_outbox WHERE id = :id")
     suspend fun deleteReelOutbox(id: String)
+    @Query("DELETE FROM reel_outbox")
+    suspend fun clearReelOutbox()
     @Query("SELECT COUNT(*) FROM reel_outbox WHERE status IN ('PENDING','UPLOADING')")
     fun getPendingReelOutboxCount(): Flow<Int>
 }

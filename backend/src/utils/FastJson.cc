@@ -58,12 +58,15 @@ bool FastDoc::load(std::string_view text) {
     if (text.empty()) return false;
     buf_ = simdjson::padded_string(text.data(), text.size());
     auto& parser = localParser();
-    auto parsed = parser.parse(buf_.data(), buf_.size());
-    if (parsed.error()) {
-        err_ = simdjson::error_message(parsed.error());
+    // parse_into_document() keeps the parser (and its capacity) reusable while
+    // doc_ owns the result: el_ must not point into a parser that the next
+    // parse on this thread overwrites.
+    const auto parseError = parser.parse_into_document(doc_, buf_.data(), buf_.size());
+    if (parseError) {
+        err_ = simdjson::error_message(parseError);
         return false;
     }
-    el_ = parsed.value_unsafe();
+    el_ = doc_.root();
     if (el_.type() == simdjson::dom::element_type::ARRAY ||
         el_.type() == simdjson::dom::element_type::OBJECT) {
         ok_ = true;

@@ -94,6 +94,9 @@ class ReelUploadWorker @AssistedInject constructor(
         }
         Log.i(TAG, "Processing reel outbox id=$reelId attempt=$attempts status=${outbox.status}")
         runCatching {
+            // targetSdk 34+ rejects a foreground service without its type.
+            val fgsType = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q)
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
             setForeground(
                 androidx.work.ForegroundInfo(
                     (reelId.hashCode() and 0xFFFF) + 1,
@@ -102,7 +105,8 @@ class ReelUploadWorker @AssistedInject constructor(
                         .setSmallIcon(android.R.drawable.stat_sys_upload)
                         .setOngoing(true)
                         .setProgress(0, 0, true)
-                        .build()
+                        .build(),
+                    fgsType
                 )
             )
         }.onFailure { Log.w(TAG, "setForeground failed for reel=$reelId: ${it.message}") }
@@ -114,7 +118,7 @@ class ReelUploadWorker @AssistedInject constructor(
                 shopDao.markReelOutboxRetryable(reelId, "missing_auth_token")
                 return Result.retry()
             }
-            val remoteVideo = shopRepository.uploadToCdn(outbox.localVideoUri)
+            val remoteVideo = shopRepository.uploadToCdn(outbox.localVideoUri, kind = "reel")
             if (remoteVideo.isBlank()) {
                 Log.w(TAG, "CDN upload returned empty URL for reel=$reelId")
                 if (attempts + 1 >= MAX_RETRIES) {
@@ -130,7 +134,7 @@ class ReelUploadWorker @AssistedInject constructor(
                 val thumbUri = android.net.Uri.parse(outbox.localVideoUri)
                 val thumbResult = FFmpegEngine.generateThumbnail(workerContext, thumbUri, 1f)
                 if (thumbResult.isSuccess) {
-                    remoteThumbnail = shopRepository.uploadToCdn(thumbResult.getOrThrow().absolutePath)
+                    remoteThumbnail = shopRepository.uploadToCdn(thumbResult.getOrThrow().absolutePath, kind = "reel")
                     if (remoteThumbnail.isBlank()) remoteThumbnail = ""
                 }
             } catch (e: Exception) {
@@ -148,7 +152,7 @@ class ReelUploadWorker @AssistedInject constructor(
             try {
                 for (frame in sampledFrames) {
                     val frameUrl = try {
-                        shopRepository.uploadToCdn(android.net.Uri.fromFile(frame).toString())
+                        shopRepository.uploadToCdn(android.net.Uri.fromFile(frame).toString(), kind = "reel")
                     } finally {
                         runCatching { frame.delete() }
                     }

@@ -131,13 +131,14 @@ fun DashboardScreen(
     val merchantProductsCount = dashboardOverview?.totals?.products
         ?: currentUser?.productsCount
         ?: 0
-    val merchantReelsCount = currentUser?.reelsCount ?: allReelsState.size
     val allProducts = remember(allProductsState, currentUser) {
         allProductsState.filter { it.merchantId == currentUser?.id }
     }
     val allReels = remember(allReelsState, currentUser) {
         allReelsState.filter { it.merchantId == currentUser?.id }
     }
+    // Fall back to THIS merchant's bounded cache, not every merchant's reels.
+    val merchantReelsCount = currentUser?.reelsCount ?: allReels.size
     val totalViews = remember(allReels) { allReels.sumOf { it.viewsCount } }
     val totalLikes = remember(allReels) { allReels.sumOf { it.likesCount } }
     val totalProductsLikes = remember(allProducts) { allProducts.sumOf { it.likes } }
@@ -146,8 +147,10 @@ fun DashboardScreen(
     val chartData = remember(dashboardOverview) {
         buildChartData(dashboardOverview?.series ?: emptyList())
     }
-    val periodViews = dashboardOverview?.totals?.views ?: totalViews.toLong()
-    val periodFavorites = dashboardOverview?.totals?.favorites ?: combinedLikes.toLong()
+    // Only claim "period" numbers when the overview actually has them; the
+    // lifetime totals are labelled separately in the UI.
+    val periodViews = dashboardOverview?.totals?.views
+    val periodFavorites = dashboardOverview?.totals?.favorites
     Column(
         modifier = modifier.fillMaxSize().background(LocalAppColors.current.background)
     ) {
@@ -210,8 +213,8 @@ fun DashboardScreen(
                     isConnected = isConnected,
                     followersCount = currentUser?.followersCount ?: 0,
                     totalViews = totalViews,
-                    periodViews = periodViews,
-                    periodFavorites = periodFavorites
+                    periodViews = periodViews ?: 0L,
+                    periodFavorites = periodFavorites ?: 0L
                 )
             }
             // Every section is its own lazy item now. They used to be nested

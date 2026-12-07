@@ -32,7 +32,9 @@ data class ProductAddResult(
     val savedLocally: Boolean
 )
 
-private const val PRODUCT_PAGE_SIZE = 50
+// Must match the backend's page cap (ProductController clamps limit to 40);
+// asking for 50 silently produced 40-item pages.
+private const val PRODUCT_PAGE_SIZE = 40
 
 class ProductStore(
     private val shopDao: ShopDao,
@@ -260,6 +262,21 @@ class ProductStore(
         )
     }
     suspend fun updateProduct(product: ProductEntity): Boolean = withContext(Dispatchers.IO) {
+        // A freshly picked image is still content:// or file:// : upload it
+        // first so a device-local URI never reaches the server database where
+        // no other user could render it.
+        var remoteLogo = product.logoUri
+        if (remoteLogo.startsWith("content://") || remoteLogo.startsWith("file://")) {
+            remoteLogo = media.uploadToCdn(remoteLogo)
+            if (remoteLogo.isBlank()) return@withContext false
+        }
+        val remoteImageParts = mutableListOf<String>()
+        for (part in product.imagesUris.split(',').map { it.trim() }.filter { it.isNotEmpty() }) {
+            val remote = if (part.startsWith("content://") || part.startsWith("file://"))
+                media.uploadToCdn(part) else part
+            if (remote.isBlank()) return@withContext false
+            remoteImageParts.add(remote)
+        }
         val responseState = try {
             val body = com.example.data.ai.dto.UpdateProductRequest(
                 title = product.title,
@@ -267,8 +284,8 @@ class ProductStore(
                 category = product.category,
                 price = product.price,
                 quantity = product.quantity,
-                logoUri = product.logoUri,
-                imagesUris = product.imagesUris
+                logoUri = remoteLogo,
+                imagesUris = remoteImageParts.joinToString(",")
             )
             val resp = aiApiService.updateProductOnServer(product.id, body)
             if (!resp.isSuccessful) null else resp.body()
@@ -331,8 +348,8 @@ class ProductStore(
                                 barcodeValue = dto.barcodeValue,
                                 barcodeImageUri = dto.barcodeImageUri,
                                 barcodeType = dto.barcodeType,
-                                isVisible = dto.isVisible,
-                                moderationStatus = dto.moderationStatus
+                                isVisible = dto.isVisible ?: false,
+                                moderationStatus = dto.moderationStatus ?: "unknown"
                             ).resolved()
                             shopDao.insertProduct(entity)
                         }
@@ -385,8 +402,8 @@ class ProductStore(
                 barcodeValue = dto.barcodeValue,
                 barcodeImageUri = dto.barcodeImageUri,
                 barcodeType = dto.barcodeType,
-                isVisible = dto.isVisible,
-                moderationStatus = dto.moderationStatus
+                isVisible = dto.isVisible ?: false,
+                moderationStatus = dto.moderationStatus ?: "unknown"
             ).resolved()
             shopDao.insertProduct(entity)
             entity
@@ -394,13 +411,14 @@ class ProductStore(
             throw e
         } catch (_: Exception) { local }
     }
-    suspend fun deleteProduct(id: String) {
+    suspend fun deleteProduct(id: String): Boolean {
         val user = session.currentUserValue()
         val deletedOnServer = try {
             aiApiService.deleteProductOnServer(id).isSuccessful
         } catch (_: Exception) { false }
         if (!deletedOnServer) {
-            return
+            // Offline / server error: keep the local row so the user can retry.
+            return false
         }
         shopDao.deleteProductById(id)
         if (user != null) {
@@ -408,6 +426,7 @@ class ProductStore(
             shopDao.insertMerchant(updated)
             session.setCurrentUser(updated)
         }
+        return true
     }
     suspend fun syncProductsFromServer(
         maxPages: Int = 1,
@@ -527,8 +546,8 @@ class ProductStore(
                             barcodeValue = dto.barcodeValue,
                             barcodeImageUri = dto.barcodeImageUri,
                             barcodeType = dto.barcodeType,
-                            isVisible = dto.isVisible,
-                            moderationStatus = dto.moderationStatus
+                            isVisible = dto.isVisible ?: false,
+                            moderationStatus = dto.moderationStatus ?: "unknown"
                         ).resolved()
                     )
                 } else {
@@ -560,8 +579,8 @@ class ProductStore(
                         barcodeValue = dto.barcodeValue.ifBlank { existing.barcodeValue },
                         barcodeImageUri = dto.barcodeImageUri.ifBlank { existing.barcodeImageUri },
                         barcodeType = dto.barcodeType.ifBlank { existing.barcodeType },
-                        isVisible = dto.isVisible,
-                        moderationStatus = dto.moderationStatus
+                        isVisible = dto.isVisible ?: existing.isVisible,
+                        moderationStatus = dto.moderationStatus ?: existing.moderationStatus
                     ).resolved())
                 }
             }

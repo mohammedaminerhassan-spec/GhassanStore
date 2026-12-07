@@ -314,7 +314,7 @@ class ShopViewModel @Inject constructor(
     fun checkSubscriptionStatus(onSuccess: (() -> Unit)? = null) =
         paypal.checkSubscriptionStatus(onSuccess)
     fun deepLinkCapturePayPal(orderId: String) = paypal.deepLinkCapturePayPal(orderId)
-    fun cancelSubscription() = paypal.cancelSubscription()
+    fun cancelSubscription(onDone: ((Boolean) -> Unit)? = null) = paypal.cancelSubscription(onDone)
     fun inspectAndGenerateAd(
         title: String,
         category: String,

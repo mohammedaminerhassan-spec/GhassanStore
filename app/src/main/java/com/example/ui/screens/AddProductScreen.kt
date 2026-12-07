@@ -90,7 +90,9 @@ fun AddProductScreen(
             return@rememberLauncherForActivityResult
         }
         val picked = uris.map { it.toString() }.take(remaining)
-        productImages = productImages + picked
+        // Distinct: LazyRow uses the URI as its item key, and picking the same
+        // image twice used to throw "Key was already used".
+        productImages = (productImages + picked).distinct()
         if (uris.size > remaining) {
             Toast.makeText(context, "تمت إضافة $remaining صورة فقط (الحد $kMaxProductImages)", Toast.LENGTH_SHORT).show()
         }

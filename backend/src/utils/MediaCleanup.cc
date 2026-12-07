@@ -554,6 +554,12 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
         db->execSqlSync(
             "UPDATE media_assets SET deleted_at = created_at + make_interval(days => $1::int) "
             "WHERE deleted_at IS NULL AND purged_at IS NULL AND ref_table = '' AND ref_id = '' "
+            // Only kinds whose attach-to-owner step is guaranteed: product and
+            // reel media are bound to their row when it is created. Chat,
+            // comment and avatar media are still referenced by their message /
+            // comment / merchant rows while ref_table stays empty, so an
+            // age-based purge would delete bytes that are still in use.
+            "AND kind IN ('product','reel') "
             "AND created_at < NOW() - make_interval(days => $2::int)",
             retain, grace);
     } catch (...) {}

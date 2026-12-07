@@ -13,7 +13,6 @@ using namespace drogon;
 namespace {
 struct ReadinessProbe {
     Json::Value body;
-    bool ready = false;
     std::chrono::steady_clock::time_point at{};
     // True while one caller is running the real probe. Other callers wait for
     // it instead of being handed the previous (expired) body.
@@ -94,7 +93,6 @@ drogon::HttpResponsePtr probeResponse() {
             {
                 std::lock_guard<std::mutex> lk(g_probeMtx);
                 g_probe.body = probed;
-                g_probe.ready = probed["status"].asString() == "ready";
                 g_probe.at = std::chrono::steady_clock::now();
                 g_probe.refreshing = false;
             }

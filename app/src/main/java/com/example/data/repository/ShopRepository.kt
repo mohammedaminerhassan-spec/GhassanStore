@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
-enum class LoginResult { SUCCESS, INVALID_GMAIL, USER_NOT_FOUND, WRONG_PASSWORD, GOOGLE_ACCOUNT, NETWORK_ERROR }
+enum class LoginResult { SUCCESS, INVALID_GMAIL, USER_NOT_FOUND, WRONG_PASSWORD, GOOGLE_ACCOUNT, NETWORK_ERROR, ACCOUNT_SUSPENDED, TOO_MANY_REQUESTS }
 enum class SignupResult { SUCCESS, INVALID_GMAIL, ALREADY_EXISTS, WEAK_PASSWORD, NETWORK_ERROR }
 @Singleton
 class ShopRepository @Inject constructor(
@@ -222,8 +222,8 @@ class ShopRepository @Inject constructor(
         privateMedia: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
     ): String? = media.uploadMedia(fileUri, mimeType, privateMedia, onProgress)
-    suspend fun uploadToCdn(localUri: String, onProgress: ((Float) -> Unit)? = null): String =
-        media.uploadToCdn(localUri, onProgress)
+    suspend fun uploadToCdn(localUri: String, kind: String = "product", onProgress: ((Float) -> Unit)? = null): String =
+        media.uploadToCdn(localUri, kind, onProgress)
     suspend fun createReelOnServer(
         reelId: String,
         productId: String,

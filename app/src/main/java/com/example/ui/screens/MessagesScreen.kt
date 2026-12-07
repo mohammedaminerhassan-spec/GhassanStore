@@ -49,6 +49,8 @@ fun MessagesScreen(
     var searchQuery by remember { mutableStateOf("") }
     val conversations by chatViewModel.conversations.collectAsStateWithLifecycle()
     val isLoading by chatViewModel.isLoading.collectAsStateWithLifecycle()
+    // A failed load used to render the empty state with no explanation.
+    val error by chatViewModel.error.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         chatViewModel.fetchConversations()
     }
@@ -207,6 +209,15 @@ fun MessagesScreen(
         }
         if (isLoading) {
             MessagesLoadingState()
+        } else if (error != null && conversations.isEmpty()) {
+            ErrorState(
+                message = error ?: "",
+                onRetry = {
+                    chatViewModel.clearError()
+                    chatViewModel.fetchConversations()
+                },
+                modifier = Modifier.fillMaxSize()
+            )
         } else {
             AnimatedContent(
                 targetState = filteredConversations.isEmpty(),

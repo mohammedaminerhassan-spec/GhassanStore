@@ -13,6 +13,8 @@
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
 #include "../utils/JsonWrite.h"
+#include "../utils/JsonIn.h"
+#include "../utils/FastJson.h"
 #include "../utils/ModerationRunner.h"
 #include <sstream>
 #include <algorithm>
@@ -520,27 +522,18 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
         } catch (...) {}
         return;
     }
-    Json::Value j;
-    std::string errs;
-    // The frame is parsed on the WebSocket's event-loop thread. Copying it
-    // into an istringstream and rebuilding a CharReaderBuilder for every
-    // message cost hundreds of microseconds of pure CPU on the I/O thread per
-    // frame; a shared reader and a direct parse over the buffer do not.
-    static thread_local const Json::CharReaderBuilder kWsReader = [] {
-        Json::CharReaderBuilder b;
-        b["collectComments"] = false;
-        b["allowComments"] = false;
-        b["failIfExtra"] = false;
-        return b;
-    }();
-    std::unique_ptr<Json::CharReader> wsReader(kWsReader.newCharReader());
     auto sendWsError = [&wsConn](const std::string& code) {
         try {
             Json::Value e; e["type"] = "error"; e["error"] = code;
             if (wsConn && wsConn->connected()) wsConn->send(jsonCompact(e));
         } catch (...) {}
     };
-    if (!wsReader->parse(message.data(), message.data() + message.size(), &j, &errs)) { sendWsError("invalid_json"); return; }
+    // The frame is parsed on the WebSocket's event-loop thread with simdjson:
+    // no istringstream copy and no jsoncpp tree per frame. The parsed view owns
+    // its buffer, so moving `message` into the async ban-check below is safe.
+    const auto parsed = ::utils::JsonIn::parse(message);
+    if (!parsed) { sendWsError("invalid_json"); return; }
+    const ::utils::JsonIn j = *parsed;
     const auto ctx = wsConn->getContext<WsCtx>();
     const std::string senderId = ctx ? ctx->userId : std::string{};
     if (senderId.empty()) { try { if (wsConn && wsConn->connected()) wsConn->forceClose(); } catch (...) {} return; }
@@ -739,7 +732,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
     if (!fileSizeOk) { sendWsError("file_too_large"); return; }
     const std::string mimeType = j.get("mimeType", j.get("mime_type", "")).asString();
     const std::string thumbnailUrl = j.get("thumbnailUrl", j.get("thumbnail_url", "")).asString();
-    const std::string productJson = j.isMember("product") && j["product"].isObject() ? jsonCompact(j["product"]) : std::string{};
+    const std::string productJson = j.isMember("product") && j["product"].isObject() ? jsonCompact(j["product"].toValue()) : std::string{};
     // A shared product is a small object (id, title, price, currency, image).
     // The old 64 KB ceiling allowed a single frame to carry a 64 KB blob,
     // which was then stored, broadcast and parsed on every reader.
@@ -756,7 +749,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
     }
     std::string locationJson;
     if (mType == "location") {
-        const Json::Value& src = j.isMember("location") && j["location"].isObject() ? j["location"] : j;
+        const auto& src = j.isMember("location") && j["location"].isObject() ? j["location"] : j;
         Json::Value loc;
         double lat = 0, lng = 0;
         std::string address, name;
@@ -946,33 +939,16 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                 out["message"]["mimeType"] = mimeType;
                 out["message"]["thumbnailUrl"] = thumbnailUrl;
                 const std::string blob = locationJson.empty() ? productJson : locationJson;
-    // The broadcast frame is built on the event-loop thread, so the two
-    // embedded blobs are parsed with a shared reader and without copying them
-    // through an istringstream first.
+    // The broadcast frame is built on the event-loop thread; the two embedded
+    // blobs are parsed with simdjson instead of a fresh jsoncpp reader.
     if (!blob.empty()) {
-        auto pv = Json::Value();
-        std::string perr;
-        static thread_local const Json::CharReaderBuilder kBlobReader = [] {
-            Json::CharReaderBuilder b;
-            b["collectComments"] = false;
-            b["allowComments"] = false;
-            return b;
-        }();
-        std::unique_ptr<Json::CharReader> blobReader(kBlobReader.newCharReader());
-        if (blobReader->parse(blob.data(), blob.data() + blob.size(), &pv, &perr) && pv.isObject())
+        Json::Value pv;
+        if (::utils::parseFast(blob, pv) && pv.isObject())
             out["message"]["product"] = pv;
     }
     if (mType == "location" && !locationJson.empty()) {
-        auto lv = Json::Value();
-        std::string lerr;
-        static thread_local const Json::CharReaderBuilder kLocReader = [] {
-            Json::CharReaderBuilder b;
-            b["collectComments"] = false;
-            b["allowComments"] = false;
-            return b;
-        }();
-        std::unique_ptr<Json::CharReader> locReader(kLocReader.newCharReader());
-        if (locReader->parse(locationJson.data(), locationJson.data() + locationJson.size(), &lv, &lerr) && lv.isObject())
+        Json::Value lv;
+        if (::utils::parseFast(locationJson, lv) && lv.isObject())
             out["message"]["location"] = lv;
     }
                 out["message"]["conversation_seq"] = Json::Int64(result.sequence);
@@ -1006,7 +982,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                                     Json::Value extra;
                                     extra["conversation_id"] = cid;
                                     extra["sender_id"] = sid;
-                                    thread_local Json::StreamWriterBuilder ewb; ewb["indentation"] = "";
                                     std::vector<std::string> toks;
                                     toks.reserve(tokRows.size());
                                     for (const auto& row : tokRows) {
@@ -1033,7 +1008,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                                     if (sname.empty()) sname = "Ghassanstore";
                                     extra["sender_name"] = sname;
                                     extra["sender_avatar"] = savatar;
-                                    const std::string ej = Json::writeString(ewb, extra);
+                                    const std::string ej = ::utils::jsonString(extra);
                                     g_fcm->sendBatch(toks, sname, preview, "new_message", ej);
                                 } catch (...) {}
                             });

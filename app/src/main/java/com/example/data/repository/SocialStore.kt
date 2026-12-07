@@ -52,7 +52,7 @@ class SocialStore(
         var uploadedImageUrl = ""
         if (imageUri != null) {
             try {
-                val raw = media.uploadToCdn(imageUri.toString())
+                val raw = media.uploadToCdn(imageUri.toString(), kind = "comment")
                 uploadedImageUrl = if (raw.startsWith("http://") || raw.startsWith("https://") ||
                     raw.startsWith("/uploads/") || raw.startsWith("/api/v1/media/")) raw else ""
                 if (uploadedImageUrl.isBlank()) {
@@ -101,12 +101,16 @@ class SocialStore(
                         }
                     } else {
                         android.util.Log.w("ShopRepo", "addReelComment parse failed (empty id) reel=$reelId")
+                        // Never leave the optimistic row looking like a sent comment.
+                        try { shopDao.deleteCommentById(commentId) } catch (_: Exception) {}
                     }
                 } else {
                     android.util.Log.w("ShopRepo", "addReelComment HTTP ${resp.code()} reel=$reelId")
+                    try { shopDao.deleteCommentById(commentId) } catch (_: Exception) {}
                 }
             } catch (e: Exception) {
                 android.util.Log.w("ShopRepo", "addReelComment exception reel=$reelId", e)
+                try { shopDao.deleteCommentById(commentId) } catch (_: Exception) {}
             }
         }
         return comment

@@ -290,12 +290,10 @@ LaunchedEffect(user, currentRoute) {
                             }
                         )
                     ) { backStackEntry ->
-                        val rawEmail = backStackEntry.arguments?.getString("email") ?: ""
-                        val email = try {
-                            if (rawEmail.isBlank()) "" else java.net.URLDecoder.decode(rawEmail, "UTF-8")
-                        } catch (_: Exception) {
-                            rawEmail
-                        }
+                        // Navigation already Uri-decodes route arguments. A
+                        // second URLDecoder pass turned '+' into a space and
+                        // corrupted emails such as user+tag@gmail.com.
+                        val email = backStackEntry.arguments?.getString("email") ?: ""
                         ForgotPasswordScreen(
                             email = email,
                             authViewModel = authViewModel,
@@ -527,10 +525,9 @@ LaunchedEffect(user, currentRoute) {
                     ) { backStackEntry ->
                         val convId = backStackEntry.arguments?.getString("conversationId") ?: ""
                         val argUserId = backStackEntry.arguments?.getString("otherUserId") ?: ""
-                        val rawName = backStackEntry.arguments?.getString("otherUserName") ?: ""
-                        val argUserName = try { java.net.URLDecoder.decode(rawName, "UTF-8") } catch (e: Exception) { rawName }
-                        val rawAvatar = backStackEntry.arguments?.getString("otherUserAvatar") ?: ""
-                        val argUserAvatar = try { java.net.URLDecoder.decode(rawAvatar, "UTF-8") } catch (e: Exception) { rawAvatar }
+                        // Already Uri-decoded by Navigation: do not decode again.
+                        val argUserName = backStackEntry.arguments?.getString("otherUserName") ?: ""
+                        val argUserAvatar = backStackEntry.arguments?.getString("otherUserAvatar") ?: ""
                         val conversationList by chatViewModel.conversations.collectAsStateWithLifecycle()
                         val currentConv = conversationList.firstOrNull { it.id == convId }
                         val resolvedOtherUserId = if (currentConv?.otherUserId?.isNotBlank() == true) currentConv.otherUserId else argUserId
@@ -562,14 +559,8 @@ LaunchedEffect(user, currentRoute) {
                         )
                     }
                     composable(Screen.VoiceCall.route) { backStackEntry ->
-                        val callName = try {
-                            java.net.URLDecoder.decode(
-                                backStackEntry.arguments?.getString("callerName") ?: "User",
-                                "UTF-8"
-                            )
-                        } catch (_: Exception) {
-                            backStackEntry.arguments?.getString("callerName") ?: "User"
-                        }
+                        // Navigation already Uri-decoded this path argument.
+                        val callName = backStackEntry.arguments?.getString("callerName") ?: "User"
                         val callInitial = backStackEntry.arguments?.getString("callerInitial") ?: "?"
                         val callUserId = backStackEntry.arguments?.getString("userId") ?: ""
                         VoiceCallScreen(
@@ -586,14 +577,8 @@ LaunchedEffect(user, currentRoute) {
                         )
                     }
                     composable(Screen.VideoCall.route) { backStackEntry ->
-                        val callName = try {
-                            java.net.URLDecoder.decode(
-                                backStackEntry.arguments?.getString("callerName") ?: "User",
-                                "UTF-8"
-                            )
-                        } catch (_: Exception) {
-                            backStackEntry.arguments?.getString("callerName") ?: "User"
-                        }
+                        // Navigation already Uri-decoded this path argument.
+                        val callName = backStackEntry.arguments?.getString("callerName") ?: "User"
                         val callInitial = backStackEntry.arguments?.getString("callerInitial") ?: "?"
                         val callUserId = backStackEntry.arguments?.getString("userId") ?: ""
                         VideoCallScreen(
@@ -610,12 +595,8 @@ LaunchedEffect(user, currentRoute) {
                         )
                     }
                     composable(Screen.EmailVerification.route) { backStackEntry ->
-                        val rawEmail = backStackEntry.arguments?.getString("email") ?: ""
-                        val email = try {
-                            if (rawEmail.isBlank()) "" else java.net.URLDecoder.decode(rawEmail, "UTF-8")
-                        } catch (_: Exception) {
-                            rawEmail
-                        }
+                        // Already Uri-decoded by Navigation.
+                        val email = backStackEntry.arguments?.getString("email") ?: ""
                         if (email.isBlank()) return@composable
                         EmailVerificationScreen(
                             email = email,

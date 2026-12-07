@@ -81,15 +81,17 @@ enum class SubscriptionTier(
 }
 object SubscriptionManager {
     fun fromPlanId(planId: String): SubscriptionTier {
-        return when (planId) {
-            "premium_monthly" -> SubscriptionTier.PREMIUM_MONTHLY
-            "premium_yearly", "gold_yearly" -> SubscriptionTier.GOLD_YEARLY
-            else -> SubscriptionTier.FREE
-        }
+        if (planId.isBlank()) return SubscriptionTier.FREE
+        // planIds on each tier is the single source of truth for the mapping.
+        return SubscriptionTier.entries.firstOrNull { planId in it.planIds }
+            ?: SubscriptionTier.FREE
     }
     fun getTier(isPremium: Boolean, planId: String): SubscriptionTier {
         if (!isPremium) return SubscriptionTier.FREE
-        return fromPlanId(planId)
+        val byPlan = fromPlanId(planId)
+        // A paying account with a missing/unknown plan id must not silently
+        // lose every premium feature: fall back to the base paid tier.
+        return if (byPlan == SubscriptionTier.FREE) SubscriptionTier.PREMIUM_MONTHLY else byPlan
     }
     fun isFeatureUnlocked(tier: SubscriptionTier, feature: SubscriptionFeature): Boolean {
         return when (feature) {

@@ -1,37 +1,61 @@
 #include "JwtUtil.h"
+#include "JsonIn.h"
+#include "JsonWrite.h"
 #include <openssl/hmac.h>
 #include <openssl/evp.h>
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
-#include <json/json.h>
 #include <chrono>
+#include <cstdlib>
 #include <sstream>
 #include <iomanip>
 namespace utils {
 namespace {
-// Single shared StreamWriterBuilder — constructed once, used by all threads (read-only after init)
-const Json::StreamWriterBuilder& sharedWriter() {
-    static const Json::StreamWriterBuilder wb = [] {
-        Json::StreamWriterBuilder b;
-        b["indentation"] = "";
-        b["commentStyle"] = "None";
-        return b;
-    }();
-    return wb;
+// Token lifetimes are configuration, not constants: Config reads
+// JWT_ACCESS_TTL_MIN / JWT_REFRESH_TTL_DAYS, so the signer must use the same
+// values instead of silently ignoring them.
+long long envClamped(const char* name, long long fallback, long long lo, long long hi) {
+    if (const char* e = std::getenv(name)) {
+        try {
+            const long long v = std::stoll(e);
+            return v < lo ? lo : (v > hi ? hi : v);
+        } catch (...) {}
+    }
+    return fallback;
 }
-} // namespace
-namespace {
-bool parseJsonFast(const std::string& text, Json::Value& out) {
-    static const Json::CharReaderBuilder builder = [] {
-        Json::CharReaderBuilder b;
-        b["collectComments"] = false;
-        b["allowComments"] = false;
-        b["failIfExtra"] = false;
-        return b;
-    }();
-    std::unique_ptr<Json::CharReader> rd(builder.newCharReader());
-    std::string errs;
-    return rd->parse(text.c_str(), text.c_str() + text.size(), &out, &errs);
+std::chrono::minutes accessTtl() {
+    static const auto ttl = std::chrono::minutes(envClamped("JWT_ACCESS_TTL_MIN", 15, 1, 1440));
+    return ttl;
+}
+std::chrono::hours refreshTtl() {
+    static const auto ttl = std::chrono::hours(24 * envClamped("JWT_REFRESH_TTL_DAYS", 7, 1, 365));
+    return ttl;
+}
+// Minimal JWT payload writer: {"k":v,...} with jsoncpp-compatible escaping
+// and number spelling, but no Json::Value tree per token.
+void appendJwtString(std::string& out, bool& first, const char* key, const std::string& value) {
+    if (!first) out.push_back(',');
+    first = false;
+    out.push_back('"');
+    out.append(key);
+    out.append("\":");
+    detail::appendEscaped(out, value.data(), value.size());
+}
+void appendJwtInt(std::string& out, bool& first, const char* key, long long value) {
+    if (!first) out.push_back(',');
+    first = false;
+    out.push_back('"');
+    out.append(key);
+    out.append("\":");
+    detail::appendInteger(out, value);
+}
+void openJwtObject(std::string& out, bool& first) {
+    out.reserve(192);
+    out.push_back('{');
+    first = true;
+}
+void closeJwtObject(std::string& out) {
+    out.push_back('}');
 }
 } // namespace
 const std::string JwtUtil::kIssuer = "ghassanstore";
@@ -83,35 +107,32 @@ std::string JwtUtil::hmacSha256(const std::string& key, const std::string& data)
     return out;
 }
 std::string JwtUtil::generateAccessToken(const std::string& userId, const std::string& email) {
-    // Static header never changes — pre-encode once
-    static const std::string kEncHeader = [] {
-        Json::Value h; h["alg"] = "HS256"; h["typ"] = "JWT";
-        return base64UrlEncode(Json::writeString(sharedWriter(), h));
-    }();
+    // Static header never changes — pre-encode once (same bytes jsoncpp wrote).
+    static const std::string kEncHeader = base64UrlEncode("{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
     const auto now = std::chrono::system_clock::now();
-    const auto exp = now + std::chrono::minutes(15);
+    const auto exp = now + accessTtl();
     const long long expSec = std::chrono::duration_cast<std::chrono::seconds>(exp.time_since_epoch()).count();
     const long long iatSec = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
-    Json::Value payload;
-    payload["sub"] = userId;
-    payload["email"] = email;
-    payload["iat"] = Json::Int64(iatSec);
-    payload["exp"] = Json::Int64(expSec);
-    payload["type"] = "access";
-    payload["iss"] = kIssuer;
-    payload["aud"] = kAudience;
-    const std::string encP = base64UrlEncode(Json::writeString(sharedWriter(), payload));
+    std::string payload;
+    bool first = true;
+    openJwtObject(payload, first);
+    appendJwtString(payload, first, "sub", userId);
+    appendJwtString(payload, first, "email", email);
+    appendJwtInt(payload, first, "iat", iatSec);
+    appendJwtInt(payload, first, "exp", expSec);
+    appendJwtString(payload, first, "type", "access");
+    appendJwtString(payload, first, "iss", kIssuer);
+    appendJwtString(payload, first, "aud", kAudience);
+    closeJwtObject(payload);
+    const std::string encP = base64UrlEncode(payload);
     const std::string signing = kEncHeader + "." + encP;
     const std::string sig = base64UrlEncode(hmacSha256(secret_, signing));
     return signing + "." + sig;
 }
 std::string JwtUtil::generateRefreshToken(const std::string& userId) {
-    static const std::string kEncHeader = [] {
-        Json::Value h; h["alg"] = "HS256"; h["typ"] = "JWT";
-        return base64UrlEncode(Json::writeString(sharedWriter(), h));
-    }();
+    static const std::string kEncHeader = base64UrlEncode("{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
     const auto now = std::chrono::system_clock::now();
-    const auto exp = now + std::chrono::hours(24 * 7);
+    const auto exp = now + refreshTtl();
     const long long expSec = std::chrono::duration_cast<std::chrono::seconds>(exp.time_since_epoch()).count();
     const long long iatSec = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
     unsigned char jbuf[16] = {0};
@@ -124,15 +145,18 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
     jti.reserve(32);
     for (unsigned char c : jbuf) { jti.push_back(hexd[c >> 4]); jti.push_back(hexd[c & 15]); }
     OPENSSL_cleanse(jbuf, sizeof(jbuf));
-    Json::Value payload;
-    payload["sub"] = userId;
-    payload["jti"] = jti;
-    payload["iat"] = Json::Int64(iatSec);
-    payload["exp"] = Json::Int64(expSec);
-    payload["type"] = "refresh";
-    payload["iss"] = kIssuer;
-    payload["aud"] = kAudience;
-    const std::string encP = base64UrlEncode(Json::writeString(sharedWriter(), payload));
+    std::string payload;
+    bool first = true;
+    openJwtObject(payload, first);
+    appendJwtString(payload, first, "sub", userId);
+    appendJwtString(payload, first, "jti", jti);
+    appendJwtInt(payload, first, "iat", iatSec);
+    appendJwtInt(payload, first, "exp", expSec);
+    appendJwtString(payload, first, "type", "refresh");
+    appendJwtString(payload, first, "iss", kIssuer);
+    appendJwtString(payload, first, "aud", kAudience);
+    closeJwtObject(payload);
+    const std::string encP = base64UrlEncode(payload);
     const std::string signing = kEncHeader + "." + encP;
     const std::string sig = base64UrlEncode(hmacSha256(secret_, signing));
     return signing + "." + sig;
@@ -176,30 +200,30 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     std::string headerJson = base64UrlDecode(encH);
     if (headerJson.empty()) return "";
     if (headerJson != "{\"alg\":\"HS256\",\"typ\":\"JWT\"}") {
-        Json::Value h;
-        if (!parseJsonFast(headerJson, h)) return "";
-        if (h.get("alg", "").asString() != "HS256") return "";
-        if (h.get("typ", "").asString() != "JWT") return "";
+        const auto h = JsonIn::parse(headerJson);
+        if (!h) return "";
+        if (h->get("alg", "").asString() != "HS256") return "";
+        if (h->get("typ", "").asString() != "JWT") return "";
     }
     std::string signing = encH + "." + encP;
     std::string expected = base64UrlEncode(hmacSha256(secret_, signing));
     if (expected.size() != sig.size() || CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return "";
     std::string payloadJson = base64UrlDecode(encP);
     if (payloadJson.empty()) return "";
-    Json::Value payload;
-    if (!parseJsonFast(payloadJson, payload)) return "";
-    long exp = payload.get("exp", 0).asInt64();
+    const auto payload = JsonIn::parse(payloadJson);
+    if (!payload) return "";
+    long exp = payload->get("exp", 0).asInt64();
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     if (exp <= now) return "";
-    long iat = payload.get("iat", 0).asInt64();
+    long iat = payload->get("iat", 0).asInt64();
     if (iat > now + 60) return "";
-    if (payload.get("type","").asString() != "access") return "";
+    if (payload->get("type","").asString() != "access") return "";
     // iss and aud are mandatory - reject tokens missing them (security hardening)
-    const std::string& iss = payload.get("iss","").asString();
-    const std::string& aud = payload.get("aud","").asString();
+    const std::string iss = payload->get("iss","").asString();
+    const std::string aud = payload->get("aud","").asString();
     if (iss.empty() || iss != kIssuer) return "";
     if (aud.empty() || aud != kAudience) return "";
-    std::string sub = payload.get("sub","").asString();
+    std::string sub = payload->get("sub","").asString();
     if (sub.empty()) return "";
     {
         std::lock_guard<std::mutex> lk(shard.mtx);

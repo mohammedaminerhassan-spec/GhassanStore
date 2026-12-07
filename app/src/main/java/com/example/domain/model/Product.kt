@@ -14,7 +14,9 @@ data class Product(
     val merchantName: String,
     val merchantPhone: String,
     val likes: Int = 0,
-    val rating: Float = 4.8f,
+    // 0 = no rating yet. A fabricated 4.8 made every unrated product show
+    // 4.8 stars in the UI.
+    val rating: Float = 0f,
     val dateAdded: Long = System.currentTimeMillis(),
     val latitude: Double = 0.0,
     val longitude: Double = 0.0,

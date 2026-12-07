@@ -44,7 +44,6 @@ fun ReelTrackingScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
     val reels by reelViewModel.reels.collectAsStateWithLifecycle()
     val reel = remember(reels, reelId) { reels.find { it.id == reelId } }
@@ -73,10 +72,17 @@ var editTitle by rememberSaveable { mutableStateOf("") }
     val hasRemoteVideo = remember(reel) {
         reel?.videoUri?.startsWith("http://") == true || reel?.videoUri?.startsWith("https://") == true
     }
-    val uploaded = remember(reel, reelUploadState) {
+    // The upload state is cleared once the worker finishes, which used to make
+    // the progress card flip back to 0% two seconds after a successful upload.
+    var uploadCompleted by rememberSaveable(reelId) { mutableStateOf(false) }
+    LaunchedEffect(reelUploadState?.isDone) {
+        if (reelUploadState?.isDone == true) uploadCompleted = true
+    }
+    val uploaded = remember(reel, reelUploadState, uploadCompleted) {
         when {
             reelUploadState?.hasFailed == true -> false
             reelUploadState?.isDone == true -> true
+            uploadCompleted -> true
             reelUploadState == null && reel != null -> reel.isVisible || hasRemoteVideo
             else -> false
         }
@@ -100,29 +106,29 @@ var editTitle by rememberSaveable { mutableStateOf("") }
                         Toast.makeText(context, "اكتب عنواناً أولاً", Toast.LENGTH_SHORT).show()
                         return@ReelTrackingSaveBar
                     }
-                    scope.launch {
-                        isSaving = true
-                        try {
-                            reel?.let { r ->
-                                val newDesc = buildString {
-                                    append(editTitle.trim())
-                                    if (editDesc.isNotBlank() && editDesc.trim() != editTitle.trim()) {
-                                        append("\n").append(editDesc.trim())
-                                    }
-                                    if (editHashtags.isNotBlank()) {
-                                        append("\n").append(editHashtags.trim())
-                                    }
-                                }
-                                reelViewModel.updateReelDescription(r.id, newDesc)
-                                delay(400)
-                                savedOnce = true
-                                Toast.makeText(context, "تم حفظ التعديلات ✓", Toast.LENGTH_SHORT).show()
-                            }
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "خطأ: ${e.message}", Toast.LENGTH_SHORT).show()
-                        } finally {
-                            isSaving = false
+                    val r = reel
+                    if (r == null) {
+                        Toast.makeText(context, "الريل مازال ما تحمّلش، عاود من بعد", Toast.LENGTH_SHORT).show()
+                        return@ReelTrackingSaveBar
+                    }
+                    val newDesc = buildString {
+                        append(editTitle.trim())
+                        if (editDesc.isNotBlank() && editDesc.trim() != editTitle.trim()) {
+                            append("\n").append(editDesc.trim())
                         }
+                        if (editHashtags.isNotBlank()) {
+                            append("\n").append(editHashtags.trim())
+                        }
+                    }
+                    isSaving = true
+                    reelViewModel.updateReelDescription(r.id, newDesc) { ok ->
+                        isSaving = false
+                        savedOnce = ok
+                        Toast.makeText(
+                            context,
+                            if (ok) "تم حفظ التعديلات ✓" else "تعذر حفظ التعديلات، حاول مرة أخرى",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 },
                 onDone = onDone

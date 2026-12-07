@@ -66,6 +66,14 @@ object CallSessionManager {
         _session.value = null
         _state.value = State.IDLE
     }
+    // Voice<->video switch keeps the SAME call but recreates the screen. The
+    // outgoing screen must not clear the session while the incoming one takes
+    // over. Time-bounded instead of consumed on purpose: the old screen is
+    // disposed after the navigation transition, which can be later than the
+    // new screen's first composition.
+    @Volatile private var handoffAtMs = 0L
+    fun beginHandoff() { handoffAtMs = System.currentTimeMillis() }
+    fun isHandoffActive(): Boolean = System.currentTimeMillis() - handoffAtMs < 5_000L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var ringingTimeout: Job? = null
     private fun armRingingTimeout(callId: Long) {

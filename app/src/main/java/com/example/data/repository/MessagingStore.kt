@@ -29,6 +29,10 @@ class MessagingStore(
             if (response.isSuccessful) {
                 val server = response.body().orEmpty()
                 val mapped = mutableListOf<com.example.data.ai.dto.MessageConversationDto>()
+                // The server's `time` is an epoch-ms string, but a cached or
+                // legacy value can be a display string ("10:30"). Never let
+                // that overwrite a good local timestamp with 0.
+                val cachedById = shopDao.getConversations(myId).first().associateBy { it.id }
                 for (c in server) {
                     shopDao.insertConversation(
                         com.example.data.database.ConversationEntity(
@@ -38,7 +42,9 @@ class MessagingStore(
                             otherUserName = c.name.ifBlank { "محادثة" },
                             otherUserAvatar = c.otherUserAvatar,
                             lastMessage = c.lastMessage,
-                            lastMessageAt = c.time.toLongOrNull() ?: 0L,
+                            lastMessageAt = c.time.toLongOrNull()?.takeIf { it > 0L }
+                                ?: cachedById[c.id]?.lastMessageAt
+                                ?: 0L,
                             unreadCount = c.unreadCount,
                             isOnline = c.otherUserOnline
                         )
@@ -82,12 +88,33 @@ class MessagingStore(
             unreadCount = unreadCount, isOnline = otherUserOnline, otherUserId = otherUserId,
             otherUserAvatar = otherUserAvatar
         )
+    /**
+     * The chat screen can hold an offline placeholder id ("local_..."):
+     * sending to it always answered 404 and the message was lost.
+     * Resolve it to the real server conversation first (creating it if the
+     * connection is back), so the send actually reaches the server.
+     */
+    private suspend fun resolveSendableConversationId(conversationId: String): String? {
+        if (!conversationId.startsWith("local_")) return conversationId
+        val myId = session.currentUserValue()?.id ?: return null
+        val conv = try {
+            shopDao.getConversationById(conversationId).first()
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val peerId = if (conv.user1Id == myId) conv.user2Id else conv.user1Id
+        if (peerId.isBlank()) return null
+        val serverId = getOrCreateConversation(peerId, conv.otherUserName, conv.otherUserAvatar)
+            ?: return null
+        return serverId.takeIf { !it.startsWith("local_") }
+    }
     suspend fun sendMessage(conversationId: String, message: String, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || message.isBlank()) return false
+        val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         return try {
             val response = aiApiService.sendConversationMessage(
-                conversationId,
+                targetId,
                 com.example.data.ai.dto.SendMessageRequestDto(
                     idempotencyKey = idem,
                     text = message.trim(),
@@ -101,10 +128,11 @@ class MessagingStore(
     }
     suspend fun sendProductMessage(conversationId: String, product: com.example.domain.repository.ProductShare, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || product.productId.isBlank()) return false
+        val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         return try {
             val response = aiApiService.sendConversationMessage(
-                conversationId,
+                targetId,
                 com.example.data.ai.dto.SendMessageRequestDto(
                     idempotencyKey = idem,
                     text = "📦 ${product.title}",
@@ -123,10 +151,11 @@ class MessagingStore(
     suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank()) return false
         if (lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) return false
+        val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         return try {
             val response = aiApiService.sendConversationMessage(
-                conversationId,
+                targetId,
                 com.example.data.ai.dto.SendMessageRequestDto(
                     idempotencyKey = idem,
                     text = name.ifBlank { address.ifBlank { "📍" } },
@@ -146,10 +175,11 @@ class MessagingStore(
     }
     suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || mediaUrl.isBlank()) return false
+        val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         return try {
             val response = aiApiService.sendConversationMessage(
-                conversationId,
+                targetId,
                 com.example.data.ai.dto.SendMessageRequestDto(
                     idempotencyKey = idem,
                     text = "🎤 رسالة صوتية",
@@ -174,10 +204,11 @@ class MessagingStore(
     ): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || mediaUrl.isBlank()) return false
         val isImage = mimeType.startsWith("image/")
+        val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         return try {
             val response = aiApiService.sendConversationMessage(
-                conversationId,
+                targetId,
                 com.example.data.ai.dto.SendMessageRequestDto(
                     idempotencyKey = idem,
                     text = if (isImage) "📷 صورة" else "📎 $fileName",
@@ -317,10 +348,12 @@ class MessagingStore(
             val myId = session.currentUserValue()?.id
             val remote = response.body()?.messages.orEmpty()
             if (remote.isEmpty()) return@withContext true
+            val existingIds = shopDao.findExistingMessageIds(
+                remote.map { it.id }.filter { it.isNotBlank() }).toHashSet()
             val entities = mutableListOf<com.example.data.database.MessageEntity>()
             for (message in remote) {
                 if (message.id.isBlank()) continue
-                if (shopDao.findMessageById(message.id) != null) continue
+                if (message.id in existingIds) continue
                 val product = message.product
                 entities += com.example.data.database.MessageEntity(
                     id = message.id,
@@ -330,7 +363,7 @@ class MessagingStore(
                     messageType = message.messageType,
                     mediaUrl = message.mediaUrl,
                     isRead = message.isRead || message.senderId == myId,
-                    timestamp = message.createdAt.toLongOrNull() ?: System.currentTimeMillis(),
+                    timestamp = message.createdAt?.toLongOrNull() ?: System.currentTimeMillis(),
                     status = "SENT",
                     conversationSeq = message.conversationSeq,
                     durationSeconds = message.durationSeconds,
@@ -386,10 +419,12 @@ class MessagingStore(
             if (remote.isEmpty()) return@withContext 0
             val minSeq = shopDao.latestConversationSeq(conversationId) ?: Long.MAX_VALUE
             val myId = session.currentUserValue()?.id
+            val existingIds = shopDao.findExistingMessageIds(
+                remote.map { it.id }.filter { it.isNotBlank() }).toHashSet()
             val entities = mutableListOf<com.example.data.database.MessageEntity>()
             for (message in remote) {
                 if (message.id.isBlank()) continue
-                if (shopDao.findMessageById(message.id) != null) continue
+                if (message.id in existingIds) continue
                 if (message.conversationSeq > 0L && message.conversationSeq >= minSeq) continue
                 val product = message.product
                 entities += com.example.data.database.MessageEntity(
@@ -400,7 +435,7 @@ class MessagingStore(
                     messageType = message.messageType,
                     mediaUrl = message.mediaUrl,
                     isRead = message.isRead || message.senderId == myId,
-                    timestamp = message.createdAt.toLongOrNull() ?: System.currentTimeMillis(),
+                    timestamp = message.createdAt?.toLongOrNull() ?: System.currentTimeMillis(),
                     status = "SENT",
                     conversationSeq = message.conversationSeq,
                     durationSeconds = message.durationSeconds,

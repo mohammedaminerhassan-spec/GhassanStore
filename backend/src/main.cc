@@ -335,6 +335,16 @@ int main() {
                   << " bucket=" << ::utils::Presigner::instance().config().bucket
                   << " max=" << ::utils::Presigner::instance().config().maxBytes << "B"
                   << " (the backend never receives the media bytes)";
+        const auto& pcfg = ::utils::Presigner::instance().config();
+        if (pcfg.publicBase.empty()) {
+            LOG_WARN << "STORAGE_UPLOAD_PUBLIC_BASE is empty: public media URLs will point at the "
+                        "S3 endpoint itself, which is usually not anonymously readable. Set it to "
+                        "the bucket's public CDN/custom domain or images will 403 for viewers.";
+        } else if (!pcfg.endpoint.empty() && pcfg.publicBase.rfind(pcfg.endpoint, 0) == 0) {
+            LOG_WARN << "STORAGE_UPLOAD_PUBLIC_BASE starts with the S3 endpoint: make sure the bucket "
+                        "(or media/public/*) is public, otherwise images and reels load only for "
+                        "the uploader.";
+        }
         if (storageMode != "local") {
             LOG_INFO << "STORAGE_MODE=" << storageMode
                      << " with STORAGE_UPLOAD_* configured: the direct-upload/presign path is active";
@@ -596,7 +606,16 @@ int main() {
                     auto& redis = ::utils::RedisCache::instance();
                     if (redis.isAvailable()) {
                         long long pending = redis.pendingReelViewCount();
-                        if (pending <= 0) return; // idle - skip this cycle
+                        if (pending <= 0) {
+                            // Release the in-flight flag on EVERY exit: the CAS
+                            // that admitted this task set it, and the next cycle
+                            // is rejected until it is cleared. Returning here
+                            // without clearing it stopped durable view flushing
+                            // for the rest of the process lifetime after the
+                            // first idle second.
+                            flushQueued.store(false, std::memory_order_release);
+                            return; // idle - skip this cycle
+                        }
                     }
                     try {
                         auto db = g_db ? g_db : drogon::app().getDbClient();

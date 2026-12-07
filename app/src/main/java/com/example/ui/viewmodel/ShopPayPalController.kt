@@ -85,22 +85,37 @@ class ShopPayPalController(
                     if (sub.active) secureStorage.putLong(StorageKeys.PREMIUM_SINCE, System.currentTimeMillis())
                     onSuccess?.invoke()
                 }
-                is Result.Error -> onSuccess?.invoke()
+                is Result.Error -> {
+                    // A failed status check is not a success: do not invoke
+                    // onSuccess (capturePayPalOrder forwards it to the user).
+                }
                 is Result.Loading -> {}
             }
         }
     }
     fun deepLinkCapturePayPal(orderId: String) {
         if (orderId.isBlank()) return
-        pendingPayPalOrderId = orderId
-        secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, orderId)
+        // A deep link is just an ACTION_VIEW intent: any app on the device can
+        // send it. Only capture the order this device actually started; never
+        // adopt an order id supplied from outside (that would let a third party
+        // force a capture of an arbitrary PayPal order).
+        val pending = pendingPayPalOrderId.ifBlank {
+            secureStorage.getString(StorageKeys.PENDING_PAYPAL_ORDER_ID, "") ?: ""
+        }
+        if (pending.isBlank() || orderId != pending) {
+            android.util.Log.w("PayPal", "deep link ignored: order does not match the pending one")
+            return
+        }
         capturePayPalOrder({}, {})
     }
-    fun cancelSubscription() {
+    fun cancelSubscription(onDone: ((Boolean) -> Unit)? = null) {
         scope.launch {
             when (val result = payPalRepository.cancelSubscription()) {
-                is Result.Success -> checkSubscriptionStatus()
-                is Result.Error -> { }
+                is Result.Success -> {
+                    checkSubscriptionStatus()
+                    onDone?.invoke(true)
+                }
+                is Result.Error -> onDone?.invoke(false)
                 is Result.Loading -> {}
             }
         }

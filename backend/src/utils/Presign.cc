@@ -4,6 +4,7 @@
 #include <openssl/sha.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <ctime>
 #include <string>
 
@@ -122,6 +123,11 @@ void splitEndpoint(const PresignConfig& config, std::string& scheme, std::string
     }
     const auto slashPos = endpoint.find('/');
     host = slashPos == std::string::npos ? endpoint : endpoint.substr(0, slashPos);
+    // SigV4 signs the host exactly as the client sends it; HTTP host names are
+    // case-insensitive and curl lowercases them, so an uppercase endpoint in
+    // the env would otherwise produce a signature mismatch.
+    for (char& ch : host)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     basePath = slashPos == std::string::npos ? "" : endpoint.substr(slashPos);
 }
 
@@ -217,6 +223,11 @@ void Presigner::configureFromEnv()
         c.expiresSeconds = 3600;
     if (c.maxBytes < 1024)
         c.maxBytes = 1024;
+    // media_assets.byte_size (and reels.file_size) are capped at 64 MB by the
+    // database. Accepting a larger max here would sign an upload that the
+    // asset registration later rejects with a 503.
+    if (c.maxBytes > 64LL * 1024 * 1024)
+        c.maxBytes = 64LL * 1024 * 1024;
     c.enabled = !c.endpoint.empty() && !c.bucket.empty() && !c.accessKeyId.empty() &&
                 !c.secretAccessKey.empty();
     config_ = c;

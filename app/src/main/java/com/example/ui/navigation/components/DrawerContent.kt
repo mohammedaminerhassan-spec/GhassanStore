@@ -3,6 +3,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +55,13 @@ fun DrawerContent(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
+        // The menu scrolls (small screens / large font scales used to clip the
+        // bottom items away); the account action stays pinned at the bottom.
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
         Spacer(Modifier.height(16.dp))
         DrawerNavItem(
             label = Localization.getString("nav_notifications", lang),
@@ -158,7 +167,7 @@ fun DrawerContent(
             isSelected = false,
             onClick = { launchWhatsAppSupport(context); onCloseDrawer() }
         )
-        Spacer(modifier = Modifier.weight(1f))
+        }
         HorizontalDivider(color = LocalAppColors.current.border)
         Spacer(Modifier.height(8.dp))
         if (user == null) {

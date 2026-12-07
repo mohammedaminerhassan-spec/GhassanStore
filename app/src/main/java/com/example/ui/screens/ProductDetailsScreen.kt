@@ -157,6 +157,11 @@ fun ProductDetailsScreen(
     var orderQuantity by remember(productId) { mutableStateOf(1) }
     val isFavorite = remember(favoriteIds, productId) { productId in favoriteIds }
     val maxOrderable = remember(product) { product.quantity.coerceAtLeast(1) }
+    // The remote copy can replace the local one with a lower stock value: a
+    // quantity chosen earlier must never exceed what is still available.
+    androidx.compose.runtime.LaunchedEffect(maxOrderable) {
+        orderQuantity = orderQuantity.coerceIn(1, maxOrderable)
+    }
     val isOutOfStock = product.quantity <= 0
     if (showMapDialog) {
         ProductLocationDialog(

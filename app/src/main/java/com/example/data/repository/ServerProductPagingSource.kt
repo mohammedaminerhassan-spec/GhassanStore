@@ -48,7 +48,7 @@ class ServerProductPagingSource(
                     whatsappNumber = dto.whatsappNumber,
                     barcodeValue = dto.barcodeValue, barcodeImageUri = dto.barcodeImageUri,
                     barcodeType = dto.barcodeType,
-                    isVisible = dto.isVisible, moderationStatus = dto.moderationStatus
+                    isVisible = dto.isVisible ?: false, moderationStatus = dto.moderationStatus ?: "unknown"
                 ).resolved()
             }
             LoadResult.Page(

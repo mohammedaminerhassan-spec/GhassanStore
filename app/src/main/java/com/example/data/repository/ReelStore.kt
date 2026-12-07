@@ -140,12 +140,13 @@ class ReelStore(
         shopDao.resetReelOutboxToPending(reelId)
         SyncManager(context).enqueueReelUpload(reelId, replace = true)
     }
-    suspend fun softDeleteReel(reelId: String) {
+    suspend fun softDeleteReel(reelId: String): Boolean {
         val deletedOnServer = try {
             aiApiService.deleteReelOnServer(reelId).isSuccessful
         } catch (_: Exception) { false }
-        if (!deletedOnServer) return
+        if (!deletedOnServer) return false
         shopDao.softDeleteReel(reelId)
+        return true
     }
     suspend fun updateReelDescription(reelId: String, newDescription: String): Boolean =
         withContext(Dispatchers.IO) {
@@ -276,8 +277,9 @@ class ReelStore(
         if (serverReels.isEmpty()) return
         val db = com.example.data.database.ShopDatabase.getDatabase(context)
         db.withTransaction {
+            val existingById = shopDao.getReelsByIds(serverReels.map { it.id }).associateBy { it.id }
             for (dto in serverReels) {
-                val ex = shopDao.getReelById(dto.id)
+                val ex = existingById[dto.id]
                 if (ex == null) {
                     shopDao.insertReel(
                         com.example.data.database.ReelEntity(

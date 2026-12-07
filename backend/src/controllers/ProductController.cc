@@ -24,6 +24,8 @@
 #include <fmt/format.h>
 #include "../utils/JsonWrite.h"
 #include "../utils/RowJson.h"
+#include "../utils/JsonIn.h"
+#include "../utils/FastJson.h"
 #include "../utils/Coalescer.h"
 using namespace drogon;
 namespace {
@@ -50,7 +52,7 @@ bool urlCharsOk(const std::string& u) {
     }
     return true;
 }
-std::vector<std::string> readImageList(const Json::Value& j, size_t cap) {
+std::vector<std::string> readImageList(const ::utils::JsonIn& j, size_t cap) {
     std::vector<std::string> out;
     auto push = [&](const std::string& raw) {
         if (out.size() >= cap) return;
@@ -63,14 +65,15 @@ std::vector<std::string> readImageList(const Json::Value& j, size_t cap) {
         for (const auto& e : out) if (e == v) return;
         out.push_back(std::move(v));
     };
-    const Json::Value* arr = nullptr;
-    if (j.isMember("images_uris_list") && j["images_uris_list"].isArray()) arr = &j["images_uris_list"];
-    else if (j.isMember("images") && j["images"].isArray()) arr = &j["images"];
-    else if (j.isMember("images_uris") && j["images_uris"].isArray()) arr = &j["images_uris"];
-    else if (j.isMember("imagesUris") && j["imagesUris"].isArray()) arr = &j["imagesUris"];
-    if (arr) {
-        for (Json::ArrayIndex k = 0; k < arr->size(); ++k) {
-            const Json::Value& it = (*arr)[k];
+    ::utils::JsonIn arr;
+    if (j.isMember("images_uris_list") && j["images_uris_list"].isArray()) arr = j["images_uris_list"];
+    else if (j.isMember("images") && j["images"].isArray()) arr = j["images"];
+    else if (j.isMember("images_uris") && j["images_uris"].isArray()) arr = j["images_uris"];
+    else if (j.isMember("imagesUris") && j["imagesUris"].isArray()) arr = j["imagesUris"];
+    if (!arr.isNull()) {
+        const std::size_t n = arr.size();
+        for (std::size_t k = 0; k < n; ++k) {
+            const ::utils::JsonIn it = arr[static_cast<int>(k)];
             if (it.isString()) push(it.asString());
         }
         return out;
@@ -772,7 +775,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (auth.rfind("Bearer ",0)==0) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string id = (*j).get("id","").asString();
     if (id.empty()) id = drogon::utils::getUuid();
@@ -995,10 +998,7 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
                     const std::string raw = row["images_uris_json"].as<std::string>();
                     if (!raw.empty() && raw != "[]") {
                         Json::Value parsed;
-                        Json::CharReaderBuilder rb;
-                        std::unique_ptr<Json::CharReader> rd(rb.newCharReader());
-                        std::string errs;
-                        if (rd->parse(raw.data(), raw.data() + raw.size(), &parsed, &errs) && parsed.isArray()) {
+                        if (::utils::parseFast(raw, parsed) && parsed.isArray()) {
                             for (Json::ArrayIndex k = 0; k < parsed.size(); ++k) {
                                 if (parsed[k].isString()) collected.push_back(parsed[k].asString());
                             }
@@ -1083,7 +1083,7 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
     if (auth.rfind("Bearer ",0)==0) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();

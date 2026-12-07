@@ -44,8 +44,15 @@ fun EditProfileScreen(
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
+    val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
     val user by profileViewModel.currentProfile.collectAsStateWithLifecycle(initialValue = null)
+    val isSaving by profileViewModel.isLoading.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    // The screen used to render empty fields because nothing ever loaded the
+    // profile, and "Save" then wrote "" over the real name and phone.
+    LaunchedEffect(currentUser?.id) {
+        currentUser?.id?.let { profileViewModel.loadCurrentProfile(it) }
+    }
     val scrollState = rememberScrollState()
     var name by remember(user?.id) { mutableStateOf(user?.name ?: "") }
     var phone by remember(user?.id) { mutableStateOf(user?.phone ?: "") }
@@ -58,6 +65,23 @@ fun EditProfileScreen(
     val coverPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? -> uri?.let { coverUri = it.toString() } }
+    fun saveProfile() {
+        if (user == null) {
+            // Never send blank fields while the profile is still loading: that
+            // is what erased the account name and phone.
+            Toast.makeText(context, "جاري تحميل الملف الشخصي...", Toast.LENGTH_SHORT).show()
+            return
+        }
+        profileViewModel.updateProfile(name, phone, avatarUri, coverUri) { ok ->
+            Toast.makeText(
+                context,
+                if (!ok) "تعذر تحديث الملف الشخصي"
+                else if (lang == AppLanguage.ENGLISH) "Profile updated!" else "تم تحديث الملف الشخصي!",
+                Toast.LENGTH_SHORT
+            ).show()
+            if (ok) onBack()
+        }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -79,15 +103,8 @@ fun EditProfileScreen(
                 },
                 actions = {
                     TextButton(
-                        onClick = {
-                            profileViewModel.updateProfile(name, phone, avatarUri, coverUri)
-                            Toast.makeText(
-                                context,
-                                if (lang == AppLanguage.ENGLISH) "Profile updated!" else "تم تحديث الملف الشخصي!",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            onBack()
-                        }
+                        enabled = user != null && !isSaving,
+                        onClick = { saveProfile() }
                     ) {
                         Text(
                             text = if (lang == AppLanguage.ENGLISH) "Save" else "حفظ",
@@ -232,15 +249,7 @@ fun EditProfileScreen(
             Spacer(modifier = Modifier.height(24.dp))
             PrimaryButton(
                 text = if (lang == AppLanguage.ENGLISH) "Save Changes" else "حفظ التغييرات",
-                onClick = {
-                    profileViewModel.updateProfile(name, phone, avatarUri, coverUri)
-                    Toast.makeText(
-                        context,
-                        if (lang == AppLanguage.ENGLISH) "Profile updated!" else "تم تحديث الملف الشخصي!",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    onBack()
-                },
+                onClick = { saveProfile() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)

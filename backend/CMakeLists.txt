@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.16)
+# 3.18 is required for find_library(... REQUIRED) used below for simdjson.
+cmake_minimum_required(VERSION 3.18)
 project(ghassanstore_backend CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -65,13 +66,11 @@ if(XXHASH_LIB)
 else()
     message(STATUS "xxhash not found -> falling back to std::hash (no functional impact)")
 endif()
-find_library(SIMDJSON_LIB simdjson)
-if(SIMDJSON_LIB)
-    message(STATUS "simdjson found: ${SIMDJSON_LIB} -> fast JSON parsing enabled")
-    add_compile_definitions(GS_HAVE_SIMDJSON)
-else()
-    message(STATUS "simdjson not found -> JSON parsing falls back to jsoncpp")
-endif()
+find_library(SIMDJSON_LIB simdjson REQUIRED)
+# simdjson is now the request parser (utils/JsonIn.h), so it is a hard
+# dependency rather than an optional accelerator.
+add_compile_definitions(GS_HAVE_SIMDJSON)
+message(STATUS "simdjson: ${SIMDJSON_LIB} -> request JSON parsing")
 find_library(PQ_LIB pq)
 file(GLOB_RECURSE SRC CONFIGURE_DEPENDS
     src/*.cc
@@ -134,6 +133,7 @@ if(GS_BUILD_TESTS)
     add_executable(ghassanstore_backend_unit_tests
         tests/BackendUnitTests.cc
         src/utils/FastJson.cc
+        src/utils/JsonIn.cc
         src/utils/JwtUtil.cc
         src/services/PasswordService.cc
     )

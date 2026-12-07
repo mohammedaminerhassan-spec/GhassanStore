@@ -94,21 +94,25 @@ class SessionState(
         _currentUser.value = transform(_currentUser.value)
     }
     fun applyLikeLocal(reelId: String, likedNow: Boolean?): Boolean {
-        val current = likedReels.value.toMutableSet()
-        val liked: Boolean = if (likedNow != null) {
-            if (likedNow) current.add(reelId) else current.remove(reelId)
-            likedNow
-        } else {
-            if (current.contains(reelId)) {
-                current.remove(reelId)
-                false
+        // Compare-and-set loop instead of read-modify-write: concurrent toggles
+        // from the UI and the application scope used to drop updates.
+        while (true) {
+            val current = likedReels.value
+            val next = current.toMutableSet()
+            val liked: Boolean = if (likedNow != null) {
+                if (likedNow) next.add(reelId) else next.remove(reelId)
+                likedNow
             } else {
-                current.add(reelId)
-                true
+                if (next.contains(reelId)) {
+                    next.remove(reelId)
+                    false
+                } else {
+                    next.add(reelId)
+                    true
+                }
             }
+            if (likedReels.compareAndSet(current, next)) return liked
         }
-        likedReels.value = current
-        return liked
     }
     fun isReelLiked(reelId: String): Boolean = likedReels.value.contains(reelId)
     fun likedReelIds(): Flow<Set<String>> = likedReels.asStateFlow()

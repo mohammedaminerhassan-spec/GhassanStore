@@ -219,9 +219,9 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
         out["top_products"] = topArr;
         auto resp = ::utils::jsonResponse(out);
         resp->addHeader("X-Cache", "MISS");
-        thread_local Json::StreamWriterBuilder wb;
-        wb["indentation"] = "";
-        std::string body = Json::writeString(wb, out);
+        // The response body is already the serialised payload: reuse it for
+        // both cache tiers instead of running a second (jsoncpp) serialiser.
+        std::string body(resp->body());
         // Both tiers use the SAME TTL. The L1 entry used to expire after 60 s
         // while the shared entry lived for 300 s, so once L1 expired the
         // handler was served a five-minute-old payload and re-armed it for

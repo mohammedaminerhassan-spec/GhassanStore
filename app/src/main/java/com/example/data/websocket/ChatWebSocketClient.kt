@@ -79,10 +79,17 @@ class ChatWebSocketClient @Inject constructor(
     @javax.inject.Named("ws_client") private val client: OkHttpClient,
     @com.example.core.common.ApplicationScope private val appScope: CoroutineScope
 ) {
+    // Written from OkHttp callback threads and read from coroutines, so they
+    // need volatile semantics (visibility), not just happens-to-work.
+    @Volatile
     private var webSocket: WebSocket? = null
+    @Volatile
     private var reconnectJob: Job? = null
+    @Volatile
     private var scope: CoroutineScope? = null
+    @Volatile
     private var targetUrl: String = ""
+    @Volatile
     private var reconnectAttempt = 0
     @Volatile
     private var hadConnectedBefore = false
@@ -369,6 +376,7 @@ class ChatWebSocketClient @Inject constructor(
         reconnectJob = scope?.launch {
             kotlinx.coroutines.delay(delay)
             if (gen != generation.get()) return@launch
+            if (!com.example.data.calls.AppForeground.isForeground) return@launch
             try {
                 doConnect()
             } catch (e: CancellationException) {
@@ -395,6 +403,21 @@ class ChatWebSocketClient @Inject constructor(
         reconnectAttempt = 0
         hadConnectedBefore = false
         _connectionState.value = false
+    }
+    // The reconnect loop used to keep retrying every 30 s while the app was in
+    // the background, waking the radio for nothing: messages are persisted on
+    // the server and re-synced when the socket comes back.
+    fun onAppBackground() {
+        reconnectJob?.cancel()
+        reconnectJob = null
+    }
+    fun onAppForeground() {
+        if (!targetUrl.isNullOrBlank() && webSocket == null &&
+            !secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) {
+            reconnectAttempt = 0
+            generation.incrementAndGet()
+            doConnect()
+        }
     }
     companion object {
         private fun parseMessage(json: JSONObject): ChatMessageDto {

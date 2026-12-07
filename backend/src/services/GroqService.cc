@@ -1,5 +1,6 @@
 #include "GroqService.h"
 #include "../utils/FastJson.h"
+#include "../utils/JsonWrite.h"
 #include "../utils/CircuitBreaker.h"
 #include "../utils/TextUtil.h"
 #include "../utils/MediaCleanup.h"
@@ -99,8 +100,7 @@ std::string GroqService::chat(const std::string& userMessage, const std::string&
     Json::Value usr; usr["role"]="user"; usr["content"]=usrMsg;
     msgs.append(usr);
     req["messages"]=msgs;
-    thread_local Json::StreamWriterBuilder wb; wb["indentation"]="";
-    std::string body = Json::writeString(wb, req);
+    std::string body = ::utils::jsonString(req);
     ::utils::CircuitBreaker::ProbeGuard probe(groqBreaker);
     auto resp = http_->postJson(url, body, assistantApiKey_, true, 20L);
     if (resp.code != 200) {
@@ -170,10 +170,9 @@ ModerationResult GroqService::moderate(const std::string& title, const std::stri
     msgs.append(usr);
     req["messages"]=msgs;
     req["response_format"]["type"] = "json_object";
-    thread_local Json::StreamWriterBuilder wb; wb["indentation"]="";
     ::utils::CircuitBreaker::ProbeGuard probe(groqModBreaker);
     auto resp = http_->postJson("https://api.groq.com/openai/v1/chat/completions",
-                                Json::writeString(wb, req), moderationApiKey_, true, timeoutSeconds);
+                                ::utils::jsonString(req), moderationApiKey_, true, timeoutSeconds);
     if (resp.code != 200) {
         LOG_WARN << "Groq moderation failed: HTTP " << resp.code
                   << " model=" << req["model"].asString()
@@ -313,12 +312,10 @@ ModerationResult GroqService::moderateImages(const std::vector<std::string>& ima
     messages.append(userMessage);
     req["messages"] = messages;
 
-    thread_local Json::StreamWriterBuilder writer;
-    writer["indentation"] = "";
     ::utils::CircuitBreaker::ProbeGuard probe(visionBreaker);
     const auto resp = http_->postJson(
         "https://api.groq.com/openai/v1/chat/completions",
-        Json::writeString(writer, req), moderationApiKey_, true, timeoutSeconds);
+        ::utils::jsonString(req), moderationApiKey_, true, timeoutSeconds);
     if (resp.code != 200) {
         LOG_WARN << "Groq visual moderation failed: HTTP " << resp.code
                  << " model=" << req["model"].asString()

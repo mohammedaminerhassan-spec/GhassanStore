@@ -59,6 +59,13 @@ class ChatViewModel @Inject constructor(
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
     private fun formatTime(millis: Long): String =
         synchronized(timeFmt) { timeFmt.format(millis) }
+    // The backend sends epoch-ms as a string; a cached/legacy value may already
+    // be a display string, which is returned untouched.
+    private fun formatConversationTime(raw: String): String {
+        val value = raw.toLongOrNull() ?: return raw
+        val millis = if (value < 100_000_000_000L) value * 1000L else value
+        return formatTime(millis)
+    }
     private fun otherName(senderId: String): String =
         if (senderId == myId) "أنا" else "—"
     // wsClient.onReconnected is a single mutable callback. Dispatch through one
@@ -83,7 +90,9 @@ class ChatViewModel @Inject constructor(
     init {
         addReconnectedSubscriber {
             val active = _activeConversationId.value
-            if (active != null) {
+            // Stored as "" by leaveConversation/onCleared: an empty id is not
+            // an active conversation and must not trigger a message sync.
+            if (!active.isNullOrBlank()) {
                 viewModelScope.launch {
                     try {
                         messageRepository.syncMessagesFromServer(active, 50)
@@ -227,7 +236,7 @@ class ChatViewModel @Inject constructor(
                             otherUserAvatar = dto.otherUserAvatar,
                             otherUserOnline = dto.isOnline,
                             lastMessage = dto.lastMessage,
-                            time = dto.time,
+                            time = formatConversationTime(dto.time),
                             unreadCount = dto.unreadCount
                         )
                     }
@@ -420,7 +429,7 @@ class ChatViewModel @Inject constructor(
                 _error.value = "تعذر إرسال الرسالة حالياً"
                 return@launch
             }
-            messageRepository.syncMessagesFromServer(conversationId, 50)
+            try { messageRepository.syncMessagesFromServer(conversationId, 50) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         }
     }
     fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String) {
@@ -458,7 +467,7 @@ class ChatViewModel @Inject constructor(
                 _error.value = "تعذر إرسال الملف حالياً"
                 return@launch
             }
-            messageRepository.syncMessagesFromServer(conversationId, 50)
+            try { messageRepository.syncMessagesFromServer(conversationId, 50) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         } }
     fun uploadMedia(fileUri: String, mimeType: String, privateMedia: Boolean = false, onUploaded: (String?) -> Unit) {
         viewModelScope.launch {

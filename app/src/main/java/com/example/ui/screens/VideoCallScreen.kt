@@ -81,24 +81,34 @@ fun VideoCallScreen(
     fun endCallLocally(notifyBackend: Boolean, showToast: String? = null) {
         if (finished) return
         finished = true
-        scope.launch { stopCallForegroundService(context) }
         if (showToast != null) {
             Toast.makeText(context, showToast, Toast.LENGTH_SHORT).show()
         }
         val callId = session?.callId
-        if (notifyBackend && callId != null && callId > 0) {
-            scope.launch { CallRepository.endCall(callId) }
-        }
         agoraManager?.leave()
         CallSessionManager.clear()
         dismissCallNotification(context, callId)
-        onEndCall()
+        // Do the backend/service cleanup BEFORE leaving the screen:
+        // onEndCall() pops the destination, which cancels
+        // rememberCoroutineScope() and used to abort endCall() /
+        // stopCallForegroundService() mid-flight (the peer kept ringing).
+        // Bounded so a hung network cannot freeze the call screen.
+        scope.launch {
+            kotlinx.coroutines.withTimeoutOrNull(3_000) {
+                if (notifyBackend && callId != null && callId > 0) {
+                    try { CallRepository.endCall(callId) } catch (_: Exception) {}
+                }
+                try { stopCallForegroundService(context) } catch (_: Exception) {}
+            }
+            onEndCall()
+        }
     }
     // Without this, system back popped the destination and left the Agora
     // channel, the foreground service and the ringing timeout running.
     BackHandler(enabled = true) {
+        // endCallLocally() already invokes onEndCall() (which pops the screen),
+        // so calling onBack() as well popped two destinations.
         endCallLocally(true)
-        onBack()
     }
     fun startJoin() {
         // Read from the source-of-truth session, not a potentially older UI
@@ -140,11 +150,25 @@ fun VideoCallScreen(
                             remoteUid = uid
                         }
                         override fun onRemoteUserOffline(uid: Int) {
+                            // A voice<->video switch leaves and rejoins with
+                            // a new uid: wait briefly for a rejoin instead of
+                            // ending the call. A real hangup also arrives as a
+                            // PeerEnded WS event.
                             if (remoteUid == uid) remoteUid = null
-                            endCallLocally(false, "انتهت المكالمة")
+                            scope.launch {
+                                delay(6_000)
+                                if (!finished && remoteUid == null) {
+                                    endCallLocally(false, "انتهت المكالمة")
+                                }
+                            }
                         }
                         override fun onError(code: Int) {
-                            endCallLocally(true, "خطأ في المكالمة ($code)")
+                            // Agora may invoke this from its worker thread;
+                            // the teardown touches UI state, Toasts and
+                            // navigation, so marshal it to the main thread.
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                endCallLocally(true, "خطأ في المكالمة ($code)")
+                            }
                         }
                     }
                 if (finished || CallSessionManager.session.value?.callId != s.callId) {
@@ -171,9 +195,11 @@ fun VideoCallScreen(
         permissionReady = ok
         if (ok) {
             val s = CallSessionManager.session.value
-            if (s != null && !s.isOutgoing) startJoin()
+            if (s != null && (!s.isOutgoing || CallSessionManager.state.value == CallSessionManager.State.CONNECTED)) startJoin()
         } else {
-            endCallLocally(false, "مطلوب إذن الميكروفون والكاميرا للمكالمة")
+            // Tell the backend too, otherwise the callee keeps ringing until
+            // the stale-call sweeper expires it.
+            endCallLocally(true, "مطلوب إذن الميكروفون والكاميرا للمكالمة")
         }
     }
     fun ensurePermissions() {
@@ -182,7 +208,7 @@ fun VideoCallScreen(
         if (hasAudio && hasCamera) {
             permissionReady = true
             val s = CallSessionManager.session.value
-            if (s != null && !s.isOutgoing) startJoin()
+            if (s != null && (!s.isOutgoing || CallSessionManager.state.value == CallSessionManager.State.CONNECTED)) startJoin()
         } else {
             permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA))
         }
@@ -195,6 +221,9 @@ fun VideoCallScreen(
         }
         val existing = CallSessionManager.session.value
         if (existing != null) {
+            // Switching from the voice screen: already accepted, so no
+            // PeerAccepted event will arrive again.
+            if (CallSessionManager.state.value == CallSessionManager.State.CONNECTED) isCallConnected = true
             ensurePermissions()
         } else {
             val call = CallRepository.createCall(userId, "video")
@@ -222,7 +251,8 @@ fun VideoCallScreen(
         val managerToLeave = agoraManager
         onDispose {
             try { managerToLeave?.leave() } catch (_: Exception) {}
-            if (managerToLeave != null) {
+            // Do not clear the session while switching to the voice screen.
+            if (managerToLeave != null && !CallSessionManager.isHandoffActive()) {
                 try { CallSessionManager.clear() } catch (_: Exception) {}
             }
             @Suppress("UNUSED_EXPRESSION") latestVideoManager
@@ -254,7 +284,11 @@ fun VideoCallScreen(
                     }
                 }
                 is CallSignalEvent.CallFailed -> {
-                    endCallLocally(true, "فشلت المكالمة")
+                    // Guard like every other event: a stale failure for another
+                    // call must not tear down the active one.
+                    if (event.callId == CallSessionManager.session.value?.callId) {
+                        endCallLocally(true, "فشلت المكالمة")
+                    }
                 }
                 is CallSignalEvent.PeerMissed -> {
                     if (event.callId == CallSessionManager.session.value?.callId) {
@@ -603,7 +637,10 @@ fun VideoCallScreen(
                             onClick = {
                                 isCameraOn = false
                                 agoraManager?.setCameraEnabled(false)
-                                if (onSwitchToVoice != null) onSwitchToVoice()
+                                if (onSwitchToVoice != null) {
+                                    CallSessionManager.beginHandoff()
+                                    onSwitchToVoice()
+                                }
                             }
                         )
                         VideoCallControlButton(

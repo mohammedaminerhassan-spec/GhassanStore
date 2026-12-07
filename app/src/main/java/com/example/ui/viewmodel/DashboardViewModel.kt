@@ -19,6 +19,7 @@ class DashboardViewModel @Inject constructor(
     var currentPeriod: String = DEFAULT_PERIOD
         private set
     private var lastLoadAtMs = 0L
+    private var loadJob: kotlinx.coroutines.Job? = null
     init {
         load(currentPeriod)
     }
@@ -33,12 +34,18 @@ class DashboardViewModel @Inject constructor(
     private fun load(period: String, silent: Boolean = false) {
         lastLoadAtMs = System.currentTimeMillis()
         if (!silent) _state.update { it.copy(isLoading = true, error = null) }
-        viewModelScope.launch {
+        // Cancel the previous request and re-check the period before writing:
+        // a fast period switch used to let the older response land last and
+        // overwrite the newer period's data.
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             repository.getOverview(period)
                 .onSuccess { overview ->
+                    if (period != currentPeriod) return@onSuccess
                     _state.update { it.copy(isLoading = false, overview = overview, error = null) }
                 }
                 .onFailure { e ->
+                    if (period != currentPeriod) return@onFailure
                     _state.update { it.copy(isLoading = false, error = e.message) }
                 }
         }

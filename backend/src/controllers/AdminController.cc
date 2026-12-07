@@ -51,7 +51,7 @@ void AdminController::statsBlocking(const HttpRequestPtr& req, std::function<voi
     std::string period = req->getParameter("period");
     if (period != "day" && period != "week" && period != "month" && period != "year") period = "week";
     std::string cacheKey = "admin:stats:"+period;
-    if (auto c=::utils::LruCache::instance().get(cacheKey)) { auto r=HttpResponse::newHttpResponse(); r->setBody(*c); ::utils::markJson(r); r->addHeader("X-Cache","HIT"); r->addHeader("Cache-Control","no-store"); cb(r); return; }
+    if (auto c=::utils::LruCache::instance().getShared(cacheKey)) { auto r=HttpResponse::newHttpResponse(); r->setBody(*c); ::utils::markJson(r); r->addHeader("X-Cache","HIT"); r->addHeader("Cache-Control","no-store"); cb(r); return; }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -77,9 +77,7 @@ void AdminController::statsBlocking(const HttpRequestPtr& req, std::function<voi
         auto resp = ::utils::jsonResponse(out);
         resp->addHeader("X-Cache","MISS");
         resp->addHeader("Cache-Control","no-store");
-        thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
-        std::string body = Json::writeString(wb, out);
-        ::utils::LruCache::instance().put(cacheKey, body, 60);
+        ::utils::LruCache::instance().put(cacheKey, std::string(resp->body()), 60);
         cb(resp);
     } catch(const std::exception& e){
         try { LOG_ERROR << "admin/stats failed: " << e.what(); } catch (...) {}

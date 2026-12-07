@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 @HiltViewModel
@@ -48,10 +49,16 @@ class ReelViewModel @Inject constructor(
         reelsJob?.cancel()
         _isLoading.value = true
         reelsJob = viewModelScope.launch {
-            reelRepository.getRecentVisibleReels(limit = 300).collect { reelList ->
-                _reels.value = reelList
-                _isLoading.value = false
-            }
+            reelRepository.getRecentVisibleReels(limit = 300)
+                .catch { e ->
+                    // A Room/IO failure must not crash the app.
+                    _error.value = e.message
+                    _isLoading.value = false
+                }
+                .collect { reelList ->
+                    _reels.value = reelList
+                    _isLoading.value = false
+                }
         }
     }
     fun loadReelsByMerchant(merchantId: String) {
@@ -59,10 +66,15 @@ class ReelViewModel @Inject constructor(
         _isLoading.value = true
         _merchantReels.value = emptyList()
         merchantReelsJob = viewModelScope.launch {
-            reelRepository.getRecentOwnerReelsByMerchant(merchantId, limit = 100).collect { reelList ->
-                _merchantReels.value = reelList
-                _isLoading.value = false
-            }
+            reelRepository.getRecentOwnerReelsByMerchant(merchantId, limit = 100)
+                .catch { e ->
+                    _error.value = e.message
+                    _isLoading.value = false
+                }
+                .collect { reelList ->
+                    _merchantReels.value = reelList
+                    _isLoading.value = false
+                }
         }
     }
     fun clearMerchantReels() {
@@ -124,20 +136,34 @@ class ReelViewModel @Inject constructor(
     }
     fun getReaction(reelId: String): String? = reelReactions.value[reelId]
     fun clearError() { _error.value = null }
-    fun softDeleteReel(reelId: String) {
+    fun softDeleteReel(reelId: String, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
-            reelRepository.softDeleteReel(reelId)
-            loadReels()
+            val ok = try {
+                reelRepository.softDeleteReel(reelId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) loadReels() else _error.value = "تعذر حذف الريل — تحقق من الاتصال"
+            onResult?.invoke(ok)
         }
     }
-    fun updateReelDescription(reelId: String, newDescription: String) {
+    fun updateReelDescription(reelId: String, newDescription: String, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
-            val updated = reelRepository.updateReelDescription(reelId, newDescription)
+            val updated = try {
+                reelRepository.updateReelDescription(reelId, newDescription)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
             if (updated) {
                 loadReels()
             } else {
                 _error.value = "تعذر تحديث وصف الريل. قد يحتاج المحتوى إلى مراجعة أو أن الاتصال غير متاح."
             }
+            onResult?.invoke(updated)
         }
     }
     fun retryReelUpload(reelId: String) {

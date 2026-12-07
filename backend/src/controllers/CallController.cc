@@ -16,6 +16,7 @@
 #include <vector>
 #include "../utils/JwtUtil.h"
 #include "../utils/JsonWrite.h"
+#include "../utils/JsonIn.h"
 using namespace drogon;
 namespace {
 class CallInitiateLimiter {
@@ -104,7 +105,7 @@ void CallController::create(const HttpRequestPtr& req, std::function<void(const 
         std::move(cb));
 }
 void CallController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     std::string calleeId = j?(*j).get("callee_id","").asString():"";
     if (calleeId.empty() && j) {
         if ((*j).isMember("calleeId")) calleeId = (*j)["calleeId"].asString();
@@ -233,7 +234,7 @@ void CallController::respond(const HttpRequestPtr& req, std::function<void(const
         std::move(cb));
 }
 void CallController::respondBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     std::string action = j?(*j).get("action","accept").asString():"accept";
     if (action.empty() && j && (*j).isMember("status")) action = (*j)["status"].asString();
     if (action != "accept" && action != "decline") {

@@ -106,6 +106,10 @@ class AuthViewModel @Inject constructor(
                         LoginResult.USER_NOT_FOUND -> Localization.getString("error_user_not_found", lang)
                         LoginResult.WRONG_PASSWORD -> Localization.getString("error_wrong_password", lang)
                         LoginResult.GOOGLE_ACCOUNT -> Localization.getString("error_google_account", lang)
+                        // No localized key yet: show the real reason instead of
+                        // the generic "network error" the old mapping produced.
+                        LoginResult.ACCOUNT_SUSPENDED -> "تم إيقاف حسابك، تواصل مع الدعم"
+                        LoginResult.TOO_MANY_REQUESTS -> "محاولات كثيرة، حاول بعد دقيقة"
                         else -> Localization.getString("error_network", lang)
                     }
                 } else {

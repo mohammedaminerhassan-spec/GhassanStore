@@ -14,7 +14,10 @@ class FlexibleStringAdapter {
     fun fromJson(reader: JsonReader): String {
         return when (reader.peek()) {
             JsonReader.Token.NULL -> reader.nextNull<String>().let { "" }
-            JsonReader.Token.NUMBER -> try { reader.nextLong().toString() } catch (_: Exception) { reader.nextString() }
+            // nextLong() throws on a decimal ("12.5") after possibly consuming
+            // part of the value, and the catch then read a moved reader. Read the
+            // literal once and keep it exactly as the server sent it.
+            JsonReader.Token.NUMBER -> reader.nextString()
             JsonReader.Token.BOOLEAN -> reader.nextBoolean().toString()
             else -> try { reader.nextString() } catch (_: Exception) { reader.skipValue(); "" }
         }

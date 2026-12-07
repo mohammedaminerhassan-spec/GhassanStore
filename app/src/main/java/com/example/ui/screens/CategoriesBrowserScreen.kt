@@ -112,15 +112,32 @@ fun CategoriesBrowserScreen(
                 .padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            items(categories, key = { it.name }) { category ->
-                TreeCategoryItem(
-                    category = category,
-                    isExpanded = expandedCategory == category.name,
-                    onToggle = {
-                        expandedCategory = if (expandedCategory == category.name) null else category.name
-                    },
-                    onProductClick = { product -> onProductClick(product.id) }
-                )
+            // One lazy item per row instead of composing every product of an
+            // expanded category inside a single item (which built hundreds of
+            // rows eagerly and janked on weak phones).
+            categories.forEach { category ->
+                item(key = "cat:" + category.name) {
+                    TreeCategoryItem(
+                        category = category,
+                        isExpanded = expandedCategory == category.name,
+                        onToggle = {
+                            expandedCategory = if (expandedCategory == category.name) null else category.name
+                        }
+                    )
+                }
+                if (expandedCategory == category.name) {
+                    if (category.products.isEmpty()) {
+                        item(key = "empty:" + category.name) { EmptyCategoryRow() }
+                    } else {
+                        items(category.products, key = { "p:" + it.id }) { product ->
+                            ProductTreeItem(
+                                product = product,
+                                categoryColor = category.color,
+                                onClick = { onProductClick(product.id) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -129,8 +146,7 @@ fun CategoriesBrowserScreen(
 private fun TreeCategoryItem(
     category: CategoryNode,
     isExpanded: Boolean,
-    onToggle: () -> Unit,
-    onProductClick: (ProductEntity) -> Unit
+    onToggle: () -> Unit
 ) {
     Card(
         modifier = Modifier
@@ -139,87 +155,75 @@ private fun TreeCategoryItem(
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
     ) {
-        Column {
-            Row(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggle() }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (isExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = LocalAppColors.current.onSurfaceMuted,
+                modifier = Modifier.size(18.dp)
+            )
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onToggle() }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .size(34.dp)
+                    .background(category.color.copy(alpha = 0.15f), RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (isExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                    imageVector = category.icon,
                     contentDescription = null,
-                    tint = LocalAppColors.current.onSurfaceMuted,
+                    tint = category.color,
                     modifier = Modifier.size(18.dp)
                 )
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .background(category.color.copy(alpha = 0.15f), RoundedCornerShape(8.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = category.icon,
-                        contentDescription = null,
-                        tint = category.color,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Text(
-                    text = category.name,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    color = LocalAppColors.current.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
-                    modifier = Modifier
-                        .background(category.color.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "${category.products.size}",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = category.color
-                    )
-                }
             }
-            if (isExpanded && category.products.isNotEmpty()) {
-                HorizontalDivider(color = LocalAppColors.current.border, modifier = Modifier.padding(horizontal = 14.dp))
-                category.products.forEach { product ->
-                    ProductTreeItem(
-                        product = product,
-                        categoryColor = category.color,
-                        onClick = { onProductClick(product) }
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            } else if (isExpanded && category.products.isEmpty()) {
-                HorizontalDivider(color = LocalAppColors.current.border, modifier = Modifier.padding(horizontal = 14.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 42.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Info,
-                        contentDescription = null,
-                        tint = LocalAppColors.current.onSurfaceMuted,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "لا توجد منتجات في هذه الفئة",
-                        fontSize = 12.sp,
-                        color = LocalAppColors.current.onSurfaceMuted
-                    )
-                }
+            Text(
+                text = category.name,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = LocalAppColors.current.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .background(category.color.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "${category.products.size}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = category.color
+                )
             }
         }
+    }
+}
+@Composable
+private fun EmptyCategoryRow() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 42.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.Info,
+            contentDescription = null,
+            tint = LocalAppColors.current.onSurfaceMuted,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = "لا توجد منتجات في هذه الفئة",
+            fontSize = 12.sp,
+            color = LocalAppColors.current.onSurfaceMuted
+        )
     }
 }
 @Composable

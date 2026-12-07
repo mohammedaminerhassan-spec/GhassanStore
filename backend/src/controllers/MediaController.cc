@@ -22,6 +22,7 @@
 #include "../utils/MediaCleanup.h"
 #include "../utils/Cache.h"
 #include "../utils/JsonWrite.h"
+#include "../utils/JsonIn.h"
 #include "../utils/Presign.h"
 #include "../utils/HttpClient.h"
 #include "../utils/Governor.h"
@@ -366,7 +367,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
         cb(r);
         return;
     }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     if (!j) {
         Json::Value e;
         e["error"] = "invalid json";
@@ -550,7 +551,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         return;
     }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     if (!j) {
         Json::Value e;
         e["error"] = "invalid json";
@@ -727,6 +728,31 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             releaseUnattachedReservation();
             Json::Value e; e["error"] = "invalid_file_signature";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k415UnsupportedMediaType); cb(r); return;
+        }
+        // The URL is handed to every viewer (and to the moderation provider),
+        // so it must answer an UNSIGNED request. A private bucket used to
+        // produce a "successful" upload whose images 403 for everyone.
+        {
+            ::utils::HttpClient probe;
+            auto anon = probe.head(publicUrl, 3);
+            // Many CDNs/WAFs answer HEAD with 403/405 while serving GET
+            // normally, so a HEAD-only probe rejected perfectly good uploads.
+            if (anon.code == 403 || anon.code == 405) {
+                anon = probe.getRange(publicUrl, 0, 0, 3);
+            }
+            if (anon.code == 0) {
+                // Transport failure: do not destroy a completed upload because
+                // the probe could not reach the CDN in time.
+                LOG_WARN << "media complete: public URL probe unreachable for key=" << objectKey
+                         << " err=" << anon.error << " - keeping the upload";
+            } else if (anon.code < 200 || anon.code >= 300) {
+                LOG_WARN << "media complete: public URL is not anonymously readable (HTTP "
+                         << anon.code << ") key=" << objectKey
+                         << " - check STORAGE_UPLOAD_PUBLIC_BASE / bucket policy";
+                releaseUnattachedReservation();
+                Json::Value e; e["error"] = "storage_public_url_unavailable";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            }
         }
         bool assetUpdated = false;
         try {

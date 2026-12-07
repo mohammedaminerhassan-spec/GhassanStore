@@ -18,6 +18,7 @@
 #include "../utils/JwtUtil.h"
 #include "../services/GroqService.h"
 #include "../utils/JsonWrite.h"
+#include "../utils/JsonIn.h"
 using namespace drogon;
 std::string SocialController::extractUserId(const HttpRequestPtr& req) {
     if (!g_jwt) return "";
@@ -115,11 +116,10 @@ static void pushNotification(const std::string& userId, const std::string& title
             auto db = g_db;
             if (db) {
                 Json::Value meta; meta["type"] = ty;
-                thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
                 try {
                     db->execSqlSync(
                         "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
-                        drogon::utils::getUuid(), uid, t, b, ty, Json::writeString(wb, meta));
+                        drogon::utils::getUuid(), uid, t, b, ty, ::utils::jsonString(meta));
                 } catch (const std::exception& e) {
                     LOG_WARN << "pushNotification DB insert failed for user=" << uid << ": " << e.what();
                 } catch (...) {}
@@ -162,7 +162,7 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     std::string target = j ? (*j).get("following_id","").asString() : "";
     if (target.empty()) target = j ? (*j).get("user_id","").asString() : "";
     if (target.empty() || target == me || target.size() > 128) {
@@ -196,8 +196,7 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
                 if (!nres.empty()) { myName = nres[0]["name"].as<std::string>(); myAvatar = nres[0]["avatar_uri"].as<std::string>(); }
             } catch (...) {}
             Json::Value fex; fex["actor_id"] = me; fex["actor_name"] = myName; fex["actor_avatar"] = myAvatar;
-            thread_local Json::StreamWriterBuilder fwb; fwb["indentation"] = "";
-            pushNotification(target, myName, myName + " بدأ يتابعك ✓", "follow", Json::writeString(fwb, fex));
+            pushNotification(target, myName, myName + " بدأ يتابعك ✓", "follow", ::utils::jsonString(fex));
         }
         Json::Value out; out["ok"]=true;
         out["already_following"] = !newlyFollowed;
@@ -464,7 +463,7 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         Json::Value e; e["error"]="invalid_request";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     std::string text = j ? (*j).get("text","").asString() : "";
     if (text.empty()) text = j ? (*j).get("comment","").asString() : "";
     std::string imageUrl = j ? (*j).get("image_url","").asString() : "";
@@ -535,8 +534,7 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
                     i += len; ++count;
                 }
                 pushNotification(ownerId, "تعليق جديد", preview.substr(0, cut), "comment",
-                    [&]{ Json::Value x; x["reel_id"]=reelId; x["actor_id"]=me; x["actor_name"]=myName; x["actor_avatar"]=avatar;
-                        thread_local Json::StreamWriterBuilder wb; wb["indentation"]=""; return Json::writeString(wb, x); }());
+                    [&]{ Json::Value x; x["reel_id"]=reelId; x["actor_id"]=me; x["actor_name"]=myName; x["actor_avatar"]=avatar; return ::utils::jsonString(x); }());
             }
         }
         Json::Value out;
@@ -616,7 +614,7 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
-    auto j = req->getJsonObject();
+    auto j = ::utils::JsonIn::parseBody(req);
     const bool liked = j ? (*j).get("liked", true).asBool() : true;
     try {
         auto db = resolveDb();
@@ -677,8 +675,7 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                         if (!lr.empty()) { likerName = lr[0]["name"].as<std::string>(); likerAvatar = lr[0]["avatar_uri"].as<std::string>(); }
                     } catch (...) {}
                 Json::Value lx; lx["reel_id"]=reelId; lx["actor_id"]=me; lx["actor_name"]=likerName; lx["actor_avatar"]=likerAvatar;
-                    thread_local Json::StreamWriterBuilder lwb; lwb["indentation"]="";
-                    pushNotification(ownerId, "إعجاب جديد ❤️", likerName + " أعجب بـ ريلزك", "like", Json::writeString(lwb, lx));
+                    pushNotification(ownerId, "إعجاب جديد ❤️", likerName + " أعجب بـ ريلزك", "like", ::utils::jsonString(lx));
                 }
             }
         }

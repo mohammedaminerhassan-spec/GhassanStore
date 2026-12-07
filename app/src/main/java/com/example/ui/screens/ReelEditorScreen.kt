@@ -360,6 +360,11 @@ fun ReelEditorScreen(
                     ).show()
                     onPublishSuccess(reelId)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Leaving the screen cancels the scope. Rethrow instead of
+                // reporting a publish failure, so cancellation stays
+                // cancellation (the reel row may already be inserted).
+                throw e
             } catch (e: Exception) {
                 Log.e("ReelEditorScreen", "Reel publish failed", e)
                 viewModel.failReelUpload()
@@ -444,7 +449,21 @@ fun ReelEditorScreen(
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
-            ReelEditorTopBar(onBack = onCancel, filledSteps = reelFilledSteps, processingStep = processingStep)
+            ReelEditorTopBar(
+                onBack = {
+                    // The publish pipeline runs in the screen scope: leaving
+                    // mid-flight cancelled it after the local reel row was
+                    // already inserted, leaving an invisible reel with no
+                    // worker scheduled.
+                    if (isPublishing) {
+                        Toast.makeText(context, "انتظر حتى ينتهي النشر أو الفحص", Toast.LENGTH_SHORT).show()
+                    } else {
+                        onCancel()
+                    }
+                },
+                filledSteps = reelFilledSteps,
+                processingStep = processingStep
+            )
         },
         bottomBar = {
             ReelPublishBar(

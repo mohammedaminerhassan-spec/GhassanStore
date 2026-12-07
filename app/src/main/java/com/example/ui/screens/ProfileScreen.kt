@@ -106,8 +106,21 @@ fun ProfileScreen(
                 val info = productGridState.layoutInfo
                 val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
                 info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 5
-            }.distinctUntilChanged().filter { it }.collect {
-                if (hasMoreVisitingProducts) profileViewModel.loadMoreVisitingProducts()
+            }.distinctUntilChanged().collect { nearEnd ->
+                if (!nearEnd) return@collect
+                // Bounded retry: a page that adds no NEW distinct item leaves
+                // the grid size (and therefore this effect's keys) unchanged,
+                // so the nearEnd trigger would stay latched and paging would
+                // stall. loadMoreVisitingProducts() is a no-op when hasMore=false.
+                var attempts = 0
+                while (attempts < 3) {
+                    profileViewModel.loadMoreVisitingProducts()
+                    attempts++
+                    kotlinx.coroutines.delay(800)
+                    val info = productGridState.layoutInfo
+                    val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    if (!(info.totalItemsCount > 0 && last >= info.totalItemsCount - 5)) break
+                }
             }
         }
     }
@@ -117,8 +130,18 @@ fun ProfileScreen(
                 val info = reelGridState.layoutInfo
                 val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
                 info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 5
-            }.distinctUntilChanged().filter { it }.collect {
-                if (hasMoreVisitingReels) profileViewModel.loadMoreVisitingReels()
+            }.distinctUntilChanged().collect { nearEnd ->
+                if (!nearEnd) return@collect
+                // Same bounded retry as the products grid above.
+                var attempts = 0
+                while (attempts < 3) {
+                    profileViewModel.loadMoreVisitingReels()
+                    attempts++
+                    kotlinx.coroutines.delay(800)
+                    val info = reelGridState.layoutInfo
+                    val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    if (!(info.totalItemsCount > 0 && last >= info.totalItemsCount - 5)) break
+                }
             }
         }
     }

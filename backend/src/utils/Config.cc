@@ -99,7 +99,7 @@ void Config::loadFromEnv() {
     c.media.uploadAccessKeyId = getEnv("STORAGE_UPLOAD_ACCESS_KEY_ID", "");
     c.media.uploadSecretAccessKey = getEnv("STORAGE_UPLOAD_SECRET_ACCESS_KEY", "");
     c.media.uploadPublicBase = getEnv("STORAGE_UPLOAD_PUBLIC_BASE", "");
-    c.media.uploadMaxBytes = clampValue<long long>(getEnvLong("STORAGE_UPLOAD_MAX_BYTES", 64LL * 1024 * 1024), 1024, 1024LL * 1024 * 1024);
+    c.media.uploadMaxBytes = clampValue<long long>(getEnvLong("STORAGE_UPLOAD_MAX_BYTES", 64LL * 1024 * 1024), 1024, 64LL * 1024 * 1024);
     c.media.uploadExpires = clampValue<int>(getEnvInt("STORAGE_UPLOAD_EXPIRES", 900), 60, 3600);
     c.media.dailyQuotaMb = clampValue<long long>(getEnvLong("UPLOAD_DAILY_QUOTA_MB", 512), 16, 10240);
     c.media.purgeRetainDays = clampValue<int>(getEnvInt("MEDIA_PURGE_RETAIN_DAYS", 7), 1, 3650);

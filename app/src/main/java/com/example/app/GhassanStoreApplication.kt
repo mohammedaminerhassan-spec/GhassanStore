@@ -78,8 +78,13 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
                 add(OkHttpNetworkFetcherFactory(callFactory = { okHttp }))
             }
             .memoryCache {
+                // 20% of the heap is fine on a flagship but too much on a
+                // 1-2 GB phone: cap the bitmap cache so image-heavy screens
+                // cannot push the process into a low-memory kill.
+                val cap = (Runtime.getRuntime().maxMemory() / 5)
+                    .coerceAtMost(64L * 1024 * 1024)
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.20)
+                    .maxSizeBytes(cap)
                     .build()
             }
             .diskCache {

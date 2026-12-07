@@ -1,5 +1,4 @@
 package com.example.data.ai.dto
-import com.example.core.di.FlexibleString
 import com.example.data.websocket.ChatMessageDto
 import com.example.data.websocket.LocationShareDto
 import com.example.data.websocket.ProductShareDto
@@ -57,7 +56,11 @@ data class ApiMessageDto(
     val thumbnailUrl: String = "",
     val conversationSeq: Long = 0L,
     val isRead: Boolean = false,
-    @FlexibleString val createdAt: String = "",
+    // No @FlexibleString: Moshi's KSP codegen crashes on the qualifier with
+    // this Kotlin/KSP version ($Proxy.value). The backend sends createdAt as
+    // an Int64 epoch, which Moshi's plain String adapter already reads via
+    // nextString() (it accepts NUMBER tokens).
+    val createdAt: String? = null,
     val product: ApiProductShareDto? = null,
     val location: ApiLocationShareDto? = null
 )
@@ -98,7 +101,8 @@ data class SendMessageRequestDto(
 @JsonClass(generateAdapter = true)
 data class SendMessageResponseDto(
     val id: String = "",
-    @FlexibleString val createdAt: String = "",
+    // Plain String for the same reason as ApiMessageDto.createdAt above.
+    val createdAt: String? = null,
     val duplicate: Boolean = false
 )
 @JsonClass(generateAdapter = true)
@@ -158,7 +162,10 @@ data class ServerCallDto(
     val status: String = "",
     @Json(name = "caller_id") val callerId: String = "",
     @Json(name = "callee_id") val calleeId: String = "",
-    @FlexibleString @Json(name = "created_at") val createdAt: String = ""
+    // No @FlexibleString here: combining a qualifier with @Json crashes
+    // Moshi's KSP codegen ($Proxy.value), and created_at is always an ISO
+    // string (or absent) from the backend anyway.
+    @Json(name = "created_at") val createdAt: String? = null
 )
 @JsonClass(generateAdapter = true)
 data class InitiateCallEnvelopeDto(

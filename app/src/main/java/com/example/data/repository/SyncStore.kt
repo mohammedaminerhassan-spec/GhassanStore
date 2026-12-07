@@ -91,7 +91,7 @@ class SyncStore(
                                     barcodeValue = serverDto.barcodeValue,
                                     barcodeImageUri = remoteBarcode.ifBlank { serverDto.barcodeImageUri },
                                     barcodeType = serverDto.barcodeType,
-                                    isVisible = serverDto.isVisible && serverDto.moderationStatus == "approved",
+                                    isVisible = (serverDto.isVisible ?: false) && serverDto.moderationStatus == "approved",
                                     moderationStatus = serverDto.moderationStatus
                                         .takeIf { it == "approved" || it == "pending" || it == "rejected" }
                                         ?: "unknown"

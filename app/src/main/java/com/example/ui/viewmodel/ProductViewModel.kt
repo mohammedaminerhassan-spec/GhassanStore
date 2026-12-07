@@ -261,14 +261,28 @@ class ProductViewModel @Inject constructor(
             }
         }
     }
-    fun updateProduct(product: ProductEntity) {
+    fun updateProduct(product: ProductEntity, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
-            repository.updateProduct(product)
+            val ok = try {
+                repository.updateProduct(product)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            onResult?.invoke(ok)
         }
     }
-    fun deleteProduct(id: String) {
+    fun deleteProduct(id: String, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
-            repository.deleteProduct(id)
+            val ok = try {
+                repository.deleteProduct(id)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            onResult?.invoke(ok)
         }
     }
     fun purchaseProduct(id: String, count: Int, onComplete: (Boolean) -> Unit) {

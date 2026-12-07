@@ -88,7 +88,10 @@ int PasswordService::configuredIterations() {
 }
 
 std::string PasswordService::dummyHash() {
-    return std::string("PBKDF2$") + std::to_string(kPbkdf2Iterations) + "$" + std::string(64, 'A');
+    // Same iteration count as a real hash, otherwise the "no such account"
+    // path is measurably faster than a wrong password and becomes a user
+    // enumeration oracle.
+    return std::string("PBKDF2$") + std::to_string(configuredIterations()) + "$" + std::string(64, 'A');
 }
 
 bool PasswordService::hashPbkdf2(const std::string& password, std::string& outHash) {

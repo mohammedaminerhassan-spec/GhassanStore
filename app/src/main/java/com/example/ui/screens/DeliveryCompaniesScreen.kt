@@ -36,15 +36,6 @@ fun DeliveryCompaniesScreen(
     lang: AppLanguage,
     onBack: () -> Unit
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var isSearchFocused by remember { mutableStateOf(false) }
-    val allCompanies = listOf<String>()
-    val filteredSuggestions by remember(searchQuery) {
-        derivedStateOf {
-            if (searchQuery.isBlank()) emptyList()
-            else allCompanies.filter { it.contains(searchQuery, ignoreCase = true) }
-        }
-    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -77,50 +68,6 @@ fun DeliveryCompaniesScreen(
                 color = LocalAppColors.current.onBackground
             )
             Spacer(modifier = Modifier.size(40.dp))
-        }
-        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            GsTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = if (lang == AppLanguage.ARABIC) "ابحث عن شركة التوصيل..." else "Search for delivery company...",
-                leadingIcon = Icons.Default.Search,
-                trailingIcon = if (searchQuery.isNotEmpty()) Icons.Default.Close else null,
-                trailingIconOnClick = { searchQuery = "" },
-                singleLine = true
-            )
-        }
-        AnimatedVisibility(
-            visible = isSearchFocused || filteredSuggestions.isNotEmpty(),
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            if (filteredSuggestions.isNotEmpty()) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-                    shape = RoundedCornerShape(AppRadius.lg),
-                    border = BorderStroke(1.dp, LocalAppColors.current.border)
-                ) {
-                    Column {
-                        filteredSuggestions.forEach { suggestion ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { searchQuery = suggestion; isSearchFocused = false }
-                                    .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md),
-                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.md),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Search, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(16.dp))
-                                Text(text = suggestion, style = MaterialTheme.typography.bodyMedium, color = LocalAppColors.current.onSurface)
-                            }
-                        }
-                    }
-                }
-            }
         }
         Spacer(modifier = Modifier.height(24.dp))
         Box(

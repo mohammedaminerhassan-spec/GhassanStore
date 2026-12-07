@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -39,16 +40,15 @@ class OrdersRepository @Inject constructor(
 
     fun switchAccount(userId: String?) {
         val owner = userId?.takeIf { it.isNotBlank() } ?: "anonymous"
-        val snapshot = synchronized(stateLock) {
+        synchronized(stateLock) {
             if (loaded.get() && loadedOwner == owner) return
             val persisted = loadOrders(owner)
             pendingAdds.clear()
             loadedOwner = owner
             loaded.set(true)
             _orders.value = persisted
-            persisted
         }
-        persist(snapshot, owner)
+        persistInBackground(owner)
     }
     private fun loadOrders(owner: String = currentOwnerKey()): List<Order> {
         return try {
@@ -114,6 +114,31 @@ class OrdersRepository @Inject constructor(
             }
             secureStorage.putString(ownerKey(owner), arr.toString())
         } catch (_: Exception) { }
+    }
+    private val persistMutex = kotlinx.coroutines.sync.Mutex()
+    /**
+     * Writes the CURRENT state for `owner` on a background thread, serialised.
+     *
+     * The synchronous persist() did JSON building + EncryptedSharedPreferences
+     * crypto + disk I/O on whatever thread called addOrder/updateStatus/... -
+     * the main thread in the UI. Snapshotting inside the lock at write time
+     * also means two concurrent mutations can never persist an older list over
+     * a newer one.
+     */
+    private fun persistInBackground(owner: String = currentOwnerKey()) {
+        // Capture the state this mutation produced NOW. Snapshotting inside
+        // the coroutine let an account switch in between make it reload the
+        // old owner's file and overwrite it with stale data, dropping the
+        // order that was just placed. If the owner already changed, that
+        // account's own switchAccount() persist is the authoritative one.
+        val snapshot = synchronized(stateLock) {
+            if (loadedOwner == owner) _orders.value else null
+        } ?: return
+        appScope.launch(Dispatchers.IO) {
+            persistMutex.withLock {
+                persist(snapshot, owner)
+            }
+        }
     }
     private fun normalizeServerStatus(status: String): String = when (status.lowercase()) {
         "pending_sync" -> "pending_sync"
@@ -225,7 +250,7 @@ class OrdersRepository @Inject constructor(
                     status = if (orderApi == null && !requireServer) "pending" else "pending_sync"
                 ).also { _orders.value = listOf(it) + _orders.value }
             }
-            persist(_orders.value, owner)
+            persistInBackground(owner)
             val api = orderApi ?: return@withContext if (requireServer) {
                 Result.failure(IllegalStateException("order_api_unavailable"))
             } else {
@@ -234,7 +259,7 @@ class OrdersRepository @Inject constructor(
             try {
                 val server = placeServerOrder(product.id, qty, order.id)
                     ?: throw IllegalStateException("order_api_unavailable")
-                val reconciled = synchronized(stateLock) {
+                synchronized(stateLock) {
                     val base = if (loadedOwner == owner) _orders.value else loadOrders(owner)
                     val next = base.map {
                         if (it.id == order.id) it.copy(
@@ -244,21 +269,19 @@ class OrdersRepository @Inject constructor(
                         ) else it
                     }
                     if (loadedOwner == owner) _orders.value = next
-                    next
                 }
-                persist(reconciled, owner)
+                persistInBackground(owner)
                 Result.success(server.id)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val retained = synchronized(stateLock) {
+                synchronized(stateLock) {
                     val base = if (loadedOwner == owner) _orders.value else loadOrders(owner)
                     val next = base.map { if (it.id == order.id) it.copy(status = "pending_sync") else it }
                     if (loadedOwner == owner) _orders.value = next
-                    next
                 }
                 // Keep the same ID so a later retry cannot create a duplicate order.
-                persist(retained, owner)
+                persistInBackground(owner)
                 Result.failure(e)
             }
         }
@@ -270,26 +293,23 @@ class OrdersRepository @Inject constructor(
             quantity = quantity.coerceIn(1, 999),
             status = if (orderApi == null) "pending" else "pending_sync"
         )
-        val updated = synchronized(stateLock) {
-            val next = listOf(order) + _orders.value
-            _orders.value = next
-            next
+        synchronized(stateLock) {
+            _orders.value = listOf(order) + _orders.value
         }
-        persist(updated, owner)
+        persistInBackground(owner)
         if (orderApi == null) return
         appScope.launch(Dispatchers.IO) {
             try {
                 val server = placeServerOrder(product.id, order.quantity, order.id) ?: return@launch
-                val reconciled = synchronized(stateLock) {
+                synchronized(stateLock) {
                     val base = if (loadedOwner == owner) _orders.value else loadOrders(owner)
                     val next = base.map {
                         if (it.id == order.id) it.copy(id = server.id, status = normalizeServerStatus(server.status),
                             createdAt = parseCreatedAt(server.createdAt, it.createdAt)) else it
                     }
                     if (loadedOwner == owner) _orders.value = next
-                    next
                 }
-                persist(reconciled, owner)
+                persistInBackground(owner)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -299,22 +319,46 @@ class OrdersRepository @Inject constructor(
     }
     fun removeOrder(orderId: String) {
         val owner = currentOwnerKey()
-        val updated = synchronized(stateLock) {
-            val next = _orders.value.filter { it.id != orderId }
-            _orders.value = next
-            next
+        synchronized(stateLock) {
+            _orders.value = _orders.value.filter { it.id != orderId }
         }
-        persist(updated, owner)
+        persistInBackground(owner)
     }
     fun updateStatus(orderId: String, status: String) {
         if (status !in setOf("pending", "pending_sync", "confirmed", "shipped", "delivered", "cancelled")) return
         val owner = currentOwnerKey()
-        val updated = synchronized(stateLock) {
-            val next = _orders.value.map { if (it.id == orderId) it.copy(status = status) else it }
-            _orders.value = next
-            next
+        var previousStatus: String? = null
+        synchronized(stateLock) {
+            _orders.value = _orders.value.map {
+                if (it.id == orderId) {
+                    previousStatus = it.status
+                    it.copy(status = status)
+                } else it
+            }
         }
-        persist(updated, owner)
+        persistInBackground(owner)
+        // Push the transition to the server as well: a local-only update never
+        // restored stock on cancellation and other devices never saw it.
+        val api = orderApi ?: return
+        if (orderId.startsWith("local_") || orderId.startsWith("pending_")) return
+        val previous = previousStatus
+        appScope.launch(Dispatchers.IO) {
+            val ok = try {
+                api.updateStatus(orderId, com.example.data.ai.dto.UpdateOrderStatusRequest(status)).isSuccessful
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok && previous != null) {
+                synchronized(stateLock) {
+                    _orders.value = _orders.value.map {
+                        if (it.id == orderId && it.status == status) it.copy(status = previous) else it
+                    }
+                }
+                persistInBackground(owner)
+            }
+        }
     }
     fun clearAll() {
         val owner = currentOwnerKey()
@@ -324,7 +368,7 @@ class OrdersRepository @Inject constructor(
             loaded.set(true)
             _orders.value = emptyList()
         }
-        persist(emptyList(), owner)
+        persistInBackground(owner)
     }
     suspend fun refreshOrders() {
         val api = orderApi ?: return
@@ -334,7 +378,7 @@ class OrdersRepository @Inject constructor(
             val response = api.listOrders("buyer", 100, 0)
             if (!response.isSuccessful) return
             val remoteOrders = response.body()?.orders ?: return
-            val updated = synchronized(stateLock) {
+            synchronized(stateLock) {
                 val next = _orders.value.toMutableList()
                 for (remote in remoteOrders) {
                     if (remote.id.isBlank()) continue
@@ -350,11 +394,9 @@ class OrdersRepository @Inject constructor(
                     )
                     if (index >= 0) next[index] = serverOrder else next.add(serverOrder)
                 }
-                val result = next.distinctBy { it.id }.sortedByDescending { it.createdAt }.take(200)
-                _orders.value = result
-                result
+                _orders.value = next.distinctBy { it.id }.sortedByDescending { it.createdAt }.take(200)
             }
-            persist(updated, owner)
+            persistInBackground(owner)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) { }

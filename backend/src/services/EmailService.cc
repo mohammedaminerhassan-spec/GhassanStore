@@ -2,6 +2,8 @@
 #include "../utils/HttpClient.h"
 #include "../utils/CircuitBreaker.h"
 #include "../utils/Cache.h"
+#include "../utils/FastJson.h"
+#include "../utils/JsonWrite.h"
 #include <json/json.h>
 #include <trantor/utils/Logger.h>
 #include <cstdlib>
@@ -50,12 +52,8 @@ long long bumpCounter(const std::string& key, int windowSec) {
 }
 std::string providerReason(const std::string& body) {
     if (body.empty() || body.size() > 4096) return {};
-    Json::CharReaderBuilder rb;
-    rb["collectComments"] = false;
     Json::Value v;
-    std::string errs;
-    std::istringstream is(body);
-    if (!Json::parseFromStream(rb, is, &v, &errs)) return {};
+    if (!::utils::parseFast(body, v)) return {};
     const std::string msg = v.get("message", "").asString();
     const std::string name = v.get("name", "").asString();
     std::string out = name.empty() ? msg : (name + ": " + msg);
@@ -97,8 +95,7 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
         body["to"][0] = to;
         body["subject"] = subject;
         body["text"] = textBody;
-        thread_local Json::StreamWriterBuilder wb; wb["indentation"] = "";
-        const std::string payload = Json::writeString(wb, body);
+        const std::string payload = ::utils::jsonString(body);
         utils::HttpClient client;
         const auto resp = client.postJsonWithHeaders(
             "https://api.resend.com/emails", payload,

@@ -59,9 +59,13 @@ fun SettingsScreen(
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val isDark by authViewModel.isDarkTheme.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
-    val isPremium by authViewModel.isPremium.collectAsStateWithLifecycle()
+    // ONE source of truth for the badge and the benefits section; the old code
+    // mixed authViewModel.isPremium with a never-refreshed controller state,
+    // so a paying user could see "Premium" and FREE benefits at the same time.
+    val isPremium by viewModel.isPremium.collectAsStateWithLifecycle()
     val subscriptionPlan by viewModel.subscriptionPlan.collectAsStateWithLifecycle()
     val subscriptionTier by viewModel.subscriptionTier.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { viewModel.checkSubscriptionStatus() }
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     val cacheScope = rememberCoroutineScope()
@@ -403,12 +407,12 @@ fun SettingsScreen(
             Column {
                 SettingsRow(
                     title = Localization.getString("support_label", lang),
-                    subtitle = "rachidaamarbach@gmail.com",
+                    subtitle = "support@ghassanstore.ma",
                     icon = Icons.Rounded.Email,
                     tint = MaterialTheme.colorScheme.error,
                     onClick = {
                         val intent = Intent(Intent.ACTION_SENDTO).apply {
-                            data = Uri.parse("mailto:rachidaamarbach@gmail.com")
+                            data = Uri.parse("mailto:support@ghassanstore.ma")
                             putExtra(Intent.EXTRA_SUBJECT, "${Localization.getString("support_label", lang)} - Ghassanstore")
                         }
                         context.startActivity(intent)
@@ -437,7 +441,10 @@ fun SettingsScreen(
                     context.getSharedPreferences("ghassanstore_ui_prefs", Context.MODE_PRIVATE)
                 }
                 var crashEnabled by remember {
-                    mutableStateOf(crashPrefs.getBoolean("crashlytics_enabled", false))
+                    // Mirrors GhassanStoreApplication.initCrashReporting(),
+                    // which enables collection by default: the old false here
+                    // showed "Off" while reports were actually being sent.
+                    mutableStateOf(crashPrefs.getBoolean("crashlytics_enabled", true))
                 }
                 SettingsRow(
                     title = if (lang == AppLanguage.ARABIC) "تقارير الأعطال" else "Crash reports",
@@ -545,7 +552,7 @@ fun SettingsScreen(
         }
         Spacer(modifier = Modifier.height(32.dp))
         Text(
-            text = "Ghassanstore v1.0.0 • 2026",
+            text = "Ghassanstore v${com.example.BuildConfig.VERSION_NAME} • 2026",
             style = MaterialTheme.typography.labelSmall,
             color = LocalAppColors.current.onSurfaceDim,
             modifier = Modifier

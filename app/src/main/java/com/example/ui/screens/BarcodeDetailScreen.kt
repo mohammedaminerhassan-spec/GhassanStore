@@ -39,21 +39,25 @@ fun BarcodeDetailScreen(
     onBack: () -> Unit
 ) {
     val products by productViewModel.products.collectAsStateWithLifecycle()
-    val product = products.find { it.id == productId }
-    if (product == null) {
-        Box(modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background), contentAlignment = Alignment.Center) {
-            Text("المنتج غير موجود", color = LocalAppColors.current.onBackground)
+    // The list is a bounded snapshot, so a product that is not in it is not
+    // necessarily missing: fetch it from the server before giving up.
+    var fetched by remember(productId) { mutableStateOf<com.example.data.database.ProductEntity?>(null) }
+    var loading by remember(productId) { mutableStateOf(true) }
+    var retryKey by remember(productId) { mutableIntStateOf(0) }
+    LaunchedEffect(productId, retryKey) {
+        loading = true
+        if (products.none { it.id == productId }) {
+            fetched = try { productViewModel.fetchProductById(productId) } catch (_: Exception) { null }
         }
-        return
+        loading = false
     }
+    val product = products.find { it.id == productId } ?: fetched
     var showInfo by remember { mutableStateOf(false) }
-    val barcodeImage = product.barcodeImageUri.ifBlank { product.logoUri }
-    val isBarcode = product.barcodeImageUri.isNotBlank()
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
             TopAppBar(
-                title = { Text(if (isBarcode) "باركود المنتج" else "صورة المنتج", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = LocalAppColors.current.onBackground) },
+                title = { Text("تفاصيل المنتج", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = LocalAppColors.current.onBackground) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = LocalAppColors.current.onBackground)
@@ -63,6 +67,30 @@ fun BarcodeDetailScreen(
             )
         }
     ) { innerPadding ->
+        if (product == null) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(innerPadding).padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(color = BrandLight)
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Text("تعذر تحميل المنتج", color = LocalAppColors.current.onBackground)
+                        PrimaryButton(
+                            text = "إعادة المحاولة",
+                            onClick = { retryKey++ },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+            return@Scaffold
+        }
+        val barcodeImage = product.barcodeImageUri.ifBlank { product.logoUri }
         Column(
             modifier = Modifier
                 .fillMaxSize()

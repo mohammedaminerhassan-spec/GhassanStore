@@ -226,7 +226,8 @@ fun NotificationsScreen(
             val today = filteredNotifications.filter {
                 val cal = Calendar.getInstance()
                 val notifCal = Calendar.getInstance().also { c -> c.timeInMillis = it.timestamp }
-                cal.get(Calendar.DAY_OF_YEAR) == notifCal.get(Calendar.DAY_OF_YEAR)
+                cal.get(Calendar.YEAR) == notifCal.get(Calendar.YEAR) &&
+                    cal.get(Calendar.DAY_OF_YEAR) == notifCal.get(Calendar.DAY_OF_YEAR)
             }
             val older = filteredNotifications.filter { it !in today }
             LazyColumn(

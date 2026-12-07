@@ -50,7 +50,7 @@ fun ReelViewScreen(
     val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     var showComments by remember { mutableStateOf(false) }
-    var isLoadingReel by remember { mutableStateOf(currentReel == null) }
+    var isLoadingReel by remember(reelId) { mutableStateOf(currentReel == null) }
     val context = LocalContext.current
     // Sharing is a pure, stateless action: everything comes from the observed
     // reel. Only the chooser is local, and a missing target must never crash.
@@ -82,25 +82,27 @@ fun ReelViewScreen(
         }
     }
     LaunchedEffect(reelId) {
-        if (reel == null) {
-            isLoadingReel = true
-            try {
-                // Let Room's first query resolve before hitting the network. A reel
-                // already cached on-device should open without another server request.
-                val cached = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
-                    reelFlow.first { it != null }
-                }
-                if (cached == null) {
-                    val fetched = viewModel.fetchReelById(reelId)
-                    if (!fetched) android.util.Log.w("ReelViewScreen", "could not fetch reel=$reelId")
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.e("ReelViewScreen", "fetchReelById error", e)
-            } finally {
-                isLoadingReel = false
+        // No outer "reel == null" guard: when the ReelView destination is
+        // reused with new arguments (launchSingleTop) the captured reel is the
+        // PREVIOUS one, so the fetch was skipped and an uncached reel showed
+        // "not available". first{} with a timeout handles both cases.
+        isLoadingReel = true
+        try {
+            // Let Room's first query resolve before hitting the network. A reel
+            // already cached on-device should open without another server request.
+            val cached = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                reelFlow.first { it != null }
             }
+            if (cached == null) {
+                val fetched = viewModel.fetchReelById(reelId)
+                if (!fetched) android.util.Log.w("ReelViewScreen", "could not fetch reel=$reelId")
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e("ReelViewScreen", "fetchReelById error", e)
+        } finally {
+            isLoadingReel = false
         }
     }
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {

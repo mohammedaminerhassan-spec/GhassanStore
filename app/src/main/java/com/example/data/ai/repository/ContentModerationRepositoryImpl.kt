@@ -26,7 +26,11 @@ class ContentModerationRepositoryImpl @Inject constructor(
         if (response.isSuccessful) {
             response.body()?.let { dto ->
                 Result.Success(ContentModerationResult(
-                    isSafe = dto.is_safe,
+                    // The backend signals a provider outage with
+                    // evaluated=false / verdict="unavailable" (is_safe defaults
+                    // to true in the DTO). Dropping that flag turned an outage
+                    // into a "safe" verdict, so fail closed here.
+                    isSafe = dto.is_safe && !dto.providerUnavailable,
                     reason = dto.reason,
                     violations = dto.violations,
                     generatedDescription = dto.generated_description,

@@ -4,11 +4,13 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -33,6 +35,34 @@ import org.osmdroid.views.overlay.Marker
  * OpenStreetMap's volunteer-run servers".
  */
 private const val OSM_USER_AGENT = "Ghassanstore/1.0 (Android; contact: support@ghassanstore.ma)"
+
+private val osmdroidLock = Any()
+private var osmdroidConfigured = false
+
+// osmdroid's Configuration.load() reads SharedPreferences from disk and
+// mkdirs() touches the filesystem. Doing that inside composition blocked the
+// main thread on every first map; it now runs once, on IO.
+private fun configureOsmdroidOnce(context: Context) {
+    synchronized(osmdroidLock) {
+        if (osmdroidConfigured) return
+        val cfg = Configuration.getInstance()
+        // The User-Agent must be set BEFORE load(): load() restores the
+        // persisted value and overwrites whatever was assigned first.
+        cfg.userAgentValue = OSM_USER_AGENT
+        cfg.load(context, context.getSharedPreferences("osmdroid", Context.MODE_PRIVATE))
+        cfg.userAgentValue = OSM_USER_AGENT
+        cfg.osmdroidBasePath = java.io.File(context.filesDir, "osmdroid")
+        cfg.osmdroidTileCache = java.io.File(context.filesDir, "osmdroid/tiles")
+        try {
+            cfg.osmdroidBasePath.mkdirs()
+            cfg.osmdroidTileCache.mkdirs()
+        } catch (_: Exception) { }
+        cfg.tileFileSystemCacheMaxBytes = 64L * 1024 * 1024
+        cfg.tileFileSystemCacheTrimBytes = 32L * 1024 * 1024
+        cfg.isDebugMapView = false
+        osmdroidConfigured = true
+    }
+}
 
 fun buildPinIcon(context: Context): android.graphics.drawable.Drawable {
     val size = context.resources.displayMetrics.density * 42f
@@ -97,22 +127,18 @@ fun OsmMapView(
     val updatedOnTap by rememberUpdatedState(onTap)
     val updatedOnReady by rememberUpdatedState(onMapReady)
     val lifecycleOwner = LocalLifecycleOwner.current
+    var osmdroidReady by remember(appContext) { mutableStateOf(false) }
+    LaunchedEffect(appContext) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            configureOsmdroidOnce(appContext)
+        }
+        osmdroidReady = true
+    }
+    if (!osmdroidReady) {
+        Box(modifier)
+        return
+    }
     val mapView = remember(appContext) {
-        // The OpenStreetMap tile policy requires an identifying User-Agent
-        // (an application name AND a contact) and it must be set BEFORE
-        // Configuration.load(), because load() restores the persisted value
-        // and overwrites whatever was assigned first. A bare package name
-        // (or the osmdroid default) made the tile server answer
-        // "403 Access blocked - App is not following the tile usage policy".
-        Configuration.getInstance().userAgentValue = OSM_USER_AGENT
-        Configuration.getInstance().load(appContext, appContext.getSharedPreferences("osmdroid", Context.MODE_PRIVATE))
-        Configuration.getInstance().userAgentValue = OSM_USER_AGENT
-        Configuration.getInstance().osmdroidBasePath = java.io.File(appContext.filesDir, "osmdroid")
-        Configuration.getInstance().osmdroidTileCache = java.io.File(appContext.filesDir, "osmdroid/tiles")
-        try { Configuration.getInstance().osmdroidBasePath.mkdirs(); Configuration.getInstance().osmdroidTileCache.mkdirs() } catch(_:Exception){}
-        Configuration.getInstance().tileFileSystemCacheMaxBytes = 64L * 1024 * 1024
-        Configuration.getInstance().tileFileSystemCacheTrimBytes = 32L * 1024 * 1024
-        Configuration.getInstance().isDebugMapView = false
         MapView(appContext).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             controller.setZoom(15.0)

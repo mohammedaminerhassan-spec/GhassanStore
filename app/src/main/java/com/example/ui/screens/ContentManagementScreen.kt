@@ -138,18 +138,28 @@ fun ContentManagementScreen(
                 ProductsList(products = products,
                     onEdit = { editingProduct = it },
                     onDelete = { product ->
-                        scope.launch { productViewModel.deleteProduct(product.id) }
-                        Toast.makeText(context, "تم حذف المنتج", Toast.LENGTH_SHORT).show()
-                        onPublishSuccess()
+                        productViewModel.deleteProduct(product.id) { ok ->
+                            Toast.makeText(
+                                context,
+                                if (ok) "تم حذف المنتج" else "تعذر حذف المنتج — تحقق من الاتصال",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            if (ok) onPublishSuccess()
+                        }
                     },
                     onAdd = { showAddProductSheet = true },
                     animProgress = animProgress.value)
             } else {
                 ReelsList(reels = reels,
                     onDelete = { reel ->
-                        scope.launch { reelViewModel.softDeleteReel(reel.id) }
-                        Toast.makeText(context, "تم حذف الريلز", Toast.LENGTH_SHORT).show()
-                        onPublishSuccess()
+                        reelViewModel.softDeleteReel(reel.id) { ok ->
+                            Toast.makeText(
+                                context,
+                                if (ok) "تم حذف الريل" else "تعذر حذف الريل — تحقق من الاتصال",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            if (ok) onPublishSuccess()
+                        }
                     },
                     animProgress = animProgress.value)
             }
@@ -167,9 +177,15 @@ fun ContentManagementScreen(
             product = product,
             onDismiss = { editingProduct = null },
             onSave = { updated ->
-                scope.launch { productViewModel.updateProduct(updated) }
-                editingProduct = null
-                Toast.makeText(context, "تم تحديث المنتج", Toast.LENGTH_SHORT).show()
+                productViewModel.updateProduct(updated) { ok ->
+                    if (ok) {
+                        editingProduct = null
+                        Toast.makeText(context, "تم تحديث المنتج", Toast.LENGTH_SHORT).show()
+                    } else {
+                        // Keep the dialog open so the edits are not lost.
+                        Toast.makeText(context, "تعذر تحديث المنتج — تحقق من الاتصال", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         )
     }

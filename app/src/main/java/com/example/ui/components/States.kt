@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -33,17 +34,22 @@ fun Modifier.shimmerEffect(): Modifier = composed {
         ),
         label = "shimmer_translate"
     )
-    background(
-        Brush.linearGradient(
-            colors = listOf(
-                LocalAppColors.current.surface,
-                LocalAppColors.current.surfaceHigh,
-                LocalAppColors.current.surface
-            ),
-            start = Offset(translateAnim - 300f, 0f),
-            end = Offset(translateAnim, 0f)
-        )
+    val colors = listOf(
+        LocalAppColors.current.surface,
+        LocalAppColors.current.surfaceHigh,
+        LocalAppColors.current.surface
     )
+    // Read the animated value inside the draw phase: reading it in
+    // composition made every shimmer box recompose at 60 fps.
+    drawBehind {
+        drawRect(
+            Brush.linearGradient(
+                colors = colors,
+                start = Offset(translateAnim - 300f, 0f),
+                end = Offset(translateAnim, 0f)
+            )
+        )
+    }
 }
 @Composable
 fun ShimmerBox(modifier: Modifier = Modifier, cornerRadius: Dp = AppRadius.sm) {

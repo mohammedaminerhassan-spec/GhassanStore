@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "../utils/JsonWrite.h"
+#include "../utils/JsonIn.h"
 using namespace drogon;
 namespace {
 std::string verifyBearer(const std::string& bearer) {
@@ -151,7 +152,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         const std::string uid = verifyBearer(bearer);
         if (uid.empty()) return err(k401Unauthorized, "unauthorized");
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
-        auto j = req->getJsonObject();
+        auto j = ::utils::JsonIn::parseBody(req);
         if (!j) return err(k400BadRequest, "invalid_json");
         const std::string productId = (*j).get("product_id", "").asString().empty()
             ? (*j).get("productId", "").asString()
@@ -474,7 +475,7 @@ void OrderController::updateStatus(const HttpRequestPtr& req, std::function<void
         const std::string uid = verifyBearer(bearer);
         if (uid.empty()) return err(k401Unauthorized, "unauthorized");
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
-        auto j = req->getJsonObject();
+        auto j = ::utils::JsonIn::parseBody(req);
         std::string to;
         if (j && (*j).isMember("status")) to = (*j)["status"].asString();
         if (to.empty()) to = req->getParameter("status");

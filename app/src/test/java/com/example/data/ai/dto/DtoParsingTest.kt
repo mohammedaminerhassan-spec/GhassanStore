@@ -68,7 +68,7 @@ class DtoParsingTest {
                "caller_id":"u1","callee_id":"u2","created_at":"2026-09-05T12:00:00Z"}"""
         )
         assertEquals(42L, dto.id)
-        assertTrue(dto.createdAt.contains("2026"))
+        assertTrue(dto.createdAt?.contains("2026") == true)
     }
     @Test
     fun `notification accepts body-key shape with defaults`() {

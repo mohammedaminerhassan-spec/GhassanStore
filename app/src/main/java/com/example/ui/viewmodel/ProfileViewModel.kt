@@ -65,22 +65,27 @@ class ProfileViewModel @Inject constructor(
         com.example.domain.model.SubscriptionManager.getTier(premium, plan)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.domain.model.SubscriptionTier.FREE)
     fun loadCurrentProfile(userId: String) {
+        if (userId.isBlank()) return
         _isLoading.value = true
         viewModelScope.launch {
-            val result = merchantRepository.getMerchantProfile(userId)
-            _isLoading.value = false
-            when (result) {
-                is Result.Success -> _currentProfile.value = result.data
-                is Result.Error -> _error.value = result.error.message
-                else -> {}
-            }
-        }
-        viewModelScope.launch {
             try {
-                val active = shopRepository.checkPremiumStatus(userId)
-                _isPremium.value = active
-                try { secureStorage.putBoolean(StorageKeys.IS_PREMIUM, active) } catch (_: Exception) {}
-            } catch (_: Exception) { }
+                when (val result = merchantRepository.getMerchantProfile(userId)) {
+                    is Result.Success -> _currentProfile.value = result.data
+                    is Result.Error -> _error.value = result.error.message
+                    else -> {}
+                }
+                try {
+                    val active = shopRepository.checkPremiumStatus(userId)
+                    _isPremium.value = active
+                    try { secureStorage.putBoolean(StorageKeys.IS_PREMIUM, active) } catch (_: Exception) {}
+                } catch (_: Exception) { }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _error.value = e.message
+            } finally {
+                _isLoading.value = false
+            }
         }
     }
     private var followerJob: Job? = null
@@ -151,8 +156,8 @@ class ProfileViewModel @Inject constructor(
                             reelsUri = "", merchantId = dto.merchantId, merchantName = dto.merchantName,
                             merchantPhone = "", likes = dto.likes, rating = dto.rating,
                             dateAdded = dto.dateAdded,
-                            isVisible = dto.isVisible,
-                            moderationStatus = dto.moderationStatus
+                            isVisible = dto.isVisible ?: false,
+                            moderationStatus = dto.moderationStatus ?: "unknown"
                         ).resolved()
                     }
                     val (cursor, more) = parseCursorHeaders(resp.headers())
@@ -322,23 +327,40 @@ class ProfileViewModel @Inject constructor(
         productMoreJob?.cancel()
         reelMoreJob?.cancel()
     }
-    fun updateProfile(name: String, phone: String, avatar: String, cover: String) {
+    fun updateProfile(name: String, phone: String, avatar: String, cover: String, onDone: ((Boolean) -> Unit)? = null) {
         _isLoading.value = true
         viewModelScope.launch {
-            val result = merchantRepository.updateProfile(name, phone, avatar, cover)
-            _isLoading.value = false
-            when (result) {
-                is Result.Success -> _currentProfile.value = result.data
-                is Result.Error -> _error.value = result.error.message
-                else -> {}
+            var ok = false
+            try {
+                when (val result = merchantRepository.updateProfile(name, phone, avatar, cover)) {
+                    is Result.Success -> { _currentProfile.value = result.data; ok = true }
+                    is Result.Error -> _error.value = result.error.message
+                    else -> {}
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _error.value = e.message
             }
+            _isLoading.value = false
+            onDone?.invoke(ok)
         }
     }
     fun createConversation(userId: String, otherUserName: String, otherUserAvatar: String, onComplete: (String?) -> Unit) {
         _isLoading.value = true
         viewModelScope.launch {
-            val convId = shopRepository.getOrCreateConversation(userId, otherUserName, otherUserAvatar)
-            _isLoading.value = false
+            var convId: String? = null
+            try {
+                convId = shopRepository.getOrCreateConversation(userId, otherUserName, otherUserAvatar)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _error.value = e.message
+            } finally {
+                // Always reset the spinner and answer, or the caller's button
+                // stays disabled forever after one failure.
+                _isLoading.value = false
+            }
             onComplete(convId)
         }
     }

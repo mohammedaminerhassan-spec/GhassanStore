@@ -46,7 +46,7 @@ class AiProductAnalysisViewModel @Inject constructor(
             val semaphore = kotlinx.coroutines.sync.Semaphore(3)
             val failures = java.util.Collections.synchronizedList(mutableListOf<String>())
             kotlinx.coroutines.supervisorScope {
-                val jobs: List<kotlin.Result<com.example.domain.model.ai.ProductAnalysisResult>> = products.take(100).map { product ->
+                val jobs = products.take(100).map { product ->
                     async {
                         semaphore.withPermit {
                             val result = useCase(product)

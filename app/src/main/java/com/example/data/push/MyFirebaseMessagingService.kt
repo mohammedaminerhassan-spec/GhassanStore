@@ -52,9 +52,18 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         )
         private fun isAllowedReleaseAvatarHost(host: String): Boolean =
             host in RELEASE_AVATAR_HOSTS || host.endsWith(".ghassanstore.ma")
-        private fun isLocalDebugHttpHost(host: String): Boolean =
-            host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" ||
-                host.startsWith("192.168.")
+        private fun isLocalDebugHttpHost(host: String): Boolean {
+            if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
+            // Real private IPv4 literal only: a prefix check accepted
+            // 192.168.evil.com as a local host.
+            val octets = host.split('.')
+            if (octets.size != 4) return false
+            val nums = octets.map { it.toIntOrNull() }
+            if (!nums.all { it != null && it in 0..255 }) return false
+            val a = nums[0]!!
+            val b = nums[1]!!
+            return a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31)
+        }
         fun ensureChannels(context: Context) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -127,6 +136,10 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     }
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
+        // A push can arrive before the user ever opened the app: the channels
+        // used to be created only by MainActivity, so those notifications
+        // were silently dropped.
+        try { ensureChannels(this) } catch (_: Exception) {}
         val data = message.data
         when ((data["type"] ?: "").lowercase()) {
             "call_incoming" -> handleCall(data)

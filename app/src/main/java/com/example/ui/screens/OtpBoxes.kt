@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,19 +34,21 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.LocalAppColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 private val OtpPurple = Color(0xFF8B5CF6)
 private val OtpPurpleDeep = Color(0xFF7C3AED)
-private val OtpBoxBg = Color(0x35000000)
 fun isEmailIdentifier(input: String): Boolean = com.example.core.util.isEmailIdentifier(input)
 fun isPhoneIdentifier(input: String): Boolean = com.example.core.util.isPhoneIdentifier(input)
 fun normalizeMoroccanPhone(raw: String): String = com.example.core.util.normalizeMoroccanPhone(raw)
@@ -75,6 +78,9 @@ fun OtpBoxes(
             }
         }
     }
+    // Digits are read left-to-right even when the app runs in Arabic (RTL);
+    // without this the six boxes were mirrored and digit 0 appeared last.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Row(
         modifier = modifier
             .offset { IntOffset(shakeX.value.roundToInt(), 0) }
@@ -124,7 +130,7 @@ fun OtpBoxes(
                     .focusRequester(focusRequesters[index])
                     .onFocusChanged { isFocused = it.isFocused },
                 textStyle = TextStyle(
-                    color = Color.White,
+                    color = LocalAppColors.current.onSurface,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
@@ -139,11 +145,11 @@ fun OtpBoxes(
                             .size(boxSize)
                             .clip(RoundedCornerShape(14.dp))
                             .background(
-                                if (isFilled) OtpPurple.copy(alpha = 0.22f) else OtpBoxBg
+                                if (isFilled) OtpPurple.copy(alpha = 0.22f) else LocalAppColors.current.surface
                             )
                             .border(
                                 width = if (isFocused || isFilled) 1.6.dp else 1.dp,
-                                color = if (isFocused || isFilled) OtpPurple else Color.White.copy(alpha = 0.28f),
+                                color = if (isFocused || isFilled) OtpPurple else LocalAppColors.current.border,
                                 shape = RoundedCornerShape(14.dp)
                             ),
                         contentAlignment = Alignment.Center
@@ -153,12 +159,12 @@ fun OtpBoxes(
                                 modifier = Modifier
                                     .size(6.dp)
                                     .clip(RoundedCornerShape(50))
-                                    .background(Color.White.copy(alpha = 0.25f))
+                                    .background(LocalAppColors.current.onSurfaceMuted.copy(alpha = 0.5f))
                             )
                         } else {
                             Text(
                                 text = digit,
-                                color = Color.White,
+                                color = LocalAppColors.current.onSurface,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center
@@ -168,6 +174,7 @@ fun OtpBoxes(
                 }
             )
         }
+    }
     }
 }
 @Composable
@@ -190,13 +197,13 @@ fun OtpResendRow(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = "جاري الإرسال...",
-                color = Color.White.copy(alpha = 0.7f),
+                color = LocalAppColors.current.onSurfaceMuted,
                 fontSize = 13.sp
             )
         } else if (secondsLeft > 0) {
             Text(
                 text = "إعادة الإرسال بعد ${secondsLeft} ث",
-                color = Color.White.copy(alpha = 0.55f),
+                color = LocalAppColors.current.onSurfaceMuted,
                 fontSize = 13.sp
             )
         } else {

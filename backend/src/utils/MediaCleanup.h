@@ -140,7 +140,7 @@ public:
             "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
             "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::bigint,$11) "
             "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
-            "deleted_at=NULL, purged_at=NULL, byte_size=EXCLUDED.byte_size, "
+            "deleted_at=NULL, purged_at=NULL, byte_size=COALESCE(NULLIF(EXCLUDED.byte_size,0), media_assets.byte_size), "
             "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
             storage, local, "", objectKey, url, ownerId, kindName,
             refTable, refId, std::to_string(size), mime);
@@ -231,7 +231,7 @@ public:
         //    deleted_at is NULL) to the product/reel that now owns its URL.
         runOptional(exec,
             "UPDATE media_assets m SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
-            "deleted_at=NULL, purged_at=NULL, byte_size=v.byte_size, mime_type=v.mime_type, "
+            "deleted_at=NULL, purged_at=NULL, byte_size=COALESCE(NULLIF(v.byte_size,0), m.byte_size), mime_type=v.mime_type, "
             "public_url=v.public_url "
             "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
             "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
@@ -246,7 +246,7 @@ public:
             "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
             "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
             "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
-            "deleted_at=NULL, purged_at=NULL, byte_size=EXCLUDED.byte_size, "
+            "deleted_at=NULL, purged_at=NULL, byte_size=COALESCE(NULLIF(EXCLUDED.byte_size,0), media_assets.byte_size), "
             "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
             ownerId, kindName, refTable, refId, batch);
     }

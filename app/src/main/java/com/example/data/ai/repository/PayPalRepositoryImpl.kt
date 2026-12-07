@@ -33,7 +33,12 @@ class PayPalRepositoryImpl @Inject constructor(
                 com.example.data.ai.dto.PayPalCaptureRequest(orderId)
             )
             if (response.isSuccessful) {
-                response.body()?.let { Result.Success(it) } ?: Result.Error(AppError.NetworkError("Empty response"))
+                val body = response.body()
+                // A 200 does not mean the payment completed: the backend
+                // answers success=false when PayPal did not report COMPLETED.
+                if (body == null) Result.Error(AppError.NetworkError("Empty response"))
+                else if (!body.success) Result.Error(AppError.NetworkError("Payment not completed (${body.status})"))
+                else Result.Success(body)
             } else {
                 Result.Error(AppError.NetworkError("Failed to capture order: ${response.code()}"))
             }

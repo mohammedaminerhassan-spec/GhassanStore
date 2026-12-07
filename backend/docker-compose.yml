@@ -90,6 +90,8 @@ services:
       - ./database/44_reel_moderation_claim_lease.sql:/docker-entrypoint-initdb.d/44-reel-moderation-claim-lease.sql:ro
       - ./database/45_durable_reel_view_batches.sql:/docker-entrypoint-initdb.d/45-durable-reel-view-batches.sql:ro
       - ./database/46_product_images_and_seq_hardening.sql:/docker-entrypoint-initdb.d/46-product-images-and-seq-hardening.sql:ro
+      - ./database/47_index_and_integrity_safety.sql:/docker-entrypoint-initdb.d/47-index-and-integrity-safety.sql:ro
+      - ./database/48_fts_and_unread_index.sql:/docker-entrypoint-initdb.d/48-fts-and-unread-index.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s

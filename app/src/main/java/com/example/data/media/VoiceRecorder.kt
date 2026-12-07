@@ -5,6 +5,11 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,6 +19,23 @@ class VoiceRecorder(private val context: Context) {
     private var recorder: MediaRecorder? = null
     private var player: MediaPlayer? = null
     private var outputFile: File? = null
+    private val tickerScope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var tickerJob: Job? = null
+    private fun startTicker() {
+        tickerJob?.cancel()
+        _duration.value = 0
+        tickerJob = tickerScope.launch {
+            val startedAt = System.currentTimeMillis()
+            while (isActive) {
+                delay(250)
+                _duration.value = ((System.currentTimeMillis() - startedAt) / 1000L).toInt()
+            }
+        }
+    }
+    private fun stopTicker() {
+        tickerJob?.cancel()
+        tickerJob = null
+    }
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
     private val _isPlaying = MutableStateFlow(false)
@@ -47,6 +69,7 @@ class VoiceRecorder(private val context: Context) {
                 start()
             }
             _isRecording.value = true
+            startTicker()
             outputFile
         } catch (e: Exception) {
             Log.e("VoiceRecorder", "Start recording failed: ${e.message}")
@@ -64,6 +87,7 @@ class VoiceRecorder(private val context: Context) {
                     start()
                 }
                 _isRecording.value = true
+                startTicker()
                 outputFile
             } catch (_: Exception) {
                 try { recorder?.reset(); recorder?.release() } catch (_: Exception) {}
@@ -73,6 +97,7 @@ class VoiceRecorder(private val context: Context) {
         }
     }
     fun stopRecording(): File? {
+        stopTicker()
         return try {
             recorder?.apply {
                 stop()
@@ -157,5 +182,9 @@ class VoiceRecorder(private val context: Context) {
     fun release() {
         stopRecording()
         stopPlaying()
+        stopTicker()
+        // The ticker scope is a process-lifetime SupervisorJob unless it is
+        // cancelled here; one leaked scope per recorder instance otherwise.
+        tickerScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
     }
 }
