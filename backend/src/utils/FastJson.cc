@@ -61,12 +61,12 @@ bool FastDoc::load(std::string_view text) {
     // parse_into_document() keeps the parser (and its capacity) reusable while
     // doc_ owns the result: el_ must not point into a parser that the next
     // parse on this thread overwrites.
-    const auto parseError = parser.parse_into_document(doc_, buf_.data(), buf_.size());
-    if (parseError) {
-        err_ = simdjson::error_message(parseError);
+    const auto parsed = parser.parse_into_document(doc_, buf_.data(), buf_.size());
+    if (parsed.error()) {
+        err_ = simdjson::error_message(parsed.error());
         return false;
     }
-    el_ = doc_.root();
+    el_ = parsed.value_unsafe();
     if (el_.type() == simdjson::dom::element_type::ARRAY ||
         el_.type() == simdjson::dom::element_type::OBJECT) {
         ok_ = true;

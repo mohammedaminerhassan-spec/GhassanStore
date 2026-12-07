@@ -134,10 +134,10 @@ std::shared_ptr<JsonIn> JsonIn::parse(std::string_view text)
     // parse_into_document(): the thread-local parser keeps its capacity across
     // requests, while the returned document owns the result and stays valid
     // after the parser is reused by the next request on this thread.
-    if (localParser().parse_into_document(doc->document, doc->buf.data(), doc->buf.size()) !=
-        simdjson::SUCCESS)
+    const auto parsed = localParser().parse_into_document(doc->document, doc->buf.data(), doc->buf.size());
+    if (parsed.error())
         return nullptr;
-    doc->root = doc->document.root();
+    doc->root = parsed.value_unsafe();
     auto in = std::make_shared<JsonIn>();
     in->doc_ = doc;
     in->el_ = doc->root;
