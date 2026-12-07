@@ -91,3 +91,4 @@ audit/
 opencode.json
 opencode.jsonc
 mnt/
+.kotlin
