@@ -183,11 +183,19 @@ android {
             // emitting a startup warning about a feature that cannot be used.
             all {
                 it.jvmArgs("-Xshare:off")
-                // Print the full stack trace of a failing test in the CI log;
+                // Print the full stack trace of a failing test in the log;
                 // the default summary only shows the exception class and line.
                 it.testLogging {
                     events("failed")
                     exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
+                // Robolectric builds its runtime path from the user home; a
+                // space in the Windows profile ("Ghassan PC") becomes "%20"
+                // and the jar is never found. local.properties points at a
+                // space-free copy (machine-specific, not committed).
+                val robolectricDeps = localProps.getProperty("robolectric.dependency.dir")
+                if (!robolectricDeps.isNullOrBlank()) {
+                    it.systemProperty("robolectric.dependency.dir", robolectricDeps)
                 }
             }
         }
