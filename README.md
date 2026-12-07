@@ -5,7 +5,7 @@
 <a href="https://developer.android.com"><img src="https://img.shields.io/badge/Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /></a>
 <a href="https://kotlinlang.org"><img src="https://img.shields.io/badge/Kotlin-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" /></a>
 <a href="https://developer.android.com/jetpack/compose"><img src="https://img.shields.io/badge/Jetpack%20Compose-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" /></a>
-<a href="https://isocpp.org"><img src="https://img.shields.io/badge/C%2B%2B17%2F20-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="C++17/20" /></a>
+<a href="https://isocpp.org"><img src="https://img.shields.io/badge/C%2B%2B20-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="C++20" /></a>
 <a href="https://drogonframework.github.io/drogon-docs"><img src="https://img.shields.io/badge/Drogon-1E293B?style=flat-square&logo=cplusplus&logoColor=white" alt="Drogon" /></a>
 <a href="https://www.postgresql.org"><img src="https://img.shields.io/badge/PostgreSQL-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL" /></a>
 <a href="https://neon.tech"><img src="https://img.shields.io/badge/Neon-00E599?style=flat-square&logo=postgresql&logoColor=black" alt="Neon" /></a>
@@ -13,9 +13,9 @@
 <a href="https://redis.io"><img src="https://img.shields.io/badge/Redis-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis" /></a>
 <a href="https://nginx.org"><img src="https://img.shields.io/badge/NGINX-009639?style=flat-square&logo=nginx&logoColor=white" alt="NGINX" /></a>
 <a href="https://www.docker.com"><img src="https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" /></a>
-<a href="https://www.oracle.com/cloud/"><img src="https://img.shields.io/badge/Oracle%20Cloud-F80000?style=flat-square&logo=oracle&logoColor=white" alt="Oracle Cloud" /></a>
+<a href="https://www.oracle.com/cloud/"><img src="https://img.shields.io/badge/Oracle%20Cloud-F80000?style=flat-square&logo=icloud&logoColor=white" alt="Oracle Cloud" /></a>
 <a href="https://firebase.google.com"><img src="https://img.shields.io/badge/Firebase-FFCA28?style=flat-square&logo=firebase&logoColor=black" alt="Firebase" /></a>
-<a href="https://docs.agora.io/en"><img src="https://img.shields.io/badge/Agora-7C3AED?style=flat-square&logo=agora&logoColor=white" alt="Agora" /></a>
+<a href="https://docs.agora.io/en"><img src="https://img.shields.io/badge/Agora-7C3AED?style=flat-square&logo=webrtc&logoColor=white" alt="Agora" /></a>
 <a href="https://developer.paypal.com"><img src="https://img.shields.io/badge/PayPal-00457C?style=flat-square&logo=paypal&logoColor=white" alt="PayPal" /></a>
 
 <p>
