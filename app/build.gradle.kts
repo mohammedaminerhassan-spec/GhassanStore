@@ -387,5 +387,10 @@ tasks.withType<JavaCompile>().configureEach {
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
   compilerOptions {
     jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    // Kotlin 2.2 warns 300+ times that an annotation on a constructor
+    // parameter will also apply to the property in a future release. Adopting
+    // that behaviour explicitly silences it without moving @Json/@Inject/@Named
+    // to a single use-site target (which would break Moshi codegen or Dagger).
+    freeCompilerArgs.add("-Xannotation-default-target=param-property")
   }
 }

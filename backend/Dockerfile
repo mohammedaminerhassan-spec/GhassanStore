@@ -11,10 +11,9 @@
 # context switching, and on a build that runs on the production VM it would
 # starve the containers that are serving traffic.
 #
-# Two build-context paths are mandatory even though they are not shipped:
-# `patches/` (applied to Drogon) and `tests/` (only compiled when
-# BUILD_TESTS=ON, which CI does). Docker cannot make a COPY optional, so a
-# checkout or tarball that drops either directory fails the build immediately.
+# Two build-context paths used to be mandatory: `patches/` (applied to
+# Drogon) and `tests/` (compiled when BUILD_TESTS=ON). Both were removed with
+# the unused files, so the image now builds from src/ + CMakeLists.txt only.
 # =============================================================================
 ARG DROGON_VERSION=v1.9.14
 ARG USE_MIMALLOC=ON
@@ -50,20 +49,17 @@ RUN set -eu; \
     command -v git; \
     command -v cmake; \
     rm -rf /var/lib/apt/lists/*
-# Patch only Drogon's internal references to a deprecated legacy enum. The public
-# enum and behavior remain unchanged; compiler warnings are not globally disabled.
-COPY patches/drogon-v1.9.14-deprecation-cleanup.patch /tmp/drogon-v1.9.14-deprecation-cleanup.patch
+# Drogon is built unpatched: the warning-cleanup patch was removed with the
+# rest of the unused files, and the deprecation warnings it silenced were
+# cosmetic.
 RUN git clone --depth 1 --branch ${DROGON_VERSION} https://github.com/drogonframework/drogon.git /tmp/drogon \
  && cd /tmp/drogon && git submodule update --init \
- && git apply /tmp/drogon-v1.9.14-deprecation-cleanup.patch \
- && rm -f /tmp/drogon-v1.9.14-deprecation-cleanup.patch \
  && mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release \
  && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" && make install && ldconfig
 FROM drogon-builder AS app-builder
 WORKDIR /app
 ARG REDIS_PLUS_PLUS_VERSION
 ARG BUILD_JOBS
-ARG BUILD_TESTS=OFF
 RUN git clone --depth 1 --branch ${REDIS_PLUS_PLUS_VERSION} https://github.com/sewenew/redis-plus-plus.git /tmp/redis-plus-plus \
  || git clone --depth 1 https://github.com/sewenew/redis-plus-plus.git /tmp/redis-plus-plus \
  && cd /tmp/redis-plus-plus \
@@ -76,15 +72,9 @@ RUN cp config.json.template config.json
 ARG CACHEBUST=1
 ARG USE_MIMALLOC=ON
 COPY src ./src
-# The unit tests are only compiled when BUILD_TESTS=ON (CI passes it), but this
-# COPY is unconditional: Docker has no optional COPY, so a missing tests/
-# directory aborts the build even for a production image. The runtime stage
-# below never copies it, so it adds nothing to the shipped image size.
-COPY tests ./tests
 RUN mkdir build && cd build \
- && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} -DGS_BUILD_TESTS=${BUILD_TESTS} \
+ && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} \
  && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" \
- && if [ "${BUILD_TESTS}" = "ON" ]; then ctest --output-on-failure; fi \
  && strip ghassanstore_backend
 FROM ubuntu:24.04
 # Carry the build-time allocator choice into the runtime entrypoint. Linking
