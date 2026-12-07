@@ -432,8 +432,9 @@ Versions as pinned in `gradle/libs.versions.toml`, `backend/CMakeLists.txt`/`Doc
 │   ├── load-test.sh · perf-profile.sh · .env.example
 │   └── start-stack.bat
 ├── gradle/libs.versions.toml · wrapper/  # Versions, Gradle wrapper
+├── .github/                              # Code of Conduct, Contributing, Security, Changelog, templates
+├── LICENSE-MIT · LICENSE-APACHE          # Dual license (recipients may choose either)
 ├── build.gradle.kts · settings.gradle.kts · version.properties
-└── LICENSE
 ```
 
 ---
@@ -445,7 +446,9 @@ Versions as pinned in `gradle/libs.versions.toml`, `backend/CMakeLists.txt`/`Doc
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+This project is dual-licensed under the [MIT License](LICENSE-MIT) and the [Apache License 2.0](LICENSE-APACHE) — recipients may choose either set of terms.
+
+Contributions are welcome under the same terms; please read [CONTRIBUTING](.github/CONTRIBUTING.md) and the [Code of Conduct](.github/CODE_OF_CONDUCT.md). For vulnerability reports, see [SECURITY](.github/SECURITY.md). Changes are tracked in [CHANGELOG](.github/CHANGELOG.md).
 
 <br/>
 
