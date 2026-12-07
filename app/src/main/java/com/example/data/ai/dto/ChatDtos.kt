@@ -19,7 +19,7 @@ fun ApiMessageDto.toChatMessageDto() = ChatMessageDto(
     thumbnailUrl = thumbnailUrl,
     conversationSeq = conversationSeq,
     isRead = isRead,
-    createdAt = createdAt,
+    createdAt = createdAt.orEmpty(),
     product = product?.toProductShareDto(),
     location = location?.toLocationShareDto()
 )
