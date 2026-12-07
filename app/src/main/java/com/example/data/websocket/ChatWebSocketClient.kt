@@ -74,6 +74,10 @@ data class ProductShareDto(
     val image: String
 )
 @Singleton
+// The WebSocketListener overrides name their first parameter `ws`, while the
+// supertype calls it `webSocket`. Renaming it would shadow the `webSocket`
+// field inside onFailure/onClosed, so the naming warning is suppressed.
+@Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
 class ChatWebSocketClient @Inject constructor(
     private val secureStorage: SecureStorage,
     @javax.inject.Named("ws_client") private val client: OkHttpClient,
