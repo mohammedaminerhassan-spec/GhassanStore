@@ -331,15 +331,13 @@ class MessagingStore(
                 }.toString()
             } else ""
         )
-        shopDao.insertMessage(msgEntity)
-        shopDao.updateConversationLastMessageIfNewer(
-            conversationId,
-            message.text.ifBlank { "📎 مرفق" },
-            msgEntity.timestamp
+        shopDao.insertIncomingMessageAtomic(
+            entity = msgEntity,
+            conversationId = conversationId,
+            lastMessage = message.text.ifBlank { "📎 مرفق" },
+            timestamp = msgEntity.timestamp,
+            incrementUnread = message.senderId != myId
         )
-        if (message.senderId != myId) {
-            shopDao.incrementConversationUnread(conversationId)
-        }
     }
     suspend fun syncMessagesFromServer(conversationId: String, limit: Int = 100) = withContext(Dispatchers.IO) {
         try {

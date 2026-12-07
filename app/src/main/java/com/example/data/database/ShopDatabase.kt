@@ -249,6 +249,26 @@ interface ShopDao {
     suspend fun clearCredentials()
     @Query("DELETE FROM ai_cache")
     suspend fun clearAiCache()
+    /**
+     * One atomic "store an incoming message and its side effects" step.
+     * The check-then-insert used to run as separate statements from two
+     * collectors (ChatInboxPersister and ChatViewModel) plus the REST sync,
+     * so the same message could be inserted and counted unread twice.
+     */
+    @androidx.room.Transaction
+    suspend fun insertIncomingMessageAtomic(
+        entity: MessageEntity,
+        conversationId: String,
+        lastMessage: String,
+        timestamp: Long,
+        incrementUnread: Boolean
+    ): Boolean {
+        if (findMessageById(entity.id) != null) return false
+        insertMessage(entity)
+        updateConversationLastMessageIfNewer(conversationId, lastMessage, timestamp)
+        if (incrementUnread) incrementConversationUnread(conversationId)
+        return true
+    }
     @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC")
     fun getAllProducts(): Flow<List<ProductEntity>>
     @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT :limit")

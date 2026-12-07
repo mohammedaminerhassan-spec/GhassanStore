@@ -97,7 +97,7 @@ flowchart LR
     A -->|WSS| B
     N --> B[⚙️ Drogon C++20<br/>16 controllers · 15 worker pools]
     B --> R[(🧠 Redis 7.2<br/>L1/L2 cache · durable reel views)]
-    B --> P[(🗄️ PostgreSQL 15.7<br/>schema + migrations 02→46)]
+    B --> P[(🗄️ PostgreSQL 15.7<br/>schema + migrations 02→48)]
     B --> X[🔌 Groq · PayPal · Firebase/FCM · Agora · Resend]
     B --> M[(📁 Local/S3 media<br/>X-Accel-Redirect)]
 ```
@@ -383,7 +383,7 @@ Utilities: `JwtUtil` (HS256, 15 m access / 7 d refresh, FNV-1a hashed verify cac
 
 HS256 tokens use issuer `ghassanstore`, audience `ghassanstore-api`; verification rejects wrong alg/typ/exp/future iat/missing claims and caches by token hash. Refresh rotation stores sha256 hashes `FOR UPDATE`, inserts reuse tombstones, deletes old tokens and issues new ones in one transaction; replay revokes the whole family. Social verification checks Google RS256 certs with `aud`/`iss`/`email_verified`, Facebook Graph `/me` plus `debug_token` app-id, Firebase `aud==FCM_PROJECT_ID` and `iss`, including phone-only accounts.
 
-Schema groups: identity (`merchants`, `auth_identities`, refresh tokens, verification tokens, push tokens), content (`products` with JSONB images and tsvector, `reels` with moderation lease/batch seq, comments, likes, followers, media assets), communication (`conversations.last_seq`, `messages.conversation_seq`, reads, notifications, calls), commerce (orders, subscriptions, payments) and analytics. Migrations 02–46 include money→`NUMERIC(12,2)`, refresh families, denormalized counter triggers, media registry, idempotency index swap, subscription/payment integrity, dropping dead objects, object-storage columns (38), cursor indexes (39/40), and 42–46 (moderation frames, publish intent, claim lease, view batch sequence, image JSON sync + conversation-seq hardening). Always apply the full chain: a DB built from `schema.sql` alone still has the old `local/cloudinary` CHECK and extra dropped objects.
+Schema groups: identity (`merchants`, `auth_identities`, refresh tokens, verification tokens, push tokens), content (`products` with JSONB images and tsvector, `reels` with moderation lease/batch seq, comments, likes, followers, media assets), communication (`conversations.last_seq`, `messages.conversation_seq`, reads, notifications, calls), commerce (orders, subscriptions, payments) and analytics. Migrations 02–48 include money→`NUMERIC(12,2)`, refresh families, denormalized counter triggers, media registry, idempotency index swap, subscription/payment integrity, dropping dead objects, object-storage columns (38), cursor indexes (39/40), 42–46 (moderation frames, publish intent, claim lease, view batch sequence, image JSON sync + conversation-seq hardening), index/integrity safety (47) and FTS trigger scoping plus the unread index (48). Always apply the full chain: a DB built from `schema.sql` alone still has the old `local/cloudinary` CHECK and extra dropped objects.
 
 ### Deployment and backend tests
 
@@ -515,7 +515,8 @@ Release builds enforce guards in `app/build.gradle.kts:206-280`: `DemoConfig.ENA
 
 ```bash
 docker compose -f backend/docker-compose.yml up -d --build
-# Full migration chain is NOT idempotent — always apply all 46 steps
+# The runner tracks applied files in migration_ledger; on an existing database
+# use --baseline once (it refuses unless the schema is at the end of the chain)
 bash backend/database/migrate-prod.sh
 curl -fsS http://localhost:8088/api/v1/health/live
 curl -fsS http://localhost:8088/api/v1/health/ready
@@ -541,12 +542,12 @@ CI (`ci.yml`) runs `actionlint`, shell syntax checks, `compileDebugKotlin`, `tes
 > [!NOTE]
 > **Resolved in the fix pass (2026-11-23):** Groq env wiring and strict permissive-flag parsing; `Config` now wired into startup; `ShopDatabase.kt:484` destructive-migration argument; `AiContentModerationService` Moshi adapters; AI ViewModels now Hilt-injected; swallowed sync errors in `ShopViewModel`; `ProfileViewModel` job cleanup; Firebase callback structured concurrency in `AuthViewModel`; chat save/reconnect handling; notification fetch + read; OTP deletion; forgot-password retry guard; delivery/merchant dead UI; reactive offline banner; idle animations; deep-link error handling; FCM avatar host/redirect checks; logout security-key preservation; `HealthController` atomic probe; `g_jwt` null guards; `schema.sql` object-storage CHECK. Remaining items below are the ones still open.
 
-- **Critical — `backend/.env` / `backend/src/main.cc:270-275`**: the Groq key sits in legacy `GROQ_API_KEY` while code reads `GROQ_ASSISTANT_API_KEY`/`GROQ_MODERATION_API_KEY`; a live `gsk_…` value is also in `MODERATION_PERMISSIVE_WITHOUT_KEY`. Result: no moderation provider and no permissive fallback → new products/reels stay `pending`, chat rejected with `MODERATION_UNAVAILABLE`. Move the key into both GROQ vars and set the flag explicitly to `1` or `0`.
-- **High — `ShopDatabase.kt:484`**: `fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4)` passes a `Boolean` to `vararg Int`, likely a Kotlin compile error. Replace `true` with the intended start version(s).
+- **Mitigated (verified 2026-12) — `backend/.env` / `backend/src/main.cc:300-315`**: `GROQ_API_KEY` is now a documented fallback for whichever dedicated key is missing, and `MODERATION_PERMISSIVE_WITHOUT_KEY` is parsed strictly (a pasted key is ignored and logged by variable name only). Still recommended: move the key into `GROQ_ASSISTANT_API_KEY`/`GROQ_MODERATION_API_KEY` and set the flag explicitly to `1` or `0`.
+- **Resolved (verified 2026-12) — `ShopDatabase.kt:490`**: `fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4)` is **not** a compile error: Room 2.7 provides the `(boolean, int...)` overload (verified against room-runtime 2.7.0). The boolean enables destructive fallback for all tables; list the versions that must never be destructively migrated.
 - **High — `app/schemas/.../20.json`**: the schema JSON was deleted in the working tree in an earlier session; it has been restored and must stay committed because `exportSchema=true`.
-- **High — `backend/src/utils/Config.{h,cc}`**: `instance()/loadFromEnv()/validate()` are never called by `main.cc`; strict prod checks and JWT TTL env vars are dead. Wire it in or delete it.
-- **High — `AiContentModerationService.kt:13-23`**: request DTOs lack `@JsonClass(generateAdapter=true)` while Moshi has no reflection factory → runtime moderation failures. Add generated adapters or a reflection factory.
-- **High — `AllAiViewModels.kt:26-35,167-175,253-267`**: six AI ViewModels construct repositories manually via `by lazy`, bypass Hilt, use `geminiApiKey = ""` and have no products provider → silent empty analysis.
+- **Resolved (verified 2026-12) — `backend/src/utils/Config.{h,cc}`**: `main.cc:245` now calls `loadFromEnv()` and `validate()` at startup. Validation stays advisory (a note is logged) while the inline checks in `main.cc` remain authoritative. JWT TTL env vars are now applied by `JwtUtil`/`AuthService`.
+- **Resolved (verified 2026-12) — `AiContentModerationService.kt`**: the request DTOs now carry `@JsonClass(generateAdapter=true)`.
+- **Resolved (verified 2026-12) — `AllAiViewModels.kt`**: the six AI ViewModels are Hilt-injected; no manual `by lazy` repositories remain.
 - **Medium — two `Result` types**: custom `core.domain.Result` and `kotlin.Result` coexist, so `AppError` semantics diverge from `Throwable`. Standardize at module boundaries.
 - **Medium — `ShopViewModel.kt:113-115,134,149,164`**: several `catch (_: Exception){}` blocks swallow sync failures; `_error` is never set.
 - **Medium — `ProfileViewModel.kt:316-322`**: `onCleared` cancels four of six jobs; `productMoreJob`/`reelMoreJob` survive until scope end.
