@@ -6,8 +6,11 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import javax.inject.Inject
 import javax.inject.Singleton
+// Unchecked on purpose: this is a runtime condition (keystore unavailable),
+// and Kotlin has no checked exceptions anyway. Declaring it as a checked
+// Exception made Mockito refuse to stub it in tests.
 class SecureStorageUnavailableException(message: String, cause: Throwable? = null) :
-    Exception(message, cause)
+    RuntimeException(message, cause)
 private const val MAX_INIT_RETRIES = 3
 private const val RETRY_BACKOFF_MS = 250L
 @Singleton

@@ -183,6 +183,12 @@ android {
             // emitting a startup warning about a feature that cannot be used.
             all {
                 it.jvmArgs("-Xshare:off")
+                // Print the full stack trace of a failing test in the CI log;
+                // the default summary only shows the exception class and line.
+                it.testLogging {
+                    events("failed")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
             }
         }
     }

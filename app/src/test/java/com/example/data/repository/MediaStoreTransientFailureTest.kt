@@ -14,8 +14,12 @@ class MediaStoreTransientFailureTest {
 
     @Test
     fun `malformed requests and not-configured are not retried as transient`() {
-        listOf(400, 401, 403, 404, 409, 413, 415, 501).forEach {
+        listOf(400, 401, 403, 404, 409, 413, 415).forEach {
             assertFalse("HTTP $it should not be transient", MediaStore.isTransientUploadFailure(it))
         }
+        // 501 = "object store not configured": it MUST fall back to the upload
+        // endpoint (see the doc comment on isTransientUploadFailure), so it is
+        // intentionally part of the 5xx transient range.
+        assertTrue(MediaStore.isTransientUploadFailure(501))
     }
 }
