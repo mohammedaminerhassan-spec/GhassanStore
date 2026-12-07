@@ -78,6 +78,9 @@ fun ReelEditorScreen(
     var isGeneratingDescription by remember { mutableStateOf(false) }
     var processingMessage by remember { mutableStateOf("") }
     var isPublishing by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = isPublishing) {
+        Toast.makeText(context, "يرجى الانتظار حتى يكتمل نشر الريلز", Toast.LENGTH_SHORT).show()
+    }
     var aiRejectionReason by remember { mutableStateOf("") }
     var showRejectionDialog by remember { mutableStateOf(false) }
     var compressProgress by remember { mutableFloatStateOf(0f) }
@@ -882,73 +885,89 @@ fun ReelEditorScreen(
 @Composable
 private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingStep: Int) {
     val steps = filledSteps.coerceIn(0, 3)
+    val colors = LocalAppColors.current
     val statusText = when (processingStep) {
         1 -> "الذكاء الاصطناعي يجهز الفيديو..."
         2 -> "الذكاء الاصطناعي يفحص المحتوى..."
         3 -> "تمت الموافقة — جاهز للنشر"
         4 -> "المحتوى مرفوض — عدّل وحاول مجدداً"
-        else -> "صوّر • حرّر • انشر"
+        else -> "صوّر • حرّر • انشر بجودة عالية"
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(LocalAppColors.current.background)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+    Surface(
+        color = colors.surface,
+        shadowElevation = 2.dp
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.size(42.dp)
-                    .background(LocalAppColors.current.surfaceVariant, CircleShape)
-                    .border(1.dp, LocalAppColors.current.border, CircleShape)
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    "رجوع",
-                    tint = LocalAppColors.current.onSurface
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "استوديو الريلز",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = LocalAppColors.current.onBackground
-                )
-                Text(
-                    statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = LocalAppColors.current.onSurfaceMuted,
-                    maxLines = 1
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.MovieCreation,
-                    "ستوديو",
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            repeat(3) { i ->
-                Box(
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                IconButton(
+                    onClick = onBack,
                     modifier = Modifier
-                        .weight(1f)
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            if (i < steps) MaterialTheme.colorScheme.primary
-                            else LocalAppColors.current.surfaceVariant
+                        .size(40.dp)
+                        .background(colors.surfaceVariant, CircleShape)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        "رجوع",
+                        tint = colors.onSurface
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "استوديو الريلز",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.onSurface
+                    )
+                    Text(
+                        statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (processingStep == 3) colors.success else colors.onSurfaceMuted,
+                        maxLines = 1
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Brand.copy(alpha = 0.14f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.MovieCreation,
+                            null,
+                            tint = BrandLight,
+                            modifier = Modifier.size(16.dp)
                         )
-                )
+                        Text(
+                            "$steps/3",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BrandLight
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                repeat(3) { i ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (i < steps) Brush.horizontalGradient(listOf(Brand, BrandLight))
+                                else Brush.horizontalGradient(listOf(colors.surfaceVariant, colors.surfaceVariant))
+                            )
+                    )
+                }
             }
         }
     }
@@ -984,15 +1003,16 @@ private fun ReelPublishBar(visible: Boolean, isLoading: Boolean, onPublish: () -
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(
-                            Icons.Default.TrackChanges,
+                            Icons.AutoMirrored.Filled.Send,
                             null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
+                            tint = Color.White,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            "متابعة",
+                            "نشر الريلز",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimary
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
                         )
                     }
                 }
@@ -1046,63 +1066,53 @@ private fun VideoPickerCard(onPickVideo: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .height(280.dp)
+            .height(270.dp)
             .clickable { onPickVideo() },
-        shape = RoundedCornerShape(AppRadius.xl),
-        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-        border = CardDefaults.outlinedCardBorder().copy(
-            brush = Brush.linearGradient(
-                listOf(LocalAppColors.current.borderBright, LocalAppColors.current.border)
-            )
-        )
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF100E1B)),
+        border = androidx.compose.foundation.BorderStroke(1.dp, BrandLight.copy(alpha = 0.35f))
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(AppSpacing.xl),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF1A1430), Color(0xFF0C0B12))
+                    )
+                ),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(88.dp)
-                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                contentAlignment = Alignment.Center
+            Column(
+                modifier = Modifier.padding(AppSpacing.xl),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    imageVector = Icons.Default.VideoLibrary,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(40.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(AppSpacing.xl))
-            Text(
-                text = "اختر فيديو من هاتفك",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = LocalAppColors.current.onBackground
-            )
-            Spacer(modifier = Modifier.height(AppSpacing.sm))
-            Text(
-                text = "صيغ مدعومة: MP4, MOV, AVI\nسيتم ضغط الفيديو تلقائياً",
-                style = MaterialTheme.typography.bodySmall,
-                color = LocalAppColors.current.onSurfaceMuted,
-                textAlign = TextAlign.Center,
-                lineHeight = 18.sp
-            )
-            Spacer(modifier = Modifier.height(AppSpacing.xl))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(AppRadius.lg))
-                    .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary)))
-                    .padding(horizontal = AppSpacing.xl, vertical = AppSpacing.md)
-            ) {
+                Box(
+                    modifier = Modifier
+                        .size(84.dp)
+                        .background(Brush.linearGradient(listOf(Brand, BrandLight)), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VideoLibrary,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(18.dp))
                 Text(
-                    text = "استعراض الملفات",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
+                    text = "اختر فيديو الريلز",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
                     color = Color.White
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "9:16 • MP4 / MOV • ضغط ذكي تلقائي 720p",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF9CA3AF),
+                    textAlign = TextAlign.Center
                 )
             }
         }

@@ -29,25 +29,6 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_buyer_status
     ON orders(buyer_id, status, created_at DESC);
 DO $$
 DECLARE
-    bad_row RECORD;
-    v_bad_count BIGINT;
-BEGIN
-    -- Must scan every row, not LIMIT 1. Sampling one row let a table with any
-    -- number of malformed values pass the pre-flight and then fail hard inside
-    -- the ALTER below, aborting the whole migration run before 25's quarantine
-    -- step could clean them up.
-    SELECT count(*) INTO v_bad_count
-    FROM notifications
-    WHERE metadata_json IS NOT NULL
-      AND metadata_json <> ''
-      AND NOT (metadata_json ~ '^\s*[\[{]');
-    IF v_bad_count > 0 THEN
-        RAISE EXCEPTION
-            'notifications.metadata_json has % non-object row(s); run 25_notifications_jsonb_safety.sql first to quarantine them', v_bad_count;
-    END IF;
-END $$;
-DO $$
-DECLARE
     current_type TEXT;
     v_bad BIGINT;
 BEGIN

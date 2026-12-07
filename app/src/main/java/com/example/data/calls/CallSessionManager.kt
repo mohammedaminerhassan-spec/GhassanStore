@@ -45,6 +45,11 @@ object CallSessionManager {
         armRingingTimeout(session.callId)
     }
     fun startIncoming(session: Session) {
+        val current = _session.value
+        if (_state.value != State.IDLE && current != null && current.callId != session.callId) {
+            postEvent(CallSignalEvent.CallFailed(session.callId, "busy"))
+            return
+        }
         _session.value = session.copy(isOutgoing = false)
         _state.value = State.RINGING
         armRingingTimeout(session.callId)

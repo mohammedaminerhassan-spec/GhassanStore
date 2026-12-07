@@ -237,6 +237,7 @@ class AuthViewModel @Inject constructor(
     private val _passwordUpdateResult = MutableStateFlow<Boolean?>(null)
     val passwordUpdateResult: StateFlow<Boolean?> = _passwordUpdateResult.asStateFlow()
     fun requestPasswordReset(email: String) {
+        _passwordResetResult.value = null
         viewModelScope.launch {
             _isLoading.value = true
             try {
@@ -252,6 +253,7 @@ class AuthViewModel @Inject constructor(
         }
     }
     fun verifyPasswordReset(email: String, code: String) {
+        _passwordResetVerified.value = null
         viewModelScope.launch {
             _isLoading.value = true
             try {
@@ -267,6 +269,7 @@ class AuthViewModel @Inject constructor(
         }
     }
     fun updatePassword(email: String, newPassword: String) {
+        _passwordUpdateResult.value = null
         viewModelScope.launch {
             _isLoading.value = true
             try {
@@ -320,5 +323,20 @@ class AuthViewModel @Inject constructor(
         _signupResult.value = null
         _error.value = null
         _otpSent.value = null
+    }
+    suspend fun activateProfessionalMode(
+        storeName: String,
+        storeDescription: String,
+        storeAddress: String,
+        avatarUri: String,
+        coverUri: String
+    ): Result<com.example.data.database.MerchantEntity> {
+        return shopRepository.activateProfessionalMode(
+            storeName = storeName,
+            storeDescription = storeDescription,
+            storeAddress = storeAddress,
+            avatarUri = avatarUri,
+            coverUri = coverUri
+        )
     }
 }

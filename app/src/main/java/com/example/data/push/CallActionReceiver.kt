@@ -20,7 +20,9 @@ class CallActionReceiver : BroadcastReceiver() {
         receiverScope.launch {
             try {
                 CallRepository.respond(callId, accept = false)
-                CallSessionManager.clear()
+                if (CallSessionManager.session.value?.callId == callId) {
+                    CallSessionManager.clear()
+                }
                 try {
                     androidx.core.app.NotificationManagerCompat.from(context).cancel(MyFirebaseMessagingService.callTag(callId), 0)
                 } catch (_: Exception) {}

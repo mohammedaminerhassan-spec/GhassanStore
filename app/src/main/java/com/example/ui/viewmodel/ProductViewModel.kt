@@ -164,6 +164,12 @@ class ProductViewModel @Inject constructor(
     }
     suspend fun fetchProductById(productId: String): ProductEntity? =
         repository.fetchProductById(productId)
+    suspend fun fetchCatalogProducts(
+        category: String?,
+        search: String?,
+        cursor: String? = null
+    ): Pair<List<ProductEntity>, String?> =
+        repository.fetchCatalogProducts(category, search, cursor)
     fun refreshProducts() {
         _isRefreshing.value = true
         productsExhausted = false

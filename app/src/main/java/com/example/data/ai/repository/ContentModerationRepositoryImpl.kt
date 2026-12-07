@@ -40,6 +40,8 @@ class ContentModerationRepositoryImpl @Inject constructor(
         } else {
             Result.Error(AppError.Unknown(Exception("Moderation failed: ${response.code()}")))
         }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
     } catch (e: Exception) {
         Result.Error(AppError.Unknown(e))
     }
@@ -78,6 +80,8 @@ class ContentModerationRepositoryImpl @Inject constructor(
         } else {
             Result.Error(AppError.Unknown(Exception("Image analysis failed: ${response.code()}")))
         }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
     } catch (e: Exception) {
         Result.Error(AppError.Unknown(e))
     }

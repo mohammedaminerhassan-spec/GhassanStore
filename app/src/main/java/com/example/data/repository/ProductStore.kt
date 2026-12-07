@@ -586,4 +586,63 @@ class ProductStore(
             }
         }
     }
+
+    suspend fun fetchCatalogProducts(
+        category: String?,
+        search: String?,
+        cursor: String? = null
+    ): Pair<List<com.example.data.database.ProductEntity>, String?> = withContext(Dispatchers.IO) {
+        try {
+            val cleanCat = category?.trim()?.takeIf { it.isNotEmpty() && it != "الكل" }
+            val cleanSearch = search?.trim()?.takeIf { it.isNotEmpty() }
+            val response = aiApiService.getProducts(
+                page = null,
+                limit = PRODUCT_PAGE_SIZE,
+                cursor = cursor,
+                category = cleanCat,
+                search = cleanSearch
+            )
+            if (!response.isSuccessful) return@withContext emptyList<com.example.data.database.ProductEntity>() to null
+            val dtos = response.body() ?: return@withContext emptyList<com.example.data.database.ProductEntity>() to null
+            val (nextCursor, more) = parseCursorHeaders(response.headers())
+            upsertProductPage(dtos)
+            val entities = dtos.map { dto ->
+                com.example.data.database.ProductEntity(
+                    id = dto.id,
+                    title = dto.title,
+                    description = dto.description,
+                    price = dto.price,
+                    currency = dto.currency,
+                    category = dto.category,
+                    quantity = dto.quantity,
+                    logoUri = dto.logoUri,
+                    imagesUris = dto.imagesUris,
+                    reelsUri = dto.reelsUri,
+                    merchantId = dto.merchantId,
+                    merchantName = dto.merchantName,
+                    merchantPhone = dto.merchantPhone,
+                    likes = dto.likes,
+                    rating = dto.rating,
+                    dateAdded = if (dto.dateAdded != 0L) dto.dateAdded else System.currentTimeMillis(),
+                    latitude = dto.latitude,
+                    longitude = dto.longitude,
+                    address = dto.address,
+                    commercialZone = dto.commercialZone,
+                    facebookLink = dto.facebookLink,
+                    instagramLink = dto.instagramLink,
+                    whatsappNumber = dto.whatsappNumber,
+                    barcodeValue = dto.barcodeValue,
+                    barcodeImageUri = dto.barcodeImageUri,
+                    barcodeType = dto.barcodeType,
+                    isVisible = dto.isVisible ?: false,
+                    moderationStatus = dto.moderationStatus ?: "unknown"
+                ).resolved()
+            }
+            entities to (if (more) nextCursor else null)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList<com.example.data.database.ProductEntity>() to null
+        }
+    }
 }

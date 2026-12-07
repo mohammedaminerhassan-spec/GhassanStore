@@ -92,6 +92,7 @@ services:
       - ./database/46_product_images_and_seq_hardening.sql:/docker-entrypoint-initdb.d/46-product-images-and-seq-hardening.sql:ro
       - ./database/47_index_and_integrity_safety.sql:/docker-entrypoint-initdb.d/47-index-and-integrity-safety.sql:ro
       - ./database/48_fts_and_unread_index.sql:/docker-entrypoint-initdb.d/48-fts-and-unread-index.sql:ro
+      - ./database/49_professional_mode.sql:/docker-entrypoint-initdb.d/49-professional-mode.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
@@ -221,6 +222,12 @@ services:
       NEON_REALTIME_SECRET: "${NEON_REALTIME_SECRET:-}"
       GROQ_ASSISTANT_API_KEY: "${GROQ_ASSISTANT_API_KEY:-}"
       GROQ_MODERATION_API_KEY: "${GROQ_MODERATION_API_KEY:-}"
+      NVIDIA_API_KEY: "${NVIDIA_API_KEY:-}"
+      NVIDIA_BASE_URL: "${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1/chat/completions}"
+      NVIDIA_CHAT_MODEL: "${NVIDIA_CHAT_MODEL:-nvidia/nemotron-3.5-lightning-30b-a3b}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODERATION_MODEL: "${GEMINI_MODERATION_MODEL:-gemini-2.5-flash-lite}"
+      ANDROID_SHA256_FINGERPRINT: "${ANDROID_SHA256_FINGERPRINT:-}"
       AGORA_APP_ID: "${AGORA_APP_ID:-}"
       AGORA_APP_CERTIFICATE: "${AGORA_APP_CERTIFICATE:-}"
       FCM_PROJECT_ID: "${FCM_PROJECT_ID:-}"
@@ -341,7 +348,7 @@ services:
     # Cloudflare Tunnel, so a quarter core covers it on the free instance.
     cpus: 0.25
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://127.0.0.1/api/v1/health/live || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/api/v1/health/live || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 3

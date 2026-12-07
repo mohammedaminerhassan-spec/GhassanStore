@@ -53,6 +53,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 fun ProductDetailsScreen(
     productViewModel: ProductViewModel = hiltViewModel(),
+    shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel(),
+    ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = hiltViewModel(),
     productId: String,
     onBack: () -> Unit,
     onNavigateToProfile: ((String) -> Unit)? = null,
@@ -81,10 +83,9 @@ fun ProductDetailsScreen(
     // hiltViewModel() needs a ViewModelStoreOwner and a slot that is not
     // scoped to the screen is the wrong place to resolve one, so they are
     // hoisted to the screen scope here.
-    val ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = hiltViewModel()
     val ordersRepo = ordersViewModel.repository
-    val shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel()
     val shopRepo = shopViewModel.repository
+    val currentUser by productViewModel.currentUser.collectAsStateWithLifecycle()
     if (!remoteAttempted) {
         LaunchedEffect(productId) {
             remoteLoading = true
@@ -130,11 +131,19 @@ fun ProductDetailsScreen(
                             color = LocalAppColors.current.onSurfaceMuted,
                             fontSize = 13.sp
                         )
+                        PrimaryButton(
+                            text = "إعادة المحاولة",
+                            onClick = {
+                                remoteFailed = false
+                                remoteAttempted = false
+                            },
+                            modifier = Modifier.padding(top = AppSpacing.sm)
+                        )
                     }
-                    PrimaryButton(
+                    SecondaryButton(
                         text = "رجوع",
                         onClick = onBack,
-                        modifier = Modifier.padding(top = AppSpacing.sm)
+                        modifier = Modifier.padding(top = AppSpacing.xs)
                     )
                 }
             }
@@ -145,12 +154,16 @@ fun ProductDetailsScreen(
         buildList {
             if (product.logoUri.isNotBlank() && product.logoUri != "default_logo") add(product.logoUri)
             if (product.imagesUris.isNotBlank()) addAll(product.imagesUris.split(","))
-        }.filter { it.isNotBlank() }.distinct()
+        }
+            .map { com.example.core.util.UrlUtils.resolveMediaUrl(it.trim()) }
+            .filter { it.isNotBlank() }
+            .distinct()
     }
     val hasLocation = product.latitude != 0.0 || product.longitude != 0.0
     val whatsappNumber = product.whatsappNumber.ifBlank { product.merchantPhone }
     val hasSocial = whatsappNumber.isNotBlank() || product.facebookLink.isNotBlank() || product.instagramLink.isNotBlank()
     var showMapDialog by remember { mutableStateOf(false) }
+    var sharePayload by remember { mutableStateOf<com.example.ui.components.SharePayload?>(null) }
     // The QR sheet used to keep its own `remember` inside a Row scope, which
     // meant the state was owned by a layout node instead of by the screen.
     var showQrSheet by remember { mutableStateOf(false) }
@@ -171,6 +184,14 @@ fun ProductDetailsScreen(
             savedAddress = product.address,
             commercialZone = product.commercialZone,
             onDismiss = { showMapDialog = false }
+        )
+    }
+    val activeShare = sharePayload
+    if (activeShare != null) {
+        com.example.ui.components.ShareSheetModal(
+            payload = activeShare,
+            onDismiss = { sharePayload = null },
+            shopViewModel = shopViewModel
         )
     }
     if (showQrSheet) {
@@ -283,15 +304,20 @@ fun ProductDetailsScreen(
                     }
                     IconButton(
                         onClick = {
-                            val shareText = "${product.title} - ${product.price} ${product.currency}"
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, product.title)
-                                putExtra(Intent.EXTRA_TEXT, shareText)
-                            }
-                            try {
-                                context.startActivity(Intent.createChooser(shareIntent, "مشاركة المنتج"))
-                            } catch (_: Exception) {}
+                            val shareUrl = "https://ghassanstore.ma/product/${product.id}"
+                            val shareText = "${product.title} - ${product.price} ${product.currency}\n\n$shareUrl"
+                            sharePayload = com.example.ui.components.SharePayload(
+                                title = product.title,
+                                shareUrl = shareUrl,
+                                shareText = shareText,
+                                productShare = com.example.data.websocket.ProductShareDto(
+                                    id = product.id,
+                                    title = product.title,
+                                    price = product.price,
+                                    currency = product.currency,
+                                    image = images.firstOrNull().orEmpty()
+                                )
+                            )
                         }
                     ) {
                         Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = LocalAppColors.current.onSurface)
@@ -421,41 +447,42 @@ fun ProductDetailsScreen(
                         )
                     }
                 }
+                val isOwnProduct = currentUser?.id == product.merchantId
                 OutlinedButton(
-                    onClick = {
-                        if (isChatting) return@OutlinedButton
-                        isChatting = true
-                        scope.launch {
-                            try {
-                                val convId = shopRepo.getOrCreateConversation(
-                                    product.merchantId, product.merchantName, product.logoUri
-                                )
-                                if (convId != null && onNavigateToChat != null) {
-                                    onNavigateToChat(convId, product.merchantId, product.merchantName, product.logoUri)
-                                } else if (onNavigateToChat == null) {
-                                    android.widget.Toast.makeText(context, "جاري فتح المحادثة...", android.widget.Toast.LENGTH_SHORT).show()
-                                } else {
-                                    android.widget.Toast.makeText(context, "تعذر إنشاء المحادثة — حاول مرة أخرى", android.widget.Toast.LENGTH_SHORT).show()
+                        onClick = {
+                            if (isChatting || isOwnProduct) return@OutlinedButton
+                            isChatting = true
+                            scope.launch {
+                                try {
+                                    val convId = shopRepo.getOrCreateConversation(
+                                        product.merchantId, product.merchantName, product.logoUri
+                                    )
+                                    if (convId != null && onNavigateToChat != null) {
+                                        onNavigateToChat(convId, product.merchantId, product.merchantName, product.logoUri)
+                                    } else if (onNavigateToChat == null) {
+                                        android.widget.Toast.makeText(context, "جاري فتح المحادثة...", android.widget.Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        android.widget.Toast.makeText(context, "تعذر إنشاء المحادثة — حاول مرة أخرى", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                } catch (e: Exception) {
+                                    android.widget.Toast.makeText(context, "خطأ: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                } finally {
+                                    isChatting = false
                                 }
-                            } catch (e: Exception) {
-                                android.widget.Toast.makeText(context, "خطأ: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
-                            } finally {
-                                isChatting = false
                             }
-                        }
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(AppRadius.md),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-                    enabled = !isChatting
-                ) {
-                    if (isChatting) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("تواصل", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(AppRadius.md),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                        enabled = !isChatting && !isOwnProduct
+                    ) {
+                        if (isChatting) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isOwnProduct) "منتجك" else "تواصل مع البائع", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
                     }
                 }
                 }
@@ -550,9 +577,52 @@ fun ProductDetailsScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "الصورة التالية", tint = Color.White)
                     }
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.Black.copy(alpha = 0.6f)
+                    ) {
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${images.size}",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
+            }
+            if (images.size > 1) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(images.size) { index ->
+                        val selected = pagerState.currentPage == index
+                        AsyncImage(
+                            model = images[index],
+                            contentDescription = "صورة مصغرة ${index + 1}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else LocalAppColors.current.border,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    scope.launch { pagerState.animateScrollToPage(index) }
+                                }
+                        )
+                    }
                 }
+            }
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

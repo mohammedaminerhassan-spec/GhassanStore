@@ -91,9 +91,9 @@ inline bool moderateOnPoolAsync(
         try { callback(std::move(out)); } catch (...) {}
         return true;
     }
+    auto cbPtr = std::make_shared<std::function<void(services::ModerationResult)>>(std::move(callback));
     const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
-        [title, category, description, language, providerTimeoutSeconds,
-         cb = std::move(callback)]() mutable {
+        [title, category, description, language, providerTimeoutSeconds, cbPtr]() mutable {
             services::ModerationResult result;
             try {
                 result = g_groq->moderate(title, category, description, language,
@@ -106,14 +106,14 @@ inline bool moderateOnPoolAsync(
                 result.providerFailed = true;
                 result.reason = "moderation unknown exception";
             }
-            try { cb(std::move(result)); } catch (...) {}
+            try { if (*cbPtr) (*cbPtr)(std::move(result)); } catch (...) {}
         });
     if (!queued) {
         LOG_WARN << "moderateOnPoolAsync: moderationPool saturated, task dropped";
         services::ModerationResult out;
         out.providerFailed = true;
         out.reason = "moderation pool saturated";
-        try { callback(std::move(out)); } catch (...) {}
+        try { if (*cbPtr) (*cbPtr)(std::move(out)); } catch (...) {}
     }
     return queued;
 }

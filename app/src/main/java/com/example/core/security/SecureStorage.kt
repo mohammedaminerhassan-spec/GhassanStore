@@ -256,7 +256,8 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             KEY_AUTH_TOKEN, KEY_REFRESH_TOKEN, KEY_USER_ID, KEY_USER_EMAIL,
             StorageKeys.LOGGED_IN_EMAIL, StorageKeys.LOGGED_IN_NAME,
             StorageKeys.LOGGED_IN_PHONE, StorageKeys.LOGGED_IN_AVATAR,
-            StorageKeys.LOGGED_IN_COVER, StorageKeys.PENDING_FCM_TOKEN
+            StorageKeys.LOGGED_IN_COVER, StorageKeys.PENDING_FCM_TOKEN,
+            StorageKeys.ACTIVE_FCM_TOKEN
         )
         keys.forEach { memFallback.remove(it) }
         try {

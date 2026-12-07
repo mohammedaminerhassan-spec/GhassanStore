@@ -24,8 +24,12 @@ data class UserDto(
     @Json(name = "name") val name: String = "",
     @Json(name = "avatar_uri") val avatarUri: String = "",
     @Json(name = "avatar_url") val avatarUrl: String = "",
+    @Json(name = "cover_uri") val coverUri: String = "",
     @Json(name = "auth_provider") val authProvider: String = "",
-    @Json(name = "is_google_account") val isGoogleAccount: Boolean = false
+    @Json(name = "is_google_account") val isGoogleAccount: Boolean = false,
+    @Json(name = "account_type") val accountType: String = "personal",
+    @Json(name = "store_description") val storeDescription: String = "",
+    @Json(name = "store_address") val storeAddress: String = ""
 ) {
     val resolvedAvatar: String get() = avatarUri.ifBlank { avatarUrl }
 }
@@ -177,6 +181,21 @@ data class ResetPasswordRequestDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class ActivateProfessionalModeRequestDto(
+    @Json(name = "store_name") val storeName: String,
+    @Json(name = "store_description") val storeDescription: String = "",
+    @Json(name = "store_address") val storeAddress: String = "",
+    @Json(name = "avatar_uri") val avatarUri: String = "",
+    @Json(name = "cover_uri") val coverUri: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ActivateProfessionalModeResponseDto(
+    @Json(name = "ok") val ok: Boolean = false,
+    @Json(name = "user") val user: UserDto? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class SubscriptionStatusDto(
     @Json(name = "premium") val premium: Boolean = false,
     @Json(name = "plan") val plan: String = "",
@@ -195,6 +214,8 @@ interface AuthApiService {
     suspend fun firebaseLogin(@Body request: FirebaseLoginRequestDto): Response<LoginResponseDto>
     @GET("api/v1/auth/me")
     suspend fun getMe(@Header("Authorization") auth: String): Response<LoginResponseDto>
+    @POST("api/v1/auth/professional-mode")
+    suspend fun activateProfessionalMode(@Body request: ActivateProfessionalModeRequestDto): Response<ActivateProfessionalModeResponseDto>
     @POST("api/v1/auth/logout")
     suspend fun logout(
         @Header("Authorization") auth: String,

@@ -39,7 +39,8 @@ bool metricsPeerAllowed(const std::string& ip) {
 }
 bool forwardedAllPrivate(const drogon::HttpRequestPtr& req) {
     const std::string xff = req->getHeader("x-forwarded-for");
-    if (xff.empty() || xff.size() > 512) return true;
+    if (xff.empty()) return true;
+    if (xff.size() > 512) return false;
     size_t pos = 0;
     while (pos <= xff.size()) {
         const size_t comma = xff.find(',', pos);
@@ -83,8 +84,10 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
         cb(r);
         return;
     }
-    const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::steady_clock::now() - kStartTime).count();
+    ::utils::offloadCallback(::utils::WorkerPools::metricsPool(),
+        [](auto&& workerCb) {
+            const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - kStartTime).count();
     // A plain string builder instead of std::ostringstream: the metrics
     // endpoint is scraped every few seconds and ostringstream allocates a
     // locale-facet-heavy stream object on every call. The emitted text is
@@ -235,5 +238,7 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
     resp->setBody(std::move(out));
     ::utils::setContentType(resp, "text/plain; version=0.0.4");
     resp->addHeader("Cache-Control", "no-store");
-    cb(resp);
+    workerCb(resp);
+        },
+        std::move(cb));
 }

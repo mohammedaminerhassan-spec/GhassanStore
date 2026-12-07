@@ -152,13 +152,13 @@ BEGIN
                         v_rows := cleanup_expired_refresh_tokens(5000);
                     END IF;
                 WHEN 'expire_stale_subscriptions' THEN
-                    IF to_regprocedure('expire_stale_subscriptions()') IS NULL THEN
+                    IF to_regprocedure('expire_stale_subscriptions(integer)') IS NULL THEN
                         v_error := 'handler missing';
                     ELSE
                         v_rows := expire_stale_subscriptions();
                     END IF;
                 WHEN 'reconcile_denormalized_counters' THEN
-                    IF to_regprocedure('reconcile_denormalized_counters()') IS NULL THEN
+                    IF to_regprocedure('reconcile_denormalized_counters(integer)') IS NULL THEN
                         v_error := 'handler missing';
                     ELSE
                         v_rows := reconcile_denormalized_counters();

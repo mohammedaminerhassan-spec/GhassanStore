@@ -272,7 +272,9 @@ void PaymentController::plans(const drogon::HttpRequestPtr&, std::function<void(
             else if (c < '0' || c > '9') { valid = false; break; }
         }
         if (!valid) { LOG_ERROR << "Invalid PayPal amount for plan " << id; return; }
-        p["id"] = id; p["name"] = name; p["price"] = price; p["currency"] = env("PAYPAL_CURRENCY", "USD"); p["interval"] = interval;
+        double numericPrice = 0.0;
+        try { numericPrice = std::stod(price); } catch (...) { LOG_ERROR << "Invalid PayPal numeric amount for plan " << id; return; }
+        p["id"] = id; p["name"] = name; p["price"] = numericPrice; p["currency"] = env("PAYPAL_CURRENCY", "USD"); p["interval"] = interval;
         p["features"] = Json::Value(Json::arrayValue);
         plans.append(p);
     };
@@ -322,8 +324,9 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
         if (!validPaypalOrderId(createdOrderId)) return errorResponse(drogon::k502BadGateway, "paypal_order_id_missing");
         auto db = dbClient();
         if (!db) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
+        std::shared_ptr<drogon::orm::Transaction> trx;
         try {
-            auto trx = db->newTransaction();
+            trx = db->newTransaction();
             if (!trx) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             try {
                 trx->execSqlSync("SET LOCAL statement_timeout='30s'");
@@ -437,8 +440,9 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                 return r;
             }
         }
+        std::shared_ptr<drogon::orm::Transaction> trx;
         try {
-            auto trx = db->newTransaction();
+            trx = db->newTransaction();
             if (!trx) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             try {
                 trx->execSqlSync("SET LOCAL statement_timeout='30s'");
@@ -536,8 +540,9 @@ void PaymentController::cancelSubscription(const drogon::HttpRequestPtr& req, st
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto db = dbClient();
         if (!db) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
+        std::shared_ptr<drogon::orm::Transaction> trx;
         try {
-            auto trx = db->newTransaction();
+            trx = db->newTransaction();
             if (!trx) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             try {
                 trx->execSqlSync("SET LOCAL statement_timeout='30s'");
@@ -630,8 +635,9 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
         if (!orderId.empty() && orderId.size() > 64) return drogon::HttpResponse::newHttpResponse();
         auto db = dbClient();
         if (!db) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
+        std::shared_ptr<drogon::orm::Transaction> trx;
         try {
-            auto trx = db->newTransaction();
+            trx = db->newTransaction();
             if (!trx) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
             if (!orderId.empty()) {
@@ -796,9 +802,11 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
             }
             trx.reset();
         } catch (const std::exception& e) {
+            if (trx) { try { trx->rollback(); } catch (...) {} }
             try { LOG_ERROR << "PayPal webhook transaction failed: " << e.what(); } catch (...) {}
             return errorResponse(drogon::k500InternalServerError, "webhook_processing_failed");
         } catch (...) {
+            if (trx) { try { trx->rollback(); } catch (...) {} }
             return errorResponse(drogon::k500InternalServerError, "webhook_processing_failed");
         }
         return drogon::HttpResponse::newHttpResponse();

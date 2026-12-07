@@ -45,8 +45,9 @@ fun ReelTrackingScreen(
 ) {
     val context = LocalContext.current
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
+    val directReel by viewModel.observeReelById(reelId).collectAsStateWithLifecycle(initialValue = null)
     val reels by reelViewModel.reels.collectAsStateWithLifecycle()
-    val reel = remember(reels, reelId) { reels.find { it.id == reelId } }
+    val reel = remember(directReel, reels, reelId) { directReel ?: reels.find { it.id == reelId } }
 var editTitle by rememberSaveable { mutableStateOf("") }
     var editDesc by rememberSaveable { mutableStateOf("") }
     var editHashtags by rememberSaveable { mutableStateOf("") }

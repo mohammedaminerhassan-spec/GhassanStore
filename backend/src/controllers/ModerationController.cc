@@ -224,6 +224,79 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     };
     appendItems("products", "Products", 10);
     appendItems("reels", "Reels", 10);
+    // Enrich AI context directly from PostgreSQL based on account_type
+    // (professional_merchant vs personal_shopper) so the model reads live store/marketplace data.
+    try {
+        const std::string uid = userIdOf(req);
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!uid.empty() && db) {
+            auto ures = db->execSqlSync(
+                "SELECT name, COALESCE(account_type,'personal') AS account_type, "
+                "COALESCE(store_description,'') AS store_description, "
+                "COALESCE(store_address,'') AS store_address, "
+                "followers_count, products_count, reels_count "
+                "FROM merchants WHERE id=$1 LIMIT 1", uid);
+            if (!ures.empty()) {
+                const auto& urow = ures[0];
+                const std::string acctType = urow["account_type"].isNull() ? "personal" : urow["account_type"].as<std::string>();
+                const bool isPro = (acctType == "professional");
+                std::string dbCtx = std::string("role=") + (isPro ? "professional_merchant" : "personal_shopper");
+                if (isPro) {
+                    dbCtx += " | store_name=" + urow["name"].as<std::string>();
+                    const std::string desc = urow["store_description"].as<std::string>();
+                    const std::string addr = urow["store_address"].as<std::string>();
+                    if (!desc.empty()) dbCtx += " | store_desc=" + desc.substr(0, 200);
+                    if (!addr.empty()) dbCtx += " | store_addr=" + addr.substr(0, 120);
+                    auto prods = db->execSqlSync(
+                        "SELECT title, price, currency, category, quantity "
+                        "FROM products WHERE merchant_id=$1 AND is_deleted=false "
+                        "ORDER BY date_added DESC LIMIT 12", uid);
+                    if (!prods.empty()) {
+                        dbCtx += " | MyProducts:";
+                        for (const auto& pr : prods) {
+                            dbCtx += " [" + pr["title"].as<std::string>().substr(0, 50) + " "
+                                  + std::to_string(pr["price"].as<double>()) + pr["currency"].as<std::string>()
+                                  + " qty:" + std::to_string(pr["quantity"].as<int>()) + "]";
+                        }
+                    }
+                    auto rls = db->execSqlSync(
+                        "SELECT description, views, likes FROM reels WHERE merchant_id=$1 AND is_deleted=false "
+                        "ORDER BY date_added DESC LIMIT 8", uid);
+                    if (!rls.empty()) {
+                        dbCtx += " | MyReels:";
+                        for (const auto& rl : rls) {
+                            dbCtx += " [" + rl["description"].as<std::string>().substr(0, 50)
+                                  + " v:" + std::to_string(rl["views"].as<long long>())
+                                  + " l:" + std::to_string(rl["likes"].as<int>()) + "]";
+                        }
+                    }
+                    try {
+                        auto ords = db->execSqlSync(
+                            "SELECT COUNT(*) AS cnt, COALESCE(SUM(total_price),0) AS rev FROM orders WHERE seller_id=$1", uid);
+                        if (!ords.empty()) {
+                            dbCtx += " | Orders:" + std::to_string(ords[0]["cnt"].as<long long>())
+                                  + " Rev:" + std::to_string(ords[0]["rev"].as<double>());
+                        }
+                    } catch (...) {}
+                } else {
+                    auto topProds = db->execSqlSync(
+                        "SELECT title, price, currency, category, merchant_name "
+                        "FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' "
+                        "ORDER BY likes DESC, date_added DESC LIMIT 12");
+                    if (!topProds.empty()) {
+                        dbCtx += " | MarketplaceProducts:";
+                        for (const auto& pr : topProds) {
+                            dbCtx += " [" + pr["title"].as<std::string>().substr(0, 45)
+                                  + " " + std::to_string(pr["price"].as<double>()) + pr["currency"].as<std::string>()
+                                  + " by " + pr["merchant_name"].as<std::string>().substr(0, 30) + "]";
+                        }
+                    }
+                }
+                if (dbCtx.size() > 2600) dbCtx.resize(2600);
+                storeCtx = dbCtx + " | " + storeCtx;
+            }
+        }
+    } catch (...) {}
     if (msg.empty()) {
         Json::Value e; e["error"]="message_required";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -270,7 +343,9 @@ void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::func
     }
     auto j = ::utils::JsonIn::parseBody(req);
     std::string msg = j?(*j)["message"].asString():"";
+    if (msg.size() > 4000) msg.resize(::utils::utf8SafeCut(msg, 4000));
     std::string storeCtx = j?(*j)["store_context"].asString():"";
+    if (storeCtx.size() > 2000) storeCtx.resize(::utils::utf8SafeCut(storeCtx, 2000));
     std::string history = "[]";
     if (j && (*j).isMember("history")) {
         const auto& h = (*j)["history"];

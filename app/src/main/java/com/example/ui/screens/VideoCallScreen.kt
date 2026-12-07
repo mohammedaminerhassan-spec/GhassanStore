@@ -250,10 +250,13 @@ fun VideoCallScreen(
     DisposableEffect(agoraManager) {
         val managerToLeave = agoraManager
         onDispose {
-            try { managerToLeave?.leave() } catch (_: Exception) {}
-            // Do not clear the session while switching to the voice screen.
-            if (managerToLeave != null && !CallSessionManager.isHandoffActive()) {
-                try { CallSessionManager.clear() } catch (_: Exception) {}
+            // Do not destroy the shared Agora engine or clear the session while
+            // switching to the voice screen.
+            if (!CallSessionManager.isHandoffActive()) {
+                try { managerToLeave?.leave() } catch (_: Exception) {}
+                if (managerToLeave != null) {
+                    try { CallSessionManager.clear() } catch (_: Exception) {}
+                }
             }
             @Suppress("UNUSED_EXPRESSION") latestVideoManager
         }
@@ -534,51 +537,74 @@ fun VideoCallScreen(
             enter = fadeIn() + slideInVertically(),
             exit = fadeOut() + slideOutVertically()
         ) {
-            Box(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)
-                        )
-                    )
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = Color.Black.copy(alpha = 0.42f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { endCallLocally(true) }
-                        .align(Alignment.CenterStart),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "رجوع",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = callerName,
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (isCallConnected) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { endCallLocally(true) }
+                            .align(Alignment.CenterStart),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "رجوع",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = callerName,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = durationText,
-                            color = Success.copy(alpha = 0.9f),
-                            fontSize = 13.sp
+                            text = if (isCallConnected) durationText else "جاري الاتصال...",
+                            color = if (isCallConnected) Success else Color.White.copy(alpha = 0.75f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { agoraManager?.flipCamera() }
+                            .align(Alignment.CenterEnd),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Cameraswitch,
+                            contentDescription = "تبديل الكاميرا",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -593,21 +619,21 @@ fun VideoCallScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))
-                        )
-                    )
                     .navigationBarsPadding()
-                    .padding(bottom = 32.dp, top = 40.dp)
+                    .padding(horizontal = 16.dp, vertical = 20.dp)
             ) {
-                Column(
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    shape = RoundedCornerShape(28.dp),
+                    color = Color.Black.copy(alpha = 0.44f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         VideoCallControlButton(
                             icon = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
@@ -621,7 +647,7 @@ fun VideoCallScreen(
                         )
                         VideoCallControlButton(
                             icon = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                            label = if (isCameraOn) "إيقاف الكاميرا" else "تشغيل الكاميرا",
+                            label = if (isCameraOn) "الكاميرا" else "إيقاف",
                             isActive = !isCameraOn,
                             activeColor = Error,
                             onClick = {
@@ -631,7 +657,7 @@ fun VideoCallScreen(
                         )
                         VideoCallControlButton(
                             icon = Icons.Default.Call,
-                            label = "صوت فقط",
+                            label = "صوت",
                             isActive = false,
                             activeColor = BrandLight,
                             onClick = {
@@ -653,38 +679,37 @@ fun VideoCallScreen(
                                 agoraManager?.setSpeakerphone(isSpeakerOn)
                             }
                         )
-                    }
-                    Spacer(Modifier.height(24.dp))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(70.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.radialGradient(
-                                        listOf(Color(0xFFFF4D4D), Color(0xFFCC0000))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.radialGradient(
+                                            listOf(Color(0xFFFF4D4D), Color(0xFFCC0000))
+                                        )
                                     )
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { endCallLocally(true) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.CallEnd,
+                                    contentDescription = "إنهاء المكالمة",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp)
                                 )
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { endCallLocally(true) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Default.CallEnd,
-                                contentDescription = "إنهاء المكالمة",
-                                tint = Color.White,
-                                modifier = Modifier.size(30.dp)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "إنهاء",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 11.sp,
+                                textAlign = TextAlign.Center
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "إنهاء",
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center
-                        )
                     }
                 }
             }

@@ -110,6 +110,7 @@ class VoiceRecorder(private val context: Context) {
             Log.e("VoiceRecorder", "Stop recording failed: ${e.message}")
             try { recorder?.release() } catch (_: Exception) {}
             recorder = null
+            try { outputFile?.delete() } catch (_: Exception) {}
             outputFile = null
             _isRecording.value = false
             null
@@ -117,8 +118,9 @@ class VoiceRecorder(private val context: Context) {
     }
     fun startPlaying(filePath: String, onComplete: () -> Unit = {}) {
         stopPlaying()
+        var created: MediaPlayer? = null
         try {
-            player = MediaPlayer().apply {
+            created = MediaPlayer().apply {
                 setDataSource(filePath)
                 setOnPreparedListener {
                     start()
@@ -139,14 +141,18 @@ class VoiceRecorder(private val context: Context) {
                 }
                 prepareAsync()
             }
+            player = created
         } catch (e: Exception) {
+            try { created?.release() } catch (_: Exception) {}
+            player = null
             Log.e("VoiceRecorder", "Play failed: ${e.message}")
         }
     }
     fun startPlayingUri(uri: Uri, onComplete: () -> Unit = {}) {
         stopPlaying()
+        var created: MediaPlayer? = null
         try {
-            player = MediaPlayer().apply {
+            created = MediaPlayer().apply {
                 setDataSource(context, uri)
                 setOnPreparedListener {
                     start()
@@ -167,7 +173,10 @@ class VoiceRecorder(private val context: Context) {
                 }
                 prepareAsync()
             }
+            player = created
         } catch (e: Exception) {
+            try { created?.release() } catch (_: Exception) {}
+            player = null
             Log.e("VoiceRecorder", "Play URI failed: ${e.message}")
         }
     }
@@ -183,8 +192,5 @@ class VoiceRecorder(private val context: Context) {
         stopRecording()
         stopPlaying()
         stopTicker()
-        // The ticker scope is a process-lifetime SupervisorJob unless it is
-        // cancelled here; one leaked scope per recorder instance otherwise.
-        tickerScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
     }
 }

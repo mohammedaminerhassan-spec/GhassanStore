@@ -1,5 +1,6 @@
 #!/bin/sh
 set -e
+umask 077
 # Production backup: pg_dump (custom format) + uploads archive, then retention.
 #
 # Refuses local-looking database URLs by default, for the same reason as

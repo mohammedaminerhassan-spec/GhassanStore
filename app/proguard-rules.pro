@@ -40,9 +40,7 @@
 -keep class com.example.data.ai.dto.** { *; }
 -keep class com.example.data.ai.remote.** { *; }
 -keep class * implements com.squareup.moshi.JsonAdapter { *; }
--keepclassmembers class * {
-    @com.squareup.moshi.JsonClass *;
-}
+-keep @com.squareup.moshi.JsonClass class * { *; }
 -keep class kotlin.Metadata { *; }
 -dontwarn org.jetbrains.annotations.**
 -dontwarn kotlin.reflect.**
@@ -55,7 +53,7 @@
 -keepclassmembers class * extends androidx.room.RoomDatabase {
     abstract <methods>;
 }
--keep class * implements androidx.room.DatabaseConfiguration { *; }
+-keep class * extends androidx.room.RoomDatabase { *; }
 -keep class * implements androidx.room.Migration { *; }
 
 # -----------------------------------------------------------------------------

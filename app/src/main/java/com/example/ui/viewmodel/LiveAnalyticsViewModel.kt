@@ -25,7 +25,7 @@ class LiveAnalyticsViewModel @Inject constructor(
                 when (event.eventType.lowercase()) {
                     "view", "click", "search", "purchase" -> _liveViews.update { it + event.count }
                     "favorite", "like" -> _liveLikes.update { it + event.count }
-                    else -> _liveViews.update { it + event.count }
+                    else -> Unit
                 }
             }
         }

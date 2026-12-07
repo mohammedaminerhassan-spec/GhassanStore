@@ -217,6 +217,9 @@ class ChatWebSocketClient @Inject constructor(
                         "ping" -> {
                             ws.send("{\"type\":\"pong\"}")
                         }
+                        "call_incoming", "call_accepted", "call_declined", "call_ended", "call_missed", "call_failed" -> {
+                            com.example.data.calls.CallSignaling.handleJsonEvent(json)
+                        }
                         "LIVE_EVENT" -> {
                             val eventType = json.optString("event", "")
                             val productId = json.optString("product_id", "")

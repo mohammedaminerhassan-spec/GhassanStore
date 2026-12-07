@@ -591,10 +591,27 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
         const std::string id = row["id"].as<std::string>();
         const std::string storage = row["storage_kind"].isNull() ? "" : row["storage_kind"].as<std::string>();
         const std::string localPath = row["local_path"].isNull() ? "" : row["local_path"].as<std::string>();
+        const std::string remotePublicId = row["remote_public_id"].isNull() ? "" : row["remote_public_id"].as<std::string>();
         const std::string objectKey = row["object_key"].isNull() ? "" : row["object_key"].as<std::string>();
         const int attempts = row["purge_attempts"].isNull() ? 0 : row["purge_attempts"].as<int>();
+        bool sharedWithLiveRow = false;
+        try {
+            auto live = db->execSqlSync(
+                "SELECT 1 FROM media_assets "
+                "WHERE id <> $1 AND deleted_at IS NULL "
+                "AND storage_kind = $2 AND local_path = $3 "
+                "AND object_key = $4 AND remote_public_id = $5 LIMIT 1",
+                id, storage, localPath, objectKey, remotePublicId);
+            sharedWithLiveRow = !live.empty();
+        } catch (...) {
+            // Fail closed: if we cannot verify no live row shares these bytes, defer purge.
+            continue;
+        }
         bool done = false;
-        if (storage == "object") {
+        if (sharedWithLiveRow) {
+            // Another active row references the same underlying bytes; retire only this metadata row.
+            done = true;
+        } else if (storage == "object") {
             if (objectDeleteAttempts >= kMaxObjectDeletesPerSweep) {
                 // Do not age out or increment the retry counter for rows that
                 // were simply deferred to the next sweep.

@@ -103,7 +103,7 @@ void AdminController::usersBlocking(const HttpRequestPtr& req, std::function<voi
             catch (...) { Json::Value e; e["error"]="invalid_page"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
         }
         if (page < 1) page = 1;
-        if (page > 10000) page = 10000;
+        if (page > 200) page = 200;
         int limit = 50; long long offset=(static_cast<long long>(page)-1)*limit;
         auto res = db->execSqlSync("SELECT id,name,email,products_count,reels_count,is_verified,has_subscription,is_banned,is_admin FROM merchants ORDER BY created_at DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit), offset);
         Json::Value arr(Json::arrayValue);

@@ -116,27 +116,17 @@ class OrdersRepository @Inject constructor(
         } catch (_: Exception) { }
     }
     private val persistMutex = kotlinx.coroutines.sync.Mutex()
-    /**
-     * Writes the CURRENT state for `owner` on a background thread, serialised.
-     *
-     * The synchronous persist() did JSON building + EncryptedSharedPreferences
-     * crypto + disk I/O on whatever thread called addOrder/updateStatus/... -
-     * the main thread in the UI. Snapshotting inside the lock at write time
-     * also means two concurrent mutations can never persist an older list over
-     * a newer one.
-     */
+    private val persistSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private var lastWrittenSeq = 0L
     private fun persistInBackground(owner: String = currentOwnerKey()) {
-        // Capture the state this mutation produced NOW. Snapshotting inside
-        // the coroutine let an account switch in between make it reload the
-        // old owner's file and overwrite it with stale data, dropping the
-        // order that was just placed. If the owner already changed, that
-        // account's own switchAccount() persist is the authoritative one.
-        val snapshot = synchronized(stateLock) {
-            if (loadedOwner == owner) _orders.value else null
+        val (snapshot, seq) = synchronized(stateLock) {
+            if (loadedOwner == owner) _orders.value to persistSeq.incrementAndGet() else null
         } ?: return
         appScope.launch(Dispatchers.IO) {
             persistMutex.withLock {
+                if (seq < lastWrittenSeq) return@withLock
                 persist(snapshot, owner)
+                lastWrittenSeq = seq
             }
         }
     }

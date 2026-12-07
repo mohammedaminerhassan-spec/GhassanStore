@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.InAppNotification
-import com.example.ui.viewmodel.ShopViewModel
+import com.example.ui.viewmodel.NotificationViewModel
 import java.text.SimpleDateFormat
 import java.util.*
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -39,14 +39,30 @@ import com.example.ui.viewmodel.NotificationIntelligenceViewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationsScreen(
-    viewModel: ShopViewModel,
+    notificationViewModel: NotificationViewModel,
     onBack: () -> Unit,
     onNotificationClick: (InAppNotification) -> Unit = {}
 ) {
-    val notifications by viewModel.notifications.collectAsStateWithLifecycle(initialValue = emptyList())
-    // The drawer badge is backed by NotificationViewModel; refresh that source
-    // when the user opens this screen so the badge and the list stay in sync.
-    val notificationViewModel: com.example.ui.viewmodel.NotificationViewModel = hiltViewModel()
+    val rawNotifications by notificationViewModel.notifications.collectAsStateWithLifecycle(initialValue = emptyList())
+    val notifications = remember(rawNotifications) {
+        rawNotifications.map { dto ->
+            val rawTs = dto.eventAt
+            val tsMs = when {
+                rawTs <= 0L -> System.currentTimeMillis()
+                rawTs < 10_000_000_000L -> rawTs * 1000L
+                else -> rawTs
+            }
+            InAppNotification(
+                id = dto.id,
+                text = dto.displayMessage.ifBlank { dto.title },
+                timestamp = tsMs,
+                type = dto.type,
+                isRead = dto.isRead,
+                metadata = dto.metadata,
+                actionRoute = dto.action_route
+            )
+        }
+    }
     LaunchedEffect(Unit) { notificationViewModel.fetchNotifications() }
     val aiViewModel: NotificationIntelligenceViewModel = hiltViewModel()
     val aiState by aiViewModel.state.collectAsStateWithLifecycle()
@@ -116,7 +132,7 @@ fun NotificationsScreen(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
-                        ) { viewModel.markAllNotificationsAsRead() }
+                        ) { notificationViewModel.markAllAsRead() }
                 )
             }
         }
@@ -255,7 +271,7 @@ fun NotificationsScreen(
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = {
                         if (it == SwipeToDismissBoxValue.EndToStart || it == SwipeToDismissBoxValue.StartToEnd) {
-                            viewModel.deleteNotification(notif.id)
+                            notificationViewModel.deleteNotification(notif.id)
                             true
                         } else false
                     }
@@ -287,7 +303,7 @@ fun NotificationsScreen(
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = {
                         if (it == SwipeToDismissBoxValue.EndToStart || it == SwipeToDismissBoxValue.StartToEnd) {
-                            viewModel.deleteNotification(notif.id)
+                            notificationViewModel.deleteNotification(notif.id)
                             true
                         } else false
                     }

@@ -118,33 +118,35 @@ fun DrawerContent(
                 onCloseDrawer()
             }
         )
-        DrawerNavItem(
-            label = Localization.getString("nav_delivery", lang),
-            icon = Icons.Default.LocalShipping,
-            isSelected = currentRoute == Screen.DeliveryCompanies.route,
-            onClick = {
-                navController.navigate(Screen.DeliveryCompanies.route) { launchSingleTop = true }
-                onCloseDrawer()
-            }
-        )
-        DrawerNavItem(
-            label = Localization.getString("nav_content", lang),
-            icon = Icons.Default.Dashboard,
-            isSelected = currentRoute == Screen.ContentManagement.route,
-            onClick = {
-                navController.navigate(Screen.ContentManagement.route) { launchSingleTop = true }
-                onCloseDrawer()
-            }
-        )
-        DrawerNavItem(
-            label = Localization.getString("nav_subscription", lang),
-            icon = Icons.Default.WorkspacePremium,
-            isSelected = currentRoute == Screen.Subscription.route,
-            onClick = {
-                navController.navigate(Screen.Subscription.route) { launchSingleTop = true }
-                onCloseDrawer()
-            }
-        )
+        if (user?.isProfessional == true) {
+            DrawerNavItem(
+                label = Localization.getString("nav_delivery", lang),
+                icon = Icons.Default.LocalShipping,
+                isSelected = currentRoute == Screen.DeliveryCompanies.route,
+                onClick = {
+                    navController.navigate(Screen.DeliveryCompanies.route) { launchSingleTop = true }
+                    onCloseDrawer()
+                }
+            )
+            DrawerNavItem(
+                label = Localization.getString("nav_content", lang),
+                icon = Icons.Default.Dashboard,
+                isSelected = currentRoute == Screen.ContentManagement.route,
+                onClick = {
+                    navController.navigate(Screen.ContentManagement.route) { launchSingleTop = true }
+                    onCloseDrawer()
+                }
+            )
+            DrawerNavItem(
+                label = Localization.getString("nav_subscription", lang),
+                icon = Icons.Default.WorkspacePremium,
+                isSelected = currentRoute == Screen.Subscription.route,
+                onClick = {
+                    navController.navigate(Screen.Subscription.route) { launchSingleTop = true }
+                    onCloseDrawer()
+                }
+            )
+        }
         HorizontalDivider(color = LocalAppColors.current.border, modifier = Modifier.padding(vertical = 8.dp))
         DrawerNavItem(
             label = Localization.getString("nav_settings", lang),

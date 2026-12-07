@@ -62,7 +62,7 @@ fun VoiceCallScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isMuted by remember { mutableStateOf(false) }
-    var isSpeakerOn by remember { mutableStateOf(false) }
+    var isSpeakerOn by remember { mutableStateOf(true) }
     var callDuration by remember { mutableIntStateOf(0) }
     var isCallActive by remember { mutableStateOf(false) }
     var finished by remember { mutableStateOf(false) }
@@ -244,12 +244,13 @@ fun VoiceCallScreen(
     DisposableEffect(agoraManager) {
         val managerToLeave = agoraManager
         onDispose {
-            try { managerToLeave?.leave() } catch (_: Exception) {}
-            // Do not clear the session while switching to the video screen:
-            // the new screen must reuse the same call instead of creating a
-            // second one.
-            if (managerToLeave != null && !CallSessionManager.isHandoffActive()) {
-                try { CallSessionManager.clear() } catch (_: Exception) {}
+            // Do not destroy the shared Agora engine or clear the session while
+            // switching to the video screen: the new screen must reuse the same call.
+            if (!CallSessionManager.isHandoffActive()) {
+                try { managerToLeave?.leave() } catch (_: Exception) {}
+                if (managerToLeave != null) {
+                    try { CallSessionManager.clear() } catch (_: Exception) {}
+                }
             }
             @Suppress("UNUSED_EXPRESSION") latestManager
         }
@@ -470,73 +471,85 @@ fun VoiceCallScreen(
                 barGap = 4.dp
             )
             Spacer(Modifier.weight(1f))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-                modifier = Modifier.fillMaxWidth()
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp),
+                shape = RoundedCornerShape(28.dp),
+                color = Color.White.copy(alpha = 0.08f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
             ) {
-                CallControlButton(
-                    icon = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                    label = if (isMuted) "تشغيل" else "كتم",
-                    isActive = isMuted,
-                    activeColor = Error,
-                    onClick = {
-                        isMuted = !isMuted
-                        agoraManager?.setMuted(isMuted)
-                    }
-                )
-                CallControlButton(
-                    icon = Icons.Default.Videocam,
-                    label = "فيديو",
-                    isActive = false,
-                    activeColor = BrandLight,
-                    onClick = {
-                        if (onSwitchToVideo != null) {
-                            CallSessionManager.beginHandoff()
-                            onSwitchToVideo()
-                        } else {
-                            Toast.makeText(context, "جاري تشغيل الكاميرا...", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                )
-                CallControlButton(
-                    icon = if (isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeDown,
-                    label = if (isSpeakerOn) "سماعة" else "مكبر",
-                    isActive = isSpeakerOn,
-                    activeColor = BrandLight,
-                    onClick = {
-                        isSpeakerOn = !isSpeakerOn
-                        agoraManager?.setSpeakerphone(isSpeakerOn)
-                    }
-                )
-            }
-            Spacer(Modifier.height(32.dp))
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
+                Row(
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(Color(0xFFFF4D4D), Color(0xFFCC0000))
-                            )
-                        )
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { endCallLocally(true) },
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
                 ) {
-                    Icon(
-                        Icons.Default.CallEnd,
-                        contentDescription = "إنهاء المكالمة",
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp)
+                    CallControlButton(
+                        icon = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                        label = if (isMuted) "تشغيل" else "كتم",
+                        isActive = isMuted,
+                        activeColor = Error,
+                        onClick = {
+                            isMuted = !isMuted
+                            agoraManager?.setMuted(isMuted)
+                        }
                     )
+                    CallControlButton(
+                        icon = Icons.Default.Videocam,
+                        label = "فيديو",
+                        isActive = false,
+                        activeColor = BrandLight,
+                        onClick = {
+                            if (onSwitchToVideo != null) {
+                                CallSessionManager.beginHandoff()
+                                onSwitchToVideo()
+                            } else {
+                                Toast.makeText(context, "جاري تشغيل الكاميرا...", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                    CallControlButton(
+                        icon = if (isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeDown,
+                        label = if (isSpeakerOn) "سماعة" else "مكبر",
+                        isActive = isSpeakerOn,
+                        activeColor = BrandLight,
+                        onClick = {
+                            isSpeakerOn = !isSpeakerOn
+                            agoraManager?.setSpeakerphone(isSpeakerOn)
+                        }
+                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(Color(0xFFFF4D4D), Color(0xFFCC0000))
+                                    )
+                                )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { endCallLocally(true) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.CallEnd,
+                                contentDescription = "إنهاء المكالمة",
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("إنهاء", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp)
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text("إنهاء", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
             }
-            Spacer(Modifier.height(40.dp))
+            Spacer(Modifier.height(24.dp))
         }
     }
 }

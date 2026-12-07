@@ -22,6 +22,8 @@ class MarketplaceAnalyticsRepositoryImpl @Inject constructor(
             } else {
                 Result.success(generateOfflineReport(type))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.success(generateOfflineReport(type))
         }

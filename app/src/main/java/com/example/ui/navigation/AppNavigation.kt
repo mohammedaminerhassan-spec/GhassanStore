@@ -63,9 +63,12 @@ fun AppNavigation() {
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val isDarkTheme by authViewModel.isDarkTheme.collectAsStateWithLifecycle()
-    var showSplash by rememberSaveable { mutableStateOf(true) }
-    val notifications by notificationViewModel.notifications.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val introPrefs = remember { context.getSharedPreferences("ghassan_intro_prefs", Context.MODE_PRIVATE) }
+    var showSplash by rememberSaveable {
+        mutableStateOf(!introPrefs.getBoolean("has_seen_intro_splash", false))
+    }
+    val notifications by notificationViewModel.notifications.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val unreadNotifCount by remember {
@@ -75,9 +78,11 @@ fun AppNavigation() {
         if (showSplash) {
         SplashScreen(
             onVideoEnd = {
+                introPrefs.edit().putBoolean("has_seen_intro_splash", true).apply()
                 showSplash = false
             },
             onLoginClick = {
+                introPrefs.edit().putBoolean("has_seen_intro_splash", true).apply()
                 showSplash = false
             }
         )
@@ -117,6 +122,7 @@ fun AppNavigation() {
                 setOf(
                     Screen.Home.route,
                     Screen.Explore.route,
+                    Screen.Merchants.route,
                     Screen.Dashboard.route,
                     Screen.Profile.route
                 )
@@ -141,6 +147,7 @@ fun AppNavigation() {
                             currentRoute = currentRoute,
                             unreadNotifCount = unreadNotifCount,
                             lang = lang,
+                            isProfessional = user?.isProfessional == true,
                             onAddClick = { showAddDialog = true }
                         )
                     }
@@ -215,33 +222,38 @@ LaunchedEffect(user, currentRoute) {
                 NavHost(
                     navController = navController,
                     startDestination = startDestination,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(
-                            top = innerPadding.calculateTopPadding(),
-                            bottom = if (showBar) innerPadding.calculateBottomPadding() else 0.dp
-                        ),
-                    enterTransition = {
-                        slideInHorizontally(initialOffsetX = { it / 5 }, animationSpec = tween(180)) +
-                        fadeIn(animationSpec = tween(150)) +
-                        scaleIn(initialScale = 0.98f, animationSpec = tween(180))
-                    },
-                    exitTransition = {
-                        slideOutHorizontally(targetOffsetX = { -it / 5 }, animationSpec = tween(150)) +
-                        fadeOut(animationSpec = tween(120)) +
-                        scaleOut(targetScale = 0.98f, animationSpec = tween(150))
-                    },
-                    popEnterTransition = {
-                        slideInHorizontally(initialOffsetX = { -it / 5 }, animationSpec = tween(180)) +
-                        fadeIn(animationSpec = tween(150)) +
-                        scaleIn(initialScale = 0.98f, animationSpec = tween(180))
-                    },
-                    popExitTransition = {
-                        slideOutHorizontally(targetOffsetX = { it / 5 }, animationSpec = tween(150)) +
-                        fadeOut(animationSpec = tween(120)) +
-                        scaleOut(targetScale = 0.98f, animationSpec = tween(150))
-                    }
-                ) {
+                    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+                    val dir = if (isRtl) -1 else 1
+                    NavHost(
+                        navController = navController,
+                        startDestination = Screen.Home.route,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(
+                                top = innerPadding.calculateTopPadding(),
+                                bottom = if (showBar) innerPadding.calculateBottomPadding() else 0.dp
+                            ),
+                        enterTransition = {
+                            slideInHorizontally(initialOffsetX = { dir * (it / 5) }, animationSpec = tween(180)) +
+                            fadeIn(animationSpec = tween(150)) +
+                            scaleIn(initialScale = 0.98f, animationSpec = tween(180))
+                        },
+                        exitTransition = {
+                            slideOutHorizontally(targetOffsetX = { -dir * (it / 5) }, animationSpec = tween(150)) +
+                            fadeOut(animationSpec = tween(120)) +
+                            scaleOut(targetScale = 0.98f, animationSpec = tween(150))
+                        },
+                        popEnterTransition = {
+                            slideInHorizontally(initialOffsetX = { -dir * (it / 5) }, animationSpec = tween(180)) +
+                            fadeIn(animationSpec = tween(150)) +
+                            scaleIn(initialScale = 0.98f, animationSpec = tween(180))
+                        },
+                        popExitTransition = {
+                            slideOutHorizontally(targetOffsetX = { dir * (it / 5) }, animationSpec = tween(150)) +
+                            fadeOut(animationSpec = tween(120)) +
+                            scaleOut(targetScale = 0.98f, animationSpec = tween(150))
+                        }
+                    ) {
                     composable(Screen.Home.route) {
                         HomeScreen(
                             productViewModel = productViewModel,
@@ -374,7 +386,19 @@ LaunchedEffect(user, currentRoute) {
                             onNavigateToProfile = { navController.navigate(Screen.Profile.route) },
                             onNavigateToSubscription = { navController.navigate(Screen.Subscription.route) },
                             onNavigateToPrivacy = { navController.navigate(Screen.PrivacyPolicy.route) },
-                            onNavigateToAccountSettings = { navController.navigate(Screen.AccountSettings.route) }
+                            onNavigateToAccountSettings = { navController.navigate(Screen.AccountSettings.route) },
+                            onNavigateToProfessionalMode = {
+                                navController.navigate(Screen.ProfessionalMode.route) { launchSingleTop = true }
+                            }
+                        )
+                    }
+                    composable(Screen.ProfessionalMode.route) {
+                        ProfessionalModeScreen(
+                            authViewModel = authViewModel,
+                            onBack = { navController.popBackStack() },
+                            onActivated = {
+                                navController.popBackStack(Screen.Home.route, inclusive = false)
+                            }
                         )
                     }
                     composable(Screen.AccountSettings.route) {
@@ -488,14 +512,49 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.Notifications.route) {
                         NotificationsScreen(
-                            viewModel = shopViewModel,
+                            notificationViewModel = notificationViewModel,
                             onBack = { navController.popBackStack() },
                             onNotificationClick = { notif ->
                                 notificationViewModel.markAsRead(notif.id)
-                                when (notif.type) {
+                                when (notif.type.lowercase()) {
                                     "order" -> navController.navigate(Screen.Orders.route) { launchSingleTop = true }
-                                    "message", "chat" -> navController.navigate(Screen.Messages.route) { launchSingleTop = true }
-                                    "follow" -> navController.navigate(Screen.Merchants.route) { launchSingleTop = true }
+                                    "message", "chat", "new_message" -> {
+                                        val cid = notif.metadata["conversation_id"]
+                                            ?: notif.metadata["conversationId"]
+                                            ?: ""
+                                        if (cid.isNotBlank()) {
+                                            navController.navigate(Screen.Chat.createRoute(cid)) { launchSingleTop = true }
+                                        } else {
+                                            navController.navigate(Screen.Messages.route) { launchSingleTop = true }
+                                        }
+                                    }
+                                    "follow" -> {
+                                        val uid = notif.metadata["actor_id"]
+                                            ?: notif.metadata["follower_id"]
+                                            ?: notif.metadata["user_id"]
+                                            ?: ""
+                                        if (uid.isNotBlank()) {
+                                            navController.navigate(Screen.MerchantProfile.createRoute(uid)) { launchSingleTop = true }
+                                        } else {
+                                            navController.navigate(Screen.Merchants.route) { launchSingleTop = true }
+                                        }
+                                    }
+                                    "like", "comment", "reel", "new_reel" -> {
+                                        val rid = notif.metadata["reel_id"]
+                                            ?: notif.metadata["reelId"]
+                                            ?: ""
+                                        if (rid.isNotBlank()) {
+                                            navController.navigate(Screen.ReelView.createRoute(rid)) { launchSingleTop = true }
+                                        }
+                                    }
+                                    "product", "new_product" -> {
+                                        val pid = notif.metadata["product_id"]
+                                            ?: notif.metadata["productId"]
+                                            ?: ""
+                                        if (pid.isNotBlank()) {
+                                            navController.navigate(Screen.ProductDetails.createRoute(pid)) { launchSingleTop = true }
+                                        }
+                                    }
                                     else -> Unit
                                 }
                             }
@@ -613,6 +672,7 @@ LaunchedEffect(user, currentRoute) {
                         val productId = backStackEntry.arguments?.getString("productId") ?: ""
                         ProductDetailsScreen(
                             productViewModel = productViewModel,
+                            shopViewModel = shopViewModel,
                             productId = productId,
                             onBack = { navController.popBackStack() },
                             onNavigateToProfile = { merchantId ->
@@ -697,6 +757,8 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.CategoriesBrowser.route) {
                         CategoriesBrowserScreen(
+                            productViewModel = productViewModel,
+                            authViewModel = authViewModel,
                             onBack = { navController.popBackStack() },
                             onProductClick = { productId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
@@ -753,6 +815,7 @@ fun AppBottomNavigation(
     currentRoute: String?,
     unreadNotifCount: Int = 0,
     lang: AppLanguage = AppLanguage.ARABIC,
+    isProfessional: Boolean = false,
     onAddClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -800,49 +863,70 @@ fun AppBottomNavigation(
                 unselectedTextColor = LocalAppColors.current.onSurfaceMuted
             )
         )
-        NavigationBarItem(
-            selected = false,
-            onClick = onAddClick,
-            icon = {
-                Surface(
-                    shape = CircleShape,
-                    color = Brand,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Default.Add,
-                            contentDescription = "إضافة",
-                            tint = Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
+        if (isProfessional) {
+            NavigationBarItem(
+                selected = false,
+                onClick = onAddClick,
+                icon = {
+                    Surface(
+                        shape = CircleShape,
+                        color = Brand,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = Localization.getString("nav_add", lang),
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
-                }
-            },
-            label = {},
-            alwaysShowLabel = false,
-            colors = NavigationBarItemDefaults.colors(
-                indicatorColor = Color.Transparent
+                },
+                label = {},
+                alwaysShowLabel = false,
+                colors = NavigationBarItemDefaults.colors(
+                    indicatorColor = Color.Transparent
+                )
             )
-        )
-        NavigationBarItem(
-            selected = currentRoute == Screen.Dashboard.route,
-            onClick = {
-                navController.navigate(Screen.Dashboard.route) {
-                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                    launchSingleTop = true; restoreState = true
-                }
-            },
-            icon = { Icon(Icons.Default.BarChart, contentDescription = null) },
-            label = { Text(Localization.getString("nav_stats", lang), style = MaterialTheme.typography.labelSmall) },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = Brand,
-                selectedTextColor = Brand,
-                indicatorColor = Brand.copy(alpha = 0.12f),
-                unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
-                unselectedTextColor = LocalAppColors.current.onSurfaceMuted
+            NavigationBarItem(
+                selected = currentRoute == Screen.Dashboard.route,
+                onClick = {
+                    navController.navigate(Screen.Dashboard.route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true; restoreState = true
+                    }
+                },
+                icon = { Icon(Icons.Default.BarChart, contentDescription = null) },
+                label = { Text(Localization.getString("nav_stats", lang), style = MaterialTheme.typography.labelSmall) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = Brand,
+                    selectedTextColor = Brand,
+                    indicatorColor = Brand.copy(alpha = 0.12f),
+                    unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+                    unselectedTextColor = LocalAppColors.current.onSurfaceMuted
+                )
             )
-        )
+        } else {
+            NavigationBarItem(
+                selected = currentRoute == Screen.Merchants.route,
+                onClick = {
+                    navController.navigate(Screen.Merchants.route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true; restoreState = true
+                    }
+                },
+                icon = { Icon(Icons.Default.Storefront, contentDescription = null) },
+                label = { Text(Localization.getString("stores", lang), style = MaterialTheme.typography.labelSmall) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = Brand,
+                    selectedTextColor = Brand,
+                    indicatorColor = Brand.copy(alpha = 0.12f),
+                    unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+                    unselectedTextColor = LocalAppColors.current.onSurfaceMuted
+                )
+            )
+        }
         NavigationBarItem(
             selected = currentRoute == Screen.Profile.route,
             onClick = {

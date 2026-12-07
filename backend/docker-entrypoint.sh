@@ -22,7 +22,7 @@ done
 # 2. Fix ownership/permissions if running as root
 if [ "$(id -u)" = "0" ]; then
   chown -R app:app /app/logs /app/uploads /app/static 2>/dev/null || true
-  chmod -R a+rwX /app/logs /app/uploads /app/static 2>/dev/null || true
+  chmod -R ug+rwX,o-rwx /app/logs /app/uploads /app/static 2>/dev/null || true
 fi
 
 # 2b. The backend writes every uploaded byte below /app/uploads and its
@@ -92,6 +92,9 @@ run_as_app() {
       exec setpriv --reuid=app --regid=app --init-groups "$@"
     elif command -v su >/dev/null 2>&1; then
       exec su -s /bin/sh app -c '"$@"' -- "$@"
+    else
+      echo "[entrypoint] FATAL: running as root without setpriv or su; refusing to start server as root" >&2
+      exit 1
     fi
   fi
   exec "$@"

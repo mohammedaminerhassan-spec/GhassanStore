@@ -30,6 +30,35 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const Json::Valu
     AuthResult r;
     r.userId = userId;
     r.userJson = user;
+    if (!r.userJson.isMember("account_type")) r.userJson["account_type"] = "personal";
+    if (!r.userJson.isMember("store_description")) r.userJson["store_description"] = "";
+    if (!r.userJson.isMember("store_address")) r.userJson["store_address"] = "";
+    try {
+        if (db_) {
+            auto meta = db_->execSqlSync(
+                "SELECT name, COALESCE(avatar_uri,'') AS avatar_uri, COALESCE(cover_uri,'') AS cover_uri, "
+                "COALESCE(account_type,'personal') AS account_type, "
+                "COALESCE(store_description,'') AS store_description, "
+                "COALESCE(store_address,'') AS store_address "
+                "FROM merchants WHERE id=$1 LIMIT 1", userId);
+            if (!meta.empty()) {
+                const auto& row = meta[0];
+                const std::string dbName = row["name"].isNull() ? "" : row["name"].as<std::string>();
+                const std::string dbAvatar = row["avatar_uri"].isNull() ? "" : row["avatar_uri"].as<std::string>();
+                const std::string dbCover = row["cover_uri"].isNull() ? "" : row["cover_uri"].as<std::string>();
+                const std::string acctType = row["account_type"].isNull() ? "personal" : row["account_type"].as<std::string>();
+                if (!dbName.empty()) r.userJson["name"] = dbName;
+                if (!dbAvatar.empty()) {
+                    r.userJson["avatar_uri"] = dbAvatar;
+                    r.userJson["avatar_url"] = dbAvatar;
+                }
+                if (!dbCover.empty()) r.userJson["cover_uri"] = dbCover;
+                r.userJson["account_type"] = acctType.empty() ? "personal" : acctType;
+                r.userJson["store_description"] = row["store_description"].isNull() ? "" : row["store_description"].as<std::string>();
+                r.userJson["store_address"] = row["store_address"].isNull() ? "" : row["store_address"].as<std::string>();
+            }
+        }
+    } catch (...) {}
     r.accessToken = jwt_->generateAccessToken(userId, user.get("email","").asString());
     r.refreshToken = jwt_->generateRefreshToken(userId);
     if (r.accessToken.empty() || r.refreshToken.empty()) {
@@ -116,7 +145,10 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
         if (banned) return {false,"","","","Account suspended",{}};
         std::string stored = row["password_hash"].as<std::string>();
         std::string uid = row["id"].as<std::string>();
-        if (stored.empty()) return {false,"","","","Invalid credentials",{}};
+        if (stored.empty()) {
+            try { services::PasswordService::verify("dummy-timing-burn-0123456789", services::PasswordService::dummyHash()); } catch (...) {}
+            return {false,"","","","Invalid credentials",{}};
+        }
         const bool ok = services::PasswordService::verify(password, stored);
         if (!ok) return {false,"","","","Invalid credentials",{}};
         // Upgrade a hash that was created with fewer iterations than the
@@ -269,7 +301,7 @@ AuthResult AuthService::loginGoogle(const std::string& idToken, const std::strin
                 if (accountBanState(db_, id) == BanState::Banned)
                     return {false,"","","","Account suspended",{}};
                 try {
-                    db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3", name, avatar, id);
+                    db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3 AND COALESCE(account_type,'personal')='personal'", name, avatar, id);
                 } catch (...) {}
             }
         }
@@ -457,7 +489,7 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                 if (accountBanState(db_, id) == BanState::Banned)
                     return {false,"","","","Account suspended",{}};
                 try {
-                    db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3", name, fbAvatar, id);
+                    db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3 AND COALESCE(account_type,'personal')='personal'", name, fbAvatar, id);
                 } catch (...) {}
             }
             if (!fbId.empty()) {
@@ -769,7 +801,7 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
                 }
                 if (accountBanState(db_, id) == BanState::Banned)
                     return {false,"","","","Account suspended",{}};
-                try { db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3", name, avatar, id); } catch (...) {}
+                try { db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3 AND COALESCE(account_type,'personal')='personal'", name, avatar, id); } catch (...) {}
             }
         } else {
             id = drogon::utils::getUuid();
@@ -837,7 +869,7 @@ bool AuthService::hasRefreshFamilyColumn() {
             verdict = (n == 2) ? 1 : 0;
         }
     } catch (...) { verdict = 0; }
-    cached.store(verdict, std::memory_order_relaxed);
+    if (verdict == 1) cached.store(1, std::memory_order_relaxed);
     if (verdict == 0) {
         LOG_WARN << "refresh_tokens.family_id or refresh_token_reuse.family_id is missing; "
                  << "refresh-token family revocation is disabled. "
@@ -946,6 +978,7 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             auto trx = db_->newTransaction();
             if (!trx) return out;
             try { trx->execSqlSync("SET LOCAL statement_timeout='10s'"); } catch (...) {}
+            try { trx->execSqlSync("SELECT pg_advisory_xact_lock(hashtext($1))", hash); } catch (...) {}
             drogon::orm::Result locked{nullptr};
             std::string lockedFamily;
             const bool familyCol = hasRefreshFamilyColumn();

@@ -119,3 +119,57 @@ void HealthController::ready(const drogon::HttpRequestPtr&, std::function<void(c
 void HealthController::health(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     ready(req, std::move(cb));
 }
+namespace {
+std::string sanitizeLinkId(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char c : raw) {
+        if (std::isalnum(c) || c == '-' || c == '_') out.push_back(static_cast<char>(c));
+    }
+    if (out.size() > 128) out.resize(128);
+    return out;
+}
+drogon::HttpResponsePtr makeDeepLinkLanding(const std::string& kind, const std::string& id, const std::string& title) {
+    const std::string safeId = sanitizeLinkId(id);
+    const std::string appUri = "ghassanstore://" + kind + "/" + safeId;
+    const std::string html =
+        "<!doctype html><html lang=\"ar\" dir=\"rtl\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>" + title + " - Ghassanstore</title>"
+        "<meta http-equiv=\"refresh\" content=\"0;url=" + appUri + "\">"
+        "<style>body{background:#0b0a12;color:#fff;font-family:sans-serif;display:flex;align-items:center;"
+        "justify-content:center;min-height:100vh;margin:0;text-align:center}"
+        "a{display:inline-block;margin-top:16px;padding:12px 24px;background:#7c3aed;color:#fff;"
+        "border-radius:12px;text-decoration:none;font-weight:bold}</style></head>"
+        "<body><div><h2>Ghassanstore</h2><p>جاري فتح التطبيق...</p>"
+        "<a href=\"" + appUri + "\">فتح في Ghassanstore</a></div>"
+        "<script>window.location.replace('" + appUri + "');</script></body></html>";
+    auto resp = drogon::HttpResponse::newHttpResponse();
+    resp->setStatusCode(drogon::k200OK);
+    resp->setContentTypeCode(drogon::CT_TEXT_HTML);
+    resp->setBody(html);
+    return resp;
+}
+}
+void HealthController::assetLinks(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    Json::Value arr(Json::arrayValue);
+    const char* fpEnv = std::getenv("ANDROID_SHA256_FINGERPRINT");
+    if (fpEnv && *fpEnv) {
+        Json::Value entry;
+        entry["relation"] = Json::Value(Json::arrayValue);
+        entry["relation"].append("delegate_permission/common.handle_all_urls");
+        entry["target"]["namespace"] = "android_app";
+        entry["target"]["package_name"] = "com.example.ghassanstore";
+        entry["target"]["sha256_cert_fingerprints"] = Json::Value(Json::arrayValue);
+        entry["target"]["sha256_cert_fingerprints"].append(std::string(fpEnv));
+        arr.append(entry);
+    }
+    auto resp = ::utils::jsonResponse(arr);
+    cb(resp);
+}
+void HealthController::shareReel(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id) {
+    cb(makeDeepLinkLanding("reel", id, "ريلز"));
+}
+void HealthController::shareProduct(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id) {
+    cb(makeDeepLinkLanding("product", id, "منتج"));
+}

@@ -8,13 +8,13 @@
 --   * the media-asset cascade trigger on merchants moves to BEFORE DELETE:
 --     an AFTER trigger runs after the ON DELETE SET NULL referential action,
 --     when owner_id is already NULL and nothing matches anymore.
-BEGIN;
-
-CREATE INDEX IF NOT EXISTS idx_payments_subscription
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_payments_subscription
     ON payments(subscription_id) WHERE subscription_id IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_comments_merchant
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_comments_merchant
     ON comments(merchant_id);
+
+BEGIN;
 
 DO $$
 BEGIN
@@ -50,5 +50,8 @@ DROP TRIGGER IF EXISTS trg_media_assets_merchant_delete ON merchants;
 CREATE TRIGGER trg_media_assets_merchant_delete
     BEFORE DELETE ON merchants
     FOR EACH ROW EXECUTE FUNCTION cascade_media_assets_on_owner_delete();
+
+INSERT INTO schema_migrations (version) VALUES (47)
+ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

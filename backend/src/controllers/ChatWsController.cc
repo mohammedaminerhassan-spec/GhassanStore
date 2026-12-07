@@ -328,7 +328,7 @@ bool ChatWsController::checkRateLimit(const std::string& userId){
     if (s.users.size() > 5000) {
         for (auto it = s.users.begin(); it != s.users.end();) {
             const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second.lastMsgTime).count();
-            if (age > 120) {
+            if (age > 120 && it->second.conns.empty()) {
                 it = s.users.erase(it);
             } else {
                 ++it;
@@ -528,6 +528,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             if (wsConn && wsConn->connected()) wsConn->send(jsonCompact(e));
         } catch (...) {}
     };
+    try {
     // The frame is parsed on the WebSocket's event-loop thread with simdjson:
     // no istringstream copy and no jsoncpp tree per frame. The parsed view owns
     // its buffer, so moving `message` into the async ban-check below is safe.
@@ -1077,6 +1078,14 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             err["message"] = "Message queue is temporarily full; please retry.";
             wsConn->send(jsonCompact(err));
         }
+    }
+    } catch (const Json::LogicError&) {
+        sendWsError("invalid_json");
+    } catch (const std::exception& e) {
+        LOG_WARN << "WS handleNewMessageImpl error: " << e.what();
+        sendWsError("invalid_message");
+    } catch (...) {
+        sendWsError("invalid_message");
     }
 }
 void ChatWsController::handleConnectionClosed(const WebSocketConnectionPtr& wsConn) {

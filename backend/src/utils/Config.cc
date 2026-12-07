@@ -168,8 +168,8 @@ void Config::validate() const {
     if (c.fcm.projectId.empty() && c.isProd()) {
         throw std::runtime_error("FCM_PROJECT_ID required in production");
     }
-    if (c.groq.moderationApiKey.empty() && c.isProd()) {
-        throw std::runtime_error("GROQ_MODERATION_API_KEY required in production");
+    if (c.groq.moderationApiKey.empty() && getEnv("GEMINI_API_KEY", "").empty() && c.isProd()) {
+        throw std::runtime_error("GEMINI_API_KEY or GROQ_MODERATION_API_KEY required in production");
     }
     if (c.paypal.clientId.empty() || c.paypal.secret.empty()) {
         throw std::runtime_error("PayPal credentials incomplete");

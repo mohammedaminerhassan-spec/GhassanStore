@@ -37,17 +37,20 @@ class RecommendationRepositoryImpl(
             } else {
                 Result.success(generateLocalRecommendations(effectiveProfile, types, limitPerSection))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.success(generateLocalRecommendations(effectiveProfile, types, limitPerSection))
         }
     }
     override fun observeRecommendations(userId: String?) = _feed.asStateFlow()
+    private val profileLock = Any()
     private val learnedViews = mutableMapOf<String, Int>()
     private val learnedFavorites = mutableSetOf<String>()
     private val learnedCategories = mutableMapOf<String, Int>()
     override suspend fun recordInteraction(productId: String, userId: String?, type: com.example.domain.model.ai.RecommendationType) {
         if (productId.isBlank()) return
-        synchronized(learnedViews) {
+        synchronized(profileLock) {
             when (type) {
                 com.example.domain.model.ai.RecommendationType.RECENTLY_VIEWED -> learnedViews[productId] = (learnedViews[productId] ?: 0) + 1
                 else -> learnedViews[productId] = (learnedViews[productId] ?: 0) + 1
@@ -56,13 +59,15 @@ class RecommendationRepositoryImpl(
         try {
             val products = localProductsProvider()
             val cat = products.firstOrNull { it.id == productId }?.category
-            if (!cat.isNullOrBlank()) synchronized(learnedCategories) {
+            if (!cat.isNullOrBlank()) synchronized(profileLock) {
                 learnedCategories[cat] = (learnedCategories[cat] ?: 0) + 1
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {}
     }
     override suspend fun updateUserProfile(profile: UserInterestProfile) {
-        synchronized(learnedViews) {
+        synchronized(profileLock) {
             profile.viewedProductIds.forEach { learnedViews[it] = (learnedViews[it] ?: 0) + 1 }
             learnedFavorites.addAll(profile.favoritedProductIds)
             profile.viewedCategories.forEach { (k, v) ->
@@ -71,9 +76,9 @@ class RecommendationRepositoryImpl(
         }
     }
     private fun mergeProfile(base: UserInterestProfile?): UserInterestProfile? {
-        val lv: Map<String, Int> = synchronized(learnedViews) { learnedViews.toMap() }
-        val lf: Set<String> = synchronized(learnedFavorites) { learnedFavorites.toSet() }
-        val lc: Map<String, Int> = synchronized(learnedCategories) { learnedCategories.toMap() }
+        val (lv, lf, lc) = synchronized(profileLock) {
+            Triple(learnedViews.toMap(), learnedFavorites.toSet(), learnedCategories.toMap())
+        }
         if (lv.isEmpty() && lf.isEmpty() && lc.isEmpty()) return base
         if (base == null) {
             return UserInterestProfile(
@@ -98,7 +103,7 @@ class RecommendationRepositoryImpl(
     }
     override suspend fun clearUserProfile(userId: String) {
         _feed.value = null
-        synchronized(learnedViews) {
+        synchronized(profileLock) {
             learnedViews.clear()
             learnedFavorites.clear()
             learnedCategories.clear()

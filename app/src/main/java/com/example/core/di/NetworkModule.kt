@@ -33,6 +33,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import javax.inject.Named
 import javax.inject.Singleton
+internal object TokenRefreshLock {
+    val lock = ReentrantLock()
+}
+
 internal object RefreshFailFast {
     private const val WINDOW_MS = 30_000L
     private val state = java.util.concurrent.atomic.AtomicReference<Pair<String, Long>?>(null)
@@ -142,7 +146,7 @@ object NetworkModule {
         secureStorage: SecureStorage,
         @Named("refresh_client") refreshClient: OkHttpClient
     ): Authenticator {
-        val refreshLock = ReentrantLock()
+        val refreshLock = TokenRefreshLock.lock
         return Authenticator { _: Route?, response: Response ->
             if (responseCount(response) >= 2) return@Authenticator null
             val original = response.request

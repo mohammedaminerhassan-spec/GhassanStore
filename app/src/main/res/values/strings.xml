@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Ghassanstore</string>
 
-    <string name="default_web_client_id">483576319798-tarj58rr7n099fs3o90uh5aect0svnk3.apps.googleusercontent.com</string>
+    <string name="default_web_client_id">40719865673-3ta083aomd0fmeo9efnoqppltlnsvmq4.apps.googleusercontent.com</string>
     <string name="error_no_google_account">لم يتم العثور على حساب Google أو تم إلغاء العملية</string>
 
     <string name="privacy_policy_url">https://kaleidoscopic-malabi-b41064.netlify.app/</string>

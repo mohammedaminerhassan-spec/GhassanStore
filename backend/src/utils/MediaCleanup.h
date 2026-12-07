@@ -237,7 +237,7 @@ public:
             "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
             "WHERE m.storage_kind=v.storage_kind AND m.local_path=v.local_path "
             "AND m.remote_public_id=v.remote_public_id AND m.object_key=v.object_key "
-            "AND m.ref_table='' AND m.ref_id=''",
+            "AND m.owner_id=$4 AND m.ref_table='' AND m.ref_id=''",
             refTable, refId, kindName, ownerId, batch);
         // 2) Register the assets that are still unknown.
         runOptional(exec,

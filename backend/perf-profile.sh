@@ -18,7 +18,7 @@
 # ---------------------------------------------------------------------------
 set -uo pipefail
 
-BACKEND_URL="${BACKEND_URL:-http://127.0.0.1:8080}"
+BACKEND_URL="${BACKEND_URL:-http://127.0.0.1:8088}"
 METRICS_URL="${METRICS_URL:-${BACKEND_URL}/metrics}"
 FEED_PATH="${FEED_PATH:-/api/v1/products?limit=50}"
 COMPOSE="${COMPOSE:-docker compose}"

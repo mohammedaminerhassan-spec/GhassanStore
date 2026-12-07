@@ -346,10 +346,20 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
                 cursorUsed = true;
             }
             if (cursorUsed) {
-                res = db->execSqlSync(
-                    base + " AND (o.created_at, o.id) < ($2::timestamptz, $3) "
-                           "ORDER BY o.created_at DESC, o.id DESC LIMIT $4",
-                    uid, cTime, cId, static_cast<long long>(limit + 1));
+                try {
+                    res = db->execSqlSync(
+                        base + " AND (o.created_at, o.id) < ($2::timestamptz, $3) "
+                               "ORDER BY o.created_at DESC, o.id DESC LIMIT $4",
+                        uid, cTime, cId, static_cast<long long>(limit + 1));
+                } catch (const drogon::orm::DrogonDbException& e) {
+                    const std::string msg = e.base().what();
+                    if (msg.find("timestamp") != std::string::npos ||
+                        msg.find("date/time") != std::string::npos ||
+                        msg.find("syntax") != std::string::npos) {
+                        return err(k400BadRequest, "invalid_cursor");
+                    }
+                    throw;
+                }
             } else {
                 res = db->execSqlSync(
                     base + " ORDER BY o.created_at DESC, o.id DESC LIMIT $2 OFFSET $3",

@@ -97,6 +97,7 @@ fun ExploreScreen(
     val reelReactions by viewModel.reelReactions.collectAsStateWithLifecycle()
     val reelsLoading by viewModel.reelsLoading.collectAsStateWithLifecycle()
     var showCommentsForReelId by remember { mutableStateOf<String?>(null) }
+    var sharePayload by remember { mutableStateOf<com.example.ui.components.SharePayload?>(null) }
     var skeletonTimeout by remember { mutableStateOf(false) }
     LaunchedEffect(reelsLoading, reels.itemCount) {
         if (reelsLoading && reels.itemCount == 0) {
@@ -200,6 +201,7 @@ fun ExploreScreen(
                             isFollowingMerchant = followingIds.contains(reel.merchantId),
                             onCommentsClick = { reelId -> showCommentsForReelId = reelId },
                             onProductClick = onProductClick,
+                            onShareClick = { sharePayload = it },
                             commentCount = if (pageIndex == activePage) activeReelComments.size else 0
                         )
                     }
@@ -350,6 +352,14 @@ fun ExploreScreen(
                 onDismiss = { showCommentsForReelId = null }
             )
         }
+        val activeShare = sharePayload
+        if (activeShare != null) {
+            com.example.ui.components.ShareSheetModal(
+                payload = activeShare,
+                onDismiss = { sharePayload = null },
+                shopViewModel = viewModel
+            )
+        }
     }
 }
 @Composable
@@ -437,7 +447,8 @@ fun ReelFullScreenItem(
     onProductClick: ((String) -> Unit)? = null,
     commentCount: Int = 0,
     isSaved: Boolean = false,
-    onSaveToggle: () -> Unit = {}
+    onSaveToggle: () -> Unit = {},
+    onShareClick: ((com.example.ui.components.SharePayload) -> Unit)? = null
 ) {
     val context = LocalContext.current
     // Observe only this reel's linked product by primary key. Do not hold the
@@ -568,13 +579,14 @@ fun ReelFullScreenItem(
         }
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val latestIsActive by rememberUpdatedState(isActive)
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
                 isLocalPlaying = false
                 try { exoPlayer?.playWhenReady = false } catch (_: Exception) {}
             } else if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                if (isActive) {
+                if (latestIsActive) {
                     isLocalPlaying = true
                     try { exoPlayer?.playWhenReady = true } catch (_: Exception) {}
                 }
@@ -944,18 +956,37 @@ fun ReelFullScreenItem(
                     val productTitle = associatedProduct?.title ?: reel.description
                     val productPrice = associatedProduct?.price ?: 0.0
                     val productCurrency = associatedProduct?.currency ?: ""
+                    val shareUrl = "https://ghassanstore.ma/reel/${reel.id}"
                     val shareText = buildString {
                         append("شاهد هذا الريلز: \"$productTitle\"")
                         if (productPrice > 0) append(" بسعر $productPrice $productCurrency")
                         if (reel.description.isNotBlank()) append("\n${reel.description}")
-                        append("\n\nhttps://ghassanstore.ma/reel/${reel.id}")
+                        append("\n\n$shareUrl")
                     }
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, productTitle)
-                        putExtra(Intent.EXTRA_TEXT, shareText)
+                    val payload = com.example.ui.components.SharePayload(
+                        title = productTitle.ifBlank { "ريلز من Ghassanstore" },
+                        shareUrl = shareUrl,
+                        shareText = shareText,
+                        productShare = associatedProduct?.let { p ->
+                            com.example.data.websocket.ProductShareDto(
+                                id = p.id,
+                                title = p.title,
+                                price = p.price,
+                                currency = p.currency,
+                                image = com.example.core.util.UrlUtils.resolveMediaUrl(p.logoUri)
+                            )
+                        }
+                    )
+                    if (onShareClick != null) {
+                        onShareClick(payload)
+                    } else {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, productTitle)
+                            putExtra(Intent.EXTRA_TEXT, shareText)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "مشاركة الريلز"))
                     }
-                    context.startActivity(Intent.createChooser(shareIntent, "مشاركة الريلز"))
                 }
             )
         }

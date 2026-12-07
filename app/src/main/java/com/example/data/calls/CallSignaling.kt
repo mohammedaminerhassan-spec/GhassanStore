@@ -13,11 +13,15 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 object CallSignaling {
     private var scope: CoroutineScope? = null
+    @Volatile
     private var webSocket: WebSocket? = null
+    @Volatile
     private var reconnectJob: Job? = null
+    @Volatile
     private var backoffMs = 2_000L
+    @Volatile
     private var shouldRun = false
-    private var generation = 0L
+    private val generation = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile
     private var secureStorage: SecureStorage? = null
     @Volatile
@@ -28,17 +32,13 @@ object CallSignaling {
         scope = appScope
     }
     fun start() {
-        try { webSocket?.close(1000, "restart") } catch (_: Exception) {}
-        webSocket = null
-        reconnectJob?.cancel()
-        reconnectJob = null
+        // Call events are multiplexed over ChatWebSocketClient's single /v1/ws connection
+        // to avoid opening a duplicate WebSocket per user.
         shouldRun = true
-        backoffMs = 2_000L
-        connect()
     }
     fun stop() {
         shouldRun = false
-        generation++
+        generation.incrementAndGet()
         try { reconnectJob?.cancel() } catch (_: Exception) {}
         try { webSocket?.close(1000, "app_stop") } catch (_: Exception) {}
         webSocket = null
@@ -62,18 +62,18 @@ object CallSignaling {
             .url(url)
             .addHeader("Authorization", "Bearer $token")
             .build()
-        val epoch = ++generation
+        val epoch = generation.incrementAndGet()
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (epoch != generation) return
+                if (epoch != generation.get()) return
                 backoffMs = 2_000L
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (epoch != generation) return
+                if (epoch != generation.get()) return
                 handleMessage(webSocket, text)
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (epoch != generation) return
+                if (epoch != generation.get()) return
                 if (response?.code == 401) {
                     CallSessionManager.postEvent(CallSessionManager.CallSignalEvent.AuthExpired)
                     return
@@ -81,7 +81,7 @@ object CallSignaling {
                 scheduleReconnect(epoch)
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (epoch != generation) return
+                if (epoch != generation.get()) return
                 if (code == 4401) {
                     CallSessionManager.postEvent(CallSessionManager.CallSignalEvent.AuthExpired)
                     return
@@ -91,21 +91,25 @@ object CallSignaling {
         })
     }
     private fun scheduleReconnect(epoch: Long) {
-        if (!shouldRun || epoch != generation) return
+        if (!shouldRun || epoch != generation.get()) return
         reconnectJob?.cancel()
         reconnectJob = scope?.launch {
             delay(backoffMs + kotlin.random.Random.nextLong(0L, 1_000L))
             backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
-            if (!shouldRun || epoch != generation) return@launch
+            if (!shouldRun || epoch != generation.get()) return@launch
             connect()
         }
     }
     private fun handleMessage(source: WebSocket, text: String) {
         val event = try { JSONObject(text) } catch (e: Exception) { return }
+        if (event.optString("type") == "ping") {
+            try { source.send("{\"type\":\"pong\"}") } catch (_: Exception) {}
+            return
+        }
+        handleJsonEvent(event)
+    }
+    fun handleJsonEvent(event: JSONObject) {
         when (event.optString("type")) {
-            "ping" -> {
-                try { source.send("{\"type\":\"pong\"}") } catch (_: Exception) {}
-            }
             "call_incoming" -> {
                 val session = CallSessionManager.Session(
                     callId = event.optLong("call_id", 0),
@@ -130,30 +134,40 @@ object CallSignaling {
                 )
             }
             "call_declined" -> {
-                CallSessionManager.postEvent(
-                    CallSessionManager.CallSignalEvent.PeerDeclined(event.optLong("call_id", 0))
-                )
+                val cid = event.optLong("call_id", 0)
+                CallSessionManager.postEvent(CallSessionManager.CallSignalEvent.PeerDeclined(cid))
+                if (cid > 0 && CallSessionManager.session.value?.callId == cid) {
+                    CallSessionManager.clear()
+                }
             }
             "call_ended" -> {
-                CallSessionManager.postEvent(
-                    CallSessionManager.CallSignalEvent.PeerEnded(event.optLong("call_id", 0))
-                )
+                val cid = event.optLong("call_id", 0)
+                CallSessionManager.postEvent(CallSessionManager.CallSignalEvent.PeerEnded(cid))
+                if (cid > 0 && CallSessionManager.session.value?.callId == cid) {
+                    CallSessionManager.clear()
+                }
             }
             // The backend sweeper emits call_missed when the 60s ring expires.
             // This was unhandled, so an expired call only ended via the local
             // timer and was never surfaced as a missed call.
             "call_missed" -> {
-                CallSessionManager.postEvent(
-                    CallSessionManager.CallSignalEvent.PeerMissed(event.optLong("call_id", 0))
-                )
+                val cid = event.optLong("call_id", 0)
+                CallSessionManager.postEvent(CallSessionManager.CallSignalEvent.PeerMissed(cid))
+                if (cid > 0 && CallSessionManager.session.value?.callId == cid) {
+                    CallSessionManager.clear()
+                }
             }
             "call_failed" -> {
+                val cid = event.optLong("call_id", 0)
                 CallSessionManager.postEvent(
                     CallSessionManager.CallSignalEvent.CallFailed(
-                        event.optLong("call_id", 0),
+                        cid,
                         event.optString("reason", "")
                     )
                 )
+                if (cid > 0 && CallSessionManager.session.value?.callId == cid) {
+                    CallSessionManager.clear()
+                }
             }
         }
     }

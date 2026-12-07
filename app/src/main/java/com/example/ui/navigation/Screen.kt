@@ -64,6 +64,7 @@ sealed class Screen(val route: String) {
     object Orders : Screen("orders")
     object CategoriesBrowser : Screen("categories_browser")
     object EditProfile : Screen("edit_profile")
+    object ProfessionalMode : Screen("professional_mode")
     object ReelTracking : Screen("reel_tracking/{reelId}") {
         fun createRoute(reelId: String) = "reel_tracking/${Uri.encode(reelId)}"
     }

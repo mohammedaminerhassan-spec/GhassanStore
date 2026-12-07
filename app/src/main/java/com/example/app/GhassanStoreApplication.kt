@@ -9,6 +9,7 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
+import okio.Path.Companion.toOkioPath
 import com.example.BuildConfig
 import com.example.core.di.CertPinning
 import com.example.data.ai.remote.TokenStore
@@ -89,6 +90,7 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
             }
             .diskCache {
                 DiskCache.Builder()
+                    .directory(context.cacheDir.resolve("image_cache").toOkioPath())
                     .maxSizeBytes(150L * 1024 * 1024)
                     .build()
             }

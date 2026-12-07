@@ -25,6 +25,8 @@ class SemanticSearchRepositoryImpl(
             val backendResult = tryBackendSearch(request)
             if (backendResult != null) return Result.success(backendResult)
             Result.success(localFuzzySearch(request))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Search error", e)
             Result.failure(e)
@@ -43,6 +45,8 @@ class SemanticSearchRepositoryImpl(
                     )
                 } ?: generateLocalSuggestions(query)
             } else generateLocalSuggestions(query)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             generateLocalSuggestions(query)
         }
@@ -60,6 +64,8 @@ class SemanticSearchRepositoryImpl(
             val response = aiApiService.getTrending(limit)
             if (response.isSuccessful) response.body() ?: defaultTrending()
             else defaultTrending()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             defaultTrending()
         }
@@ -120,6 +126,8 @@ class SemanticSearchRepositoryImpl(
                     )
                 }
             } else null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Backend search unavailable: ${e.message}")
             null

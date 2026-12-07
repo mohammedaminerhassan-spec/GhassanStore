@@ -94,6 +94,22 @@
                     android:host="api.ghassanstore.ma"
                     android:pathPrefix="/payment"
                     android:scheme="https" />
+                <data
+                    android:host="api.ghassanstore.ma"
+                    android:pathPrefix="/product"
+                    android:scheme="https" />
+                <data
+                    android:host="api.ghassanstore.ma"
+                    android:pathPrefix="/reel"
+                    android:scheme="https" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:host="product" android:scheme="ghassanstore" />
+                <data android:host="reel" android:scheme="ghassanstore" />
             </intent-filter>
 
             <intent-filter>

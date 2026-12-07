@@ -603,46 +603,70 @@ fun AddProductScreen(
 }
 @Composable
 private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
-    val titleColor = LocalAppColors.current.onBackground
-    val subtitleColor = LocalAppColors.current.onSurfaceMuted
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(LocalAppColors.current.background)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+    val colors = LocalAppColors.current
+    Surface(
+        color = colors.surface,
+        shadowElevation = 2.dp
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.size(42.dp)
-                    .background(LocalAppColors.current.surfaceVariant, CircleShape)
-                    .border(1.dp, LocalAppColors.current.border, CircleShape)
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", tint = LocalAppColors.current.onBackground)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(colors.surfaceVariant, CircleShape)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", tint = colors.onSurface)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "استوديو نشر المنتج",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.onSurface
+                    )
+                    Text(
+                        "أضف صوراً واضحة وتفاصيل دقيقة لجذب المشترين",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceMuted
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = "$filledSteps / 4",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("منتج جديد", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = titleColor)
-                Text("4 خطوات سريعة للنشر", style = MaterialTheme.typography.labelSmall, color = subtitleColor)
-            }
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp)) {
-                CircularProgressIndicator(
-                    progress = { filledSteps / 4f },
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = LocalAppColors.current.border,
-                    strokeWidth = 4.dp
-                )
-                Text("$filledSteps/4", style = MaterialTheme.typography.labelSmall, color = titleColor, fontWeight = FontWeight.Bold)
-            }
+            LinearProgressIndicator(
+                progress = { (filledSteps / 4f).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(50)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = colors.surfaceVariant
+            )
         }
     }
 }
 @Composable
 private fun AddProductPublishBar(isLoading: Boolean, onPublish: () -> Unit) {
     Surface(
-        color = LocalAppColors.current.background.copy(alpha = 0.96f),
-        tonalElevation = 8.dp,
+        color = LocalAppColors.current.surface,
+        shadowElevation = 8.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Button(
@@ -651,14 +675,15 @@ private fun AddProductPublishBar(isLoading: Boolean, onPublish: () -> Unit) {
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
-                .height(56.dp),
-            shape = MaterialTheme.shapes.medium,
+                .height(52.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Brand),
             enabled = !isLoading
         ) {
             if (isLoading) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(22.dp),
+                    color = Color.White,
                     strokeWidth = 2.5.dp
                 )
             } else {
@@ -666,13 +691,14 @@ private fun AddProductPublishBar(isLoading: Boolean, onPublish: () -> Unit) {
                     Icon(
                         Icons.Default.RocketLaunch,
                         null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
+                        tint = Color.White,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        "نشر المنتج في المتجر",
+                        "نشر المنتج الآن",
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimary
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
                     )
                 }
             }

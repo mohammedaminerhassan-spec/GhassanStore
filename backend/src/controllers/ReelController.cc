@@ -611,7 +611,10 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         if (!nextCursor.empty()) {
             resp->addHeader("X-Next-Cursor", nextCursor);
             resp->addHeader("X-Prefetch-Next", nextCursor);
-            resp->addHeader("Link", "</api/v1/reels?limit=" + std::to_string(limit) + "&cursor=" + nextCursor + ">; rel=\"next\"");
+            std::string link = "</api/v1/reels?limit=" + std::to_string(limit) + "&cursor=" + nextCursor;
+            if (!merchantId.empty()) link += "&merchant_id=" + drogon::utils::urlEncode(merchantId);
+            link += ">; rel=\"next\"";
+            resp->addHeader("Link", link);
         }
         resp->addHeader("X-Total-Count", std::to_string(emitted));
         // Wake up the followers that parked on this flight with the very
@@ -697,7 +700,12 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                     moderationFrameUrls.push_back(frameUrl);
             }
         }
-        if (!moderationFrameUrls.empty() && moderationFrameUrls.size() != 3) {
+        const std::string videoExt = ::utils::MediaCleanup::extensionOf(video_uri);
+        const bool isVideoReel = videoExt == ".mp4" || videoExt == ".mov" || videoExt == ".webm" ||
+                                 videoExt == ".mkv" || videoExt == ".m4v" || videoExt == ".3gp";
+        const char* permEnv = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
+        const bool permissiveNoKey = permEnv && std::string(permEnv) == "1";
+        if ((!moderationFrameUrls.empty() || (isVideoReel && !permissiveNoKey)) && moderationFrameUrls.size() != 3) {
             Json::Value e; e["error"]="exactly_three_unique_moderation_frames_required";
             auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
         }
@@ -718,10 +726,12 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         const long long fileSize = ::utils::MediaCleanup::fileSizeOf(video_uri);
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        auto merchant = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", merchant_id);
+        auto merchant = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri, COALESCE(account_type,'personal') AS account_type FROM merchants WHERE id=$1", merchant_id);
         if (merchant.empty()) { Json::Value e; e["error"]="merchant not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-        if (merchant_name.empty()) merchant_name = merchant[0]["name"].as<std::string>();
-        if (merchant_name.size() > 200) merchant_name.resize(200);
+        const std::string acctType = merchant[0]["account_type"].isNull() ? "personal" : merchant[0]["account_type"].as<std::string>();
+        if (acctType != "professional") { Json::Value e; e["error"]="professional_mode_required"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
+        merchant_name = merchant[0]["name"].as<std::string>();
+        if (merchant_name.size() > 200) merchant_name.resize(::utils::utf8SafeCut(merchant_name, 200));
         const std::string merchant_avatar = merchant[0]["avatar_uri"].as<std::string>();
         // Idempotency: Android retries an outbox item after network loss, so
         // the same owner may POST the same ID after the original insert committed.
@@ -1170,6 +1180,25 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
+        const std::string pubKey = "reel_pub:" + id;
+        auto pubState = ::utils::LruCache::instance().get(pubKey);
+        if (!pubState) {
+            auto dbCheck = g_db ? g_db : drogon::app().getDbClient();
+            if (!dbCheck) {
+                Json::Value e; e["error"] = "service_unavailable";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            }
+            auto exists = dbCheck->execSqlSync(
+                "SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true AND COALESCE(moderation_status,'approved')='approved' LIMIT 1",
+                id);
+            const std::string val = exists.empty() ? "0" : "1";
+            ::utils::LruCache::instance().put(pubKey, val, 30);
+            pubState = val;
+        }
+        if (*pubState != "1") {
+            Json::Value e; e["error"] = "reel_not_found";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+        }
         const std::string debounceKey = "view:" + uid + ":" + id;
         const auto recordResult =
             ::utils::RedisCache::instance().recordReelViewIfNew(debounceKey, id, 86400);
@@ -1232,7 +1261,7 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             res = db->execSqlSync(
                 "UPDATE reels SET views_count=LEAST(2147483647::bigint,"
                 "COALESCE(views_count,0)::bigint+1)::integer "
-                "WHERE id=$1 AND is_deleted=false RETURNING views_count", id);
+                "WHERE id=$1 AND is_deleted=false AND is_visible=true AND COALESCE(moderation_status,'approved')='approved' RETURNING views_count", id);
         } catch (...) {
             // Release the reservation if the direct durable write fails, so the
             // client can retry rather than being stuck behind a stale marker.

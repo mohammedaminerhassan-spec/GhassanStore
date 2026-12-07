@@ -32,6 +32,8 @@ class NotificationIntelligenceRepositoryImpl(
             } else {
                 Result.success(generateLocalNotifications(merchantId))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.success(generateLocalNotifications(merchantId))
         }

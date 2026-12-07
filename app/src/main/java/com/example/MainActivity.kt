@@ -60,11 +60,6 @@ class MainActivity : ComponentActivity() {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
         CallSignaling.init(secureStorage, wsClient, appScope)
         // Collects WS events for the whole process lifetime so an incoming
         // message is stored in Room even when no chat screen is open.
@@ -78,6 +73,11 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(currentUser) {
                 if (currentUser != null) {
                     CallSignaling.start()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
                     FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
                         if (task.isSuccessful) {
                             task.result?.let { token ->
@@ -244,6 +244,30 @@ class MainActivity : ComponentActivity() {
             }
             (host == "ghassanstore.ma" || host == "api.ghassanstore.ma") && path.contains("payment/cancel") -> {
                 android.util.Log.i("PayPal", "payment cancelled by user")
+            }
+            uri.scheme == "ghassanstore" && host == "reel" -> {
+                val rid = uri.lastPathSegment ?: ""
+                if (rid.isNotBlank()) com.example.data.push.DeepLinkManager.post(
+                    com.example.data.push.DeepLinkManager.Target.Reel(rid)
+                )
+            }
+            uri.scheme == "ghassanstore" && host == "product" -> {
+                val pid = uri.lastPathSegment ?: ""
+                if (pid.isNotBlank()) com.example.data.push.DeepLinkManager.post(
+                    com.example.data.push.DeepLinkManager.Target.Product(pid)
+                )
+            }
+            (host == "ghassanstore.ma" || host == "api.ghassanstore.ma") && path.startsWith("/reel/") -> {
+                val rid = path.removePrefix("/reel/").trim('/').substringBefore('/')
+                if (rid.isNotBlank()) com.example.data.push.DeepLinkManager.post(
+                    com.example.data.push.DeepLinkManager.Target.Reel(rid)
+                )
+            }
+            (host == "ghassanstore.ma" || host == "api.ghassanstore.ma") && path.startsWith("/product/") -> {
+                val pid = path.removePrefix("/product/").trim('/').substringBefore('/')
+                if (pid.isNotBlank()) com.example.data.push.DeepLinkManager.post(
+                    com.example.data.push.DeepLinkManager.Target.Product(pid)
+                )
             }
         }
     }

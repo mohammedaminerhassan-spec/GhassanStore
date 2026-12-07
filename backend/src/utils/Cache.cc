@@ -321,6 +321,8 @@ struct RedisCache::Pool {
             if (ctx) redisFree(ctx);
             return false;
         }
+        struct timeval rtv{1, 0};
+        redisSetTimeout(ctx, rtv);
         if (!redisAuthIfNeeded(ctx)) {
             redisFree(ctx);
             return false;

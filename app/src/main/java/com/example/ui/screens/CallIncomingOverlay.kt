@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -197,12 +197,15 @@ fun CallIncomingOverlay(
                             CallSessionManager.clear()
                         }
                     )
+                    var accepted by remember(current?.callId) { mutableStateOf(false) }
                     IncomingActionButton(
                         icon = if (current?.callType == "video") Icons.Default.Videocam else Icons.Default.Call,
                         label = if (current?.callType == "video") "قبول بالفيديو" else "قبول",
                         color = Color(0xFF22C55E),
                         onClick = {
+                            if (accepted) return@IncomingActionButton
                             val c = current ?: return@IncomingActionButton
+                            accepted = true
                             dismissCallNotification(context, c.callId)
                             scope.launch { CallRepository.respond(c.callId, accept = true) }
                             onOpenCall(c)

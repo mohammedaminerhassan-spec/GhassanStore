@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -367,7 +368,7 @@ fun PremiumConversationItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(enterAnim.value)
+            .graphicsLayer { alpha = enterAnim.value }
             .clickable { onClick() }
             .background(
                 if (hasUnread) BrandLight.copy(alpha = 0.03f) else Color.Transparent

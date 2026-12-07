@@ -1,0 +1,503 @@
+package com.example.ui.screens
+
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import com.example.R
+import com.example.core.localization.Localization
+import com.example.ui.theme.Brand
+import com.example.ui.theme.BrandLight
+import com.example.ui.viewmodel.AuthViewModel
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfessionalModeScreen(
+    authViewModel: AuthViewModel = hiltViewModel(),
+    onBack: () -> Unit = {},
+    onActivated: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val user by authViewModel.currentUser.collectAsStateWithLifecycle()
+    val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var showSetupCard by remember { mutableStateOf(false) }
+    var showWelcomeDialog by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
+
+    var storeName by remember(user?.id) { mutableStateOf(user?.name.orEmpty()) }
+    var storeDescription by remember(user?.id) { mutableStateOf(user?.storeDescription.orEmpty()) }
+    var storeAddress by remember(user?.id) { mutableStateOf(user?.storeAddress.orEmpty()) }
+    var avatarUri by remember(user?.id) { mutableStateOf(user?.avatarUri.orEmpty()) }
+    var coverUri by remember(user?.id) { mutableStateOf(user?.coverUri.orEmpty()) }
+
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) avatarUri = uri.toString()
+    }
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) coverUri = uri.toString()
+    }
+
+    val alreadyPro = user?.isProfessional == true
+
+    if (showWelcomeDialog) {
+        Dialog(onDismissRequest = {
+            showWelcomeDialog = false
+            onActivated()
+        }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFF12101A),
+                border = androidx.compose.foundation.BorderStroke(1.dp, BrandLight.copy(alpha = 0.45f)),
+                tonalElevation = 8.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .background(
+                                Brush.linearGradient(listOf(Brand, BrandLight)),
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Verified,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                    Text(
+                        text = Localization.getString("pro_mode_welcome_title", lang),
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = Localization.getString("pro_mode_welcome_body", lang),
+                        color = Color(0xFFD1D5DB),
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 20.sp
+                    )
+                    Button(
+                        onClick = {
+                            showWelcomeDialog = false
+                            onActivated()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Brand)
+                    ) {
+                        Text(
+                            text = Localization.getString("understood_btn", lang),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = Color.Black,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = Localization.getString("pro_mode_title", lang),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = Localization.getString("back_label", lang),
+                            tint = Color.White
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black)
+            )
+        },
+        bottomBar = {
+            if (!showSetupCard) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (alreadyPro) {
+                                showSetupCard = true
+                            } else {
+                                showSetupCard = true
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Brand)
+                    ) {
+                        Icon(Icons.Default.RocketLaunch, contentDescription = null, tint = Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (alreadyPro) {
+                                Localization.getString("pro_mode_update_btn", lang)
+                            } else {
+                                Localization.getString("pro_mode_enable_btn", lang)
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.professional_mode_banner),
+                contentDescription = Localization.getString("pro_mode_title", lang),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(210.dp)
+                    .padding(horizontal = 12.dp)
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            AnimatedVisibility(
+                visible = !showSetupCard,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ProFeatureRow(
+                        icon = Icons.Default.AddBusiness,
+                        title = Localization.getString("pro_feat_publish_title", lang),
+                        subtitle = Localization.getString("pro_feat_publish_desc", lang)
+                    )
+                    ProFeatureRow(
+                        icon = Icons.Default.Analytics,
+                        title = Localization.getString("pro_feat_analytics_title", lang),
+                        subtitle = Localization.getString("pro_feat_analytics_desc", lang)
+                    )
+                    ProFeatureRow(
+                        icon = Icons.Default.LocalShipping,
+                        title = Localization.getString("pro_feat_delivery_title", lang),
+                        subtitle = Localization.getString("pro_feat_delivery_desc", lang)
+                    )
+                    ProFeatureRow(
+                        icon = Icons.Default.Storefront,
+                        title = Localization.getString("pro_feat_store_title", lang),
+                        subtitle = Localization.getString("pro_feat_store_desc", lang)
+                    )
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showSetupCard,
+                enter = slideInVertically(
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+                    initialOffsetY = { it / 2 }
+                ) + fadeIn(),
+                exit = slideOutVertically() + fadeOut()
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    color = Color(0xFF111116),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF27273A))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text(
+                            text = Localization.getString("pro_setup_card_title", lang),
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        // Cover & Avatar Picker
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(130.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF1C1C26))
+                                .clickable { coverPicker.launch("image/*") }
+                        ) {
+                            if (coverUri.isNotBlank()) {
+                                AsyncImage(
+                                    model = coverUri,
+                                    contentDescription = Localization.getString("pro_cover_label", lang),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Column(
+                                    modifier = Modifier.align(Alignment.Center),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = BrandLight)
+                                    Text(
+                                        text = Localization.getString("pro_cover_label", lang),
+                                        color = Color(0xFF9CA3AF),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(10.dp)
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF262634))
+                                    .border(2.dp, BrandLight, CircleShape)
+                                    .clickable { avatarPicker.launch("image/*") },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (avatarUri.isNotBlank()) {
+                                    AsyncImage(
+                                        model = avatarUri,
+                                        contentDescription = Localization.getString("pro_avatar_label", lang),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(Icons.Default.Storefront, contentDescription = null, tint = Color.White)
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = storeName,
+                            onValueChange = { storeName = it },
+                            label = { Text(Localization.getString("pro_store_name_label", lang)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = BrandLight,
+                                unfocusedBorderColor = Color(0xFF333344),
+                                focusedLabelColor = BrandLight,
+                                unfocusedLabelColor = Color(0xFF9CA3AF)
+                            )
+                        )
+
+                        OutlinedTextField(
+                            value = storeDescription,
+                            onValueChange = { storeDescription = it },
+                            label = { Text(Localization.getString("pro_store_desc_label", lang)) },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = BrandLight,
+                                unfocusedBorderColor = Color(0xFF333344),
+                                focusedLabelColor = BrandLight,
+                                unfocusedLabelColor = Color(0xFF9CA3AF)
+                            )
+                        )
+
+                        OutlinedTextField(
+                            value = storeAddress,
+                            onValueChange = { storeAddress = it },
+                            label = { Text(Localization.getString("pro_store_location_label", lang)) },
+                            leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null, tint = BrandLight) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = BrandLight,
+                                unfocusedBorderColor = Color(0xFF333344),
+                                focusedLabelColor = BrandLight,
+                                unfocusedLabelColor = Color(0xFF9CA3AF)
+                            )
+                        )
+
+                        Button(
+                            enabled = !isSubmitting,
+                            onClick = {
+                                if (storeName.trim().length < 2) {
+                                    Toast.makeText(
+                                        context,
+                                        Localization.getString("pro_store_name_required", lang),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    return@Button
+                                }
+                                isSubmitting = true
+                                scope.launch {
+                                    val result = authViewModel.activateProfessionalMode(
+                                        storeName = storeName,
+                                        storeDescription = storeDescription,
+                                        storeAddress = storeAddress,
+                                        avatarUri = avatarUri,
+                                        coverUri = coverUri
+                                    )
+                                    isSubmitting = false
+                                    result.fold(
+                                        onSuccess = { showWelcomeDialog = true },
+                                        onFailure = {
+                                            Toast.makeText(
+                                                context,
+                                                Localization.getString("error_network", lang),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Brand)
+                        ) {
+                            if (isSubmitting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text(
+                                    text = Localization.getString("pro_mode_switch_btn", lang),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ProFeatureRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF111116),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF222230))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(Brand.copy(alpha = 0.2f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = BrandLight, modifier = Modifier.size(22.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(subtitle, color = Color(0xFF9CA3AF), fontSize = 12.sp, lineHeight = 16.sp)
+            }
+        }
+    }
+}

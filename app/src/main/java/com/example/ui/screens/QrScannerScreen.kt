@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -134,11 +134,14 @@ fun QrScannerScreen(
             }
             .addOnFailureListener { e -> Log.w("QrScanner", "Scan failed: ${e.message}") }
     }
+    val isDisposed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     LaunchedEffect(hasCameraPermission) {
         if (!hasCameraPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
+            if (isDisposed.get()) return@addListener
             val provider = providerFuture.get()
+            if (isDisposed.get()) return@addListener
             cameraProviderRef = provider
             val preview = Preview.Builder().build().also {
                 it.setSurfaceProvider(previewView.surfaceProvider)
@@ -163,6 +166,14 @@ fun QrScannerScreen(
                 try { old.shutdownNow() } catch (_: Exception) {}
             }
             analysisExecutorRef.value = executor
+            if (isDisposed.get()) {
+                try { scanner.close() } catch (_: Exception) {}
+                try { executor.shutdownNow() } catch (_: Exception) {}
+                scannerRef.value = null
+                analysisExecutorRef.value = null
+                cameraProviderRef = null
+                return@addListener
+            }
             analysis.setAnalyzer(executor) { imageProxy ->
                 if (scanLock.get()) {
                     imageProxy.close()
@@ -196,6 +207,7 @@ fun QrScannerScreen(
     }
     DisposableEffect(Unit) {
         onDispose {
+            isDisposed.set(true)
             scannerRef.value?.close()
             scannerRef.value = null
             try { cameraProviderRef?.unbindAll() } catch (_: Exception) {}

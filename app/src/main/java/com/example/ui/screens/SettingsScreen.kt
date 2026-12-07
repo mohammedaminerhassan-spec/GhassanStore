@@ -54,6 +54,7 @@ fun SettingsScreen(
     onNavigateToSubscription: () -> Unit = {},
     onNavigateToPrivacy: () -> Unit = {},
     onNavigateToAccountSettings: () -> Unit = {},
+    onNavigateToProfessionalMode: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
@@ -487,6 +488,22 @@ fun SettingsScreen(
         ) {
             Column {
                 SettingsRow(
+                    title = Localization.getString("pro_mode_title", lang),
+                    subtitle = if (currentUser?.isProfessional == true) {
+                        Localization.getString("pro_mode_active_subtitle", lang)
+                    } else {
+                        Localization.getString("pro_mode_subtitle", lang)
+                    },
+                    icon = Icons.Rounded.Storefront,
+                    tint = Color(0xFF9333EA),
+                    onClick = { onNavigateToProfessionalMode() }
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 64.dp),
+                    color = LocalAppColors.current.border,
+                    thickness = 0.5.dp
+                )
+                SettingsRow(
                     title = Localization.getString("account_settings", lang),
                     subtitle = Localization.getString("account_settings_subtitle", lang),
                     icon = Icons.Rounded.ManageAccounts,
@@ -656,25 +673,23 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         showClearCacheDialog = false
-                        cacheScope.launch {
+                        cacheScope.launch(Dispatchers.IO) {
                             try {
                                 coil3.SingletonImageLoader.get(context).let { loader ->
                                     loader.diskCache?.clear()
                                     loader.memoryCache?.clear()
                                 }
                             } catch (_: Exception) { }
-                            cacheScope.launch(Dispatchers.IO) {
-                                try {
-                                    com.example.data.media.ExoPlayerCache.trimShared()
-                                } catch (_: Exception) {}
-                                runCatching {
-                                    context.cacheDir.listFiles()?.forEach { file ->
-                                        if (file.name != "reel_video_cache") runCatching { file.deleteRecursively() }
-                                    }
+                            try {
+                                com.example.data.media.ExoPlayerCache.trimShared()
+                            } catch (_: Exception) {}
+                            runCatching {
+                                context.cacheDir.listFiles()?.forEach { file ->
+                                    if (file.name != "reel_video_cache") runCatching { file.deleteRecursively() }
                                 }
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(context, Localization.getString("cache_cleared", lang), Toast.LENGTH_SHORT).show()
-                                }
+                            }
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, Localization.getString("cache_cleared", lang), Toast.LENGTH_SHORT).show()
                             }
                         }
                     },

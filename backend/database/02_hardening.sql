@@ -4,7 +4,11 @@ CREATE INDEX IF NOT EXISTS idx_followers_following ON followers(following_id);
 CREATE INDEX IF NOT EXISTS idx_followers_pair_cover ON followers(follower_id, following_id);
 ALTER TABLE conversations DROP CONSTRAINT IF EXISTS chk_no_self_conversation;
 ALTER TABLE conversations ADD CONSTRAINT chk_no_self_conversation CHECK (user1_id <> user2_id);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_conversations_pair ON conversations (LEAST(user1_id, user2_id), GREATEST(user1_id, user2_id));
+DO $$ BEGIN
+  CREATE UNIQUE INDEX IF NOT EXISTS ux_conversations_pair ON conversations (LEAST(user1_id, user2_id), GREATEST(user1_id, user2_id));
+EXCEPTION WHEN unique_violation THEN
+  RAISE NOTICE '02_hardening: deferring ux_conversations_pair until 06_cleanup dedup';
+END $$;
 CREATE INDEX IF NOT EXISTS idx_conversations_user2 ON conversations(user2_id);
 CREATE INDEX IF NOT EXISTS idx_conversations_user1 ON conversations(user1_id);
 ALTER TABLE products DROP CONSTRAINT IF EXISTS chk_price_non_negative;
@@ -52,7 +56,11 @@ DO $$ BEGIN
     END IF;
   END IF;
 END $$;
-CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_conv_seq_unique ON messages(conversation_id, conversation_seq) WHERE conversation_seq IS NOT NULL AND conversation_seq <> 0;
+DO $$ BEGIN
+  CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_conv_seq_unique ON messages(conversation_id, conversation_seq) WHERE conversation_seq IS NOT NULL AND conversation_seq <> 0;
+EXCEPTION WHEN unique_violation THEN
+  RAISE NOTICE '02_hardening: deferring ux_messages_conv_seq_unique until 24_conversation_seq_backfill';
+END $$;
 CREATE TABLE IF NOT EXISTS auth_identities (
   id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
   user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
@@ -66,7 +74,11 @@ CREATE INDEX IF NOT EXISTS idx_auth_identities_user ON auth_identities(user_id);
 CREATE INDEX IF NOT EXISTS idx_auth_identities_provider ON auth_identities(provider, provider_subject);
 DROP INDEX IF EXISTS idx_subs_user_plan_status_unique;
 DROP INDEX IF EXISTS ux_subs_active;
-CREATE UNIQUE INDEX IF NOT EXISTS ux_subs_active_user ON subscriptions(user_id) WHERE status = 'active';
+DO $$ BEGIN
+  CREATE UNIQUE INDEX IF NOT EXISTS ux_subs_active_user ON subscriptions(user_id) WHERE status = 'active';
+EXCEPTION WHEN unique_violation THEN
+  RAISE NOTICE '02_hardening: deferring ux_subs_active_user until 03_audit_hardening';
+END $$;
 DROP INDEX IF EXISTS idx_calls_caller;
 DROP INDEX IF EXISTS idx_calls_callee;
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";

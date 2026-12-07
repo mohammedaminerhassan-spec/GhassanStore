@@ -387,9 +387,6 @@ class ShopViewModel @Inject constructor(
                 }
             }
             repository.toggleReelLike(reelId, productId, isLikedNow)
-            if (productId != null) {
-                engagementRepository.setFavorite(productId, isLikedNow)
-            }
             if (isLikedNow) {
                 val matchedReel = repository.getReelById(reelId)
                 val textMsg = if (matchedReel != null) {
@@ -467,5 +464,7 @@ data class InAppNotification(
     val text: String,
     val type: String = "follow",
     val timestamp: Long = System.currentTimeMillis(),
-    val isRead: Boolean = false
+    val isRead: Boolean = false,
+    val metadata: Map<String, String> = emptyMap(),
+    val actionRoute: String? = null
 )

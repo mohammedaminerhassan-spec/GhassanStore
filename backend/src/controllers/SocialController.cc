@@ -484,13 +484,15 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         Json::Value e; e["error"]="rate_limited";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
-    if (!text.empty()) {
+    if (!text.empty() || !imageUrl.empty()) {
         if (!g_groq) {
             Json::Value e; e["error"] = "moderation_unavailable";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         try {
-            services::ModerationResult mod = ::utils::moderateOnPool("تعليق", "", text, "ar", 5, 7);
+            services::ModerationResult mod = !imageUrl.empty()
+                ? g_groq->moderateImages({imageUrl}, "تعليق", "", text, "ar", 7)
+                : ::utils::moderateOnPool("تعليق", "", text, "ar", 5, 7);
             if (mod.providerFailed) {
                 Json::Value e; e["error"] = "moderation_unavailable";
                 auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
@@ -614,6 +616,10 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
+    if (!socialActionAllowed(me, "like", 30, 60)) {
+        Json::Value e; e["error"]="rate_limited";
+        auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+    }
     auto j = ::utils::JsonIn::parseBody(req);
     const bool liked = j ? (*j).get("liked", true).asBool() : true;
     try {
@@ -679,6 +685,11 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                 }
             }
         }
+        if (stateChanged) {
+            ::utils::LruCache::instance().del("reel:" + reelId);
+            ::utils::RedisCache::instance().del("reel:" + reelId);
+            ::utils::LruCache::incrementReelVersion();
+        }
         Json::Value out;
         out["likes_count"] = count;
         out["liked"] = liked;
@@ -723,9 +734,13 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
         if (!requireDb(db, cb, "listMerchantsBlocking")) return;
         auto res = db->execSqlSync(
             "SELECT id,name,email,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
-            " COALESCE(cover_uri,'') AS cover_uri,followers_count,products_count,reels_count,"
+            " COALESCE(cover_uri,'') AS cover_uri,"
+            " COALESCE(account_type,'personal') AS account_type,"
+            " COALESCE(store_description,'') AS store_description,"
+            " COALESCE(store_address,'') AS store_address,"
+            " followers_count,products_count,reels_count,"
             " is_verified,is_banned,has_subscription,created_at"
-             " FROM merchants WHERE is_banned=FALSE ORDER BY created_at DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit), offset);
+             " FROM merchants WHERE is_banned=FALSE AND COALESCE(account_type,'personal')='professional' ORDER BY created_at DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit), offset);
         Json::Value arr(Json::arrayValue);
         for (auto &row : res) {
             Json::Value m;
@@ -738,6 +753,9 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
             }
             try { m["avatar_uri"]=row["avatar_uri"].as<std::string>(); } catch (...) {}
             try { m["cover_uri"]=row["cover_uri"].as<std::string>(); } catch (...) {}
+            try { m["account_type"]=row["account_type"].as<std::string>(); } catch (...) { m["account_type"]="professional"; }
+            try { m["store_description"]=row["store_description"].as<std::string>(); } catch (...) {}
+            try { m["store_address"]=row["store_address"].as<std::string>(); } catch (...) {}
             try { m["followers_count"]=row["followers_count"].as<int>(); } catch (...) { m["followers_count"]=0; }
             try { m["products_count"]=row["products_count"].as<int>(); } catch (...) { m["products_count"]=0; }
             try { m["reels_count"]=row["reels_count"].as<int>(); } catch (...) { m["reels_count"]=0; }

@@ -82,7 +82,7 @@ bool extractLocation(const ::utils::JsonIn& src, Json::Value& out) {
     return true;
     }
 std::string truncateUtf8(const std::string& s, size_t maxChars) {
-    if (s.size() <= maxChars * 4) return s;
+    if (s.size() <= maxChars) return s;
     size_t count = 0, cut = s.size();
     for (size_t i = 0; i < s.size();) {
         const unsigned char c = static_cast<unsigned char>(s[i]);

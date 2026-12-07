@@ -100,9 +100,9 @@ class AuthStore(
             return@withContext SignupResult.NETWORK_ERROR
         }
     }
-    suspend fun performGoogleLogin(idToken: String, email: String, name: String, avatarUrl: String): Boolean {
-        if (idToken.isBlank()) return false
-        return try {
+    suspend fun performGoogleLogin(idToken: String, email: String, name: String, avatarUrl: String): Boolean = withContext(Dispatchers.IO) {
+        if (idToken.isBlank()) return@withContext false
+        try {
             val response = authApiService.googleLogin(GoogleLoginRequestDto(idToken, email, name, avatarUrl))
             val googleBody = response.body()
             if (response.isSuccessful && googleBody != null && !googleBody.token.isNullOrEmpty()) {
@@ -115,9 +115,9 @@ class AuthStore(
             false
         }
     }
-    suspend fun performFacebookLogin(firebaseIdToken: String): Boolean {
-        if (firebaseIdToken.isBlank()) return false
-        return try {
+    suspend fun performFacebookLogin(firebaseIdToken: String): Boolean = withContext(Dispatchers.IO) {
+        if (firebaseIdToken.isBlank()) return@withContext false
+        try {
             val firebaseResponse = try {
                 authApiService.firebaseLogin(
                     com.example.data.ai.remote.FirebaseLoginRequestDto(firebaseIdToken)
@@ -126,7 +126,7 @@ class AuthStore(
             val fbBody = firebaseResponse?.body()
             if (firebaseResponse?.isSuccessful == true && fbBody != null && !fbBody.token.isNullOrEmpty()) {
                 applyBackendSession(fbBody)
-                return true
+                return@withContext true
             }
             val response = authApiService.facebookLogin(
                 com.example.data.ai.remote.FacebookLoginRequestDto(firebaseIdToken)
@@ -207,13 +207,18 @@ class AuthStore(
         runCatching { secureStorage.putString(StorageKeys.LOGGED_IN_PHONE, phone) }
         runCatching { secureStorage.putString(StorageKeys.LOGGED_IN_AVATAR, user?.resolvedAvatar ?: "") }
         val isGoogle = user?.authProvider == "google" || user?.isGoogleAccount == true
+        val acctType = user?.accountType?.takeIf { it.isNotBlank() } ?: "personal"
         val existing = shopDao.getMerchantById(canonicalId)
         val merchant = if (existing != null) {
             existing.copy(
                 name = user?.name?.takeIf { it.isNotBlank() } ?: existing.name,
                 phone = phone.ifEmpty { existing.phone },
                 avatarUri = user?.resolvedAvatar?.takeIf { it.isNotBlank() } ?: existing.avatarUri,
-                isGoogleAccount = isGoogle
+                coverUri = user?.coverUri?.takeIf { it.isNotBlank() } ?: existing.coverUri,
+                isGoogleAccount = isGoogle,
+                accountType = acctType,
+                storeDescription = user?.storeDescription?.takeIf { it.isNotBlank() } ?: existing.storeDescription,
+                storeAddress = user?.storeAddress?.takeIf { it.isNotBlank() } ?: existing.storeAddress
             )
         } else {
             MerchantEntity(
@@ -222,11 +227,14 @@ class AuthStore(
                 phone = phone,
                 email = email,
                 avatarUri = user?.resolvedAvatar ?: "",
-                coverUri = "",
+                coverUri = user?.coverUri ?: "",
                 followersCount = 0,
                 productsCount = 0,
                 reelsCount = 0,
-                isGoogleAccount = isGoogle
+                isGoogleAccount = isGoogle,
+                accountType = acctType,
+                storeDescription = user?.storeDescription ?: "",
+                storeAddress = user?.storeAddress ?: ""
             )
         }
         shopDao.insertMerchant(merchant)
@@ -234,25 +242,28 @@ class AuthStore(
         session.setCurrentUser(merchant)
     }
     suspend fun tryRefreshTokenSilently(): Boolean = withContext(Dispatchers.IO) {
-        val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
-        if (refreshToken.isNullOrBlank()) return@withContext false
-        return@withContext try {
-            val resp = authApiService.refreshToken(
-                com.example.data.ai.remote.RefreshTokenRequestDto(refresh_token = refreshToken)
-            )
-            val body = resp.body()
-            if (resp.isSuccessful && body != null && body.token.isNotBlank()) {
-                secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, body.token)
-                com.example.data.ai.remote.TokenStore.setToken(body.token)
-                if (body.refresh_token.isNotBlank()) {
-                    secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, body.refresh_token)
+        return@withContext kotlin.concurrent.withLock(com.example.core.di.TokenRefreshLock.lock) {
+            val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
+            if (refreshToken.isNullOrBlank()) return@withLock false
+            try {
+                val resp = authApiService.refreshToken(
+                    com.example.data.ai.remote.RefreshTokenRequestDto(refresh_token = refreshToken)
+                )
+                val body = resp.body()
+                if (resp.isSuccessful && body != null && body.token.isNotBlank()) {
+                    secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, body.token)
+                    com.example.data.ai.remote.TokenStore.setToken(body.token)
+                    if (body.refresh_token.isNotBlank()) {
+                        secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, body.refresh_token)
+                    }
+                    com.example.core.di.RefreshFailFast.reset()
+                    true
+                } else {
+                    false
                 }
-                true
-            } else {
+            } catch (_: Exception) {
                 false
             }
-        } catch (_: Exception) {
-            false
         }
     }
 
@@ -361,6 +372,47 @@ class AuthStore(
                 .isSuccessful
         } catch (_: Exception) {
             false
+        }
+    }
+    suspend fun activateProfessionalMode(
+        storeName: String,
+        storeDescription: String,
+        storeAddress: String,
+        avatarUri: String,
+        coverUri: String
+    ): Result<MerchantEntity> = withContext(Dispatchers.IO) {
+        return@withContext try {
+            val response = authApiService.activateProfessionalMode(
+                com.example.data.ai.remote.ActivateProfessionalModeRequestDto(
+                    storeName = storeName.trim(),
+                    storeDescription = storeDescription.trim(),
+                    storeAddress = storeAddress.trim(),
+                    avatarUri = avatarUri.trim(),
+                    coverUri = coverUri.trim()
+                )
+            )
+            if (!response.isSuccessful) {
+                return@withContext Result.failure(Exception("HTTP ${response.code()}"))
+            }
+            val dto = response.body()?.user
+            val current = session.currentUserValue()
+                ?: return@withContext Result.failure(Exception("No active session"))
+            val updated = current.copy(
+                name = dto?.name?.takeIf { it.isNotBlank() } ?: storeName.trim(),
+                avatarUri = dto?.resolvedAvatar?.takeIf { it.isNotBlank() } ?: avatarUri.ifBlank { current.avatarUri },
+                coverUri = dto?.coverUri?.takeIf { it.isNotBlank() } ?: coverUri.ifBlank { current.coverUri },
+                accountType = dto?.accountType?.takeIf { it.isNotBlank() } ?: "professional",
+                storeDescription = dto?.storeDescription?.ifBlank { storeDescription.trim() } ?: storeDescription.trim(),
+                storeAddress = dto?.storeAddress?.ifBlank { storeAddress.trim() } ?: storeAddress.trim()
+            ).resolved()
+            shopDao.insertMerchant(updated)
+            persistUserSession(updated)
+            session.setCurrentUser(updated)
+            Result.success(updated)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 }

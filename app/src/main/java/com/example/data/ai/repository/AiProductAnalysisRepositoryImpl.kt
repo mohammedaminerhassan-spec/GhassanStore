@@ -36,6 +36,8 @@ class AiProductAnalysisRepositoryImpl(
             val localResult = performLocalAnalysis(product)
             cacheResult(product.id, localResult)
             Result.success(localResult)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error analyzing product ${product.id}", e)
             Result.failure(e)
@@ -45,6 +47,8 @@ class AiProductAnalysisRepositoryImpl(
         val entry = cacheDao.getValidEntry(analysisCacheKey(productId)) ?: return null
         return try {
             deserializeResult(entry.jsonPayload)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -94,6 +98,8 @@ class AiProductAnalysisRepositoryImpl(
                     if (dto.authoritative) mapDtoToResult(dto, product) else null
                 }
             } else null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Backend unavailable, falling back to local: ${e.message}")
             null
@@ -296,6 +302,8 @@ class AiProductAnalysisRepositoryImpl(
                     expiresAt = System.currentTimeMillis() + AiCacheTtl.PRODUCT_ANALYSIS_MS
                 )
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to cache analysis result: ${e.message}")
         }
@@ -356,6 +364,8 @@ class AiProductAnalysisRepositoryImpl(
                 analysisSource = obj.optString("analysisSource", "local-heuristic"),
                 imageAnalysisAvailable = obj.optBoolean("imageAnalysisAvailable", false)
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }

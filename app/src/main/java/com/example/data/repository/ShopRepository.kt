@@ -64,6 +64,23 @@ class ShopRepository @Inject constructor(
     suspend fun tryRefreshTokenSilently(): Boolean = auth.tryRefreshTokenSilently()
     suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) =
         auth.updateProfile(name, phone, avatar, cover)
+    suspend fun activateProfessionalMode(
+        storeName: String,
+        storeDescription: String,
+        storeAddress: String,
+        avatarUri: String,
+        coverUri: String
+    ): Result<MerchantEntity> {
+        val uploadedAvatar = if (avatarUri.isNotBlank()) media.uploadToCdn(avatarUri, "profile") else ""
+        val uploadedCover = if (coverUri.isNotBlank()) media.uploadToCdn(coverUri, "profile") else ""
+        return auth.activateProfessionalMode(
+            storeName = storeName,
+            storeDescription = storeDescription,
+            storeAddress = storeAddress,
+            avatarUri = uploadedAvatar,
+            coverUri = uploadedCover
+        )
+    }
     suspend fun updatePremiumStatus(planId: String, active: Boolean) =
         auth.updatePremiumStatus(planId, active)
     suspend fun checkPremiumStatus(userId: String): Boolean = auth.checkPremiumStatus(userId)
@@ -112,6 +129,11 @@ class ShopRepository @Inject constructor(
     suspend fun purchaseProduct(id: String, count: Int): Boolean = products.purchaseProduct(id, count)
     suspend fun fetchProductById(productId: String): com.example.data.database.ProductEntity? =
         products.fetchProductById(productId)
+    suspend fun fetchCatalogProducts(
+        category: String?,
+        search: String?,
+        cursor: String? = null
+    ): Pair<List<ProductEntity>, String?> = products.fetchCatalogProducts(category, search, cursor)
     suspend fun deleteProduct(id: String) = products.deleteProduct(id)
     suspend fun syncProductsFromServer(
         maxPages: Int = 1,

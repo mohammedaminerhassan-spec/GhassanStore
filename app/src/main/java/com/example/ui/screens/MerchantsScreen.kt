@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -238,100 +238,139 @@ private fun MerchantCard(
     onFollowToggle: () -> Unit,
     onClick: () -> Unit
 ) {
-    Box(
+    val colors = LocalAppColors.current
+    val avatarUrl = remember(merchant.avatarUri) { com.example.core.util.UrlUtils.resolveMediaUrl(merchant.avatarUri) }
+    val coverUrl = remember(merchant.coverUri) { com.example.core.util.UrlUtils.resolveMediaUrl(merchant.coverUri) }
+    Card(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(8.dp, RoundedCornerShape(24.dp), spotColor = Purple1.copy(alpha = 0.5f))
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        LocalAppColors.current.surfaceVariant,
-                        LocalAppColors.current.surface
-                    )
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.15f), Color.Transparent)
-                ),
-                shape = RoundedCornerShape(24.dp)
-            )
-            .clickable { onClick() }
+            .clickable { onClick() },
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.border.copy(alpha = 0.65f))
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(68.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color(0xFF2D1B69), Color(0xFF4C1D95), Color(0xFF1E1B4B))
+                        )
+                    )
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .shadow(8.dp, CircleShape, spotColor = Purple2.copy(alpha = 0.5f))
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(listOf(Purple1, Purple2))
-                        )
-                        .border(2.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.5f), Color.Transparent)), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (merchant.avatarUri.isNotBlank()) {
-                        AsyncImage(
-                            model = merchant.avatarUri,
-                            contentDescription = merchant.name,
-                            modifier = Modifier.fillMaxSize().clip(CircleShape),
-                            contentScale = ContentScale.Crop
-                        )
-                    } else {
-                        Text(
-                            merchant.name.take(1).uppercase(),
-                            fontWeight = FontWeight.Black,
-                            color = Color.White,
-                            fontSize = 22.sp
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        merchant.name,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = LocalAppColors.current.onBackground
+                if (coverUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = coverUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
-                    Text(
-                        merchant.email,
-                        fontSize = 12.sp,
-                        color = LocalAppColors.current.onSurfaceMuted
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(AppRadius.sm))
-                        .then(
-                            if (isFollowing) Modifier.background(LocalAppColors.current.surfaceHigh)
-                            else Modifier.background(Brush.linearGradient(listOf(Purple1, Purple2)))
-                        )
-                        .clickable { onFollowToggle() }
-                        .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm)
-                ) {
-                    Text(
-                        if (isFollowing) "متابَع" else "متابعة",
-                        color = if (isFollowing) LocalAppColors.current.onSurfaceMuted else Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.28f))
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                StatItem("المنتجات", "$productsCount", Blue1)
-                StatItem("الريلز", "$reelsCount", Purple1)
-                StatItem("المتابعون", "${merchant.followersCount}", Green1)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(Purple1, Purple2)))
+                            .border(2.dp, colors.surface, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (avatarUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = avatarUrl,
+                                contentDescription = merchant.name,
+                                modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Text(
+                                merchant.name.take(1).uppercase(),
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                                fontSize = 20.sp
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = merchant.name.ifBlank { "متجر" },
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 16.sp,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (merchant.isVerified || merchant.isProfessional) {
+                                Icon(
+                                    imageVector = Icons.Default.Verified,
+                                    contentDescription = null,
+                                    tint = Purple1,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        val subtitle = merchant.storeAddress.ifBlank {
+                            merchant.storeDescription.ifBlank { "متجر معتمد في Ghassanstore" }
+                        }
+                        Text(
+                            text = subtitle,
+                            fontSize = 12.sp,
+                            color = colors.onSurfaceMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Button(
+                        onClick = onFollowToggle,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isFollowing) colors.surfaceVariant else Purple1,
+                            contentColor = if (isFollowing) colors.onSurface else Color.White
+                        ),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Text(
+                            text = if (isFollowing) "متابَع ✓" else "متابعة",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    StatItem("المنتجات", "$productsCount", Blue1)
+                    StatItem("الريلز", "$reelsCount", Purple1)
+                    StatItem("المتابعون", "${merchant.followersCount}", Green1)
+                }
             }
         }
     }

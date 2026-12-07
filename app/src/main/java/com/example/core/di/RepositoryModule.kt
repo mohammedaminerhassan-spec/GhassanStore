@@ -97,11 +97,14 @@ object RepositoryModule {
     @Singleton
     fun provideAiProductAnalysisRepositoryImpl(
         aiCacheDao: AiCacheDao,
-        aiApiService: AiApiService
+        aiApiService: AiApiService,
+        shopDao: ShopDao
     ): AiProductAnalysisRepositoryImpl =
-        // geminiApiKey is unused by the impl, so rely on its constructor default
-        // instead of passing an explicit empty string here.
-        AiProductAnalysisRepositoryImpl(aiCacheDao, aiApiService)
+        AiProductAnalysisRepositoryImpl(
+            cacheDao = aiCacheDao,
+            aiApiService = aiApiService,
+            localProductsProvider = { shopDao.getProductsSync(limit = 200, offset = 0) }
+        )
     @Provides
     @Singleton
     fun provideAiProductAnalysisRepository(

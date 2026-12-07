@@ -121,7 +121,8 @@ apply() {
     return
   fi
   echo "[migrate] $label $file"
-  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$SCRIPT_DIR/$file"
+  PGOPTIONS="${PGOPTIONS:-} -c statement_timeout=0 -c idle_in_transaction_session_timeout=0" \
+    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$SCRIPT_DIR/$file"
   if [ -n "$verify_sql" ]; then
     got=$(psql "$DATABASE_URL" -tAX -c "$verify_sql")
     if [ "$got" != "$expected" ]; then

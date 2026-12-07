@@ -31,28 +31,36 @@ class ShopPayPalController(
         secureStorage.getString(StorageKeys.PENDING_PAYPAL_ORDER_ID, "") ?: ""
     private var pendingPlanId: String =
         secureStorage.getString(StorageKeys.PENDING_PAYPAL_PLAN_ID, "") ?: ""
+    private val _isCreatingOrder = MutableStateFlow(false)
+    val isCreatingOrder: StateFlow<Boolean> = _isCreatingOrder.asStateFlow()
     fun initiatePayPalPayment(
         context: Context,
         planId: String,
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) {
+        if (_isCreatingOrder.value) return
+        _isCreatingOrder.value = true
         scope.launch {
-            when (val result = payPalRepository.createOrder(planId)) {
-                is Result.Success -> {
-                    pendingPayPalOrderId = result.data.orderId
-                    pendingPlanId = planId
-                    secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, pendingPayPalOrderId)
-                    secureStorage.putString(StorageKeys.PENDING_PAYPAL_PLAN_ID, pendingPlanId)
-                    try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.data.approvalUrl)))
-                        onSuccess()
-                    } catch (_: Exception) {
-                        onError("تعذر فتح صفحة PayPal")
+            try {
+                when (val result = payPalRepository.createOrder(planId)) {
+                    is Result.Success -> {
+                        pendingPayPalOrderId = result.data.orderId
+                        pendingPlanId = planId
+                        secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, pendingPayPalOrderId)
+                        secureStorage.putString(StorageKeys.PENDING_PAYPAL_PLAN_ID, pendingPlanId)
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.data.approvalUrl)))
+                            onSuccess()
+                        } catch (_: Exception) {
+                            onError("تعذر فتح صفحة PayPal")
+                        }
                     }
+                    is Result.Error -> onError("تعذر إنشاء طلب PayPal")
+                    is Result.Loading -> {}
                 }
-                is Result.Error -> onError("تعذر إنشاء طلب PayPal")
-                is Result.Loading -> {}
+            } finally {
+                _isCreatingOrder.value = false
             }
         }
     }
