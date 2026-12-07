@@ -54,7 +54,7 @@ mockito = "5.18.0"
 mockitoKotlin = "5.2.0"
 truth = "1.4.4"
 
-camerax = "1.6.2"
+camerax = "1.7.0"
 media3 = "1.7.1"
 mlkitBarcode = "17.3.0"
 osmdroid = "6.1.20"
