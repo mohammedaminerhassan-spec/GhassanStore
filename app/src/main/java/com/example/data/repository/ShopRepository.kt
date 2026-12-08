@@ -8,6 +8,7 @@ import com.example.data.database.ProductEntity
 import com.example.data.database.ReelEntity
 import com.example.data.database.ShopDao
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import javax.inject.Inject
@@ -43,7 +44,9 @@ class ShopRepository @Inject constructor(
     private val messaging = MessagingStore(shopDao, aiApiService, session, chatWsClient)
     private val sync = SyncStore(shopDao, context, aiApiService, session, media)
     init {
-        session.restoreSession()
+        // EncryptedSharedPreferences/Keystore init is disk I/O: never run it on
+        // the main thread while Compose is building ShopViewModel.
+        appScope.launch(kotlinx.coroutines.Dispatchers.IO) { session.restoreSession() }
     }
     val currentUser: StateFlow<MerchantEntity?> get() = session.currentUser
     fun getStoredCursor(feed: String): String? = session.getStoredCursor(feed)

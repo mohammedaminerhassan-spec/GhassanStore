@@ -229,15 +229,27 @@ class MainActivity : ComponentActivity() {
         val orderId = uri.getQueryParameter("orderId")
             ?: uri.getQueryParameter("order_id")
             ?: uri.getQueryParameter("token") ?: ""
+        // The activity is exported and the custom scheme cannot be verified, so
+        // an attacker can inject any order id. Only capture the order this app
+        // actually created and persisted.
+        val pendingOrderId = try {
+            secureStorage.getString(com.example.core.security.StorageKeys.PENDING_PAYPAL_ORDER_ID)
+        } catch (_: Exception) { null }
+        val trustedOrderId = orderId.takeIf {
+            it.isNotBlank() && !pendingOrderId.isNullOrBlank() && it == pendingOrderId
+        }
+        if (orderId.isNotBlank() && trustedOrderId == null) {
+            android.util.Log.w("PayPal", "ignoring deep link with unverified order id")
+        }
         when {
             host == "payment" && path.contains("success") -> {
-                if (orderId.isNotBlank()) shopViewModel?.deepLinkCapturePayPal(orderId)
+                if (trustedOrderId != null) shopViewModel?.deepLinkCapturePayPal(trustedOrderId)
             }
             host == "ghassanstore.ma" && path.contains("payment/success") -> {
-                if (orderId.isNotBlank()) shopViewModel?.deepLinkCapturePayPal(orderId)
+                if (trustedOrderId != null) shopViewModel?.deepLinkCapturePayPal(trustedOrderId)
             }
             host == "api.ghassanstore.ma" && path.contains("payment/success") -> {
-                if (orderId.isNotBlank()) shopViewModel?.deepLinkCapturePayPal(orderId)
+                if (trustedOrderId != null) shopViewModel?.deepLinkCapturePayPal(trustedOrderId)
             }
             host == "payment" && path.contains("cancel") -> {
                 android.util.Log.i("PayPal", "payment cancelled by user")

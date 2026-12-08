@@ -323,6 +323,7 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
     ::utils::offloadResponse(::utils::WorkerPools::readPool(), [bearer, role, limit, cursor, offset]() {
         const std::string uid = verifyBearer(bearer);
         if (uid.empty()) return err(k401Unauthorized, "unauthorized");
+        if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto db = dbClient();
         if (!db) return err(k503ServiceUnavailable, "database_unavailable");
         const std::string col = (role == "merchant") ? "o.merchant_id" : "o.buyer_id";
@@ -401,6 +402,7 @@ void OrderController::getOne(const HttpRequestPtr& req, std::function<void(const
     ::utils::offloadResponse(::utils::WorkerPools::readPool(), [bearer, id]() {
         const std::string uid = verifyBearer(bearer);
         if (uid.empty()) return err(k401Unauthorized, "unauthorized");
+        if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto db = dbClient();
         if (!db) return err(k503ServiceUnavailable, "database_unavailable");
         try {

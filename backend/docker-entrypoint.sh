@@ -22,7 +22,10 @@ done
 # 2. Fix ownership/permissions if running as root
 if [ "$(id -u)" = "0" ]; then
   chown -R app:app /app/logs /app/uploads /app/static 2>/dev/null || true
-  chmod -R ug+rwX,o-rwx /app/logs /app/uploads /app/static 2>/dev/null || true
+  # Logs stay private, but nginx runs as a different user and must be able to
+  # read the media files it serves, so uploads keep o+rX.
+  chmod -R ug+rwX,o-rwx /app/logs 2>/dev/null || true
+  chmod -R ug+rwX,o+rX /app/uploads /app/static 2>/dev/null || true
 fi
 
 # 2b. The backend writes every uploaded byte below /app/uploads and its

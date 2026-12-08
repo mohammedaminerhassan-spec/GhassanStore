@@ -84,15 +84,16 @@ fun LoginScreen(
     val isLoading by authViewModel.isLoading.collectAsStateWithLifecycle()
     val loginResult by authViewModel.loginResult.collectAsStateWithLifecycle()
     val error by authViewModel.error.collectAsStateWithLifecycle()
+    // rememberSaveable so a rotation/process recreation does not wipe the form.
     var email by rememberSaveable { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
-    var isSignupMode by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var showConfirmPassword by remember { mutableStateOf(false) }
-    var agreedToPolicy by remember { mutableStateOf(false) }
+    var password by rememberSaveable { mutableStateOf("") }
+    var showPassword by rememberSaveable { mutableStateOf(false) }
+    var isSignupMode by rememberSaveable { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var phone by rememberSaveable { mutableStateOf("") }
+    var confirmPassword by rememberSaveable { mutableStateOf("") }
+    var showConfirmPassword by rememberSaveable { mutableStateOf(false) }
+    var agreedToPolicy by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val credentialManager = remember { CredentialManager.create(context) }
     val googleScope = rememberCoroutineScope()

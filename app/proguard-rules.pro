@@ -54,7 +54,7 @@
     abstract <methods>;
 }
 -keep class * extends androidx.room.RoomDatabase { *; }
--keep class * implements androidx.room.Migration { *; }
+-keep class * extends androidx.room.Migration { *; }
 
 # -----------------------------------------------------------------------------
 # Dependency Injection (Hilt/Dagger)

@@ -70,8 +70,6 @@ class ShopViewModel @Inject constructor(
     fun setDraftVideoUri(uriString: String?) {
         savedStateHandle["draft_video_uri"] = uriString
     }
-    private val _uploadWorkId = MutableStateFlow<java.util.UUID?>(null)
-    val uploadWorkId: StateFlow<java.util.UUID?> = _uploadWorkId.asStateFlow()
     fun startReelUpload(reelId: String) = uploadTracker.startReelUpload(reelId)
     fun updateReelUploadProgress(reelId: String, progress: Float) =
         uploadTracker.updateReelUploadProgress(reelId, progress)

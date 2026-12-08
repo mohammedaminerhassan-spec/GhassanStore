@@ -148,7 +148,7 @@ fun ContentManagementScreen(
                         }
                     },
                     onAdd = { showAddProductSheet = true },
-                    animProgress = animProgress.value)
+                    animProgress = { animProgress.value })
             } else {
                 ReelsList(reels = reels,
                     onDelete = { reel ->
@@ -161,7 +161,7 @@ fun ContentManagementScreen(
                             if (ok) onPublishSuccess()
                         }
                     },
-                    animProgress = animProgress.value)
+                    animProgress = { animProgress.value })
             }
         }
     }
@@ -196,7 +196,7 @@ private fun ProductsList(
     onEdit: (ProductEntity) -> Unit,
     onDelete: (ProductEntity) -> Unit,
     onAdd: () -> Unit,
-    animProgress: Float
+    animProgress: () -> Float
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -218,7 +218,7 @@ private fun ProductsList(
     }
 }
 @Composable
-private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, onDelete: () -> Unit, animProgress: Float) {
+private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, onDelete: () -> Unit, animProgress: () -> Float) {
     val displayImage = remember(product.logoUri, product.imagesUris) {
         val raw = when {
             product.logoUri.isNotBlank() && product.logoUri != "default_logo" && product.logoUri != "placeholder" -> product.logoUri
@@ -228,7 +228,9 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
         if (raw.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(raw)
     }
     Card(
-        modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = animProgress; translationY = (1f - animProgress) * 30f },
+        // Read the animation in the draw phase: reading it in composition
+        // recomposed the whole list on every frame.
+        modifier = Modifier.fillMaxWidth().graphicsLayer { val a = animProgress(); alpha = a; translationY = (1f - a) * 30f },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant)
     ) {
@@ -265,7 +267,7 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
     }
 }
 @Composable
-private fun ReelsList(reels: List<ReelEntity>, onDelete: (ReelEntity) -> Unit, animProgress: Float) {
+private fun ReelsList(reels: List<ReelEntity>, onDelete: (ReelEntity) -> Unit, animProgress: () -> Float) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(reels, key = { it.id }) { reel ->
             ReelManagementCard(reel = reel, onDelete = { onDelete(reel) }, animProgress = animProgress)
@@ -274,9 +276,11 @@ private fun ReelsList(reels: List<ReelEntity>, onDelete: (ReelEntity) -> Unit, a
     }
 }
 @Composable
-private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgress: Float) {
+private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgress: () -> Float) {
     Card(
-        modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = animProgress; translationY = (1f - animProgress) * 30f },
+        // Read the animation in the draw phase: reading it in composition
+        // recomposed the whole list on every frame.
+        modifier = Modifier.fillMaxWidth().graphicsLayer { val a = animProgress(); alpha = a; translationY = (1f - a) * 30f },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant)
     ) {

@@ -239,6 +239,10 @@ class ChatWebSocketClient @Inject constructor(
                 _connectionState.value = false
                 if (response?.code == 401) {
                     _events.tryEmit(ChatWsEvent.AuthExpired)
+                    // Keep retrying with backoff: once any HTTP call refreshes
+                    // the token, the next attempt connects again. Returning here
+                    // left chat/calls dead until a chat screen was opened.
+                    scheduleReconnect()
                     return
                 }
                 _events.tryEmit(ChatWsEvent.Disconnected)
@@ -250,6 +254,7 @@ class ChatWebSocketClient @Inject constructor(
                 _connectionState.value = false
                 if (code == 4401) {
                     _events.tryEmit(ChatWsEvent.AuthExpired)
+                    scheduleReconnect()
                     return
                 }
                 _events.tryEmit(ChatWsEvent.Disconnected)

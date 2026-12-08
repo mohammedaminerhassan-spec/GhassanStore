@@ -394,6 +394,39 @@ class ChatViewModel @Inject constructor(
             try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
     }
+    /**
+     * Suspending send used by one-shot callers (share sheet, workers) that
+     * need to know whether the message was actually accepted by the server.
+     * The fire-and-forget variants above only expose failures through _error.
+     */
+    suspend fun sendTextMessageAwait(conversationId: String, text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        val idem = java.util.UUID.randomUUID().toString()
+        val result = messageRepository.sendMessage(conversationId, clean, idem)
+        if (result is Result.Success) {
+            try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
+        }
+        return result is Result.Success
+    }
+    suspend fun sendProductMessageAwait(conversationId: String, product: ProductShareDto): Boolean {
+        val result = messageRepository.sendProductMessage(
+            conversationId,
+            com.example.domain.repository.ProductShare(
+                productId = product.id,
+                title = product.title,
+                price = product.price,
+                currency = product.currency,
+                imageUri = product.image,
+                merchantId = ""
+            ),
+            java.util.UUID.randomUUID().toString()
+        )
+        if (result is Result.Success) {
+            try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
+        }
+        return result is Result.Success
+    }
     fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int) {
         val nowTime = formatTime(System.currentTimeMillis())
         val optimisticMsg = ChatMessageDto(

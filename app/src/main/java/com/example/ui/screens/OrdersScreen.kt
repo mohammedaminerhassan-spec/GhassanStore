@@ -36,6 +36,9 @@ fun OrdersScreen(
     onProductClick: (String) -> Unit = {}
 ) {
     val orders by ordersViewModel.orders.collectAsStateWithLifecycle()
+    val isLoading by ordersViewModel.isLoading.collectAsStateWithLifecycle()
+    val loadError by ordersViewModel.error.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(Unit) { ordersViewModel.refresh() }
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -75,7 +78,23 @@ fun OrdersScreen(
                 }
             }
             com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { retryTick++ })
-            if (orders.isEmpty()) {
+            if (isLoading && orders.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.CircularProgressIndicator(color = Brand)
+                }
+            } else if (loadError != null && orders.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = loadError ?: "",
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { ordersViewModel.refresh() }) { Text("إعادة المحاولة") }
+                    }
+                }
+            } else if (orders.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyState(
                         icon = Icons.Default.ShoppingBag,

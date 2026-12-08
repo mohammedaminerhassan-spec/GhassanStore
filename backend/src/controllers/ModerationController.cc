@@ -123,9 +123,9 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
         if (desc.empty()) desc = (*j).get("video_url", "").asString();
     }
     if (lang.empty()) lang="ar";
-    if (title.size() > 500) title.resize(500);
-    if (cat.size() > 200) cat.resize(200);
-    if (desc.size() > 4000) desc.resize(4000);
+    if (title.size() > 500) title = ::utils::truncateUtf8(title, 500);
+    if (cat.size() > 200) cat = ::utils::truncateUtf8(cat, 200);
+    if (desc.size() > 4000) desc = ::utils::truncateUtf8(desc, 4000);
     if (!g_groq) {
         Json::Value e; e["error"] = "moderation_unavailable";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
@@ -166,9 +166,9 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     int totalLikes = j?::utils::asIntClamped((*j)["total_likes"], 0, 0, 2000000000):0;
     std::string language = j?(*j)["language"].asString():"";
     std::string msg = j?(*j)["message"].asString():"";
-    if (merchant.size() > 200) merchant.resize(200);
-    if (msg.size() > 4000) msg.resize(4000);
-    if (language.size() > 60) language.resize(60);
+    if (merchant.size() > 200) merchant = ::utils::truncateUtf8(merchant, 200);
+    if (msg.size() > 4000) msg = ::utils::truncateUtf8(msg, 4000);
+    if (language.size() > 60) language = ::utils::truncateUtf8(language, 60);
     Json::Value groqHist(Json::arrayValue);
     if (j && (*j).isMember("history") && (*j)["history"].isArray()) {
         const auto& h = (*j)["history"];
@@ -177,7 +177,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
             const auto& turn = h[(Json::ArrayIndex)i];
             std::string sender = turn.get("sender","user").asString();
             std::string content = turn.get("message","").asString();
-            if (content.size() > 1000) content.resize(1000);
+            if (content.size() > 1000) content = ::utils::truncateUtf8(content, 1000);
             if (content.empty()) continue;
             Json::Value m;
             m["role"] = (sender == "assistant" || sender == "ai") ? "assistant" : "user";
@@ -203,18 +203,18 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
             const auto& it = arr[i];
             std::string t = it.get("title", it.get("description", "")).asString();
             if (t.empty()) continue;
-            if (t.size() > 80) t.resize(80);
+            if (t.size() > 80) t = ::utils::truncateUtf8(t, 80);
             s += " [" + std::to_string(++n) + "] " + t;
             if (it.isMember("price")) {
                 try { s += " " + std::to_string(it["price"].asDouble()) + " " + it.get("currency","").asString(); } catch (...) {}
             }
             if (it.isMember("category")) {
                 std::string c = it["category"].asString();
-                if (!c.empty()) { if (c.size() > 30) c.resize(30); s += " (" + c + ")"; }
+                if (!c.empty()) { if (c.size() > 30) c = ::utils::truncateUtf8(c, 30); s += " (" + c + ")"; }
             }
             if (it.isMember("description") && it.isMember("title")) {
                 std::string d = it["description"].asString();
-                if (!d.empty()) { if (d.size() > 80) d.resize(80); s += " - " + d; }
+                if (!d.empty()) { if (d.size() > 80) d = ::utils::truncateUtf8(d, 80); s += " - " + d; }
             }
             if (it.isMember("views")) { s += " views:" + std::to_string(::utils::asIntClamped(it["views"], 0, 0, 2000000000)); }
             if (it.isMember("likes")) { s += " likes:" + std::to_string(::utils::asIntClamped(it["likes"], 0, 0, 2000000000)); }
@@ -292,7 +292,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
                         }
                     }
                 }
-                if (dbCtx.size() > 2600) dbCtx.resize(2600);
+                if (dbCtx.size() > 2600) dbCtx = ::utils::truncateUtf8(dbCtx, 2600);
                 storeCtx = dbCtx + " | " + storeCtx;
             }
         }
@@ -351,11 +351,11 @@ void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::func
         const auto& h = (*j)["history"];
         if (h.isArray()) {
             history = ::utils::jsonString(h.toValue());
-            if (history.size() > 16000) history.resize(16000);
+            if (history.size() > 16000) history = ::utils::truncateUtf8(history, 16000);
         } else if (h.isString()) {
             history = h.asString();
             if (history.empty()) history = "[]";
-            if (history.size() > 16000) history.resize(16000);
+            if (history.size() > 16000) history = ::utils::truncateUtf8(history, 16000);
         }
     }
     std::string reply = g_groq->chat(msg, history, storeCtx);
@@ -383,9 +383,9 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         std::string title = (*j).get("title", "").asString();
         std::string category = (*j).get("category", "").asString();
         std::string description = (*j).get("description", "").asString();
-        if (title.size() > 500) title.resize(500);
-        if (category.size() > 200) category.resize(200);
-        if (description.size() > 4000) description.resize(4000);
+        if (title.size() > 500) title = ::utils::truncateUtf8(title, 500);
+        if (category.size() > 200) category = ::utils::truncateUtf8(category, 200);
+        if (description.size() > 4000) description = ::utils::truncateUtf8(description, 4000);
 
         std::vector<std::string> imageUrls;
         if (j->isMember("image_urls")) {

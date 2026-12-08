@@ -59,6 +59,7 @@ fun AppNavigation() {
     val chatViewModel: ChatViewModel = hiltViewModel()
     val notificationViewModel: NotificationViewModel = hiltViewModel()
     val shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel()
+    val ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = hiltViewModel()
     val navController = rememberNavController()
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
@@ -219,14 +220,11 @@ LaunchedEffect(user, currentRoute) {
                     // retried instead of being silently lost.
                     if (navigated) com.example.data.push.DeepLinkManager.consume()
                 }
+                val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+                val dir = if (isRtl) -1 else 1
                 NavHost(
-                    navController = navController,
-                    startDestination = startDestination,
-                    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
-                    val dir = if (isRtl) -1 else 1
-                    NavHost(
                         navController = navController,
-                        startDestination = Screen.Home.route,
+                        startDestination = startDestination,
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(
@@ -271,7 +269,8 @@ LaunchedEffect(user, currentRoute) {
                             },
                             onOpenCategories = {
                                 navController.navigate(Screen.CategoriesBrowser.route) { launchSingleTop = true }
-                            }
+                            },
+                            ordersViewModel = ordersViewModel
                         )
                     }
                     composable(Screen.Login.route) {
@@ -404,6 +403,7 @@ LaunchedEffect(user, currentRoute) {
                     composable(Screen.AccountSettings.route) {
                         AccountSettingsScreen(
                             authViewModel = authViewModel,
+                            shopViewModel = shopViewModel,
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -439,6 +439,7 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.Orders.route) {
                         com.example.ui.screens.OrdersScreen(
+                            ordersViewModel = ordersViewModel,
                             onBack = { navController.popBackStack() },
                             onProductClick = { productId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
@@ -466,6 +467,9 @@ LaunchedEffect(user, currentRoute) {
                     composable(Screen.Profile.route) {
                         ProfileScreen(
                             profileViewModel = profileViewModel,
+                            authViewModel = authViewModel,
+                            productViewModel = productViewModel,
+                            reelViewModel = reelViewModel,
                             onNavigateToSettings = { navController.navigate(Screen.Settings.route) },
                             onProductClick = { productId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
@@ -702,6 +706,7 @@ LaunchedEffect(user, currentRoute) {
                         val productId = backStackEntry.arguments?.getString("productId") ?: ""
                         com.example.ui.screens.BarcodeDetailScreen(
                             productId = productId,
+                            productViewModel = productViewModel,
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -743,6 +748,9 @@ LaunchedEffect(user, currentRoute) {
                     composable(Screen.AiChat.route) {
                         AiChatScreen(
                             aiViewModel = aiViewModel,
+                            authViewModel = authViewModel,
+                            productViewModel = productViewModel,
+                            reelViewModel = reelViewModel,
                             onBack = { navController.popBackStack() },
                             onNavigateToSubscription = {
                                 navController.navigate(Screen.Subscription.route)
@@ -767,6 +775,8 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.EditProfile.route) {
                         EditProfileScreen(
+                            profileViewModel = profileViewModel,
+                            authViewModel = authViewModel,
                             onBack = { navController.popBackStack() }
                         )
                     }

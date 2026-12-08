@@ -44,18 +44,24 @@ BEGIN
     -- column as TEXT and let 25_notifications_jsonb_safety.sql quarantine the
     -- bad rows and perform the cast.
     IF v_bad = 0 AND current_type IS DISTINCT FROM 'jsonb' THEN
-        ALTER TABLE notifications ALTER COLUMN metadata_json DROP DEFAULT;
-        ALTER TABLE notifications ALTER COLUMN metadata_json TYPE jsonb
-            USING COALESCE(NULLIF(metadata_json, ''), '{}')::jsonb;
-        ALTER TABLE notifications ALTER COLUMN metadata_json SET DEFAULT '{}'::jsonb;
+        -- Even 'clean-looking' text can be invalid JSON that passes the regex
+        -- above (e.g. '{'). Bail out instead of aborting the whole migration;
+        -- 25_notifications_jsonb_safety.sql performs the conversion instead.
+        BEGIN
+            ALTER TABLE notifications ALTER COLUMN metadata_json DROP DEFAULT;
+            ALTER TABLE notifications ALTER COLUMN metadata_json TYPE jsonb
+                USING COALESCE(NULLIF(metadata_json, ''), '{}')::jsonb;
+            ALTER TABLE notifications ALTER COLUMN metadata_json SET DEFAULT '{}'::jsonb;
+        EXCEPTION WHEN others THEN
+            RAISE NOTICE '21_performance_and_correctness: metadata_json cast failed (%); 25 will quarantine invalid rows', SQLERRM;
+        END;
     END IF;
 END $$;
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_messages_conversation_unread
     ON messages(conversation_id, conversation_seq)
     WHERE sender_id IS NOT NULL;
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_notifications_actor
-    ON notifications USING gin (metadata_json jsonb_ops)
-    WHERE type = 'follow';
+-- idx_notifications_actor is created in 25_notifications_jsonb_safety.sql,
+-- after metadata_json is guaranteed to be jsonb.
 CREATE OR REPLACE FUNCTION sync_reel_comments_count() RETURNS TRIGGER AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN

@@ -154,15 +154,44 @@ drogon::HttpResponsePtr makeDeepLinkLanding(const std::string& kind, const std::
 void HealthController::assetLinks(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     Json::Value arr(Json::arrayValue);
     const char* fpEnv = std::getenv("ANDROID_SHA256_FINGERPRINT");
+    auto validFingerprint = [](const std::string& s) {
+        int hexDigits = 0;
+        for (char c : s) {
+            if (c == ':') continue;
+            const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+            ++hexDigits;
+        }
+        return hexDigits == 64;  // SHA-256 = 32 bytes
+    };
     if (fpEnv && *fpEnv) {
-        Json::Value entry;
-        entry["relation"] = Json::Value(Json::arrayValue);
-        entry["relation"].append("delegate_permission/common.handle_all_urls");
-        entry["target"]["namespace"] = "android_app";
-        entry["target"]["package_name"] = "com.example.ghassanstore";
-        entry["target"]["sha256_cert_fingerprints"] = Json::Value(Json::arrayValue);
-        entry["target"]["sha256_cert_fingerprints"].append(std::string(fpEnv));
-        arr.append(entry);
+        // Comma-separated list: debug and release certificates can both be
+        // listed (the array is part of the App Links verification format).
+        std::string list(fpEnv);
+        Json::Value fingerprints(Json::arrayValue);
+        std::size_t start = 0;
+        while (start <= list.size()) {
+            const std::size_t comma = list.find(',', start);
+            std::string fp = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+            const auto first = fp.find_first_not_of(" \t\r\n");
+            const auto last = fp.find_last_not_of(" \t\r\n");
+            fp = first == std::string::npos ? std::string{} : fp.substr(first, last - first + 1);
+            if (!fp.empty()) {
+                if (validFingerprint(fp)) fingerprints.append(fp);
+                else LOG_WARN << "Ignoring malformed ANDROID_SHA256_FINGERPRINT entry";
+            }
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+        if (!fingerprints.empty()) {
+            Json::Value entry;
+            entry["relation"] = Json::Value(Json::arrayValue);
+            entry["relation"].append("delegate_permission/common.handle_all_urls");
+            entry["target"]["namespace"] = "android_app";
+            entry["target"]["package_name"] = "com.example.ghassanstore";
+            entry["target"]["sha256_cert_fingerprints"] = std::move(fingerprints);
+            arr.append(entry);
+        }
     }
     auto resp = ::utils::jsonResponse(arr);
     cb(resp);

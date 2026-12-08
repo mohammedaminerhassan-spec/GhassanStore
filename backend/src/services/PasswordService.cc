@@ -61,11 +61,16 @@ std::string argon2idEncode(const std::string& salt, const std::string& hash) {
 bool argon2idDecode(const std::string& stored, std::string& salt, std::string& hash) {
     // Format: ARGON2ID$v=19$m=19456,t=1,p=1$<base64(salt+hash)>
     if (stored.rfind("ARGON2ID$", 0) != 0) return false;
-    std::string rest = stored.substr(9);
-    auto dollarPos = rest.find('$');
-    if (dollarPos == std::string::npos) return false;
-    // Skip params (we use fixed params)
-    std::string b64 = rest.substr(dollarPos + 1);
+    std::string rest = stored.substr(9); // v=19$m=...,t=...,p=...$<base64>
+    // Skip the version and parameter segments; the salt+hash payload is after
+    // the LAST '$'.
+    const auto lastDollar = rest.rfind('$');
+    if (lastDollar == std::string::npos) return false;
+    std::string b64 = rest.substr(lastDollar + 1);
+    const std::string params = rest.substr(0, lastDollar);
+    if (params.find("m=" + std::to_string(kArgon2MemoryCost)) == std::string::npos) return false;
+    if (params.find("t=" + std::to_string(kArgon2TimeCost)) == std::string::npos) return false;
+    if (params.find("p=" + std::to_string(kArgon2Parallelism)) == std::string::npos) return false;
     std::string decoded;
     if (!base64Decode(b64, decoded) || decoded.size() != kArgon2SaltSize + kArgon2HashSize) return false;
     salt = decoded.substr(0, kArgon2SaltSize);
@@ -88,10 +93,21 @@ int PasswordService::configuredIterations() {
 }
 
 std::string PasswordService::dummyHash() {
-    // Same iteration count as a real hash, otherwise the "no such account"
-    // path is measurably faster than a wrong password and becomes a user
-    // enumeration oracle.
+    // Same KDF and cost as real hashes, otherwise the "no such account" path is
+    // measurably faster than a wrong password and becomes a user-enumeration
+    // oracle.
+#ifdef HAVE_ARGON2
+    static const std::string kDummy = [] {
+        std::string payload(kArgon2SaltSize + kArgon2HashSize, '\0');
+        for (std::size_t i = 0; i < payload.size(); ++i)
+            payload[i] = static_cast<char>('A' + (i % 23));
+        return argon2idEncode(payload.substr(0, kArgon2SaltSize),
+                              payload.substr(kArgon2SaltSize, kArgon2HashSize));
+    }();
+    return kDummy;
+#else
     return std::string("PBKDF2$") + std::to_string(configuredIterations()) + "$" + std::string(64, 'A');
+#endif
 }
 
 bool PasswordService::hashPbkdf2(const std::string& password, std::string& outHash) {

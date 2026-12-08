@@ -1,5 +1,6 @@
 #include "AnalyticsController.h"
 #include "../utils/Globals.h"
+#include "../utils/AuthGuard.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/RequestOffload.h"
 #include "../utils/WorkerPools.h"
@@ -57,6 +58,7 @@ void AnalyticsController::overview(const HttpRequestPtr& req, std::function<void
 void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string uid = userId(req);
     if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     std::string period = req->getParameter("period");
     if (period != "day" && period != "week" && period != "month" && period != "year") period = "week";
     const PeriodCfg& cfg = cfgFor(period);

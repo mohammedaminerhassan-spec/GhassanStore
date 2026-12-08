@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 
 namespace services {
 namespace {
@@ -34,18 +36,6 @@ const char* kUnavailable = "تعذر الاتصال بالمساعد الذكي 
 std::string getEnvStr(const char* name, const char* fallback = "") {
     const char* v = std::getenv(name);
     return (v && *v) ? std::string(v) : std::string(fallback);
-}
-
-std::string providerErrorBody(const utils::HttpClient::Response& resp) {
-    Json::Value errj;
-    std::string out;
-    if (utils::parseFast(resp.body, errj) && errj.isObject()) {
-        out = errj.get("error", Json::Value(Json::objectValue)).get("message", "").asString();
-        if (out.empty()) out = errj.get("message", "").asString();
-    }
-    if (out.empty()) out = resp.error;
-    if (out.size() > 400) out.resize(400);
-    return out;
 }
 
 std::string extractAssistantContent(const Json::Value& j) {
@@ -94,6 +84,17 @@ std::string guessImageMime(const std::string& url) {
     if (lower.find(".png") != std::string::npos) return "image/png";
     if (lower.find(".webp") != std::string::npos) return "image/webp";
     return "image/jpeg";
+}
+std::string guessVideoMime(const std::string& url) {
+    std::string lower;
+    lower.reserve(url.size());
+    for (unsigned char c : url) lower.push_back(static_cast<char>(std::tolower(c)));
+    if (lower.find(".mov") != std::string::npos) return "video/quicktime";
+    if (lower.find(".webm") != std::string::npos) return "video/webm";
+    if (lower.find(".mkv") != std::string::npos) return "video/x-matroska";
+    if (lower.find(".3gp") != std::string::npos) return "video/3gpp";
+    if (lower.find(".m4v") != std::string::npos) return "video/mp4";
+    return "video/mp4";
 }
 } // namespace
 
@@ -176,8 +177,9 @@ std::string GroqService::chat(const std::string& userMessage, const std::string&
     ::utils::CircuitBreaker::ProbeGuard probe(aiBreaker);
     const auto resp = http_->postJson(url, body, activeKey, true, 20L);
     if (resp.code != 200) {
+        // Provider error text can echo user content; log the status only.
         LOG_WARN << (useNvidia ? "NVIDIA" : "Groq") << " chat failed: HTTP " << resp.code
-                 << " model=" << model << " provider_error=" << providerErrorBody(resp);
+                 << " model=" << model;
         if (resp.code == 0 || resp.code >= 500) {
             aiBreaker.onFailure();
             probe.dismiss();
@@ -235,14 +237,15 @@ ModerationResult GroqService::moderate(const std::string& title, const std::stri
 
     ::utils::HttpClient::Response resp;
     if (useGemini) {
-        const std::string gemModel = getEnvStr("GEMINI_MODERATION_MODEL", "gemini-2.5-flash-lite");
+        const std::string gemModel = getEnvStr("GEMINI_MODERATION_MODEL", "gemini-3.5-flash-lite");
         const std::string url = "https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent";
         Json::Value req;
         req["systemInstruction"]["parts"][0]["text"] = sysPrompt;
         req["contents"][0]["role"] = "user";
         req["contents"][0]["parts"][0]["text"] = userText;
         req["generationConfig"]["temperature"] = 0.0;
-        req["generationConfig"]["maxOutputTokens"] = 96;
+        // Only a verdict is needed: keep output (and therefore quota) minimal.
+    req["generationConfig"]["maxOutputTokens"] = 48;
         req["generationConfig"]["responseMimeType"] = "application/json";
         std::vector<std::string> headers = {
             "Content-Type: application/json",
@@ -252,7 +255,7 @@ ModerationResult GroqService::moderate(const std::string& title, const std::stri
         resp = http_->postJsonWithHeaders(url, ::utils::jsonString(req), headers, timeoutSeconds);
         if (resp.code != 200) {
             LOG_WARN << "Gemini moderation failed: HTTP " << resp.code
-                     << " model=" << gemModel << " error=" << providerErrorBody(resp);
+                     << " model=" << gemModel;
             if (resp.code == 0 || resp.code >= 500) {
                 modBreaker.onFailure();
                 probe.dismiss();
@@ -383,7 +386,7 @@ ModerationResult GroqService::moderateImages(const std::vector<std::string>& ima
 
     std::string content;
     if (useGemini) {
-        const std::string gemModel = getEnvStr("GEMINI_MODERATION_MODEL", "gemini-2.5-flash-lite");
+        const std::string gemModel = getEnvStr("GEMINI_MODERATION_MODEL", "gemini-3.5-flash-lite");
         const std::string url = "https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent";
 
         Json::Value parts(Json::arrayValue);
@@ -410,7 +413,7 @@ ModerationResult GroqService::moderateImages(const std::vector<std::string>& ima
         req["contents"][0]["role"] = "user";
         req["contents"][0]["parts"] = parts;
         req["generationConfig"]["temperature"] = 0.0;
-        req["generationConfig"]["maxOutputTokens"] = 128;
+        req["generationConfig"]["maxOutputTokens"] = 64;
         req["generationConfig"]["responseMimeType"] = "application/json";
 
         std::vector<std::string> headers = {
@@ -421,7 +424,7 @@ ModerationResult GroqService::moderateImages(const std::vector<std::string>& ima
         const auto resp = http_->postJsonWithHeaders(url, ::utils::jsonString(req), headers, timeoutSeconds);
         if (resp.code != 200) {
             LOG_WARN << "Gemini visual moderation failed: HTTP " << resp.code
-                     << " model=" << gemModel << " error=" << providerErrorBody(resp);
+                     << " model=" << gemModel;
             if (resp.code == 0 || resp.code >= 500) {
                 visionBreaker.onFailure();
                 probe.dismiss();
@@ -511,6 +514,172 @@ ModerationResult GroqService::moderateImages(const std::vector<std::string>& ima
     r.confidenceScore = 0.75f;
     r.reason = ::utils::truncateUtf8(sanitizeUntrusted(output.get("reason", "").asString(), 500), 500);
     visionBreaker.onSuccess();
+    probe.dismiss();
+    return r;
+}
+
+ModerationResult GroqService::moderateVideo(const std::string& videoUrlOrPath,
+                                            const std::string& title,
+                                            const std::string& category,
+                                            const std::string& description,
+                                            const std::string& lang,
+                                            long timeoutSeconds) {
+    ModerationResult r;
+    r.generatedDescription = description;
+    const std::string geminiKey = getEnvStr("GEMINI_API_KEY");
+    if (geminiKey.empty()) {
+        r.providerFailed = true;
+        r.reason = "video moderation unavailable - no provider";
+        return r;
+    }
+    // The video is sent inline (base64 expands by 4/3), so cap the raw bytes
+    // well below Gemini's request limit. The client compresses before upload.
+    constexpr std::size_t kMaxVideoBytes = 10u * 1024u * 1024u;
+    std::string videoBytes;
+    bool haveVideo = false;
+
+    const std::string local = ::utils::MediaCleanup::localRelativePath(videoUrlOrPath);
+    if (!local.empty()) {
+        const std::string base = ::utils::MediaCleanup::uploadBase();
+        std::error_code ec;
+        std::string path = base + "/products/" + local;
+        if (!std::filesystem::exists(path, ec) || ec) path = base + "/private/" + local;
+        const auto size = std::filesystem::file_size(path, ec);
+        if (!ec && size > 0) {
+            if (size > kMaxVideoBytes) {
+                r.isSafe = false;
+                r.reason = "video_too_large_for_moderation";
+                return r;
+            }
+            std::ifstream in(path, std::ios::binary);
+            if (in) {
+                videoBytes.resize(static_cast<std::size_t>(size));
+                in.read(videoBytes.data(), static_cast<std::streamsize>(videoBytes.size()));
+                haveVideo = static_cast<bool>(in);
+                if (!haveVideo) videoBytes.clear();
+            }
+        }
+    }
+    if (!haveVideo && (videoUrlOrPath.rfind("https://", 0) == 0 || videoUrlOrPath.rfind("http://", 0) == 0)) {
+        const auto fetched = http_->get(videoUrlOrPath, "", 20L);
+        if (fetched.code == 200 && !fetched.body.empty()) {
+            if (fetched.body.size() > kMaxVideoBytes) {
+                r.isSafe = false;
+                r.reason = "video_too_large_for_moderation";
+                return r;
+            }
+            videoBytes = fetched.body;
+            haveVideo = true;
+        }
+    }
+    if (!haveVideo) {
+        r.providerFailed = true;
+        r.reason = "video not found or unreadable";
+        return r;
+    }
+
+    static ::utils::CircuitBreaker videoBreaker(3, std::chrono::seconds(60));
+    if (!videoBreaker.allow()) {
+        r.providerFailed = true;
+        r.reason = "video moderation service unavailable - try later";
+        return r;
+    }
+
+    const std::string t = sanitizeUntrusted(title, 500);
+    const std::string c = sanitizeUntrusted(category, 200);
+    const std::string d = sanitizeUntrusted(description, 4000);
+    const std::string l = sanitizeUntrusted(lang, 16).empty() ? std::string("ar") : sanitizeUntrusted(lang, 16);
+
+    const std::string sysPrompt =
+        "You are the video safety moderator of GhassanStore, a Moroccan e-commerce marketplace. "
+        "You watch the ACTUAL uploaded video and decide whether it may be published. "
+        "APPROVE only if the video is genuinely related to commerce: a product, its demonstration or unboxing, "
+        "a shop, a craft, delivery, or a merchant service. A person presenting a normal product is safe. "
+        "DISAPPROVE if the video is unrelated entertainment/spam, or contains ANY sexual content or nudity, "
+        "violence, gore, killing, weapons, drugs, hate, harassment, gambling, fraud/scam, or illegal goods. "
+        "Return ONLY compact JSON {\"is_safe\":bool,\"reason\":\"<=60 chars\"} with no other keys. "
+        "Set is_safe=false whenever you are unsure. Lang=" + l;
+    const std::string userPrompt = "Title:" + t + "|Cat:" + c + "|Desc:" + d;
+
+    // Cheapest current model by default (quota-friendly). If it rejects video,
+    // set GEMINI_VIDEO_MODERATION_MODEL to a video-capable model.
+    const std::string gemModel = getEnvStr("GEMINI_VIDEO_MODERATION_MODEL", "gemini-3.5-flash-lite");
+    const std::string url = "https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent";
+
+    Json::Value parts(Json::arrayValue);
+    Json::Value textPart;
+    textPart["text"] = userPrompt;
+    parts.append(textPart);
+    Json::Value videoPart;
+    videoPart["inlineData"]["mimeType"] = guessVideoMime(videoUrlOrPath);
+    videoPart["inlineData"]["data"] = base64Encode(videoBytes);
+    parts.append(videoPart);
+
+    Json::Value req;
+    req["systemInstruction"]["parts"][0]["text"] = sysPrompt;
+    req["contents"][0]["role"] = "user";
+    req["contents"][0]["parts"] = parts;
+    req["generationConfig"]["temperature"] = 0.0;
+    req["generationConfig"]["maxOutputTokens"] = 64;
+    req["generationConfig"]["responseMimeType"] = "application/json";
+
+    const std::vector<std::string> headers = {
+        "Content-Type: application/json",
+        "x-goog-api-key: " + geminiKey
+    };
+    ::utils::CircuitBreaker::ProbeGuard probe(videoBreaker);
+    const auto resp = http_->postJsonWithHeaders(url, ::utils::jsonString(req), headers, timeoutSeconds);
+    if (resp.code != 200) {
+        LOG_WARN << "Gemini video moderation failed: HTTP " << resp.code << " model=" << gemModel;
+        if (resp.code == 0 || resp.code >= 500) {
+            videoBreaker.onFailure();
+            probe.dismiss();
+        }
+        r.providerFailed = true;
+        r.reason = "video moderation service unavailable - try later";
+        return r;
+    }
+    Json::Value response;
+    if (!utils::parseFast(resp.body, response)) {
+        videoBreaker.onFailure();
+        probe.dismiss();
+        r.providerFailed = true;
+        r.reason = "video moderation returned invalid response";
+        return r;
+    }
+    std::string content = extractGeminiContent(response);
+    const auto jsonStart = content.find('{');
+    const auto jsonEnd = content.rfind('}');
+    if (jsonStart != std::string::npos && jsonEnd != std::string::npos && jsonEnd > jsonStart)
+        content = content.substr(jsonStart, jsonEnd - jsonStart + 1);
+    Json::Value output;
+    if (!utils::parseFast(content, output) || !output.isObject() ||
+        !output.isMember("is_safe") || !output["is_safe"].isBool()) {
+        videoBreaker.onFailure();
+        probe.dismiss();
+        r.providerFailed = true;
+        r.reason = "video moderation output invalid";
+        return r;
+    }
+    r.isSafe = output["is_safe"].asBool();
+    r.confidenceScore = 0.8f;
+    r.reason = ::utils::truncateUtf8(sanitizeUntrusted(output.get("reason", "").asString(), 500), 500);
+    if (!r.isSafe && r.reason.empty()) r.reason = "video_content_policy_violation";
+    if (output.isMember("confidence_score") && output["confidence_score"].isNumeric()) {
+        const double confidence = output["confidence_score"].asDouble();
+        if (std::isfinite(confidence)) r.confidenceScore = static_cast<float>(std::clamp(confidence, 0.0, 1.0));
+    }
+    const Json::Value& violations = output["violations"];
+    if (violations.isArray()) {
+        for (Json::ArrayIndex i = 0; i < violations.size() && r.violations.size() < 8; ++i) {
+            if (!violations[i].isString()) continue;
+            const std::string value = ::utils::truncateUtf8(sanitizeUntrusted(violations[i].asString(), 200), 200);
+            if (!value.empty() && std::find(r.violations.begin(), r.violations.end(), value) == r.violations.end())
+                r.violations.push_back(value);
+        }
+    }
+    if (!r.isSafe && r.violations.empty() && !r.reason.empty()) r.violations.push_back(r.reason);
+    videoBreaker.onSuccess();
     probe.dismiss();
     return r;
 }

@@ -3,6 +3,7 @@
 #include "JsonWrite.h"
 #include <openssl/hmac.h>
 #include <openssl/evp.h>
+#include <openssl/sha.h>
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <chrono>
@@ -164,14 +165,18 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
 std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     if (token.empty() || token.size() > 8192) return "";
     
-    // Hash the token for cache key to avoid storing raw tokens in memory
-    // and to bound key size. Use FNV-1a 64-bit for fast, good distribution.
-    uint64_t tokenHash = 14695981039346656037ULL;
-    for (unsigned char c : token) {
-        tokenHash ^= c;
-        tokenHash *= 1099511628211ULL;
+    // Hash the token for the cache key: never store raw tokens, and use a
+    // cryptographic digest so a collision cannot return another user's uid.
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    SHA256(reinterpret_cast<const unsigned char*>(token.data()), token.size(), digest);
+    static const char* kHex = "0123456789abcdef";
+    std::string cacheKey;
+    cacheKey.reserve(SHA256_DIGEST_LENGTH * 2);
+    for (unsigned char b : digest) {
+        cacheKey.push_back(kHex[b >> 4]);
+        cacheKey.push_back(kHex[b & 0x0F]);
     }
-    const std::string cacheKey = std::to_string(tokenHash);
+    OPENSSL_cleanse(digest, sizeof(digest));
     
     const size_t shIdx = shardFor(cacheKey);
     auto& shard = shards_[shIdx];

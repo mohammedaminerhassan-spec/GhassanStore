@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 1.0.x (current) | ✅ |
-| < 1.0.0 | ❌ |
+| 1.0.x (current) | yes |
+| < 1.0.0 | no |
 
 Security fixes are made against the latest release on `main` first and backported at maintainer discretion.
 

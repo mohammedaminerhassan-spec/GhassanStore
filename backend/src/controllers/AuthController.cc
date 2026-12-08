@@ -9,6 +9,7 @@
 #include "../utils/ClientIp.h"
 #include "../utils/ApiUtil.h"
 #include "../utils/AuthGuard.h"
+#include "../utils/TextUtil.h"
 #include "../utils/JsonIn.h"
 #include "../services/AgoraService.h"
 #include "../services/EmailService.h"
@@ -127,6 +128,7 @@ AuthRateLimiter checkEmailLimiter("rl:checkemail", 20, 300);
 AuthRateLimiter checkEmailGlobalLimiter("rl:checkemail:all", 3000, 60);
 AuthRateLimiter checkEmailTargetLimiter("rl:checkemail:target", 5, 300);
 AuthRateLimiter verifyEmailLimiter("rl:verifyemail", 12, 300);
+AuthRateLimiter verifyEmailTargetLimiter("rl:verifyemail:target", 5, 300);
 AuthRateLimiter resetRequestLimiter("rl:resetreq", 6, 300);
 AuthRateLimiter resetVerifyLimiter("rl:resetver", 12, 300);
 AuthRateLimiter resetApplyLimiter("rl:resetapply", 6, 300);
@@ -137,7 +139,7 @@ AuthRateLimiter identifierLimiter("rl:ident", 10, 300);
 std::vector<AuthRateLimiter*> allLimiters() {
     return {&registerLimiter, &loginLimiter, &providerLimiter, &refreshLimiter,
             &checkEmailLimiter, &checkEmailGlobalLimiter, &checkEmailTargetLimiter,
-            &verifyEmailLimiter, &resetRequestLimiter,
+            &verifyEmailLimiter, &verifyEmailTargetLimiter, &resetRequestLimiter,
             &resetVerifyLimiter, &resetApplyLimiter, &accountLimiter,
             &pushLimiter, &agoraLimiter, &identifierLimiter};
 }
@@ -228,14 +230,26 @@ void queueVerificationEmail(const std::string& userId, const std::string& email)
             const std::string code = randomSixDigitCode();
             const std::string hash = codeHash(code);
             if (code.empty() || hash.empty()) return;
-            db->execSqlSync("DELETE FROM email_verification_tokens WHERE user_id=$1 AND used_at IS NULL", userId);
-            db->execSqlSync(
-                "INSERT INTO email_verification_tokens(user_id,email,code_hash,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '15 minutes')",
+            // Insert the new code BEFORE sending, and retire the old one only
+            // after the provider accepted the mail: a failed send must not
+            // invalidate the code the user already has.
+            auto ins = db->execSqlSync(
+                "INSERT INTO email_verification_tokens(user_id,email,code_hash,expires_at) "
+                "VALUES($1,$2,$3,NOW()+INTERVAL '15 minutes') RETURNING id",
                 userId, email, hash);
+            if (ins.empty()) return;
+            const std::string newTokenId = ins[0]["id"].as<std::string>();
             const bool sent = services::EmailService::send(
                 email, "Ghassanstore — تأكيد البريد الإلكتروني",
                 "رمز تأكيد البريد الإلكتروني هو: " + code + "\n\nينتهي الرمز خلال 15 دقيقة.");
-            if (!sent) LOG_WARN << "Verification email provider unavailable for user=" << userId;
+            if (sent) {
+                db->execSqlSync(
+                    "DELETE FROM email_verification_tokens WHERE user_id=$1 AND used_at IS NULL AND id<>$2",
+                    userId, newTokenId);
+            } else {
+                db->execSqlSync("DELETE FROM email_verification_tokens WHERE id=$1", newTokenId);
+                LOG_WARN << "Verification email provider unavailable for user=" << userId;
+            }
             if (isDevEnvironment()) LOG_INFO << "DEV verification code issued for user=" << userId;
         } catch (const std::exception& e) {
             LOG_WARN << "Verification email failed for user=" << userId << ": " << e.what();
@@ -614,6 +628,9 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
         const bool accepted = ::utils::WorkerPools::notificationPool().enqueue([ip, email]() {
             try {
                 if (rateLimitedIp(ip, verifyEmailLimiter)) return;
+                // Per-address bucket: the per-IP limit alone lets a botnet mail
+                // a victim repeatedly and invalidate their outstanding code.
+                if (rateLimitedIp("target:" + email, verifyEmailTargetLimiter)) return;
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) return;
                 auto users = db->execSqlSync("SELECT id FROM merchants WHERE lower(email)=$1 LIMIT 1", email);
@@ -981,8 +998,8 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
         Json::Value e; e["error"] = "invalid_store_name";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    if (storeDesc.size() > 1000) storeDesc.resize(1000);
-    if (storeAddress.size() > 300) storeAddress.resize(300);
+    if (storeDesc.size() > 1000) storeDesc = ::utils::truncateUtf8(storeDesc, 1000);
+    if (storeAddress.size() > 300) storeAddress = ::utils::truncateUtf8(storeAddress, 300);
     if (avatarUri.size() > 2048 || coverUri.size() > 2048) {
         Json::Value e; e["error"] = "invalid_media_uri";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;

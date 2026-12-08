@@ -21,7 +21,7 @@ public:
     AuthResult loginGoogle(const std::string& idToken, const std::string& email, const std::string& name, const std::string& avatar);
     AuthResult loginFacebook(const std::string& accessToken);
     AuthResult loginFirebase(const std::string& idToken);
-    bool verifyFirebaseIdToken(const std::string& idToken, std::string& outEmail, std::string& outName, std::string& outAvatar);
+    bool verifyFirebaseIdToken(const std::string& idToken, std::string& outEmail, std::string& outName, std::string& outAvatar, bool* outEmailVerified = nullptr);
     bool storeRefreshToken(const std::string& userId, const std::string& token);
     static bool hasRefreshFamilyColumn();
     static std::string jtiOf(const std::string& token);

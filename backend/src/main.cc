@@ -498,6 +498,16 @@ int main() {
                 if (allowedSslModes.find(requested) != allowedSslModes.end()) sslMode = requested;
             }
             if (isNeon) sslMode = "require";
+            if (sslMode.empty()) {
+                // libpq defaults to "prefer", which silently falls back to
+                // plaintext on a MITM. Require TLS for anything that is not a
+                // local/docker/private address; local Postgres has no cert.
+                const bool localHost =
+                    host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+                    host == "db" || host.rfind("10.", 0) == 0 ||
+                    host.rfind("192.168.", 0) == 0 || host.rfind("172.", 0) == 0;
+                if (!localHost) sslMode = "require";
+            }
             connInfo = "host=" + host + " port=" + port + " dbname=" + escapeConnArg(dbname) + " user=" + escapeConnArg(user) + " password=" + escapeConnArg(pass);
             if (!sslMode.empty()) connInfo += " sslmode=" + sslMode;
             connInfo += isNeon ? " connect_timeout=30 keepalives=1 keepalives_idle=30" : " connect_timeout=10";
@@ -765,13 +775,17 @@ int main() {
         LOG_INFO << "SIGTERM received — stopping worker pools";
         logSink().flush();
         ::utils::WorkerPools::stopAll();
-        drogon::app().quit();
+        // Do not run static destructors: AsyncWorker detaches tasks that
+        // exceeded the drain deadline, and those still reference g_db,
+        // g_groq, the logger etc. Exiting here avoids a use-after-free at
+        // shutdown (the DB rolls back any in-flight transaction).
+        std::_Exit(0);
     });
     drogon::app().setIntSignalHandler([]{
         LOG_INFO << "SIGINT received — stopping worker pools";
         logSink().flush();
         ::utils::WorkerPools::stopAll();
-        drogon::app().quit();
+        std::_Exit(0);
     });
     static std::atomic<unsigned long long> g_corrSeq{0};
     drogon::app().registerPostHandlingAdvice([](const drogon::HttpRequestPtr& req, const drogon::HttpResponsePtr& resp){

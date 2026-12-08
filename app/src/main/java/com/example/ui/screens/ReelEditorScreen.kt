@@ -156,11 +156,6 @@ fun ReelEditorScreen(
         }
     }
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
-    val uploadWorkId by viewModel.uploadWorkId.collectAsStateWithLifecycle()
-    val uploadWorkInfo by remember(uploadWorkId) {
-        uploadWorkId?.let { androidx.work.WorkManager.getInstance(context).getWorkInfoByIdFlow(it) }
-            ?: kotlinx.coroutines.flow.flowOf(null)
-    }.collectAsStateWithLifecycle(initialValue = null)
     fun launchReelPublish() {
         if (reelTitle.isBlank()) {
             Toast.makeText(context, "الرجاء إدخال عنوان للريلز", Toast.LENGTH_SHORT).show()

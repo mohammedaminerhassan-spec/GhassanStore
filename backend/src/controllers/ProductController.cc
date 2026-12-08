@@ -142,7 +142,6 @@ std::string viewerUidOf(const HttpRequestPtr& req) {
 
 bool parseListQuery(const HttpRequestPtr& req, ListQuery& q) {
     int limit = 20;
-    std::shared_ptr<drogon::orm::Transaction> trx;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
     } catch (...) {}
@@ -156,7 +155,7 @@ bool parseListQuery(const HttpRequestPtr& req, ListQuery& q) {
     if (q.category.size() > 100) { q.errorCode = "invalid_category"; return false; }
 
     q.search = req->getParameter("search");
-    if (q.search.size() > 200) q.search.resize(200);
+    if (q.search.size() > 200) q.search = ::utils::truncateUtf8(q.search, 200);
 
     q.cursor = req->getParameter("cursor");
     if (q.cursor.size() > 512) { q.errorCode = "invalid_cursor"; return false; }
@@ -164,7 +163,6 @@ bool parseListQuery(const HttpRequestPtr& req, ListQuery& q) {
         const std::string decoded = ::utils::JwtUtil::base64UrlDecode(q.cursor);
         const auto sep = decoded.find(':');
         if (sep == std::string::npos) { q.errorCode = "invalid_cursor"; return false; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try {
             q.cursorDate = std::stoll(decoded.substr(0, sep));
             q.cursorId = decoded.substr(sep + 1);
@@ -287,13 +285,9 @@ std::optional<HttpResponsePtr> fastGetOneResponse(const HttpRequestPtr& req, con
 }
 
 void invalidateProductModerationCaches(const std::string& id) {
-    std::shared_ptr<drogon::orm::Transaction> trx;
     try { ::utils::LruCache::instance().del("product:" + id); } catch (...) {}
-    std::shared_ptr<drogon::orm::Transaction> trx;
     try { ::utils::RedisCache::instance().del("product:" + id); } catch (...) {}
-    std::shared_ptr<drogon::orm::Transaction> trx;
     try { ::utils::LruCache::instance().del("product_own:" + id); } catch (...) {}
-    std::shared_ptr<drogon::orm::Transaction> trx;
     try { ::utils::RedisCache::instance().del("product_own:" + id); } catch (...) {}
     ::utils::LruCache::incrementProductVersion();
 }
@@ -322,7 +316,6 @@ void scheduleProductVisualModeration(const std::string& id,
                         scheduleProductVisualModeration(id, expectedTitle, expectedDescription,
                                                         expectedCategory, attempt + 1);
                 };
-                std::shared_ptr<drogon::orm::Transaction> trx;
     try {
                     auto db = g_db ? g_db : drogon::app().getDbClient();
                     const auto vision = g_groq;
@@ -336,7 +329,6 @@ void scheduleProductVisualModeration(const std::string& id,
                             // Same permissive policy chat already honours: publish
                             // with an audit log instead of hiding every product
                             // forever when the moderation provider is absent.
-                            std::shared_ptr<drogon::orm::Transaction> trx;
     try {
                                 const auto digestRows = db->execSqlSync(
                                     "SELECT md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'')) AS image_digest "
@@ -364,10 +356,12 @@ void scheduleProductVisualModeration(const std::string& id,
                     const auto rows = db->execSqlSync(
                         "SELECT p.title,COALESCE(p.description,'') AS description,"
                         "COALESCE(p.category,'') AS category,"
-                        "md5(COALESCE(p.logo_uri,'') || '|' || COALESCE(p.images_uris_json::text,'') || '|' || COALESCE(p.images_uris,'')) AS image_digest,"
+                        "md5(COALESCE(p.logo_uri,'') || '|' || COALESCE(p.images_uris_json::text,'') || '|' || COALESCE(p.images_uris,'') || '|' || COALESCE(p.barcode_image_uri,'')) AS image_digest,"
                         "v.url "
                         "FROM products p LEFT JOIN LATERAL ("
                         " SELECT NULLIF(p.logo_uri,'') AS url "
+                        " UNION ALL "
+                        " SELECT NULLIF(p.barcode_image_uri,'') AS url "
                         " UNION ALL "
                         " SELECT NULLIF(img.url,'') AS url FROM jsonb_array_elements_text("
                         "   CASE WHEN jsonb_typeof(p.images_uris_json)='array' THEN "
@@ -447,7 +441,7 @@ void scheduleProductVisualModeration(const std::string& id,
                     }
                     // With no inspectable media (or none at all), a successful
                     // text verdict is enough. A truly invalid URL still blocks.
-                    if (invalidUrl || imageUrls.size() > 13 || imageDigest.empty()) {
+                    if (invalidUrl || imageUrls.size() > 14 || imageDigest.empty()) {
                         LOG_WARN << "product-vision: invalid/empty media set; product remains pending id=" << id;
                         return;
                     }
@@ -476,11 +470,11 @@ void scheduleProductVisualModeration(const std::string& id,
                         ? "UPDATE products SET is_visible=true,moderation_status='approved' "
                           "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                           "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,''))=$5 RETURNING id"
+                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,''))=$5 RETURNING id"
                         : "UPDATE products SET is_visible=false,moderation_status='rejected' "
                           "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                           "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,''))=$5 RETURNING id";
+                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,''))=$5 RETURNING id";
                     const auto changed = db->execSqlSync(
                         updateSql, id, expectedTitle, expectedDescription, expectedCategory, imageDigest);
                     if (changed.empty()) {
@@ -611,7 +605,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     }
     isLeader->store(true, std::memory_order_release);
     ::utils::FlightGuard flight(cacheKey, true);
-    std::shared_ptr<drogon::orm::Transaction> trx;
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="database_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return; }
@@ -658,13 +651,14 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         };
         res = execWithArgs(cond, args);
         if (useFts && res.empty() && !search.empty()) {
-            std::shared_ptr<drogon::orm::Transaction> trx;
     try {
                 std::string likeCond = "FROM products WHERE is_deleted=false" + visibilityCond;
                 std::vector<std::string> likeArgs;
                 if (!merchantId.empty()) { likeCond += " AND merchant_id=$" + std::to_string(likeArgs.size() + argBase); likeArgs.push_back(merchantId); }
                 if (!category.empty()) { likeCond += " AND category=$" + std::to_string(likeArgs.size() + argBase); likeArgs.push_back(category); }
-                const std::string pat = "%" + escapeLike(search) + "%";
+                // Same normalized query as the cache key/FTS branch, otherwise
+                // " a" and "a" share a cache entry but return different rows.
+                const std::string pat = "%" + escapeLike(trimAscii(search)) + "%";
                 const std::string ph = std::to_string(likeArgs.size() + argBase);
                 likeCond += " AND (title ILIKE $" + ph + " ESCAPE '!' OR description ILIKE $" + ph + " ESCAPE '!')"; 
                 likeArgs.push_back(pat);
@@ -734,7 +728,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 // validate the local cache instead of assuming missing means approved.
                 j.strField("moderation_status", row, "moderation_status", "approved");
                 bool productVisible = true;
-                std::shared_ptr<drogon::orm::Transaction> trx;
     try { productVisible = row["is_visible"].as<bool>(); } catch (...) {}
                 j.boolField("is_visible", productVisible);
                 j.endObject();
@@ -803,7 +796,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (!std::isfinite(price) || price < 0 || price > 1000000) { Json::Value e; e["error"]="invalid price"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     price = std::round(price * 100.0) / 100.0;
     std::string currency = (*j).get("currency","MAD").asString();
-    if (currency.size() > 8) currency.resize(8);
+    if (currency.size() > 8) currency = ::utils::truncateUtf8(currency, 8);
     for (auto& c : currency) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     if (currency.empty()) currency = "MAD";
     std::string merchant_id = (*j).get("merchant_id","").asString();
@@ -814,7 +807,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (merchant_name.empty()) merchant_name = (*j).get("merchantName","").asString();
     if (merchant_name.empty()) merchant_name = merchant_id;
     std::string description = (*j).get("description","").asString();
-    if (description.size() > 5000) description.resize(::utils::utf8SafeCut(description, 5000));
+    if (description.size() > 5000) description = ::utils::truncateUtf8(description, 5000);
     std::string logo_uri = trimAscii((*j).get("logo_uri","").asString());
     if (logo_uri.empty()) logo_uri = trimAscii((*j).get("logoUri","").asString());
     if (!singleMediaUrlOk(logo_uri, true)) { Json::Value e; e["error"]="invalid logo_uri"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
@@ -837,7 +830,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (instagram_link.empty()) instagram_link = (*j).get("instagramLink","").asString();
     std::string whatsapp_number = (*j).get("whatsapp_number","").asString();
     if (whatsapp_number.empty()) whatsapp_number = (*j).get("whatsappNumber","").asString();
-    if (address.size()>500) address.resize(::utils::utf8SafeCut(address, 500));
+    if (address.size() > 500) address = ::utils::truncateUtf8(address, 500);
     std::string barcode_value = (*j).get("barcode_value","").asString();
     if (barcode_value.empty()) barcode_value = (*j).get("barcodeValue","").asString();
     std::string barcode_image_uri = trimAscii((*j).get("barcode_image_uri","").asString());
@@ -845,16 +838,15 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (!singleMediaUrlOk(barcode_image_uri, true)) { Json::Value e; e["error"]="invalid barcode_image_uri"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string barcode_type = (*j).get("barcode_type","").asString();
     if (barcode_type.empty()) barcode_type = (*j).get("barcodeType","").asString();
-    if (barcode_type.size() > 32) barcode_type.resize(32);
-    if (barcode_value.size()>500) barcode_value.resize(500);
-    if (whatsapp_number.size() > 32) whatsapp_number.resize(32);
-    if (commercial_zone.size() > 120) commercial_zone.resize(120);
-    if (facebook_link.size() > 300) facebook_link.resize(300);
-    if (instagram_link.size() > 300) instagram_link.resize(300);
-    if (merchant_name.size() > 200) merchant_name.resize(200);
+    if (barcode_type.size() > 32) barcode_type = ::utils::truncateUtf8(barcode_type, 32);
+    if (barcode_value.size() > 500) barcode_value = ::utils::truncateUtf8(barcode_value, 500);
+    if (whatsapp_number.size() > 32) whatsapp_number = ::utils::truncateUtf8(whatsapp_number, 32);
+    if (commercial_zone.size() > 120) commercial_zone = ::utils::truncateUtf8(commercial_zone, 120);
+    if (facebook_link.size() > 300) facebook_link = ::utils::truncateUtf8(facebook_link, 300);
+    if (instagram_link.size() > 300) instagram_link = ::utils::truncateUtf8(instagram_link, 300);
+    if (merchant_name.size() > 200) merchant_name = ::utils::truncateUtf8(merchant_name, 200);
     if (!std::isfinite(latitude) || latitude < -90.0 || latitude > 90.0) latitude = 0.0;
     if (!std::isfinite(longitude) || longitude < -180.0 || longitude > 180.0) longitude = 0.0;
-    std::shared_ptr<drogon::orm::Transaction> trx;
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -871,6 +863,7 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         const bool isVisible = false;
         const std::string moderationStatus = "pending";
         const bool scheduleVisionScan = true;
+        std::shared_ptr<drogon::orm::Transaction> trx;
         trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         const std::string visibleStr = isVisible ? "true" : "false";
@@ -936,7 +929,6 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
         Json::Value e; e["error"]="invalid id";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    std::shared_ptr<drogon::orm::Transaction> trx;
     try {
         std::string viewerUid;
         {
@@ -992,9 +984,7 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
         auto row = res[0];
         bool rowVisible = true;
         std::string rowStatus = "approved";
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { rowVisible = row["is_visible"].as<bool>(); } catch (...) { try { rowVisible = row["is_visible"].as<std::string>()=="t"; } catch (...) {} }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { rowStatus = row["moderation_status"].as<std::string>(); } catch (...) {}
         const bool ownerView = hasAuth && !row["merchant_id"].isNull() && row["merchant_id"].as<std::string>() == viewerUid;
         if (!ownerView && !(rowVisible && rowStatus == "approved")) {
@@ -1016,7 +1006,6 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
         {
             Json::Value list(Json::arrayValue);
             std::vector<std::string> collected;
-            std::shared_ptr<drogon::orm::Transaction> trx;
     try {
                 if (!row["images_uris_json"].isNull()) {
                     const std::string raw = row["images_uris_json"].as<std::string>();
@@ -1048,35 +1037,20 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
         if (!row["reels_uri"].isNull()) p["reels_uri"]=row["reels_uri"].as<std::string>();
         if (!row["merchant_id"].isNull()) p["merchant_id"]=row["merchant_id"].as<std::string>();
         if (!row["merchant_name"].isNull()) p["merchant_name"]=row["merchant_name"].as<std::string>();
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["merchant_phone"].isNull()) p["merchant_phone"]=row["merchant_phone"].as<std::string>(); else p["merchant_phone"]=""; } catch (...) { p["merchant_phone"]=""; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["latitude"].isNull()) p["latitude"]=row["latitude"].as<double>(); else p["latitude"]=0.0; } catch (...) { p["latitude"]=0.0; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["longitude"].isNull()) p["longitude"]=row["longitude"].as<double>(); else p["longitude"]=0.0; } catch (...) { p["longitude"]=0.0; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["address"].isNull()) p["address"]=row["address"].as<std::string>(); else p["address"]=""; } catch (...) { p["address"]=""; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["commercial_zone"].isNull()) p["commercial_zone"]=row["commercial_zone"].as<std::string>(); else p["commercial_zone"]=""; } catch (...) { p["commercial_zone"]=""; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["facebook_link"].isNull()) p["facebook_link"]=row["facebook_link"].as<std::string>(); else p["facebook_link"]=""; } catch (...) { p["facebook_link"]=""; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["instagram_link"].isNull()) p["instagram_link"]=row["instagram_link"].as<std::string>(); else p["instagram_link"]=""; } catch (...) { p["instagram_link"]=""; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["whatsapp_number"].isNull()) p["whatsapp_number"]=row["whatsapp_number"].as<std::string>(); else p["whatsapp_number"]=""; } catch (...) { p["whatsapp_number"]=""; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["barcode_value"].isNull()) p["barcode_value"]=row["barcode_value"].as<std::string>(); else p["barcode_value"]=""; } catch (...) { p["barcode_value"]=""; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["barcode_image_uri"].isNull()) p["barcode_image_uri"]=row["barcode_image_uri"].as<std::string>(); else p["barcode_image_uri"]=""; } catch (...) { p["barcode_image_uri"]=""; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["barcode_type"].isNull()) p["barcode_type"]=row["barcode_type"].as<std::string>(); else p["barcode_type"]=""; } catch (...) { p["barcode_type"]=""; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["likes"].isNull()) p["likes"]=row["likes"].as<int>(); else p["likes"]=0; } catch (...) { p["likes"]=0; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["rating"].isNull()) p["rating"]=row["rating"].as<double>(); else p["rating"]=4.8; } catch (...) { p["rating"]=4.8; }
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["date_added"].isNull()) p["date_added"]=Json::Int64(row["date_added"].as<long long>()); } catch (...) {}
-        std::shared_ptr<drogon::orm::Transaction> trx;
     try { if (!row["created_at"].isNull()) p["created_at"]=row["created_at"].as<std::string>(); } catch (...) {}
         // Hidden products have already been rejected above for non-owners.
         // Returning explicit state prevents stale/default Android DTO values
@@ -1124,7 +1098,6 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     auto j = ::utils::JsonIn::parseBody(req);
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-    std::shared_ptr<drogon::orm::Transaction> trx;
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -1147,7 +1120,7 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
             if (!category.empty() && category.size() > 100) { Json::Value e; e["error"]="invalid category"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
             if (price != -1 && (!std::isfinite(price) || price < 0 || price > 1000000)) { Json::Value e; e["error"]="invalid price"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
             if (!quantityOk || (quantity != -1 && (quantity < 0 || quantity > 100000000))) { Json::Value e; e["error"]="invalid quantity"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-            if (hasDesc && description.size() > 5000) description = description.substr(0, 5000);
+            if (hasDesc && description.size() > 5000) description = ::utils::truncateUtf8(description, 5000);
             if (price != -1) price = std::round(price * 100.0) / 100.0;
             std::string logoV;
             const bool hasLogo = (*j).isMember("logo_uri") || (*j).isMember("logoUri");
@@ -1259,13 +1232,11 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
             // still carried the old content.
             auto trx = db->newTransaction();
             if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-            std::shared_ptr<drogon::orm::Transaction> trx;
     try {
                 if (sets.empty()) {
                     auto chk = trx->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", id, uid);
                     if (chk.empty()) {
                         auto exists = trx->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND is_deleted=false", id);
-                        std::shared_ptr<drogon::orm::Transaction> trx;
     try { trx->rollback(); } catch (...) {}
                         Json::Value e; e["error"] = exists.empty() ? "not found" : "forbidden";
                         auto r = ::utils::jsonResponse(e);
@@ -1309,7 +1280,6 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 }
                 if (upd.empty()) {
                     auto exists = trx->execSqlSync("SELECT merchant_id FROM products WHERE id=$1 AND is_deleted=false", id);
-                    std::shared_ptr<drogon::orm::Transaction> trx;
     try { trx->rollback(); } catch (...) {}
                     Json::Value e;
                     if (exists.empty()) { e["error"]="not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
@@ -1370,15 +1340,25 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
-    std::shared_ptr<drogon::orm::Transaction> trx;
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto chk = db->execSqlSync("SELECT merchant_id FROM products WHERE id=$1 AND is_deleted=false", id);
         if (chk.empty()) { Json::Value e; e["error"]="not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
         if (chk[0]["merchant_id"].as<std::string>() != uid) { Json::Value e; e["error"]="forbidden"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
-        ::utils::MediaCleanup::markDeletedByRef(db, "products", id);
-        db->execSqlSync("UPDATE products SET is_deleted=true WHERE id=$1", id);
+        // The row and its media bookkeeping must succeed or fail together:
+        // marking media first and then failing the UPDATE scheduled a purge
+        // for a still-live product.
+        auto trx = db->newTransaction();
+        if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        try {
+            trx->execSqlSync("UPDATE products SET is_deleted=true WHERE id=$1", id);
+            ::utils::MediaCleanup::markDeletedByRef(trx, "products", id);
+        } catch (...) {
+            try { trx->rollback(); } catch (...) {}
+            throw;
+        }
+        trx.reset();  // commit
         ::utils::LruCache::instance().del("product:" + id);
         ::utils::RedisCache::instance().del("product:" + id);
         ::utils::LruCache::instance().del("product_own:" + id);

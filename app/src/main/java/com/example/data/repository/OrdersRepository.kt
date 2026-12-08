@@ -360,14 +360,14 @@ class OrdersRepository @Inject constructor(
         }
         persistInBackground(owner)
     }
-    suspend fun refreshOrders() {
-        val api = orderApi ?: return
+    suspend fun refreshOrders(): Boolean {
+        val api = orderApi ?: return false
         val owner = currentOwnerKey()
         switchAccount(owner)
         try {
             val response = api.listOrders("buyer", 100, 0)
-            if (!response.isSuccessful) return
-            val remoteOrders = response.body()?.orders ?: return
+            if (!response.isSuccessful) return false
+            val remoteOrders = response.body()?.orders ?: return false
             synchronized(stateLock) {
                 val next = _orders.value.toMutableList()
                 for (remote in remoteOrders) {
@@ -387,9 +387,10 @@ class OrdersRepository @Inject constructor(
                 _orders.value = next.distinctBy { it.id }.sortedByDescending { it.createdAt }.take(200)
             }
             persistInBackground(owner)
+            return true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) { }
+        } catch (_: Exception) { return false }
     }
     fun getOrdersCount(): Int = _orders.value.size
     companion object {

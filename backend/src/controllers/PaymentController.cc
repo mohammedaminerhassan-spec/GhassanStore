@@ -336,6 +336,13 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
                     "INSERT INTO subscriptions (id,user_id,plan_id,paypal_order_id,status,started_at) "
                     "VALUES ($1,$2,$3,$4,'pending',NOW())",
                     drogon::utils::getUuid(), uid, plan, createdOrderId);
+                // Persist the quoted amount now: capture/webhook must compare
+                // against what the buyer approved, not a later env change.
+                trx->execSqlSync(
+                    "INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_order_id) "
+                    "VALUES ($1,$2,$3,$4,'paypal','pending',$5) ON CONFLICT DO NOTHING",
+                    drogon::utils::getUuid(), uid, amount,
+                    env("PAYPAL_CURRENCY", "USD"), createdOrderId);
             } catch (...) {
                 try { trx->rollback(); } catch (...) {}
                 throw;
@@ -420,8 +427,22 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                 if (pu["custom_id"].isString() && pu["custom_id"].asString() == uid) shapeOk = true;
             }
         } catch (...) { shapeOk = false; }
-        const long long expectedCents = parseCents(planAmount(planId));
-        const std::string expectedCurrency = env("PAYPAL_CURRENCY", "USD");
+        long long expectedCents = -1;
+        std::string expectedCurrency = env("PAYPAL_CURRENCY", "USD");
+        try {
+            auto quote = db->execSqlSync(
+                "SELECT ROUND(amount*100)::bigint AS cents, currency FROM payments "
+                "WHERE paypal_order_id=$1 AND user_id=$2 ORDER BY created_at DESC LIMIT 1",
+                orderId, uid);
+            if (!quote.empty()) {
+                expectedCents = quote[0]["cents"].as<long long>();
+                expectedCurrency = quote[0]["currency"].as<std::string>();
+            }
+        } catch (...) {}
+        if (expectedCents <= 0) {
+            expectedCents = parseCents(planAmount(planId));
+            expectedCurrency = env("PAYPAL_CURRENCY", "USD");
+        }
         if (!shapeOk || capturedCents <= 0 || expectedCents <= 0 ||
             capturedCents != expectedCents || capturedCurrency != expectedCurrency) {
             try {
@@ -510,6 +531,7 @@ void PaymentController::subscriptionStatus(const drogon::HttpRequestPtr& req, st
     const std::string uid = authUser(req);
     if (uid.empty()) { cb(errorResponse(drogon::k401Unauthorized, "unauthorized")); return; }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [uid]() {
+        if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto db = dbClient();
         if (!db) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         try {
@@ -662,6 +684,15 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                     orderSubCreatedMs = pending[0]["created_ms"].as<long long>();
                 }
             }
+            // A later capture deletes older subscription rows. The payments row
+            // still records the buyer, so a refund/chargeback for an older order
+            // must still be recorded instead of being silently acknowledged.
+            if (userId.empty() && !orderId.empty()) {
+                auto pay = trx->execSqlSync(
+                    "SELECT user_id FROM payments WHERE paypal_order_id=$1 AND user_id IS NOT NULL "
+                    "ORDER BY created_at DESC LIMIT 1", orderId);
+                if (!pay.empty()) userId = pay[0]["user_id"].as<std::string>();
+            }
             if (userId.empty() || orderId.empty()) {
                 try { LOG_ERROR << "PayPal webhook unmatched: event=" << eventId
                                 << " type=" << eventType << " ref=" << orderId; } catch (...) {}
@@ -740,14 +771,24 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                     }
                 }
             } catch (...) { amountCents = -1; }
-            const long long expectedCents = parseCents(planAmount(planId));
+            long long expectedCents = -1;
+            std::string configuredCurrency = env("PAYPAL_CURRENCY", "USD");
+            try {
+                auto quote = trx->execSqlSync(
+                    "SELECT ROUND(amount*100)::bigint AS cents, currency FROM payments "
+                    "WHERE paypal_order_id=$1 ORDER BY created_at DESC LIMIT 1", orderId);
+                if (!quote.empty()) {
+                    expectedCents = quote[0]["cents"].as<long long>();
+                    configuredCurrency = quote[0]["currency"].as<std::string>();
+                }
+            } catch (...) {}
+            if (expectedCents <= 0) expectedCents = parseCents(planAmount(planId));
             if (amountCents <= 0 || expectedCents <= 0 || amountCents != expectedCents) {
                 try { LOG_ERROR << "PayPal amount mismatch REJECTED: plan=" << planId
                                 << " got=" << amountCents << " expected=" << expectedCents; } catch (...) {}
                 try { trx->rollback(); } catch (...) {}
                 return drogon::HttpResponse::newHttpResponse();
             }
-            const std::string configuredCurrency = env("PAYPAL_CURRENCY", "USD");
             if (currencyVal != configuredCurrency) {
                 try { LOG_ERROR << "PayPal currency mismatch REJECTED: got=" << currencyVal
                                 << " expected=" << configuredCurrency; } catch (...) {}

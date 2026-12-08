@@ -44,16 +44,18 @@ object CallSessionManager {
         _state.value = State.RINGING
         armRingingTimeout(session.callId)
     }
-    fun startIncoming(session: Session) {
+    /** Returns false when another call is already in progress (busy). */
+    fun startIncoming(session: Session): Boolean {
         val current = _session.value
         if (_state.value != State.IDLE && current != null && current.callId != session.callId) {
             postEvent(CallSignalEvent.CallFailed(session.callId, "busy"))
-            return
+            return false
         }
         _session.value = session.copy(isOutgoing = false)
         _state.value = State.RINGING
         armRingingTimeout(session.callId)
         postEvent(CallSignalEvent.IncomingCall(session.copy(isOutgoing = false)))
+        return true
     }
     fun markConnected() {
         ringingTimeout?.cancel()

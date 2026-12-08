@@ -1350,6 +1350,14 @@ private fun LocationPickerSheet(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                if (permissionDenied) {
+                    Text(
+                        text = "تم رفض إذن الموقع. فعّله من إعدادات التطبيق لاستخدام موقعك الحالي، أو اختر الموقع يدوياً على الخريطة.",
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

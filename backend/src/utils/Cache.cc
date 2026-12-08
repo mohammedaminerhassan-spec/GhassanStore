@@ -269,8 +269,7 @@ struct RedisCache::Pool {
     std::shared_ptr<sw::redis::ConnectionPool> conns;
     std::string host_;
     int port_;
-    std::mutex healthCtxMtx_;
-    std::unique_ptr<redisContext, void(*)(redisContext*)> healthCtx_{nullptr, redisFree};
+
     Pool(const std::string& host, int port, const std::string& user,
          const std::string& pass, size_t size)
         : host_(host), port_(port) {
@@ -312,37 +311,40 @@ struct RedisCache::Pool {
         std::shared_ptr<sw::redis::ConnectionPool> pool_;
         sw::redis::Connection conn_;
     };
-    bool initHealthContext() {
-        std::lock_guard<std::mutex> lk(healthCtxMtx_);
-        if (healthCtx_ && healthCtx_->err == 0) return true;
-        struct timeval ctv{2, 0};
-        redisContext* ctx = redisConnectWithTimeout(host_.c_str(), port_, ctv);
-        if (!ctx || ctx->err) {
-            if (ctx) redisFree(ctx);
-            return false;
-        }
-        struct timeval rtv{1, 0};
-        redisSetTimeout(ctx, rtv);
-        if (!redisAuthIfNeeded(ctx)) {
-            redisFree(ctx);
-            return false;
-        }
-        healthCtx_.reset(ctx);
-        return true;
-    }
     bool alive() {
         if (!conns) return false;
-        // Use dedicated health context to avoid pool serialization
-        if (initHealthContext()) {
-            std::lock_guard<std::mutex> lk(healthCtxMtx_);
-            if (healthCtx_ && healthCtx_->err == 0) {
-                redisReply* reply = static_cast<redisReply*>(redisCommand(healthCtx_.get(), "PING"));
-                if (reply) {
-                    bool ok = reply->type == REDIS_REPLY_STATUS;
-                    freeReplyObject(reply);
-                    return ok;
+        // Per-thread health connection. The old shared context did the PING
+        // while holding a mutex, so one stalled Redis serialized every worker
+        // behind a network read. No lock is held across I/O now.
+        struct HealthCtx {
+            redisContext* ctx{nullptr};
+            ~HealthCtx() { if (ctx) redisFree(ctx); }
+        };
+        static thread_local HealthCtx tls;
+        if (!tls.ctx || tls.ctx->err) {
+            if (tls.ctx) { redisFree(tls.ctx); tls.ctx = nullptr; }
+            struct timeval ctv{2, 0};
+            redisContext* ctx = redisConnectWithTimeout(host_.c_str(), port_, ctv);
+            if (!ctx || ctx->err) {
+                if (ctx) redisFree(ctx);
+            } else {
+                struct timeval rtv{1, 0};
+                redisSetTimeout(ctx, rtv);
+                if (!redisAuthIfNeeded(ctx)) {
+                    redisFree(ctx);
+                } else {
+                    tls.ctx = ctx;
                 }
             }
+        }
+        if (tls.ctx) {
+            redisReply* reply = static_cast<redisReply*>(redisCommand(tls.ctx, "PING"));
+            if (reply) {
+                const bool ok = reply->type == REDIS_REPLY_STATUS;
+                freeReplyObject(reply);
+                return ok;
+            }
+            if (tls.ctx->err) { redisFree(tls.ctx); tls.ctx = nullptr; }
         }
         // Fallback to pool-based check
         try {

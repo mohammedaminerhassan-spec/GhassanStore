@@ -8,6 +8,7 @@
 #include "../utils/RequestOffload.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/ModerationRunner.h"
+#include "../utils/MediaCleanup.h"
 #include "../utils/Config.h"
 #include <drogon/utils/Utilities.h>
 #include <drogon/orm/DbClient.h>
@@ -448,6 +449,14 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 try {
                     auto db = dbClient();
                     if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
+                    // A private attachment must be an upload owned by the
+                    // sender; otherwise a message could reference somebody
+                    // else's private file and grant the sender download access.
+                    if (!::utils::MediaCleanup::ownsPrivateMedia(db, uid, media) ||
+                        !::utils::MediaCleanup::ownsPrivateMedia(db, uid, thumbnailUrl)) {
+                        done(errorResp(k400BadRequest, "invalid_media"));
+                        return;
+                    }
                     trx = db->newTransaction();
                     if (!trx) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
                     try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}

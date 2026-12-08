@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <ctime>
 #include <trantor/utils/Logger.h>
 #include <drogon/HttpRequest.h>
 namespace utils {
@@ -32,7 +33,13 @@ public:
         auto time_t = std::chrono::system_clock::to_time_t(now);
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
         char timebuf[32];
-        std::strftime(timebuf, sizeof(timebuf), "%Y-%m-%d %H:%M:%S", std::localtime(&time_t));
+        std::tm tmBuf{};
+#ifdef _WIN32
+        localtime_s(&tmBuf, &time_t);
+#else
+        localtime_r(&time_t, &tmBuf);
+#endif
+        std::strftime(timebuf, sizeof(timebuf), "%Y-%m-%d %H:%M:%S", &tmBuf);
         oss << timebuf << '.' << std::setw(3) << std::setfill('0') << ms;
         oss << " [";
         switch (level) {

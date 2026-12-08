@@ -24,6 +24,13 @@ public:
     static const char* assetKindName(AssetKind k);
     static const char* storageKindName(StorageKind k);
     static std::string localRelativePath(const std::string& url);
+    // True when the URL points at the private media route (chat attachments).
+    static bool isPrivateMediaUrl(const std::string& url);
+    // For a private media URL: the caller must own the registered asset.
+    // Public/empty URLs always pass.
+    static bool ownsPrivateMedia(const drogon::orm::DbClientPtr& db,
+                                 const std::string& ownerId,
+                                 const std::string& url);
     static bool deleteLocalFile(const std::string& urlOrPath);
     static long long fileSizeOf(const std::string& url);
     // The object key of a URL that belongs to the configured object store.
@@ -130,7 +137,7 @@ public:
                 "UPDATE media_assets SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
                 "deleted_at=NULL, purged_at=NULL, byte_size=$5::bigint, mime_type=$6, public_url=$10 "
                 "WHERE storage_kind=$7 AND local_path=$8 AND remote_public_id=$9 AND object_key=$11 "
-                "AND ref_table='' AND ref_id=''",
+                "AND owner_id=$4 AND ref_table='' AND ref_id=''",
                 refTable, refId, kindName, ownerId, std::to_string(size), mime,
                 storage, local, "", url, objectKey)) {
                 if (!bound.empty()) return;
@@ -138,10 +145,14 @@ public:
         }
         runOptional(exec,
             "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::bigint,$11) "
+            "SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::bigint,$11 "
+            "WHERE NOT EXISTS ("
+            "  SELECT 1 FROM media_assets e "
+            "  WHERE e.storage_kind=$1 AND e.local_path=$2 AND e.remote_public_id=$3 AND e.object_key=$4 "
+            "    AND e.owner_id IS NOT NULL AND e.owner_id <> $6) "
             "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
             "deleted_at=NULL, purged_at=NULL, byte_size=COALESCE(NULLIF(EXCLUDED.byte_size,0), media_assets.byte_size), "
-            "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
+            "mime_type=EXCLUDED.mime_type, public_url=EXCLUDED.public_url",
             storage, local, "", objectKey, url, ownerId, kindName,
             refTable, refId, std::to_string(size), mime);
     }
@@ -240,11 +251,19 @@ public:
             "AND m.owner_id=$4 AND m.ref_table='' AND m.ref_id=''",
             refTable, refId, kindName, ownerId, batch);
         // 2) Register the assets that are still unknown.
+        // Never adopt bytes that another caller owns: an attacker who references
+        // a victim's unclaimed upload must not end up with a row pointing at
+        // those bytes (which would let them trigger the purge later).
         runOptional(exec,
             "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
             "SELECT v.storage_kind, v.local_path, v.remote_public_id, v.object_key, v.public_url, $1, $2, $3, $4, v.byte_size, v.mime_type "
             "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
             "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
+            "WHERE NOT EXISTS ("
+            "  SELECT 1 FROM media_assets e "
+            "  WHERE e.storage_kind = v.storage_kind AND e.local_path = v.local_path "
+            "    AND e.remote_public_id = v.remote_public_id AND e.object_key = v.object_key "
+            "    AND e.owner_id IS NOT NULL AND e.owner_id <> $1) "
             "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
             "deleted_at=NULL, purged_at=NULL, byte_size=COALESCE(NULLIF(EXCLUDED.byte_size,0), media_assets.byte_size), "
             "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",

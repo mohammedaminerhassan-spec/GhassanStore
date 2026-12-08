@@ -14,6 +14,7 @@
 #include "../utils/AsyncWorker.h"
 #include "../utils/MediaCleanup.h"
 #include "../utils/ModerationRunner.h"
+#include "../utils/TextUtil.h"
 #include <drogon/utils/Utilities.h>
 #include <atomic>
 #include "../utils/JwtUtil.h"
@@ -151,7 +152,7 @@ bool parseReelListQuery(const drogon::HttpRequestPtr& req, ReelListQuery& q) {
     q.merchantId = req->getParameter("merchant_id");
     if (q.merchantId.empty()) q.merchantId = req->getParameter("merchantId");
     if (q.merchantId.empty()) q.merchantId = req->getParameter("user_id");
-    if (q.merchantId.size() > 128) q.merchantId.resize(128);
+    if (q.merchantId.size() > 128) q.merchantId = ::utils::truncateUtf8(q.merchantId, 128);
 
     q.cursor = req->getParameter("cursor");
     if (q.cursor.size() > 512) { q.errorCode = "invalid_cursor"; return false; }
@@ -312,7 +313,7 @@ void scheduleReelModeration(const std::string& id,
                     if (db && !moderator && ::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
                         try {
                             const auto approved = db->execSqlSync(
-                                "UPDATE reels SET is_visible=$5::boolean, moderation_status='approved', "
+                                "UPDATE reels SET is_visible=($5::boolean AND moderation_publish_intent), moderation_status='approved', "
                                 "moderation_claimed_at=NULL, moderation_claim_token=NULL "
                                 "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                                 "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 RETURNING id",
@@ -337,7 +338,8 @@ void scheduleReelModeration(const std::string& id,
                     "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                     "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
                     "AND (moderation_claimed_at IS NULL OR moderation_claimed_at < NOW() - INTERVAL '10 minutes') "
-                    "RETURNING moderation_frame_urls::text AS frame_json, moderation_claim_token::text AS claim_token",
+                    "RETURNING moderation_frame_urls::text AS frame_json, moderation_claim_token::text AS claim_token, "
+                    "video_uri, COALESCE(media_type,'') AS media_type",
                     id, expectedTitle, expectedCategory, expectedDescription);
                 if (rows.empty()) return; // already claimed, changed, deleted, or manually moderated
                 claimed = true;
@@ -370,32 +372,86 @@ void scheduleReelModeration(const std::string& id,
                     }
                     frames.push_back(url);
                 }
-                const auto textResult = moderator->moderate(expectedTitle, expectedCategory,
-                                                             expectedDescription, "ar", 6L);
-                if (textResult.providerFailed) {
-                    LOG_WARN << "reel-moderation: text provider failed; leaving pending id=" << id
-                             << " attempt=" << (attempt + 1);
-                    retryLater();
-                    return;
-                }
-                bool safe = textResult.isSafe;
-                std::string reason = textResult.reason;
-                if (safe && !frames.empty()) {
-                    const auto visualResult = moderator->moderateImages(
-                        frames, expectedTitle, expectedCategory, expectedDescription, "ar", 8L);
-                    if (visualResult.providerFailed) {
-                        LOG_WARN << "reel-moderation: vision provider failed; leaving pending id=" << id
+                const std::string videoUri = rows[0]["video_uri"].isNull()
+                    ? std::string{} : rows[0]["video_uri"].as<std::string>();
+                const std::string mediaType = rows[0]["media_type"].isNull()
+                    ? std::string{} : rows[0]["media_type"].as<std::string>();
+                const std::string videoExt = ::utils::MediaCleanup::extensionOf(videoUri);
+                const bool isVideo = mediaType == "video" ||
+                    (mediaType.empty() && (videoExt == ".mp4" || videoExt == ".mov" || videoExt == ".webm" ||
+                                           videoExt == ".mkv" || videoExt == ".m4v" || videoExt == ".3gp"));
+                bool safe = false;
+                std::string reason;
+                if (isVideo && !videoUri.empty()) {
+                    // ONE provider request for video: the prompt already carries
+                    // title/category/description, so the separate text call is
+                    // skipped to save quota.
+                    const auto videoResult = moderator->moderateVideo(
+                        videoUri, expectedTitle, expectedCategory, expectedDescription, "ar", 60L);
+                    if (!videoResult.providerFailed) {
+                        safe = videoResult.isSafe;
+                        reason = videoResult.reason;
+                    } else {
+                        // No video-capable provider configured (or it is down):
+                        // fall back to text + sampled frames so the reel is not
+                        // stuck pending forever.
+                        LOG_WARN << "reel-moderation: video provider failed; falling back to text+frames id="
+                                 << id << " attempt=" << (attempt + 1);
+                        const auto textResult = moderator->moderate(expectedTitle, expectedCategory,
+                                                                     expectedDescription, "ar", 6L);
+                        if (textResult.providerFailed) { retryLater(); return; }
+                        safe = textResult.isSafe;
+                        reason = textResult.reason;
+                        if (safe && !frames.empty()) {
+                            const auto fallback = moderator->moderateImages(
+                                frames, expectedTitle, expectedCategory, expectedDescription, "ar", 8L);
+                            if (fallback.providerFailed) { retryLater(); return; }
+                            safe = fallback.isSafe;
+                            if (!safe) reason = fallback.reason;
+                        }
+                    }
+                } else {
+                    const auto textResult = moderator->moderate(expectedTitle, expectedCategory,
+                                                                 expectedDescription, "ar", 6L);
+                    if (textResult.providerFailed) {
+                        LOG_WARN << "reel-moderation: text provider failed; leaving pending id=" << id
                                  << " attempt=" << (attempt + 1);
                         retryLater();
                         return;
                     }
-                    safe = visualResult.isSafe;
-                    if (!safe) reason = visualResult.reason;
+                    safe = textResult.isSafe;
+                    reason = textResult.reason;
+                    if (safe && mediaType != "audio") {
+                        std::vector<std::string> imageUrls;
+                        // moderateImages only accepts public https URLs; a
+                        // relative /uploads path would be a permanent provider
+                        // failure. Frames are always uploaded CDN URLs.
+                        if (videoUri.rfind("https://", 0) == 0) imageUrls.push_back(videoUri);
+                        for (const auto& frame : frames) {
+                            if (imageUrls.size() >= 3) break;
+                            imageUrls.push_back(frame);
+                        }
+                        if (!imageUrls.empty()) {
+                            const auto visualResult = moderator->moderateImages(
+                                imageUrls, expectedTitle, expectedCategory, expectedDescription, "ar", 8L);
+                            if (visualResult.providerFailed) {
+                                LOG_WARN << "reel-moderation: vision provider failed; leaving pending id=" << id
+                                         << " attempt=" << (attempt + 1);
+                                retryLater();
+                                return;
+                            }
+                            safe = visualResult.isSafe;
+                            if (!safe) reason = visualResult.reason;
+                        }
+                    }
                 }
                 drogon::orm::Result changed{nullptr};
                 if (safe) {
                     changed = db->execSqlSync(
-                        "UPDATE reels SET is_visible=$5::boolean,moderation_status='approved', "
+                        // Honour the owner's current intent: a hide issued while
+                        // moderation was running sets moderation_publish_intent
+                        // to false and must not be overridden by this approval.
+                        "UPDATE reels SET is_visible=($5::boolean AND moderation_publish_intent),moderation_status='approved', "
                         "moderation_claimed_at=NULL, moderation_claim_token=NULL "
                         "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                         "AND COALESCE(title,'')=$2 AND COALESCE(category,'')=$3 AND COALESCE(description,'')=$4 "
@@ -535,6 +591,12 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
     };
     const auto joined = ::utils::Coalescer::join(cacheKey, sink);
     if (joined.role == ::utils::Coalescer::Role::Ready) {
+        // A failed leader publishes an empty payload. Serving that as a 200
+        // (with public cache headers) hid the failure from clients and caches.
+        if (!joined.ok || joined.payload.empty()) {
+            (*cbHolder)(::utils::makeError("internal", k500InternalServerError));
+            return;
+        }
         auto resp = reelListResponseFromCache(joined.payload, "HIT-COALESCED");
         (*cbHolder)(resp);
         return;
@@ -645,6 +707,9 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     auto j = ::utils::JsonIn::parseBody(req);
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    // Declared outside the try so the catch can roll it back: Drogon COMMITS a
+    // transaction whose destructor runs without an explicit commit/rollback.
+    std::shared_ptr<drogon::orm::Transaction> trx;
     try {
         std::string id = (*j).get("id","").asString();
         if (id.empty()) id = drogon::utils::getUuid();
@@ -654,17 +719,17 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         if (merchant_id.empty()) merchant_id = uid;
         if (merchant_id != uid) { Json::Value e; e["error"]="forbidden: merchant mismatch"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
         std::string title = (*j).get("title","").asString();
-        if (title.size() > 200) title.resize(200);
+        if (title.size() > 200) title = ::utils::truncateUtf8(title, 200);
         std::string desc = (*j).get("description","").asString();
         if (desc.empty()) desc = (*j).get("caption","").asString();
-        if (desc.size() > 2000) desc = desc.substr(0,2000);
+        if (desc.size() > 2000) desc = ::utils::truncateUtf8(desc, 2000);
         std::string cat = (*j).get("category","").asString();
-        if (cat.size() > 100) cat.resize(100);
+        if (cat.size() > 100) cat = ::utils::truncateUtf8(cat, 100);
         std::string lang = (*j).get("language","ar").asString();
-        if (lang.size() > 16) lang.resize(16);
+        if (lang.size() > 16) lang = ::utils::truncateUtf8(lang, 16);
         std::string merchant_name = (*j).get("merchant_name","").asString();
         if (merchant_name.empty()) merchant_name = (*j).get("merchantName","").asString();
-        if (merchant_name.size() > 200) merchant_name.resize(200);
+        if (merchant_name.size() > 200) merchant_name = ::utils::truncateUtf8(merchant_name, 200);
         std::string video_uri = (*j).get("video_uri","").asString();
         if (video_uri.empty()) video_uri = (*j).get("videoUri","").asString();
         if (video_uri.empty()) video_uri = (*j).get("video_url","").asString();
@@ -731,7 +796,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         const std::string acctType = merchant[0]["account_type"].isNull() ? "personal" : merchant[0]["account_type"].as<std::string>();
         if (acctType != "professional") { Json::Value e; e["error"]="professional_mode_required"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
         merchant_name = merchant[0]["name"].as<std::string>();
-        if (merchant_name.size() > 200) merchant_name.resize(::utils::utf8SafeCut(merchant_name, 200));
+        if (merchant_name.size() > 200) merchant_name = ::utils::truncateUtf8(merchant_name, 200);
         const std::string merchant_avatar = merchant[0]["avatar_uri"].as<std::string>();
         // Idempotency: Android retries an outbox item after network loss, so
         // the same owner may POST the same ID after the original insert committed.
@@ -807,7 +872,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             "INSERT INTO reels (id,video_uri,thumbnail_uri,audio_uri,description,title,category,language,"
             "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,moderation_frame_urls,is_visible,moderation_status,moderation_publish_intent) "
             "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::boolean,$20,$21::boolean) ON CONFLICT (id) DO NOTHING RETURNING id";
-        auto trx = db->newTransaction();
+        trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         drogon::orm::Result ins{nullptr};
         const std::string visibleStr = isVisible ? "true" : "false";
@@ -877,6 +942,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         ::utils::RedisCache::instance().del("reel:" + id);
         return;
     } catch (const std::exception& e) {
+        if (trx) { try { trx->rollback(); } catch (...) {} }
         Json::Value err; err["error"] = "internal";
         auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
     }
@@ -1058,19 +1124,19 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         if (j->isMember("description") || j->isMember("caption")) {
             std::string desc = j->get("description","").asString();
             if (desc.empty()) desc = j->get("caption","").asString();
-            if (desc.size() > 2000) desc.resize(2000);
+            if (desc.size() > 2000) desc = ::utils::truncateUtf8(desc, 2000);
             nextDescription = desc;
             pushSet("description", desc);
         }
         if (j->isMember("title")) {
             std::string t = j->get("title","").asString();
-            if (t.size() > 200) t.resize(200);
+            if (t.size() > 200) t = ::utils::truncateUtf8(t, 200);
             nextTitle = t;
             pushSet("title", t);
         }
         if (j->isMember("category")) {
             std::string c = j->get("category","").asString();
-            if (c.size() > 100) c.resize(100);
+            if (c.size() > 100) c = ::utils::truncateUtf8(c, 100);
             nextCategory = c;
             pushSet("category", c);
         }

@@ -174,6 +174,29 @@ std::string MediaCleanup::localRelativePath(const std::string& url) {
     if (!isSafeSegment(leaf)) return {};
     return leaf;
 }
+bool MediaCleanup::isPrivateMediaUrl(const std::string& url) {
+    if (url.empty() || url.size() > 2048) return false;
+    if (startsWith(url, kPrivatePrefix)) return true;
+    const std::string base = publicBaseUrl();
+    return !base.empty() && startsWith(url, (base + kPrivatePrefix).c_str());
+}
+bool MediaCleanup::ownsPrivateMedia(const drogon::orm::DbClientPtr& db,
+                                    const std::string& ownerId,
+                                    const std::string& url) {
+    if (!isPrivateMediaUrl(url)) return true;
+    if (!db || ownerId.empty()) return false;
+    const std::string leaf = localRelativePath(url);
+    if (leaf.empty()) return false;
+    try {
+        auto rows = db->execSqlSync(
+            "SELECT 1 FROM media_assets WHERE storage_kind='local' AND local_path=$1 "
+            "AND owner_id=$2 AND deleted_at IS NULL LIMIT 1",
+            leaf, ownerId);
+        return !rows.empty();
+    } catch (...) {
+        return false;  // fail closed
+    }
+}
 long long MediaCleanup::fileSizeOf(const std::string& url) {
     const std::string leaf = localRelativePath(url);
     if (leaf.empty()) return 0;

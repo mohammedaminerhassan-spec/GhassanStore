@@ -22,6 +22,7 @@ class GreetingScreenshotTest {
         androidx.compose.material3.Text("Ghassanstore Home Preview")
       }
     }
-    composeTestRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/greeting.png")
+    java.io.File("build/screenshots").mkdirs()
+    composeTestRule.onRoot().captureRoboImage(filePath = "build/screenshots/greeting.png")
   }
 }

@@ -211,7 +211,7 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
             const std::string phoneToStore = normalizedPhone.empty() ? phone : normalizedPhone;
             auto res = db_->execSqlSync(
                 "INSERT INTO merchants (id,name,phone,email,avatar_uri,cover_uri,password_hash) "
-                "VALUES ($1,$2,$3,$4,'','',$5) ON CONFLICT (email) DO NOTHING RETURNING id",
+                "VALUES ($1,$2,$3,$4,'','',$5) ON CONFLICT DO NOTHING RETURNING id",
                 id, name, phoneToStore, normalizedEmail, storedHash);
             if (res.empty()) {
                 return {false,"","","","email_already_exists",{}};
@@ -260,20 +260,20 @@ AuthResult AuthService::loginGoogle(const std::string& idToken, const std::strin
         if (!identity.empty()) {
             id = identity[0]["user_id"].as<std::string>();
         } else {
-            auto res = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", verifiedEmail);
+            auto res = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE lower(email)=$1", verifiedEmail);
             if (res.empty()) {
             id = drogon::utils::getUuid();
             try {
                 auto ins = db_->execSqlSync(
                     "INSERT INTO merchants (id,name,phone,email,avatar_uri,cover_uri,is_google_account) "
                     "VALUES ($1,$2,'',$3,$4,'',true) "
-                    "ON CONFLICT (email) DO NOTHING "
+                    "ON CONFLICT DO NOTHING "
                     "RETURNING id",
                     id, name, verifiedEmail, avatar);
                 if (!ins.empty()) {
                     id = ins[0]["id"].as<std::string>();
                 } else {
-                    auto reread = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", verifiedEmail);
+                    auto reread = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE lower(email)=$1", verifiedEmail);
                     if (reread.empty()) return {false,"","","","Database error",{}};
                     id = reread[0]["id"].as<std::string>();
                     std::string raceHash;
@@ -423,7 +423,7 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                 "SELECT user_id FROM auth_identities WHERE provider='facebook' AND provider_subject=$1 LIMIT 1", fbId);
             drogon::orm::Result res{nullptr};
             if (identity.empty()) {
-                res = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
+                res = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE lower(email)=$1", email);
             }
             if (!identity.empty()) {
                 id = identity[0]["user_id"].as<std::string>();
@@ -433,13 +433,13 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                     auto ins = db_->execSqlSync(
                         "INSERT INTO merchants (id,name,phone,email,avatar_uri,cover_uri,password_hash,is_google_account) "
                         "VALUES ($1,$2,'',$3,$4,'','',false) "
-                        "ON CONFLICT (email) DO NOTHING "
+                        "ON CONFLICT DO NOTHING "
                         "RETURNING id",
                         id, name, email, fbAvatar);
                     if (!ins.empty()) {
                         id = ins[0]["id"].as<std::string>();
                     } else {
-                        auto reread = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
+                        auto reread = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE lower(email)=$1", email);
                         if (reread.empty()) return {false,"","","","Database error",{}};
                         id = reread[0]["id"].as<std::string>();
                         std::string raceHash;
@@ -455,12 +455,12 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                     try {
                         auto ins2 = db_->execSqlSync(
                             "INSERT INTO merchants (id,name,phone,email,avatar_uri) VALUES ($1,$2,'',$3,$4) "
-                            "ON CONFLICT (email) DO NOTHING "
+                            "ON CONFLICT DO NOTHING "
                             "RETURNING id",
                             id, name, email, fbAvatar);
                         if (!ins2.empty()) id = ins2[0]["id"].as<std::string>();
                         else {
-                            auto reread2 = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
+                            auto reread2 = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE lower(email)=$1", email);
                             if (reread2.empty()) return {false,"","","","Database error",{}};
                             id = reread2[0]["id"].as<std::string>();
                             std::string raceHash2;
@@ -568,6 +568,17 @@ static std::string fetchGoogleCerts(bool forceRefresh) {
     static CertCache cache;
     static ::utils::CircuitBreaker breaker(5, std::chrono::seconds(60));
     const long now = epochSeconds();
+    // A random "kid" forces a refresh; without a floor every request would
+    // trigger an outbound fetch (worker-thread DoS). At most one per 30 s.
+    static std::atomic<long> lastForcedFetch{0};
+    if (forceRefresh) {
+        const long prev = lastForcedFetch.load(std::memory_order_relaxed);
+        if (now - prev < 30) {
+            std::lock_guard<std::mutex> lk(cache.mtx);
+            return cache.body;
+        }
+        lastForcedFetch.store(now, std::memory_order_relaxed);
+    }
     {
         std::lock_guard<std::mutex> lk(cache.mtx);
         if (!forceRefresh && cache.readIfFresh(now)) return cache.body;
@@ -625,6 +636,15 @@ static std::string fetchFirebaseCerts(bool forceRefresh) {
     static CertCache cache;
     static ::utils::CircuitBreaker breaker(5, std::chrono::seconds(60));
     const long now = epochSeconds();
+    static std::atomic<long> lastForcedFetch{0};
+    if (forceRefresh) {
+        const long prev = lastForcedFetch.load(std::memory_order_relaxed);
+        if (now - prev < 30) {
+            std::lock_guard<std::mutex> lk(cache.mtx);
+            return cache.body;
+        }
+        lastForcedFetch.store(now, std::memory_order_relaxed);
+    }
     {
         std::lock_guard<std::mutex> lk(cache.mtx);
         if (!forceRefresh && cache.readIfFresh(now)) return cache.body;
@@ -673,7 +693,7 @@ static std::string fetchFirebaseCerts(bool forceRefresh) {
     std::lock_guard<std::mutex> lk(cache.mtx);
     return forceRefresh ? (ok ? cache.body : std::string()) : cache.body;
 }
-bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string& outEmail, std::string& outName, std::string& outAvatar) {
+bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string& outEmail, std::string& outName, std::string& outAvatar, bool* outEmailVerified) {
     try {
         size_t p1 = idToken.find('.'); size_t p2 = idToken.find('.', p1+1);
         if (p1==std::string::npos||p2==std::string::npos) { LOG_WARN << "firebase-verify: bad shape"; return false; }
@@ -711,7 +731,10 @@ bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string&
             LOG_WARN << "firebase-verify: neither a verified email nor a phone claim";
             return false;
         }
-        outEmail = j.get("email","").asString();
+        if (outEmailVerified) *outEmailVerified = verifiedEmail;
+        // Never surface an unverified address: callers may otherwise match it
+        // to an existing account (e.g. a Google sign-up with the same email).
+        outEmail = verifiedEmail ? j.get("email","").asString() : std::string();
         outName = j.get("name","").asString();
         outAvatar = j.get("picture","").asString();
         for (auto &c : outEmail) c = std::tolower((unsigned char)c);
@@ -772,17 +795,17 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
         if (!identity.empty()) {
             id = identity[0]["user_id"].as<std::string>();
         } else if (!email.empty()) {
-            auto res = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
+            auto res = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE lower(email)=$1", email);
             if (res.empty()) {
                 id = drogon::utils::getUuid();
                 try {
                     auto ins = db_->execSqlSync(
                         "INSERT INTO merchants (id,name,phone,email,avatar_uri,cover_uri) VALUES ($1,$2,'',$3,$4,'') "
-                        "ON CONFLICT (email) DO NOTHING RETURNING id",
+                        "ON CONFLICT DO NOTHING RETURNING id",
                         id, name, email, avatar);
                     if (!ins.empty()) id = ins[0]["id"].as<std::string>();
                     else {
-                        auto rr = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE email=$1", email);
+                        auto rr = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE lower(email)=$1", email);
                         if (rr.empty()) return {false,"","","","Database error",{}};
                         id = rr[0]["id"].as<std::string>();
                         std::string rh; try { rh = rr[0]["password_hash"].as<std::string>(); } catch (...) {}
@@ -809,11 +832,11 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
             try {
                 auto ins = db_->execSqlSync(
                     "INSERT INTO merchants (id,name,phone,email,avatar_uri) VALUES ($1,$2,$3,$4,'') "
-                    "ON CONFLICT (email) DO NOTHING RETURNING id",
+                    "ON CONFLICT DO NOTHING RETURNING id",
                     id, name.empty() ? "Phone user" : name, phoneClaim, pseudo);
                 if (!ins.empty()) id = ins[0]["id"].as<std::string>();
                 else {
-                    auto rr = db_->execSqlSync("SELECT id FROM merchants WHERE email=$1", pseudo);
+                    auto rr = db_->execSqlSync("SELECT id FROM merchants WHERE lower(email)=$1", pseudo);
                     if (rr.empty()) return {false,"","","","Database error",{}};
                     id = rr[0]["id"].as<std::string>();
                 }
@@ -1016,12 +1039,17 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
                     LOG_WARN << "Refresh replay detected (tombstone hit) for user " << userId;
                     try {
                         std::string famId;
+                        long long consumedAgeSec = -1;
                         if (hasRefreshFamilyColumn()) {
                             try {
                                 auto tomb = db_->execSqlSync(
-                                    "SELECT family_id FROM refresh_token_reuse WHERE token_hash=$1 LIMIT 1",
+                                    "SELECT family_id, EXTRACT(EPOCH FROM (NOW()-consumed_at))::bigint AS age "
+                                    "FROM refresh_token_reuse WHERE token_hash=$1 LIMIT 1",
                                     hash);
-                                if (!tomb.empty() && !tomb[0][0].isNull()) famId = tomb[0][0].as<std::string>();
+                                if (!tomb.empty()) {
+                                    if (!tomb[0]["family_id"].isNull()) famId = tomb[0]["family_id"].as<std::string>();
+                                    if (!tomb[0]["age"].isNull()) consumedAgeSec = tomb[0]["age"].as<long long>();
+                                }
                             } catch (...) {}
                             if (famId.empty()) {
                                 try {
@@ -1031,7 +1059,15 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
                                 } catch (...) {}
                             }
                         }
-                        if (!famId.empty() && famId.size() <= 128) {
+                        // A retry or a second in-flight refresh reuses the same
+                        // token within seconds. Revoking the family there logs
+                        // the user out everywhere; keep the family for a short
+                        // grace window and revoke only a later replay.
+                        constexpr long long kReuseGraceSec = 60;
+                        if (consumedAgeSec >= 0 && consumedAgeSec <= kReuseGraceSec) {
+                            LOG_WARN << "Refresh reuse within grace window (" << consumedAgeSec
+                                     << "s) - not revoking family for user " << userId;
+                        } else if (!famId.empty() && famId.size() <= 128) {
                             db_->execSqlSync(
                                 "DELETE FROM refresh_tokens WHERE user_id=$1 AND family_id=$2",
                                 userId, famId);

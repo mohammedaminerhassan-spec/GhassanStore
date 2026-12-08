@@ -27,6 +27,15 @@ public:
                                     const std::string& description,
                                     const std::string& lang,
                                     long timeoutSeconds = 8);
+    // Sends the ACTUAL stored video bytes to the multimodal provider and
+    // returns a strict approve/reject verdict. No local video decoding is
+    // needed (no ffmpeg). Oversized videos are rejected as unverifiable.
+    ModerationResult moderateVideo(const std::string& videoUrlOrPath,
+                                   const std::string& title,
+                                   const std::string& category,
+                                   const std::string& description,
+                                   const std::string& lang,
+                                   long timeoutSeconds = 20);
 private:
     std::string assistantApiKey_;
     std::string moderationApiKey_;

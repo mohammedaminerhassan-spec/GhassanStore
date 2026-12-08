@@ -335,7 +335,10 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             peerAvatar = peerAvatar,
             peerInitial = peerName.firstOrNull()?.toString() ?: "?"
         )
-        CallSessionManager.startIncoming(session)
+        if (!CallSessionManager.startIncoming(session)) {
+            // Busy: do not ring or offer Accept for a call that cannot start.
+            return
+        }
         showCallNotification(callId, channel, callType, peerId, peerName, peerAvatar)
         if (peerAvatar.isNotBlank()) {
             serviceScope.launch {

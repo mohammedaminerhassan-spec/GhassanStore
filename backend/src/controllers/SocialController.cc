@@ -258,6 +258,7 @@ void SocialController::following(const HttpRequestPtr& req, std::function<void(c
 void SocialController::followingBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     int limit = 100, offset = 0;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
@@ -296,6 +297,7 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
         cb(r);
         return;
     }
+    if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     int limit = 100, offset = 0;
     try {
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
@@ -539,6 +541,11 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
                     [&]{ Json::Value x; x["reel_id"]=reelId; x["actor_id"]=me; x["actor_name"]=myName; x["actor_avatar"]=avatar; return ::utils::jsonString(x); }());
             }
         }
+        // The reel detail/feed caches embed comments_count: drop them so the
+        // new comment is visible immediately instead of after the TTL.
+        ::utils::LruCache::instance().del("reel:" + reelId);
+        ::utils::RedisCache::instance().del("reel:" + reelId);
+        ::utils::LruCache::incrementReelVersion();
         Json::Value out;
         out["id"]=cid; out["reel_id"]=reelId; out["merchant_id"]=me; out["merchant_name"]=myName;
         out["merchant_avatar"]=avatar; out["text"]=text; out["image_url"]=imageUrl; out["timestamp"]=Json::Int64(ts);
@@ -597,6 +604,9 @@ void SocialController::deleteCommentBlocking(const HttpRequestPtr& req, std::fun
         }
         if (!allowed) { Json::Value e; e["error"]="forbidden"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
         db->execSqlSync("DELETE FROM comments WHERE id=$1", commentId);
+        ::utils::LruCache::instance().del("reel:" + reelId);
+        ::utils::RedisCache::instance().del("reel:" + reelId);
+        ::utils::LruCache::incrementReelVersion();
         Json::Value out; out["deleted"] = true; out["id"] = commentId;
         cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
@@ -715,6 +725,7 @@ void SocialController::listMerchants(const HttpRequestPtr& req, std::function<vo
 void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
+    if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     int page = 1, limit = 50;
     try {
         if (!req->getParameter("page").empty()) page = std::stoi(req->getParameter("page"));
@@ -740,7 +751,9 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
             " COALESCE(store_address,'') AS store_address,"
             " followers_count,products_count,reels_count,"
             " is_verified,is_banned,has_subscription,created_at"
-             " FROM merchants WHERE is_banned=FALSE AND COALESCE(account_type,'personal')='professional' ORDER BY created_at DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit), offset);
+             // account_type is NOT NULL (migration 49): matching the bare column
+             // lets the partial index idx_merchants_professional_created apply.
+             " FROM merchants WHERE is_banned=FALSE AND account_type='professional' ORDER BY created_at DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit), offset);
         Json::Value arr(Json::arrayValue);
         for (auto &row : res) {
             Json::Value m;

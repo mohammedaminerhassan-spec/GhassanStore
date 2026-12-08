@@ -72,24 +72,26 @@ android {
             val customPath = project.findProperty("KEYSTORE_PATH")?.toString()
                 ?: System.getenv("KEYSTORE_PATH")
                 ?: localProps.getProperty("KEYSTORE_PATH")
-            val isStrict = System.getenv("CI") == "true" || System.getenv("RELEASE_STRICT") == "1"
+            val allowRepoFallback =
+                project.findProperty("ALLOW_REPO_KEYSTORE")?.toString()?.toBoolean() == true
             val fallbackFile = file("${rootDir}/my-upload-key.jks")
-            if (customPath.isNullOrBlank() && isStrict) {
-                throw GradleException("Refusing release signing with repo-root fallback in strict mode: set KEYSTORE_PATH to a CI secret path")
-            }
-            val resolvedFile = if (!customPath.isNullOrBlank() && file(customPath).exists()) file(customPath) else fallbackFile
-            if (resolvedFile == fallbackFile && isStrict && fallbackFile.exists()) {
-                throw GradleException("Refusing release signing with archived fallback keystore (did you leak my-upload-key.jks?). Set KEYSTORE_PATH.")
+            // Resolve permissively here (this block runs for debug builds too);
+            // the release-task guard below refuses the repo fallback.
+            val resolvedFile = if (!customPath.isNullOrBlank() && file(customPath).exists()) {
+                file(customPath)
+            } else {
+                if (!allowRepoFallback) {
+                    logger.warn("KEYSTORE_PATH is not set: release signing would use the repo-root keystore (refused by the release guard).")
+                }
+                fallbackFile
             }
             storeFile = resolvedFile
-            storePassword = project.findProperty("STORE_PASSWORD")?.toString()
-                ?: System.getenv("STORE_PASSWORD")
+            // Never read signing passwords from the committed gradle.properties.
+            storePassword = System.getenv("STORE_PASSWORD")
                 ?: localProps.getProperty("STORE_PASSWORD", "")
-            keyAlias = project.findProperty("KEY_ALIAS")?.toString()
-                ?: System.getenv("KEY_ALIAS")
+            keyAlias = System.getenv("KEY_ALIAS")
                 ?: localProps.getProperty("KEY_ALIAS", "ghassanstore")
-            keyPassword = project.findProperty("KEY_PASSWORD")?.toString()
-                ?: System.getenv("KEY_PASSWORD")
+            keyPassword = System.getenv("KEY_PASSWORD")
                 ?: localProps.getProperty("KEY_PASSWORD", "")
         }
     }
@@ -218,7 +220,13 @@ secrets {
   ignoreList.add("GOOGLE_CLIENT_ID")
 }
 tasks.configureEach {
-    if (name == "assembleRelease" || name == "bundleRelease") {
+    // Any task that produces/installs a release artifact, not just the two
+    // canonical ones: `assemble`, `packageRelease`, IDE builds etc. must not
+    // bypass the demo/keystore/URL checks.
+    val releaseTask = name.contains("Release", ignoreCase = true) &&
+        (name.startsWith("assemble") || name.startsWith("bundle") ||
+            name.startsWith("package") || name.startsWith("install"))
+    if (releaseTask) {
         doFirst {
             val demoFile = rootProject.file("app/src/main/java/com/example/core/common/DemoConfig.kt")
             if (demoFile.exists()) {
@@ -233,27 +241,31 @@ tasks.configureEach {
             val customPath = project.findProperty("KEYSTORE_PATH")?.toString()
                 ?: System.getenv("KEYSTORE_PATH")
                 ?: localProps.getProperty("KEYSTORE_PATH")
-            val keystoreFile = if (!customPath.isNullOrBlank() && file(customPath).exists()) file(customPath) else file("${rootDir}/my-upload-key.jks")
-            val isStrict = System.getenv("CI") == "true" || System.getenv("RELEASE_STRICT") == "1"
-            if (isStrict && keystoreFile.absolutePath == file("${rootDir}/my-upload-key.jks").absolutePath) {
-                throw GradleException("Refusing release in strict mode with repo-root keystore fallback. Set KEYSTORE_PATH.")
+            val allowRepoFallback =
+                project.findProperty("ALLOW_REPO_KEYSTORE")?.toString()?.toBoolean() == true
+            val keystoreFile = if (!customPath.isNullOrBlank() && file(customPath).exists()) {
+                file(customPath)
+            } else if (allowRepoFallback) {
+                file("${rootDir}/my-upload-key.jks")
+            } else {
+                throw GradleException("KEYSTORE_PATH must be set for release builds (repo-root keystore fallback is disabled).")
             }
             check(keystoreFile.exists()) {
                 "Release signing keystore is missing: $keystoreFile"
             }
-            val storePass = project.findProperty("STORE_PASSWORD")?.toString()
-                ?: System.getenv("STORE_PASSWORD")
+            val storePass = System.getenv("STORE_PASSWORD")
                 ?: localProps.getProperty("STORE_PASSWORD")
             check(!storePass.isNullOrBlank()) {
-                "STORE_PASSWORD must be set for release builds (env, gradle.properties or local.properties)"
+                "STORE_PASSWORD must be set for release builds (env or local.properties; never gradle.properties)"
             }
-            val keyPass = project.findProperty("KEY_PASSWORD")?.toString()
-                ?: System.getenv("KEY_PASSWORD")
+            val keyPass = System.getenv("KEY_PASSWORD")
                 ?: localProps.getProperty("KEY_PASSWORD")
             check(!keyPass.isNullOrBlank()) {
-                "KEY_PASSWORD must be set for release builds"
+                "KEY_PASSWORD must be set for release builds (env or local.properties)"
             }
-            val baseUrl = System.getenv("RELEASE_BASE_URL") ?: System.getenv("BASE_URL") ?: project.findProperty("RELEASE_BASE_URL")?.toString()
+            // Exactly the same value the release build type compiles in.
+            val baseUrl = System.getenv("RELEASE_BASE_URL")
+                ?: project.findProperty("RELEASE_BASE_URL")?.toString()
                 ?: "https://api.ghassanstore.ma/"
             check(!baseUrl.isNullOrBlank()) {
                 "RELEASE_BASE_URL must be set for release builds"

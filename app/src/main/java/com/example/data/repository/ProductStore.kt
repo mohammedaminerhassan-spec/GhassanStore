@@ -262,6 +262,19 @@ class ProductStore(
         )
     }
     suspend fun updateProduct(product: ProductEntity): Boolean = withContext(Dispatchers.IO) {
+        // An offline-created product has no server row yet: updating it through
+        // the API with a "local_" id always failed. Keep the edit in Room; the
+        // pending upload syncs the current row.
+        if (product.id.startsWith("local_")) {
+            return@withContext try {
+                shopDao.insertProduct(product)
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+        }
         // A freshly picked image is still content:// or file:// : upload it
         // first so a device-local URI never reaches the server database where
         // no other user could render it.

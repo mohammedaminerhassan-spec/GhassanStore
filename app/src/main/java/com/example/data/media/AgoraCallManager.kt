@@ -106,9 +106,10 @@ class AgoraCallManager(
             eng.leaveChannel()
         } catch (_: Exception) {
         }
-        try {
-            RtcEngine.destroy()
-        } catch (_: Exception) {
-        }
+        // Do NOT call RtcEngine.destroy() here. It is a process-wide singleton
+        // and, during a voice<->video handoff, the new screen may already have
+        // joined: destroying it killed the new call. The engine is created once
+        // and reused for the lifetime of the process (the Agora-recommended
+        // pattern); leaving the channel is what stops media.
     }
 }

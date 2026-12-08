@@ -1,15 +1,39 @@
 package com.example.ui.viewmodel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.example.data.repository.OrdersRepository
 import com.example.data.repository.Order
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 @HiltViewModel
 class OrdersViewModel @Inject constructor(
     val repository: OrdersRepository
 ) : ViewModel() {
     val orders: StateFlow<List<Order>> = repository.orders
+    private val _isLoading = MutableStateFlow(false)
+    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
+    fun refresh() {
+        if (_isLoading.value) return
+        viewModelScope.launch {
+            _isLoading.value = true
+            _error.value = null
+            try {
+                if (!repository.refreshOrders()) _error.value = "تعذر تحميل الطلبات. تحقق من الاتصال."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _error.value = "تعذر تحميل الطلبات. تحقق من الاتصال."
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
     fun addOrder(product: com.example.data.database.ProductEntity, qty: Int = 1) = repository.addOrder(product, qty)
     fun removeOrder(id: String) = repository.removeOrder(id)
 }

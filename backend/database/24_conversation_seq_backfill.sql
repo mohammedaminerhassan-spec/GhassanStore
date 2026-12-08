@@ -116,6 +116,33 @@ BEGIN
     RAISE NOTICE '24_conversation_seq_backfill: batched=% final_moves=% remaining_lag=%', v_fixed, v_moved, v_lag;
 END $$;
 
+-- Renumber positive sequence numbers that collide within a conversation (a
+-- legacy writer could issue the same conversation_seq twice); otherwise the
+-- unique index below aborts and the whole migration chain stops.
+DO $$
+BEGIN
+  WITH colliding AS (
+    SELECT conversation_id, conversation_seq
+    FROM messages
+    WHERE conversation_seq IS NOT NULL AND conversation_seq <> 0
+    GROUP BY conversation_id, conversation_seq
+    HAVING count(*) > 1
+  ), ranked AS (
+    SELECT m.id,
+           m.conversation_id,
+           ROW_NUMBER() OVER (PARTITION BY m.conversation_id ORDER BY m.timestamp, m.id) AS rn,
+           (SELECT COALESCE(MAX(m2.conversation_seq), 0) FROM messages m2
+             WHERE m2.conversation_id = m.conversation_id) AS max_seq
+    FROM messages m
+    JOIN colliding c
+      ON c.conversation_id = m.conversation_id AND c.conversation_seq = m.conversation_seq
+  )
+  UPDATE messages m
+  SET conversation_seq = r.max_seq + r.rn
+  FROM ranked r
+  WHERE m.id = r.id;
+END $$;
+
 CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_conv_seq_unique
     ON messages(conversation_id, conversation_seq)
     WHERE conversation_seq IS NOT NULL AND conversation_seq <> 0;

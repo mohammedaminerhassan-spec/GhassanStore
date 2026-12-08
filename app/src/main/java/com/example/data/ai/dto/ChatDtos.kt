@@ -126,8 +126,9 @@ data class CallHistoryDto(
 )
 @JsonClass(generateAdapter = true)
 data class InitiateCallRequestDto(
-    val receiverId: String = "",
-    val callType: String = "voice"
+    // Must match the C++ CallController field names.
+    @Json(name = "callee_id") val calleeId: String = "",
+    @Json(name = "call_type") val callType: String = "voice"
 )
 @JsonClass(generateAdapter = true)
 data class InitiateCallResponseDto(

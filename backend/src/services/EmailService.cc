@@ -50,16 +50,6 @@ long long bumpCounter(const std::string& key, int windowSec) {
     if (::utils::RedisCache::instance().incrWithTtl(key, windowSec, n)) return n;
     return bumpLocal(key, windowSec);
 }
-std::string providerReason(const std::string& body) {
-    if (body.empty() || body.size() > 4096) return {};
-    Json::Value v;
-    if (!::utils::parseFast(body, v)) return {};
-    const std::string msg = v.get("message", "").asString();
-    const std::string name = v.get("name", "").asString();
-    std::string out = name.empty() ? msg : (name + ": " + msg);
-    if (out.size() > 300) out.resize(300);
-    return out;
-}
 const char* envValue(const char* primary, const char* fallback) {
     const char* v = std::getenv(primary);
     if (v && *v) return v;
@@ -109,17 +99,14 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
             breaker.onFailure();
             probeGuard.dismiss();
         }
+        // Do not log the recipient address or the provider's free-form reason:
+        // both can contain PII (and providers often echo the message).
         if (resp.code == 0) {
-            LOG_WARN << "EmailService: transport failure recipient=" << to
-                      << " err=" << resp.error.substr(0, 200);
+            LOG_WARN << "EmailService: transport failure err=" << resp.error.substr(0, 120);
         } else if (resp.code == 429) {
-            LOG_WARN << "EmailService: provider rate limited, recipient=" << to
-                      << " reason=" << providerReason(resp.body);
+            LOG_WARN << "EmailService: provider rate limited";
         } else if (resp.code >= 400) {
-            LOG_WARN << "EmailService: provider rejected request code=" << resp.code
-                      << " recipient=" << to
-                      << " from=" << from
-                      << " reason=" << providerReason(resp.body);
+            LOG_WARN << "EmailService: provider rejected request code=" << resp.code;
         }
         return false;
     } catch (...) {

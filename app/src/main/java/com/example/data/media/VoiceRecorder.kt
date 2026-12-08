@@ -7,6 +7,7 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -189,8 +190,12 @@ class VoiceRecorder(private val context: Context) {
         _isPlaying.value = false
     }
     fun release() {
-        stopRecording()
+        // An abandoned recording would otherwise stay in cacheDir forever.
+        try { stopRecording()?.delete() } catch (_: Exception) {}
         stopPlaying()
         stopTicker()
+        // Cancel the whole scope: a cancelled child job alone left the scope
+        // alive and every later startTicker() ran in a cancelled scope.
+        tickerScope.cancel()
     }
 }

@@ -1,13 +1,13 @@
 package com.example.data.ai.dto
 import com.example.core.di.FlexibleStringAdapter
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import org.junit.Assert.*
 import org.junit.Test
 class DtoParsingTest {
+    // Mirror the production Moshi (NetworkModule): codegen adapters only, no
+    // KotlinJsonAdapterFactory, so this exercises the adapters shipped in the APK.
     private val moshi: Moshi = Moshi.Builder()
         .add(FlexibleStringAdapter())
-        .add(KotlinJsonAdapterFactory())
         .build()
     private inline fun <reified T> parse(json: String): T =
         requireNotNull(moshi.adapter(T::class.java).fromJson(json)) { "null body" }

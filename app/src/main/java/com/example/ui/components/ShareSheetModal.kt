@@ -56,19 +56,34 @@ private data class ShareRecipient(
     val avatar: String
 )
 
+private fun android.content.Context.findComponentActivity(): androidx.activity.ComponentActivity? {
+    var ctx: android.content.Context = this
+    while (true) {
+        if (ctx is androidx.activity.ComponentActivity) return ctx
+        ctx = (ctx as? android.content.ContextWrapper)?.baseContext ?: return null
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShareSheetModal(
     payload: SharePayload,
     onDismiss: () -> Unit,
-    chatViewModel: ChatViewModel = hiltViewModel(),
+    chatViewModel: ChatViewModel? = null,
     shopViewModel: ShopViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
+    // Inside a NavHost destination the default hiltViewModel() would create a
+    // SECOND ChatViewModel (its own WebSocket collectors, and on dispose it
+    // clears the shared active conversation). Resolve the activity-scoped one.
+    val chatVm: ChatViewModel = chatViewModel ?: run {
+        val activity = context.findComponentActivity()
+        if (activity != null) hiltViewModel(activity) else hiltViewModel()
+    }
     val colors = LocalAppColors.current
     val scope = rememberCoroutineScope()
 
-    val conversations by chatViewModel.conversations.collectAsStateWithLifecycle()
+    val conversations by chatVm.conversations.collectAsStateWithLifecycle()
     val merchants by shopViewModel.allMerchants.collectAsStateWithLifecycle()
     val currentUser by shopViewModel.currentUser.collectAsStateWithLifecycle()
 
@@ -79,11 +94,12 @@ fun ShareSheetModal(
 
     LaunchedEffect(showChatPicker) {
         if (showChatPicker) {
-            chatViewModel.fetchConversations()
+            chatVm.fetchConversations()
         }
     }
 
-    val recipients = remember(conversations, merchants, currentUser?.id, searchQuery) {
+    // Unfiltered list: recipient selection must survive a search query change.
+    val allRecipients = remember(conversations, merchants, currentUser?.id) {
         val map = LinkedHashMap<String, ShareRecipient>()
         conversations.forEach { conv ->
             val uid = conv.otherUserId
@@ -106,8 +122,12 @@ fun ShareSheetModal(
                 )
             }
         }
+        map.values.toList()
+    }
+    val recipients = remember(allRecipients, searchQuery) {
         val q = searchQuery.trim().lowercase()
-        map.values.filter { q.isEmpty() || it.name.lowercase().contains(q) }
+        if (q.isEmpty()) allRecipients
+        else allRecipients.filter { it.name.lowercase().contains(q) }
     }
 
     ModalBottomSheet(
@@ -319,33 +339,39 @@ fun ShareSheetModal(
                         enabled = selectedIds.isNotEmpty() && !isSending,
                         onClick = {
                             isSending = true
-                            val targets = recipients.filter { it.userId in selectedIds }
+                            val targets = allRecipients.filter { it.userId in selectedIds }
+                            val product = payload.productShare
                             scope.launch {
-                                chatViewModel.ensureConnected()
                                 var sentCount = 0
-                                for (target in targets) {
-                                    val convId = target.conversationId
-                                        ?: shopViewModel.repository.getOrCreateConversation(
-                                            target.userId,
-                                            target.name,
-                                            target.avatar
-                                        )
-                                    if (!convId.isNullOrBlank()) {
-                                        if (payload.productShare != null) {
-                                            chatViewModel.sendProductMessage(convId, payload.productShare)
-                                        } else {
-                                            chatViewModel.sendTextMessage(convId, payload.shareText)
+                                try {
+                                    chatVm.ensureConnected()
+                                    for (target in targets) {
+                                        val convId = target.conversationId
+                                            ?: shopViewModel.repository.getOrCreateConversation(
+                                                target.userId,
+                                                target.name,
+                                                target.avatar
+                                            )
+                                        if (!convId.isNullOrBlank()) {
+                                            val ok = if (product != null) {
+                                                chatVm.sendProductMessageAwait(convId, product)
+                                            } else {
+                                                chatVm.sendTextMessageAwait(convId, payload.shareText)
+                                            }
+                                            if (ok) sentCount++
                                         }
-                                        sentCount++
                                     }
+                                } catch (_: Exception) {
+                                    // fall through to the failure toast
+                                } finally {
+                                    isSending = false
                                 }
-                                isSending = false
                                 Toast.makeText(
                                     context,
                                     if (sentCount > 0) "تم الإرسال إلى $sentCount ✓" else "تعذر الإرسال",
                                     Toast.LENGTH_SHORT
                                 ).show()
-                                onDismiss()
+                                if (sentCount == targets.size) onDismiss()
                             }
                         },
                         modifier = Modifier

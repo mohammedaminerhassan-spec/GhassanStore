@@ -60,11 +60,12 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 if [ "$DO_BACKUP" = "1" ]; then
   command -v pg_dump >/dev/null 2>&1 || { echo "[migrate] FATAL: pg_dump not found (needed for pre-migration backup)." >&2; exit 1; }
   BACKUP_FILE="$SCRIPT_DIR/backup-pre-migrate-$STAMP.sql"
-  echo "[migrate] 0/46 backup → $BACKUP_FILE"
-  pg_dump "$DATABASE_URL" -F p -f "$BACKUP_FILE"
+  echo "[migrate] 0/49 backup → $BACKUP_FILE"
+  # A large dump must not be cancelled by the server's 30s statement timeout.
+  PGOPTIONS="${PGOPTIONS:-} -c statement_timeout=0" pg_dump "$DATABASE_URL" -F p -f "$BACKUP_FILE"
   echo "[migrate] backup OK ($(wc -c < "$BACKUP_FILE" 2>/dev/null || echo ?) bytes)"
 else
-  echo "[migrate] 0/46 backup SKIPPED (--no-backup)"
+  echo "[migrate] 0/49 backup SKIPPED (--no-backup)"
 fi
 # Filename-based ledger: every file is applied once, no matter how many times
 # the runner is invoked. Before this, each run re-executed the whole chain
@@ -82,6 +83,9 @@ at_end_of_chain=$(psql "$DATABASE_URL" -tAX -c \
                AND EXISTS (SELECT 1 FROM information_schema.columns
                             WHERE table_schema='public' AND table_name='reels'
                               AND column_name='views_last_batch_seq')
+               AND EXISTS (SELECT 1 FROM information_schema.columns
+                            WHERE table_schema='public' AND table_name='merchants'
+                              AND column_name='account_type')
                AND EXISTS (SELECT 1 FROM pg_indexes WHERE indexname='idx_messages_unread')
           THEN 't' ELSE 'f' END")
 if [ "$BASELINE" = "1" ] && [ "$at_end_of_chain" != "t" ]; then
@@ -179,8 +183,11 @@ apply "43/45" "43_reel_moderation_publish_intent.sql" "SELECT count(*) FROM info
 apply "44/45" "44_reel_moderation_claim_lease.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name IN ('moderation_claimed_at','moderation_claim_token')" "2"
 apply "45/46" "45_durable_reel_view_batches.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='reels' AND column_name='views_last_batch_seq' AND data_type='bigint'" "1"
 apply "46/46" "46_product_images_and_seq_hardening.sql" "SELECT count(*) FROM pg_trigger WHERE tgname='trg_products_images_json_sync'" "1"
-apply "47/47" "47_index_and_integrity_safety.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_payments_subscription'" "1"
-apply "48/48" "48_fts_and_unread_index.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_messages_unread'" "1"
-echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 48, including product image synchronisation, conversation sequence hardening, index/integrity safety and FTS trigger scoping."
+apply "47/50" "47_index_and_integrity_safety.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_payments_subscription'" "1"
+apply "48/50" "48_fts_and_unread_index.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_messages_unread'" "1"
+apply "49/50" "49_professional_mode.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='merchants' AND column_name='account_type'" "1"
+apply "50/50" "50_final_index_cleanup.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_merchant'" "1"
+echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 50, including professional-mode account separation and final index cleanup."
+
 
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"

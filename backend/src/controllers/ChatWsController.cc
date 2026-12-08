@@ -16,6 +16,7 @@
 #include "../utils/JsonIn.h"
 #include "../utils/FastJson.h"
 #include "../utils/ModerationRunner.h"
+#include "../utils/MediaCleanup.h"
 #include <sstream>
 #include <algorithm>
 #include <atomic>
@@ -322,33 +323,27 @@ void ChatWsController::periodicCleanup() {
     } catch (...) {}
 }
 bool ChatWsController::checkRateLimit(const std::string& userId){
+    // Kept independently of the connection set: the previous per-connection
+    // counter was erased on disconnect, so reconnecting reset the limit.
+    struct Bucket { std::chrono::steady_clock::time_point at; int count; };
+    static std::mutex rlMutex;
+    static std::unordered_map<std::string, Bucket> buckets;
+    static std::size_t sweepTicks = 0;
     const auto now = std::chrono::steady_clock::now();
-    auto& s = shards_[shardIdx(userId)];
-    std::lock_guard<std::mutex> lk(s.mtx);
-    if (s.users.size() > 5000) {
-        for (auto it = s.users.begin(); it != s.users.end();) {
-            const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second.lastMsgTime).count();
-            if (age > 120 && it->second.conns.empty()) {
-                it = s.users.erase(it);
-            } else {
-                ++it;
-            }
+    std::lock_guard<std::mutex> lk(rlMutex);
+    if ((++sweepTicks % 64U) == 0U && buckets.size() > 20000) {
+        for (auto it = buckets.begin(); it != buckets.end();) {
+            if (std::chrono::duration_cast<std::chrono::seconds>(now - it->second.at).count() > 120)
+                it = buckets.erase(it);
+            else ++it;
         }
     }
-    auto& ud = s.users[userId];
-    if (ud.lastMsgTime.time_since_epoch().count() == 0) {
-        ud.lastMsgTime = now;
-        ud.msgCount = 1;
-        return true;
-    }
-    const auto diff = std::chrono::duration_cast<std::chrono::seconds>(now - ud.lastMsgTime).count();
-    if (diff >= 1) {
-        ud.lastMsgTime = now;
-        ud.msgCount = 1;
-        return true;
-    }
-    if (ud.msgCount >= 20) return false;
-    ++ud.msgCount;
+    auto& b = buckets[userId];
+    if (b.at.time_since_epoch().count() == 0) { b = {now, 1}; return true; }
+    const auto diff = std::chrono::duration_cast<std::chrono::seconds>(now - b.at).count();
+    if (diff >= 1) { b = {now, 1}; return true; }
+    if (b.count >= 20) return false;
+    ++b.count;
     return true;
 }
 void ChatWsController::startHeartbeatOnce() {
@@ -400,6 +395,9 @@ void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, 
     g_liveConns.fetch_add(1, std::memory_order_relaxed);
     startHeartbeatOnce();
     if (g_liveConns.load(std::memory_order_relaxed) > wsMaxConns) overCapacity = true;
+    // The connection may have closed while the ban lookup was in flight; the
+    // close callback already ran, so nobody would ever remove this entry.
+    if (!wsConn->connected()) overCapacity = true;
     if (overCapacity) {
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);
@@ -420,14 +418,12 @@ void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, 
     wsConn->send(jsonCompact(out));
 }
 void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) {
-    std::string auth = req->getHeader("Authorization");
+    // Header only: a bearer token in the query string ends up in nginx and
+    // proxy access logs. Clients that cannot set headers must use a
+    // short-lived, single-use ticket instead.
+    const std::string auth = req->getHeader("Authorization");
     std::string token;
-    if (auth.rfind("Bearer ", 0) == 0) {
-        token = auth.substr(7);
-    } else {
-        token = req->getParameter("token");
-        if (token.empty()) token = req->getParameter("access_token");
-    }
+    if (auth.rfind("Bearer ", 0) == 0) token = auth.substr(7);
     std::string userId;
     if (!token.empty() && g_jwt) {
         userId = g_jwt->verifyAccessToken(token);
@@ -437,6 +433,9 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
         return;
     }
     const bool isAnalytics = req->getPath().find("analytics") != std::string::npos;
+    // The connection belongs to this I/O loop. Every later access to the
+    // connection object must be posted back to it, never to the main loop.
+    trantor::EventLoop* connLoop = trantor::EventLoop::getEventLoopOfCurrentThread();
     bool banKnown = false;
     const bool isBanned = isWsBannedCached(userId, banKnown);
     if (banKnown) {
@@ -450,7 +449,7 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
     }
     // GSA-004 FIX: Ban status is not yet in cache.
     // Fail-closed gate: verify ban in DB BEFORE registering connection or sending 'connected'.
-    const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId, wsConn, isAnalytics]() {
+    const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId, wsConn, isAnalytics, connLoop]() {
         bool banned = true;
         try {
             auto db = g_db ? g_db : drogon::app().getDbClient();
@@ -479,8 +478,8 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
             LOG_WARN << "WS rejected banned user " << userId;
             try {
                 if (wsConn && wsConn->connected()) {
-                    if (auto* loop = drogon::app().getLoop()) {
-                        loop->queueInLoop([wsConn]() {
+                    if (connLoop) {
+                        connLoop->queueInLoop([wsConn]() {
                             try { if (wsConn && wsConn->connected()) wsConn->forceClose(); } catch (...) {}
                         });
                     } else {
@@ -490,8 +489,8 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
             } catch (...) {}
             return;
         }
-        if (auto* loop = drogon::app().getLoop()) {
-            loop->queueInLoop([wsConn, userId, isAnalytics]() {
+        if (connLoop) {
+            connLoop->queueInLoop([wsConn, userId, isAnalytics]() {
                 completeConnection(wsConn, userId, isAnalytics);
             });
         } else {
@@ -797,6 +796,15 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) return;
+                // Private attachments must be uploads owned by the sender.
+                if (!::utils::MediaCleanup::ownsPrivateMedia(db, senderId, mediaUrl) ||
+                    !::utils::MediaCleanup::ownsPrivateMedia(db, senderId, thumbnailUrl)) {
+                    Json::Value err;
+                    err["type"] = "error";
+                    err["code"] = "INVALID_MEDIA";
+                    ChatWsController::sendToUser(senderId, err);
+                    return;
+                }
                 trx = db->newTransaction();
                 if (!trx) return;
                 try { trx->execSqlSync("SET LOCAL statement_timeout='8s'"); } catch (...) {}

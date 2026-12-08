@@ -485,7 +485,7 @@ interface ShopDao {
         FollowerEntity::class,
         NotificationEntity::class
     ],
-    version = 21,
+    version = 22,
     exportSchema = true
 )
 @androidx.room.TypeConverters(Converters::class)
@@ -504,7 +504,7 @@ abstract class ShopDatabase : RoomDatabase() {
                     "ghassanstore_db"
                 )
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22)
                 .addCallback(object : androidx.room.RoomDatabase.Callback() {
                     override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                         super.onOpen(db)
@@ -754,5 +754,16 @@ val MIGRATION_20_21 = object : Migration(20, 21) {
         db.execSQL("ALTER TABLE `merchants` ADD COLUMN `accountType` TEXT NOT NULL DEFAULT 'personal'")
         db.execSQL("ALTER TABLE `merchants` ADD COLUMN `storeDescription` TEXT NOT NULL DEFAULT ''")
         db.execSQL("ALTER TABLE `merchants` ADD COLUMN `storeAddress` TEXT NOT NULL DEFAULT ''")
+    }
+}
+
+val MIGRATION_21_22 = object : Migration(21, 22) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // Legacy non-canonical indexes were created by old migrations in addition
+        // to the ones Room derives from the entity. Room compares the index set
+        // strictly, so upgrading installs failed validation ("Migration didn't
+        // properly handle: messages").
+        db.execSQL("DROP INDEX IF EXISTS `idx_messages_idempotency`")
+        db.execSQL("DROP INDEX IF EXISTS `idx_messages_conv_seq`")
     }
 }

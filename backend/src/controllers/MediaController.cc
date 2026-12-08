@@ -797,6 +797,7 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized);
         cb(r); return;
     }
+    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     const std::string relative = ::utils::MediaCleanup::localRelativePath(::utils::MediaCleanup::privateUrlFor(filename));
     if (relative.empty()) {
         Json::Value e; e["error"] = "invalid filename";
