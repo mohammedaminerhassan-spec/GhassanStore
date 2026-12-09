@@ -20,8 +20,10 @@ import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -205,6 +207,21 @@ object FFmpegEngine {
                         Transformer.Builder(appContext)
                             .setVideoMimeType(MimeTypes.VIDEO_H264)
                             .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                            // Fixed ~1.4 Mbps at <=854x480@30 (~0.135 bits/pixel):
+                            // the encoder default targets gives oversized files
+                            // that stall on mobile links (live complaint:
+                            // reels play-stop-play). 2s GOP keeps mid-file
+                            // joins/seeks cheap for range streaming.
+                            .setEncoderFactory(
+                                DefaultEncoderFactory.Builder(appContext)
+                                    .setRequestedVideoEncoderSettings(
+                                        VideoEncoderSettings.Builder()
+                                            .setBitrate(1_400_000)
+                                            .setiFrameIntervalSeconds(2f)
+                                            .build()
+                                    )
+                                    .build()
+                            )
                             .setPortraitEncodingEnabled(true)
                             .setLooper(mainLooper)
                             .addListener(listener)

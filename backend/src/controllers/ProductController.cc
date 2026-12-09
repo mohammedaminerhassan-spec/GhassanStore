@@ -1221,6 +1221,16 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
     if (auth.rfind("Bearer ",0)==0) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
+    {
+        // Content-changing updates re-schedule paid vision moderation;
+        // cap them like creates (60/h is far above legitimate editing).
+        long long hits = 0;
+        const bool counted = ::utils::RedisCache::instance().incrWithTtl("product:update:" + uid, 3600, hits)
+                          || ::utils::RedisCache::instance().incrLocalWithTtl("product:update:" + uid, 3600, hits);
+        if (!counted || hits > 60) {
+            auto r = ::utils::jsonError("rate_limited"); r->setStatusCode(k429TooManyRequests); cb(r); return;
+        }
+    }
     auto j = ::utils::JsonIn::parseBody(req);
     if (!j) { auto r = ::utils::jsonError("invalid json"); r->setStatusCode(k400BadRequest); cb(r); return; }
     try {

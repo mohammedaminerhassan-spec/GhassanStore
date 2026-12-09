@@ -998,6 +998,10 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
     if (userId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
+    {
+        const std::string ip = requestIp(req);
+        if (rateLimitedIp(ip, accountLimiter) || rateLimitedIp("user:" + userId, accountLimiter)) { cb(tooManyRequests()); return; }
+    }
     auto json = ::utils::JsonIn::parseBody(req);
     if (!json || !json->isObject()) {
         auto r = ::utils::jsonError("invalid_json"); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -1084,6 +1088,12 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
     }
     if (userId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
+    }
+    {
+        // Profile renames fan out to product/reel merchant_name UPDATEs;
+        // without a budget a script can loop this into a write storm.
+        const std::string ip = requestIp(req);
+        if (rateLimitedIp(ip, accountLimiter) || rateLimitedIp("user:" + userId, accountLimiter)) { cb(tooManyRequests()); return; }
     }
     auto json = ::utils::JsonIn::parseBody(req);
     if (!json || !json->isObject()) {

@@ -533,6 +533,16 @@ fun ReelFullScreenItem(
                 // block can release native resources if any setup step fails.
                 val createdPlayer = androidx.media3.exoplayer.ExoPlayer.Builder(context)
                     .setMediaSourceFactory(sourceFactory)
+                    // Reel-tuned buffering: defaults (2.5s/5s) stall constantly
+                    // on variable mobile links. 15s min / 60s max with an 8s
+                    // rebuffer target keeps playback smooth; target bytes
+                    // cap RAM per player (<=3 concurrent via ReelPlayerBudget).
+                    .setLoadControl(
+                        androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                            .setBufferDurationsMs(15_000, 60_000, 2_500, 8_000)
+                            .setTargetBufferBytes(16 * 1024 * 1024)
+                            .build()
+                    )
                     .build()
                 player = createdPlayer
                 createdPlayer.apply {

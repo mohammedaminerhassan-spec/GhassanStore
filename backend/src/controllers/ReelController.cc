@@ -1120,6 +1120,16 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
     if (id.empty() || id.size() > 128) {
         auto r = ::utils::jsonError("invalid_id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
+    {
+        // Content-changing updates re-schedule paid moderation (same
+        // rationale as the create budget; 60/h is far above legit edits).
+        long long hits = 0;
+        const bool counted = ::utils::RedisCache::instance().incrWithTtl("reel:update:" + uid, 3600, hits)
+                          || ::utils::RedisCache::instance().incrLocalWithTtl("reel:update:" + uid, 3600, hits);
+        if (!counted || hits > 60) {
+            auto r = ::utils::jsonError("rate_limited"); r->setStatusCode(k429TooManyRequests); cb(r); return;
+        }
+    }
     auto j = ::utils::JsonIn::parseBody(req);
     if (!j) {
         auto r = ::utils::jsonError("invalid json"); r->setStatusCode(k400BadRequest); cb(r); return;
