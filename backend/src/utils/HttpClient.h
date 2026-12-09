@@ -16,6 +16,7 @@ public:
         long long contentLength = -1;
         std::string body;
         std::string error;
+        std::string contentType;  // populated by head() from response headers
     };
     Response head(const std::string& url, long timeoutSec = 8L);
     Response getRange(const std::string& url, long long start, long long end, long timeoutSec = 8L);
@@ -34,6 +35,7 @@ public:
                             long timeoutSec = 8L);
 private:
     static size_t writeCb(char* ptr, size_t size, size_t nmemb, void* userdata);
+    static size_t headerCb(char* ptr, size_t size, size_t nmemb, void* userdata);
     static void ensureGlobalInit();
     static CURL* getThreadCurl();
     static void applyCommon(CURL* curl, long timeoutSec);

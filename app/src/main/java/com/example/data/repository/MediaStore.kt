@@ -84,7 +84,10 @@ class MediaStore(
             val requestFile: okhttp3.RequestBody =
                 if (onProgress != null) CountingRequestBody(baseBody, onProgress) else baseBody
             val body = okhttp3.MultipartBody.Part.createFormData("file", file.name, requestFile)
-            val response = aiApiService.uploadMedia(if (privateMedia) "private" else "product", body)
+            // Honor the caller's kind (was hard-coded "product": reel/avatar/
+            // comment/chat fallback uploads were registered as product assets
+            // with the wrong quota accounting).
+            val response = aiApiService.uploadMedia(if (privateMedia) "private" else kind, body)
             if (response.isSuccessful) response.body()?.cdn_url else null
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -204,27 +207,42 @@ class MediaStore(
             return DirectOutcome.NotAvailable
         }
         discardTemp()
-        val completed = try {
-            aiApiService.completeMedia(
-                CompleteMediaRequestDto(objectKey = signed.objectKey, sizeBytes = size)
-            )
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            // The bytes are already in the object store; a network error here
-            // only means the confirmation did not arrive. Retry via fallback.
-            return DirectOutcome.NotAvailable
-        }
-        if (!completed.isSuccessful) {
-            // A 409/400 means the signed object is unusable; a 429/5xx means
-            // the completion callback can be retried via the upload endpoint.
-            return if (isTransientUploadFailure(completed.code())) {
-                DirectOutcome.NotAvailable
-            } else {
-                DirectOutcome.Failed("complete ${completed.code()}")
+        // The bytes are already in the object store: retry the completion
+        // callback itself (bounded, backoff) before falling back. The old
+        // code re-uploaded the whole file through the backend on any
+        // transient complete failure, double-charging storage + quota.
+        var completed: retrofit2.Response<com.example.data.ai.dto.CompleteMediaResponseDto>? = null
+        var completeAttempts = 0
+        while (completed == null && completeAttempts < 3) {
+            completeAttempts++
+            completed = try {
+                aiApiService.completeMedia(
+                    CompleteMediaRequestDto(objectKey = signed.objectKey, sizeBytes = size)
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (completeAttempts >= 3) return DirectOutcome.NotAvailable
+                kotlinx.coroutines.delay(600L * completeAttempts)
+                null
+            }
+            if (completed != null && !completed!!.isSuccessful &&
+                isTransientUploadFailure(completed!!.code()) && completeAttempts < 3) {
+                completed = null
+                kotlinx.coroutines.delay(600L * completeAttempts)
             }
         }
-        val url = completed.body()?.cdnUrl?.takeIf { it.isNotBlank() } ?: signed.publicUrl
+        val completedResp = completed ?: return DirectOutcome.NotAvailable
+        if (!completedResp.isSuccessful) {
+            // A 409/400 means the signed object is unusable; a 429/5xx means
+            // the completion callback can be retried via the upload endpoint.
+            return if (isTransientUploadFailure(completedResp.code())) {
+                DirectOutcome.NotAvailable
+            } else {
+                DirectOutcome.Failed("complete ${completedResp.code()}")
+            }
+        }
+        val url = completedResp.body()?.cdnUrl?.takeIf { it.isNotBlank() } ?: signed.publicUrl
         if (url.isBlank()) return DirectOutcome.Failed("complete returned no url")
         return DirectOutcome.Done(url)
     }

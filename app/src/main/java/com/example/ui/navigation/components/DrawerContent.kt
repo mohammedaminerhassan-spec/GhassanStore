@@ -16,7 +16,10 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,8 +41,6 @@ import com.example.ui.viewmodel.ProductViewModel
 @Composable
 fun DrawerContent(
     authViewModel: AuthViewModel,
-    profileViewModel: ProfileViewModel,
-    productViewModel: ProductViewModel,
     user: MerchantEntity?,
     lang: AppLanguage,
     navController: NavHostController,
@@ -50,6 +51,7 @@ fun DrawerContent(
     context: Context
 ) {
     val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
+    var showLogoutConfirm by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -120,15 +122,6 @@ fun DrawerContent(
         )
         if (user?.isProfessional == true) {
             DrawerNavItem(
-                label = Localization.getString("nav_delivery", lang),
-                icon = Icons.Default.LocalShipping,
-                isSelected = currentRoute == Screen.DeliveryCompanies.route,
-                onClick = {
-                    navController.navigate(Screen.DeliveryCompanies.route) { launchSingleTop = true }
-                    onCloseDrawer()
-                }
-            )
-            DrawerNavItem(
                 label = Localization.getString("nav_content", lang),
                 icon = Icons.Default.Dashboard,
                 isSelected = currentRoute == Screen.ContentManagement.route,
@@ -184,10 +177,7 @@ fun DrawerContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(com.example.ui.components.AppRadius.md))
-                    .clickable {
-                        authViewModel.logout()
-                        onCloseDrawer()
-                    }
+                    .clickable { showLogoutConfirm = true }
                     .padding(horizontal = 20.dp, vertical = 14.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -197,6 +187,31 @@ fun DrawerContent(
             }
         }
         Spacer(Modifier.height(8.dp))
+    }
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            containerColor = LocalAppColors.current.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text(Localization.getString("logout", lang), fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground) },
+            text = { Text(Localization.getString("logout_subtitle", lang), style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutConfirm = false
+                        authViewModel.logout()
+                        onCloseDrawer()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text(Localization.getString("logout", lang), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showLogoutConfirm = false }, shape = RoundedCornerShape(12.dp)) {
+                    Text(Localization.getString("cancel", lang))
+                }
+            }
+        )
     }
 }
 @Composable

@@ -186,7 +186,9 @@ void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const
         const std::string s = v.asString();
         if (validToken(s,128) && cand.size() < 200) cand.push_back(s);
     }
-    if (cand.empty() && page > kRankedMaxPage) { cb(err(k400BadRequest, "page_too_deep")); return; }
+    // Page cap applies to BOTH branches: with candidate ids the OFFSET
+    // reached page*size up to 5,000,000 (expensive deep-offset scan).
+    if (page > kRankedMaxPage) { cb(err(k400BadRequest, "page_too_deep")); return; }
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),[uid,page,size,cand](auto&& done){ try{
         const auto quota = aiQuotaCheck(uid, kTrackDailyCap);
         if (quota == QuotaResult::Suspended) { done(::utils::accountSuspendedResponse()); return; }

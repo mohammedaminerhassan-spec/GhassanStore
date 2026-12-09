@@ -254,7 +254,9 @@ fun MerchantProfileScreen(
                 }
             }
             Text(merchantBadgeText, fontSize = 12.sp, color = LocalAppColors.current.success)
-            val displayBio = "تاجر مغربي موثوق على منصة غسان ستور"
+            // Real store description only — the hard-coded slogan claimed
+            // every visited merchant was "trusted" with no basis.
+            val displayBio = merchant?.storeDescription?.takeIf { it.isNotBlank() } ?: "غير محدد"
             Text(
                 text = displayBio,
                 fontSize = 14.sp,
@@ -271,7 +273,7 @@ fun MerchantProfileScreen(
             PrimaryButton(
                 text = if (isFollowing) "متابَع ✓" else "متابعة",
                 onClick = { shopViewModel.toggleFollow(merchantId) },
-                modifier = Modifier.weight(1f).height(42.dp),
+                modifier = Modifier.weight(1f).height(48.dp),
                 icon = if (isFollowing) Icons.Default.Check else Icons.Default.PersonAdd
             )
             OutlinedButton(
@@ -296,7 +298,7 @@ fun MerchantProfileScreen(
                         }
                     }
                 },
-                modifier = Modifier.weight(1f).height(42.dp),
+                modifier = Modifier.weight(1f).height(48.dp),
                 enabled = !isCreatingChat,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
@@ -388,9 +390,9 @@ fun MerchantProfileScreen(
                                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.3f))
                                 val displayPhone = merchant?.phone?.takeIf { it.isNotBlank() } ?: "غير محدد"
                                 StoreInfoRow(Icons.Default.Phone, "رقم الهاتف (واتساب)", displayPhone, Color(0xFF25D366))
-                                val displayResponse = remember(merchant?.id) { prefs.getString("store_response_${merchant?.id}", null) ?: prefs.getString("merchant_response_${merchant?.id}", null) ?: "يرد خلال ساعات" }
+                                val displayResponse = remember(merchant?.id) { prefs.getString("store_response_${merchant?.id}", null) ?: prefs.getString("merchant_response_${merchant?.id}", null) ?: "غير محدد" }
                                 StoreInfoRow(Icons.Default.Schedule, "أوقات الاستجابة", displayResponse, Color(0xFF8B5CF6))
-                                val displayPayment = remember(merchant?.id) { prefs.getString("store_payment_${merchant?.id}", null) ?: prefs.getString("merchant_payment_${merchant?.id}", null) ?: "الدفع عند الاستلام / تحويل بنكي" }
+                                val displayPayment = remember(merchant?.id) { prefs.getString("store_payment_${merchant?.id}", null) ?: prefs.getString("merchant_payment_${merchant?.id}", null) ?: "غير محدد" }
                                 StoreInfoRow(Icons.Default.Payment, "طريقة الدفع", displayPayment, Color(0xFF10B981))
                                 StoreInfoRow(Icons.Default.VerifiedUser, "حالة الحساب", merchantBadgeText, Color(0xFF3B82F6))
                             }

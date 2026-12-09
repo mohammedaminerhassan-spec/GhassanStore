@@ -61,6 +61,17 @@ import androidx.compose.ui.graphics.StrokeCap
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
+private fun formatCommentTime(timestamp: Long): String {
+    if (timestamp <= 0L) return ""
+    val diff = System.currentTimeMillis() - timestamp
+    return when {
+        diff < 60_000 -> "الآن"
+        diff < 3_600_000 -> "${diff / 60_000} دقيقة"
+        diff < 86_400_000 -> "${diff / 3_600_000} ساعة"
+        diff < 604_800_000 -> "${diff / 86_400_000} يوم"
+        else -> java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.getDefault()).format(java.util.Date(timestamp))
+    }
+}
 private fun formatCount(count: Int): String = when {
     count >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fم", count / 1_000_000.0)
     count >= 1_000 -> String.format(java.util.Locale.US, "%.1fك", count / 1_000.0)
@@ -202,7 +213,9 @@ fun ExploreScreen(
                             onCommentsClick = { reelId -> showCommentsForReelId = reelId },
                             onProductClick = onProductClick,
                             onShareClick = { sharePayload = it },
-                            commentCount = if (pageIndex == activePage) activeReelComments.size else 0
+                            // -1 hides the count on non-active pages instead of
+                            // fabricating a "0" that was never measured.
+                            commentCount = if (pageIndex == activePage) activeReelComments.size else -1
                         )
                     }
                 }
@@ -213,7 +226,7 @@ fun ExploreScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter),
-                color = Color(0xFF7C3AED),
+                color = Brand,
                 trackColor = Color.Transparent
             )
         }
@@ -259,9 +272,9 @@ fun ExploreScreen(
             val hasFailed = currentUpload.hasFailed
             val isDone = currentUpload.isDone
             val statusColor = when {
-                hasFailed -> Color(0xFFEF4444)
-                isDone -> Color(0xFF10B981)
-                else -> Color(0xFF10B981)
+                hasFailed -> Error
+                isDone -> Success
+                else -> Success
             }
             Column(
                 modifier = Modifier
@@ -298,7 +311,7 @@ fun ExploreScreen(
                 Icon(
                     imageVector = if (hasFailed) Icons.Default.CloudOff else Icons.Default.CloudUpload,
                     contentDescription = if (hasFailed) "فشل التحميل" else "جارٍ التحميل",
-                    tint = if (hasFailed) Color(0xFFEF4444) else Color.White,
+                    tint = if (hasFailed) Error else Color.White,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -309,7 +322,7 @@ fun ExploreScreen(
                         Icon(
                             imageVector = if (hasFailed) Icons.Default.CloudOff else Icons.Default.CloudUpload,
                             contentDescription = null,
-                            tint = if (hasFailed) Color(0xFFEF4444) else Success,
+                            tint = if (hasFailed) Error else Success,
                             modifier = Modifier.size(36.dp)
                         )
                     },
@@ -381,7 +394,7 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
                     .background(
                         Brush.radialGradient(
                             colors = listOf(
-                                Color(0xFF7C3AED).copy(alpha = 0.35f),
+                                Brand.copy(alpha = 0.35f),
                                 Color.Transparent
                             )
                         ),
@@ -393,7 +406,7 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
                     modifier = Modifier
                         .size(88.dp)
                         .background(
-                            Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFF4F46E5))),
+                            Brush.linearGradient(listOf(Brand, Color(0xFF4F46E5))),
                             CircleShape
                         ),
                     contentAlignment = Alignment.Center
@@ -422,7 +435,7 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
             if (onRefresh != null) {
                 Button(
                     onClick = onRefresh,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
@@ -930,7 +943,7 @@ fun ReelFullScreenItem(
             ReelActionButton(
                 icon = Icons.Outlined.ChatBubbleOutline,
                 tint = Color.White,
-                label = formatCount(commentCount),
+                label = if (commentCount >= 0) formatCount(commentCount) else "",
                 actionLabel = "التعليقات",
                 onClick = { onCommentsClick(reel.id) },
                 testTag = "reel_comments_button_${reel.id}"
@@ -1002,7 +1015,7 @@ fun ReelFullScreenItem(
                     .fillMaxWidth()
                     .height(2.dp)
                     .align(Alignment.BottomCenter),
-                color = Color(0xFF8B5CF6),
+                color = BrandLight,
                 trackColor = Color.White.copy(alpha = 0.2f),
                 strokeCap = StrokeCap.Round
             )
@@ -1210,17 +1223,24 @@ fun ReelCommentsSheet(
                                     )
                                     val isMine = comment.merchantId == sessionUser?.id
                                     if (isMine) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = "حذف",
-                                            tint = Error.copy(alpha = 0.7f),
+                                        // 48dp touch target (was a bare 14dp icon:
+                                        // routinely mis-tapped next to the text).
+                                        Box(
                                             modifier = Modifier
-                                                .size(14.dp)
+                                                .size(48.dp)
                                                 .clickable(
                                                     interactionSource = remember { MutableInteractionSource() },
                                                     indication = null
-                                                ) { viewModel.deleteCommentFromReel(comment.id) }
-                                        )
+                                                ) { viewModel.deleteCommentFromReel(comment.id) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "حذف",
+                                                tint = Error.copy(alpha = 0.7f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 Spacer(Modifier.height(3.dp))
@@ -1249,28 +1269,14 @@ fun ReelCommentsSheet(
                                     )
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "قبل لحظات",
-                                        fontSize = 11.sp,
-                                        color = LocalAppColors.current.onSurfaceDim
-                                    )
-                                    Text(
-                                        text = "إعجاب",
-                                        fontSize = 11.sp,
-                                        color = LocalAppColors.current.onSurfaceDim,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        text = "رد",
-                                        fontSize = 11.sp,
-                                        color = LocalAppColors.current.onSurfaceDim,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
+                                // Real relative time from the entity timestamp.
+                                // (Was a hardcoded "قبل لحظات" on every comment,
+                                // plus dead إعجاب/رد affordances with no backend.)
+                                Text(
+                                    text = formatCommentTime(comment.timestamp),
+                                    fontSize = 11.sp,
+                                    color = LocalAppColors.current.onSurfaceDim
+                                )
                             }
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1399,10 +1405,12 @@ fun ReelCommentsSheet(
                                         val text = commentText.trim()
                                         val img = attachedImageUri
                                         focusManager.clearFocus()
-                                        viewModel.addCommentToReel(reelId, text, img) {
-                                            commentText = ""
-                                            attachedImageUri = null
-                                        }
+                                        // Clear BEFORE sending: clearing only in
+                                        // onComplete let a fast second tap/IME-send
+                                        // duplicate the same comment.
+                                        commentText = ""
+                                        attachedImageUri = null
+                                        viewModel.addCommentToReel(reelId, text, img)
                                     }
                                 }
                             }
@@ -1436,10 +1444,9 @@ fun ReelCommentsSheet(
                             val text = commentText.trim()
                             val img = attachedImageUri
                             focusManager.clearFocus()
-                            viewModel.addCommentToReel(reelId, text, img) {
-                                commentText = ""
-                                attachedImageUri = null
-                            }
+                            commentText = ""
+                            attachedImageUri = null
+                            viewModel.addCommentToReel(reelId, text, img)
                         }
                     )
                 }
@@ -1462,7 +1469,7 @@ fun AudioEqualizerSimulator(isPlaying: Boolean) {
             values.forEachIndexed { index, value ->
                 val barHeight = size.height * value
                 drawRoundRect(
-                    color = Color(0xFF8B5CF6).copy(alpha = 0.5f),
+                    color = BrandLight.copy(alpha = 0.5f),
                     topLeft = androidx.compose.ui.geometry.Offset(index * (barWidth + gap), size.height - barHeight),
                     size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(1f, 1f)
@@ -1519,7 +1526,7 @@ fun AudioEqualizerSimulator(isPlaying: Boolean) {
         values.forEachIndexed { index, value ->
             val barHeight = size.height * value
             drawRoundRect(
-                color = Color(0xFF8B5CF6),
+                color = BrandLight,
                 topLeft = androidx.compose.ui.geometry.Offset(index * (barWidth + gap), size.height - barHeight),
                 size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(1f, 1f)

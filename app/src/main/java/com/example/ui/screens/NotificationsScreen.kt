@@ -1,4 +1,5 @@
 package com.example.ui.screens
+import android.widget.Toast
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -34,8 +35,8 @@ import com.example.ui.viewmodel.InAppNotification
 import com.example.ui.viewmodel.NotificationViewModel
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlinx.coroutines.launch
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import com.example.ui.viewmodel.NotificationIntelligenceViewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationsScreen(
@@ -44,6 +45,17 @@ fun NotificationsScreen(
     onNotificationClick: (InAppNotification) -> Unit = {}
 ) {
     val rawNotifications by notificationViewModel.notifications.collectAsStateWithLifecycle(initialValue = emptyList())
+    val notifError by notificationViewModel.error.collectAsStateWithLifecycle()
+    val notifScope = rememberCoroutineScope()
+    val notifContext = androidx.compose.ui.platform.LocalContext.current
+    // Surface delete/load failures (the screen never collected `error`, so a
+    // failed swipe-delete vanished silently and left a ghost row).
+    LaunchedEffect(notifError) {
+        notifError?.let {
+            Toast.makeText(notifContext, it, Toast.LENGTH_SHORT).show()
+            notificationViewModel.clearError()
+        }
+    }
     val notifications = remember(rawNotifications) {
         rawNotifications.map { dto ->
             val rawTs = dto.eventAt
@@ -64,8 +76,6 @@ fun NotificationsScreen(
         }
     }
     LaunchedEffect(Unit) { notificationViewModel.fetchNotifications() }
-    val aiViewModel: NotificationIntelligenceViewModel = hiltViewModel()
-    val aiState by aiViewModel.state.collectAsStateWithLifecycle()
     val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
     var selectedFilter by remember { mutableStateOf("الكل") }
     val filters = listOf("الكل", "متابعات", "إعجابات", "تعليقات", "رسائل", "طلبات")
@@ -239,13 +249,20 @@ fun NotificationsScreen(
                 }
             }
         } else {
-            val today = filteredNotifications.filter {
-                val cal = Calendar.getInstance()
-                val notifCal = Calendar.getInstance().also { c -> c.timeInMillis = it.timestamp }
-                cal.get(Calendar.YEAR) == notifCal.get(Calendar.YEAR) &&
-                    cal.get(Calendar.DAY_OF_YEAR) == notifCal.get(Calendar.DAY_OF_YEAR)
+            // Single-pass remembered partition (was: Calendar per item per
+            // recomposition + `it !in today` linear scans = O(n²) jank).
+            val (today, older) = remember(filteredNotifications) {
+                val nowCal = Calendar.getInstance()
+                val nowYear = nowCal.get(Calendar.YEAR)
+                val nowDay = nowCal.get(Calendar.DAY_OF_YEAR)
+                val t = mutableListOf<InAppNotification>()
+                val o = mutableListOf<InAppNotification>()
+                for (n in filteredNotifications) {
+                    val c = Calendar.getInstance().also { it.timeInMillis = n.timestamp }
+                    if (c.get(Calendar.YEAR) == nowYear && c.get(Calendar.DAY_OF_YEAR) == nowDay) t.add(n) else o.add(n)
+                }
+                t to o
             }
-            val older = filteredNotifications.filter { it !in today }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -268,14 +285,20 @@ fun NotificationsScreen(
                         )
                     }
                     items(today, key = { it.id }) { notif ->
+                val dismissStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = {
                         if (it == SwipeToDismissBoxValue.EndToStart || it == SwipeToDismissBoxValue.StartToEnd) {
-                            notificationViewModel.deleteNotification(notif.id)
+                            notificationViewModel.deleteNotification(notif.id) { ok ->
+                                // Server refused: un-dismiss the row instead of
+                                // leaving an invisible-but-present ghost.
+                                if (!ok) notifScope.launch { dismissStateHolder.value?.reset() }
+                            }
                             true
                         } else false
                     }
                 )
+                LaunchedEffect(dismissState) { dismissStateHolder.value = dismissState }
                 SwipeToDismissBox(
                     state = dismissState,
                     backgroundContent = { SwipeBackground(dismissState) }
@@ -300,14 +323,20 @@ fun NotificationsScreen(
                         )
                     }
                     items(older, key = { it.id }) { notif ->
+                val dismissStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = {
                         if (it == SwipeToDismissBoxValue.EndToStart || it == SwipeToDismissBoxValue.StartToEnd) {
-                            notificationViewModel.deleteNotification(notif.id)
+                            notificationViewModel.deleteNotification(notif.id) { ok ->
+                                // Server refused: un-dismiss the row instead of
+                                // leaving an invisible-but-present ghost.
+                                if (!ok) notifScope.launch { dismissStateHolder.value?.reset() }
+                            }
                             true
                         } else false
                     }
                 )
+                LaunchedEffect(dismissState) { dismissStateHolder.value = dismissState }
                 SwipeToDismissBox(
                     state = dismissState,
                     backgroundContent = { SwipeBackground(dismissState) }

@@ -39,7 +39,14 @@ bool metricsPeerAllowed(const std::string& ip) {
 }
 bool forwardedAllPrivate(const drogon::HttpRequestPtr& req) {
     const std::string xff = req->getHeader("x-forwarded-for");
-    if (xff.empty()) return true;
+    if (xff.empty()) {
+        // No forwarded chain: trust only a directly-local scraper. A
+        // private-RFC1918 peer *without* XFF means the front proxy stripped
+        // it — any internet client reaching that proxy would then pass the
+        // peer check, so refuse. (nginx sets XFF on /metrics, line 170.)
+        const std::string peer = req->peerAddr().toIp();
+        return peer == "::1" || peer == "127.0.0.1" || peer.rfind("127.", 0) == 0;
+    }
     if (xff.size() > 512) return false;
     size_t pos = 0;
     while (pos <= xff.size()) {

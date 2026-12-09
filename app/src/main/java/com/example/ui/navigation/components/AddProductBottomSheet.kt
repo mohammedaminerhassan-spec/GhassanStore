@@ -96,9 +96,9 @@ fun AddProductBottomSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(72.dp)
-                        .shadow(8.dp, RoundedCornerShape(20.dp), ambientColor = Color(0xFF6366F1).copy(0.3f))
+                        .shadow(8.dp, RoundedCornerShape(20.dp), ambientColor = Accent.copy(0.3f))
                         .clip(RoundedCornerShape(20.dp))
-                        .background(Brush.linearGradient(listOf(Color(0xFF6366F1), Color(0xFF8B5CF6))))
+                        .background(Brush.linearGradient(listOf(Accent, BrandLight)))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                             onDismiss()
                             navController.navigate(Screen.ReelEditor.route) { launchSingleTop = true }

@@ -51,6 +51,7 @@ fun MerchantsScreen(
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
+    val colors = LocalAppColors.current
     val allMerchants by viewModel.allMerchants.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
@@ -100,11 +101,16 @@ fun MerchantsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
+                    // Theme-aware hero band: the hard-coded violet gradient
+                    // rendered dark even in light mode.
                     Brush.verticalGradient(
-                        colors = listOf(
+                        colors = if (colors.isDark) listOf(
                             Color(0xFF1A0A3D),
                             Color(0xFF2D1B69).copy(alpha = 0.3f),
-                            LocalAppColors.current.background
+                            colors.background
+                        ) else listOf(
+                            colors.surfaceVariant,
+                            colors.background
                         )
                     )
                 )
@@ -115,7 +121,7 @@ fun MerchantsScreen(
                     "المتاجر",
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 24.sp,
-                    color = Color.White
+                    color = if (colors.isDark) Color.White else colors.onBackground
                 )
                 Text(
                     "استكشف التجار والمحلات",
@@ -351,7 +357,7 @@ private fun MerchantCard(
                             containerColor = if (isFollowing) colors.surfaceVariant else Purple1,
                             contentColor = if (isFollowing) colors.onSurface else Color.White
                         ),
-                        modifier = Modifier.height(36.dp)
+                        modifier = Modifier.height(48.dp)
                     ) {
                         Text(
                             text = if (isFollowing) "متابَع ✓" else "متابعة",

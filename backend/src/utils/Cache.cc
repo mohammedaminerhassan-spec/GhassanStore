@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <trantor/utils/Logger.h>
@@ -629,6 +630,37 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
 #else
     return false;
 #endif
+}
+
+bool RedisCache::incrLocalWithTtl(const std::string& key, int ttlSec, long long& out) {
+    if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
+    static std::mutex mtx;
+    static std::unordered_map<std::string, std::pair<std::chrono::steady_clock::time_point, long long>> buckets;
+    static unsigned long long sweepTicks = 0;
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lk(mtx);
+    // Bounded map: periodic sweep of expired windows; a full map refuses new
+    // keys (returns false) so callers fail closed instead of growing forever.
+    if (buckets.size() > 20000 && (++sweepTicks % 64U == 0U)) {
+        for (auto it = buckets.begin(); it != buckets.end();) {
+            if (now - it->second.first > std::chrono::seconds(ttlSec) * 3) it = buckets.erase(it);
+            else ++it;
+        }
+    }
+    auto it = buckets.find(key);
+    if (it == buckets.end()) {
+        if (buckets.size() >= 20000) return false;
+        buckets.emplace(key, std::make_pair(now, 1LL));
+        out = 1;
+        return true;
+    }
+    if (now - it->second.first > std::chrono::seconds(ttlSec)) {
+        it->second = std::make_pair(now, 1LL);
+        out = 1;
+        return true;
+    }
+    out = ++it->second.second;
+    return true;
 }
 
 ReelViewRecordResult RedisCache::recordReelViewIfNew(

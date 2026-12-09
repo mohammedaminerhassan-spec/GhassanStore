@@ -137,6 +137,8 @@ bool presignForMethod(const PresignConfig& config,
                        const std::string& method,
                        const std::string& objectKey,
                        int expiresSeconds,
+                       const std::string& contentType,
+                       long long contentLength,
                        std::string& url,
                        std::string& error)
 {
@@ -165,6 +167,22 @@ bool presignForMethod(const PresignConfig& config,
     const std::string scope = date + "/" + config.region + "/" + config.service + "/aws4_request";
     const std::string credential = config.accessKeyId + "/" + scope;
 
+    // Signed headers. PUTs are bound to the declared content length and
+    // content type (header names sorted per SigV4) so the signature holder
+    // cannot PUT a different size/type to the signed key; other methods
+    // sign the host only. The client must send exactly these values.
+    std::string canonicalHeaders;
+    std::string signedHeaders;
+    if (contentLength > 0) {
+        canonicalHeaders = "content-length:" + std::to_string(contentLength) + "\n"
+                         + "content-type:" + contentType + "\n"
+                         + "host:" + host + "\n";
+        signedHeaders = "content-length;content-type;host";
+    } else {
+        canonicalHeaders = "host:" + host + "\n";
+        signedHeaders = "host";
+    }
+
     // Canonical query string: the X-Amz parameters, sorted by name.
     // The first two parameters are one literal: "literal" + "literal" is
     // not a valid expression, only "literal" + std::string is.
@@ -173,11 +191,12 @@ bool presignForMethod(const PresignConfig& config,
         uriEncode(credential, false) + "&" +
         "X-Amz-Date=" + amzDate + "&" +
         "X-Amz-Expires=" + std::to_string(expiresSeconds) + "&" +
-        "X-Amz-SignedHeaders=host";
-
-    // Canonical headers. The host header is the only one that is signed.
-    const std::string canonicalHeaders = "host:" + host + "\n";
-    const std::string signedHeaders = "host";
+        // Per SigV4 the canonical query value is percent-encoded (';'
+        // becomes %3B). Signing the raw semicolons made S3/Neon reject
+        // every multi-header PUT with SignatureDoesNotMatch (verified
+        // live 2026-12-09) — host-only signing worked before P1-01
+        // added content-length/content-type binding.
+        "X-Amz-SignedHeaders=" + uriEncode(signedHeaders, false);
 
     const std::string canonicalRequest = method + "\n" + canonicalUri + "\n" + canonicalQuery + "\n" +
                                          canonicalHeaders + "\n" + signedHeaders + "\n" +
@@ -258,7 +277,14 @@ bool Presigner::presignPut(const std::string& objectKey,
         error = "file_too_large";
         return false;
     }
-    if (!presignForMethod(config_, "PUT", objectKey, config_.expiresSeconds, out.uploadUrl, error))
+    if (contentType.empty() || contentType.size() > 128 ||
+        contentType.find('\r') != std::string::npos || contentType.find('\n') != std::string::npos) {
+        error = "invalid_content_type";
+        return false;
+    }
+    // maxBytes is the exact declared size from the caller (the same value
+    // reserved in the quota/DB row), so sign it as the binding length.
+    if (!presignForMethod(config_, "PUT", objectKey, config_.expiresSeconds, contentType, maxBytes, out.uploadUrl, error))
         return false;
     out.objectKey = objectKey;
     out.publicUrl = publicUrl(objectKey);
@@ -284,7 +310,7 @@ bool Presigner::presignDelete(const std::string& objectKey, std::string& url, st
         error = "invalid_object_key";
         return false;
     }
-    return presignForMethod(config_, "DELETE", objectKey, config_.expiresSeconds, url, error);
+    return presignForMethod(config_, "DELETE", objectKey, config_.expiresSeconds, "", -1, url, error);
 }
 
 bool Presigner::presignHead(const std::string& objectKey, std::string& url, std::string& error) const
@@ -300,7 +326,7 @@ bool Presigner::presignHead(const std::string& objectKey, std::string& url, std:
         error = "invalid_object_key";
         return false;
     }
-    return presignForMethod(config_, "HEAD", objectKey, config_.expiresSeconds, url, error);
+    return presignForMethod(config_, "HEAD", objectKey, config_.expiresSeconds, "", -1, url, error);
 }
 
 bool Presigner::presignGet(const std::string& objectKey, std::string& url, std::string& error) const
@@ -316,7 +342,7 @@ bool Presigner::presignGet(const std::string& objectKey, std::string& url, std::
         error = "invalid_object_key";
         return false;
     }
-    return presignForMethod(config_, "GET", objectKey, config_.expiresSeconds, url, error);
+    return presignForMethod(config_, "GET", objectKey, config_.expiresSeconds, "", -1, url, error);
 }
 
 std::string Presigner::publicUrl(const std::string& objectKey) const

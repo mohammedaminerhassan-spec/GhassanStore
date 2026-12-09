@@ -97,21 +97,26 @@ class NotificationViewModel @Inject constructor(
             }
         }
     }
-    fun deleteNotification(notificationId: String) {
+    fun deleteNotification(notificationId: String, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
             try {
                 when (val result = notificationRepository.deleteNotification(notificationId)) {
                     is Result.Success -> {
                         _notifications.value = _notifications.value.filter { it.id != notificationId }
                         _unreadCount.value = _notifications.value.count { !it.isRead }
+                        onResult?.invoke(true)
                     }
-                    is Result.Error -> _error.value = result.error.message ?: "تعذر حذف الإشعار"
-                    else -> {}
+                    is Result.Error -> {
+                        _error.value = result.error.message ?: "تعذر حذف الإشعار"
+                        onResult?.invoke(false)
+                    }
+                    else -> onResult?.invoke(false)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
                 _error.value = "تعذر حذف الإشعار"
+                onResult?.invoke(false)
             }
         }
     }

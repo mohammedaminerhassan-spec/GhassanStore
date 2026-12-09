@@ -117,12 +117,26 @@ class SocialStore(
     }
     suspend fun deleteComment(commentId: String) {
         val reelId = try { shopDao.getCommentById(commentId)?.reelId.orEmpty() } catch (_: Exception) { "" }
-        if (reelId.isNotBlank()) {
-            try { aiApiService.deleteReelComment(reelId, commentId) } catch (_: Exception) { }
+        if (reelId.isBlank()) {
+            shopDao.deleteCommentById(commentId)
+            return
         }
-        shopDao.deleteCommentById(commentId)
+        // Delete locally ONLY after the server confirms: the old code deleted
+        // unconditionally, so a failed request silently resurrected the
+        // comment on the next sync while the UI claimed it was gone.
+        val resp = try {
+            aiApiService.deleteReelComment(reelId, commentId)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { null }
+        if (resp?.isSuccessful == true) {
+            shopDao.deleteCommentById(commentId)
+        }
     }
     suspend fun toggleReelLike(reelId: String, productId: String?, isLikedNow: Boolean? = null) {
+        // Snapshot pre-toggle state so a failed server call can roll the
+        // optimistic update back instead of diverging forever (offline/401).
+        val wasLiked = session.isReelLiked(reelId)
+        val prevCount = shopDao.getReelById(reelId)?.likesCount
         val liked: Boolean = session.applyLikeLocal(reelId, isLikedNow)
         val reel = shopDao.getReelById(reelId)
         if (reel != null) {
@@ -130,6 +144,10 @@ class SocialStore(
             shopDao.updateReelLikes(reelId, newCount)
         }
         appScope.launch(Dispatchers.IO) {
+            val rollback: suspend () -> Unit = {
+                session.applyLikeLocal(reelId, wasLiked)
+                if (prevCount != null) shopDao.updateReelLikes(reelId, prevCount)
+            }
             try {
                 likeMutex.withLock {
                     val resp = aiApiService.likeReel(
@@ -139,9 +157,15 @@ class SocialStore(
                     val serverCount = resp.body()?.likesCount
                     if (resp.isSuccessful && serverCount != null) {
                         shopDao.updateReelLikes(reelId, serverCount)
+                    } else {
+                        rollback()
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                rollback()
+            }
         }
     }
     fun isReelLiked(reelId: String): Boolean = session.isReelLiked(reelId)
@@ -160,6 +184,12 @@ class SocialStore(
     }
     suspend fun persistFollow(targetId: String, follow: Boolean) {
         val myId = session.currentUserValue()?.id ?: return
+        // Pre-toggle snapshot for rollback (the Room row is the source the
+        // following-ids collector reads, so rolling it back fixes the UI too).
+        val wasFollowing = try {
+            shopDao.getFollowingIds(myId).first().contains(targetId)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { !follow }
         if (follow) {
             shopDao.insertFollower(
                 com.example.data.database.FollowerEntity(
@@ -172,18 +202,34 @@ class SocialStore(
             shopDao.removeFollower(myId, targetId)
         }
         appScope.launch(Dispatchers.IO) {
-            try {
+            val ok = try {
                 if (follow) {
                     aiApiService.followUser(
                         com.example.data.ai.dto.FollowRequestDto(
                             followingId = targetId,
                             userId = myId
                         )
-                    )
+                    ).isSuccessful
                 } else {
-                    aiApiService.unfollowUser(targetId)
+                    aiApiService.unfollowUser(targetId).isSuccessful
                 }
-            } catch (_: Exception) {}
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (_: Exception) { false }
+            if (!ok) {
+                try {
+                    if (wasFollowing) {
+                        shopDao.insertFollower(
+                            com.example.data.database.FollowerEntity(
+                                id = "${myId}_$targetId",
+                                followerId = myId,
+                                followingId = targetId
+                            )
+                        )
+                    } else {
+                        shopDao.removeFollower(myId, targetId)
+                    }
+                } catch (_: Exception) {}
+            }
         }
     }
 }

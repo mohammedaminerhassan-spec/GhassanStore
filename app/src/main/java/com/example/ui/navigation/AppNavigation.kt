@@ -103,8 +103,6 @@ fun AppNavigation() {
                 ) {
                     DrawerContent(
                         authViewModel = authViewModel,
-                        profileViewModel = profileViewModel,
-                        productViewModel = productViewModel,
                         user = user,
                         lang = lang,
                         navController = navController,
@@ -146,7 +144,6 @@ fun AppNavigation() {
                         AppBottomNavigation(
                             navController = navController,
                             currentRoute = currentRoute,
-                            unreadNotifCount = unreadNotifCount,
                             lang = lang,
                             isProfessional = user?.isProfessional == true,
                             onAddClick = { showAddDialog = true }
@@ -735,12 +732,6 @@ LaunchedEffect(user, currentRoute) {
                             }
                         )
                     }
-                    composable(Screen.DeliveryCompanies.route) {
-                        DeliveryCompaniesScreen(
-                            lang = lang,
-                            onBack = { navController.popBackStack() }
-                        )
-                    }
                     composable(Screen.CategoriesBrowser.route) {
                         CategoriesBrowserScreen(
                             productViewModel = productViewModel,
@@ -801,7 +792,6 @@ LaunchedEffect(user, currentRoute) {
 fun AppBottomNavigation(
     navController: NavHostController,
     currentRoute: String?,
-    unreadNotifCount: Int = 0,
     lang: AppLanguage = AppLanguage.ARABIC,
     isProfessional: Boolean = false,
     onAddClick: () -> Unit = {},
@@ -935,16 +925,5 @@ fun AppBottomNavigation(
         )
     }
 }
-fun launchWhatsAppSupport(context: Context) {
-    val phone = com.example.core.common.SupportContact.WHATSAPP_NUMBER
-    val msg = "مرحباً، أود الاستفسار عن الدعم الفني لتطبيق Ghassanstore."
-    try {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            data = android.net.Uri.parse(
-                "https://api.whatsapp.com/send?phone=$phone&text=${java.net.URLEncoder.encode(msg, "UTF-8")}"
-            )
-        }
-        context.startActivity(intent)
-    } catch (e: Exception) {
-    }
-}
+// (Duplicate launchWhatsAppSupport copy removed — the live one used by the
+// drawer is DrawerContent.kt's, in the components package.)

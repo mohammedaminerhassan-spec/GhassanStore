@@ -93,6 +93,7 @@ class AuthViewModel @Inject constructor(
         }
     }
     fun loginWithEmail(email: String, password: String) {
+        if (_isLoading.value) return // single-flight: parallel attempts race _loginResult
         _isLoading.value = true
         _error.value = null
         viewModelScope.launch {
@@ -117,7 +118,7 @@ class AuthViewModel @Inject constructor(
                     registerPushTokenForCurrentUser()
                     refreshPremiumStatus()
                 }
-            } catch (_: Exception) {
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {
                 _error.value = Localization.getString("error_network", _appLanguage.value)
             } finally {
                 _isLoading.value = false
@@ -147,6 +148,7 @@ class AuthViewModel @Inject constructor(
         }
     }
     fun googleSignIn(idToken: String, email: String, name: String, avatarUrl: String) {
+        if (_isLoading.value) return
         _isLoading.value = true
         _error.value = null
         viewModelScope.launch {
@@ -164,7 +166,7 @@ class AuthViewModel @Inject constructor(
                     _loginResult.value = null
                     _error.value = Localization.getString("error_login", _appLanguage.value)
                 }
-            } catch (_: Exception) {
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {
                 _loginResult.value = null
                 _error.value = Localization.getString("error_network", _appLanguage.value)
             } finally {
@@ -173,6 +175,7 @@ class AuthViewModel @Inject constructor(
         }
     }
     fun facebookSignIn(firebaseIdToken: String) {
+        if (_isLoading.value) return
         _isLoading.value = true
         _error.value = null
         viewModelScope.launch {
@@ -187,7 +190,7 @@ class AuthViewModel @Inject constructor(
                     _loginResult.value = null
                     _error.value = Localization.getString("error_login", _appLanguage.value)
                 }
-            } catch (_: Exception) {
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {
                 _loginResult.value = null
                 _error.value = Localization.getString("error_network", _appLanguage.value)
             } finally {
@@ -196,6 +199,7 @@ class AuthViewModel @Inject constructor(
         }
     }
     fun signupWithEmail(email: String, name: String, phone: String, password: String) {
+        if (_isLoading.value) return
         _isLoading.value = true
         _error.value = null
         viewModelScope.launch {
@@ -217,7 +221,7 @@ class AuthViewModel @Inject constructor(
                     registerPushTokenForCurrentUser()
                     refreshPremiumStatus()
                 }
-            } catch (_: Exception) {
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {
                 _error.value = Localization.getString("error_network", _appLanguage.value)
             } finally {
                 _isLoading.value = false
@@ -244,7 +248,7 @@ class AuthViewModel @Inject constructor(
                 val sent = authRepository.requestPasswordReset(email)
                 _otpSent.value = if (sent) email else null
                 _passwordResetResult.value = sent
-            } catch (e: Exception) {
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 _error.value = e.message
                 _passwordResetResult.value = false
             } finally {
@@ -252,20 +256,25 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-    fun verifyPasswordReset(email: String, code: String) {
+    // Suspend + Boolean result: the old fire-and-forget launch returned
+    // instantly, so the phone path in ForgotPasswordFlow advanced to step 3
+    // unconditionally (even when the backend rejected the code). Callers in
+    // a coroutine can now branch on the verdict; the flow is still updated
+    // for effect-driven callers.
+    suspend fun verifyPasswordReset(email: String, code: String): Boolean {
         _passwordResetVerified.value = null
-        viewModelScope.launch {
-            _isLoading.value = true
-            try {
-                val valid = authRepository.verifyPasswordReset(email, code)
-                if (valid) _verificationCode = code
-                _passwordResetVerified.value = valid
-            } catch (e: Exception) {
-                _error.value = e.message
-                _passwordResetVerified.value = false
-            } finally {
-                _isLoading.value = false
-            }
+        _isLoading.value = true
+        try {
+            val valid = authRepository.verifyPasswordReset(email, code)
+            if (valid) _verificationCode = code
+            _passwordResetVerified.value = valid
+            return valid
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            _error.value = e.message
+            _passwordResetVerified.value = false
+            return false
+        } finally {
+            _isLoading.value = false
         }
     }
     fun updatePassword(email: String, newPassword: String) {
@@ -276,7 +285,7 @@ class AuthViewModel @Inject constructor(
                 val success = authRepository.updatePassword(email, _verificationCode, newPassword)
                 if (success) _verificationCode = ""
                 _passwordUpdateResult.value = success
-            } catch (e: Exception) {
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 _error.value = e.message
                 _passwordUpdateResult.value = false
             } finally {
@@ -310,7 +319,7 @@ class AuthViewModel @Inject constructor(
                     _signupResult.value = null
                     _error.value = null
                 }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 _error.value = e.message
                 _accountDeleted.value = false
             } finally {
@@ -323,6 +332,11 @@ class AuthViewModel @Inject constructor(
         _signupResult.value = null
         _error.value = null
         _otpSent.value = null
+        // Sticky reset outcomes made re-entering ForgotPassword jump
+        // straight to step 3 / auto-login with an empty password.
+        _passwordResetResult.value = null
+        _passwordResetVerified.value = null
+        _passwordUpdateResult.value = null
     }
     suspend fun activateProfessionalMode(
         storeName: String,

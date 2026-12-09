@@ -56,7 +56,6 @@ sealed class Screen(val route: String) {
     }
     object ContentManagement : Screen("content_management")
     object AddProduct : Screen("add_product")
-    object DeliveryCompanies : Screen("delivery_companies")
     object BarcodeDetail : Screen("barcode_detail/{productId}") {
         fun createRoute(productId: String) = "barcode_detail/${Uri.encode(productId)}"
     }

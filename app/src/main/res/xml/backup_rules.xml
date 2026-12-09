@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- Only non-sensitive UI preferences may be backed up. -->
+    <!-- Include-only: ONLY the non-sensitive UI preferences are backed up.
+         Everything else (encrypted session store, databases, files) is
+         excluded by omission. Explicit <exclude> entries for paths that
+         are not included are invalid here (FullBackupContent lint). -->
     <include domain="sharedpref" path="ghassanstore_ui_prefs.xml" />
-    <!-- Defence in depth: never back up the encrypted session store or DBs. -->
-    <exclude domain="sharedpref" path="ghassanstore_secure_prefs.xml" />
-    <exclude domain="database" path="." />
-    <exclude domain="file" path="." />
-    <exclude domain="external" path="." />
 </full-backup-content>

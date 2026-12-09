@@ -132,6 +132,18 @@ class ChatWebSocketClient @Inject constructor(
         generation.incrementAndGet()
         doConnect()
     }
+    // Process-lifetime entry point (MainActivity on login, ChatInboxPersister
+    // after a silent refresh): call signaling must not depend on
+    // ChatViewModel ever being created. Idempotent while already connected.
+    fun connectDefault() {
+        val base = com.example.BuildConfig.BASE_URL.trimEnd('/')
+        val wsBase = when {
+            base.startsWith("https://") -> base.replaceFirst("https://", "wss://")
+            base.startsWith("http://") -> base.replaceFirst("http://", "ws://")
+            else -> "wss://api.ghassanstore.ma"
+        }
+        connect("$wsBase/api/v1/ws/chat")
+    }
     private fun doConnect() {
         try {
         webSocket?.close(1000, "Reconnecting")

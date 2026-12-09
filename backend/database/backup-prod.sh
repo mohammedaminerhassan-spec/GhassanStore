@@ -36,6 +36,11 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 BACKUP_DIR="${BACKUP_DIR:-$SCRIPT_DIR/backups}"
 MEDIA_DIR="${MEDIA_DIR:-$SCRIPT_DIR/../uploads}"
 RETENTION="${RETENTION:-14}"
+# RETENTION=0 would make the tail below delete EVERY dump including the one
+# just written; refuse anything that is not a positive integer.
+case "$RETENTION" in
+  ''|*[!0-9]*|0) echo "[backup] FATAL: RETENTION must be a positive integer (got '$RETENTION')." >&2; exit 1 ;;
+esac
 mkdir -p "$BACKUP_DIR"
 DB_SHAPE=$(printf '%s' "$DATABASE_URL" | sed -e 's#://[^@]*@#://***@#' -e 's#?.*$##')
 echo "[backup] source: $DB_SHAPE"

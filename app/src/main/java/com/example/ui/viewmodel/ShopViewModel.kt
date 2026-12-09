@@ -36,7 +36,7 @@ class ShopViewModel @Inject constructor(
     private val _appLanguage = MutableStateFlow(AppLanguage.ARABIC)
     val appLanguage: StateFlow<AppLanguage> = _appLanguage.asStateFlow()
     private val paypal = ShopPayPalController(viewModelScope, secureStorage, payPalRepository)
-    private val aiCoach = ShopAiCoachController(viewModelScope, getSalesCoachResponse, _appLanguage)
+    private val aiCoach = ShopAiCoachController(viewModelScope, getSalesCoachResponse, secureStorage)
     private val uploadTracker = ShopReelUploadTracker(viewModelScope)
     val currentUser: StateFlow<MerchantEntity?> = repository.currentUser
     // Sync failures used to be swallowed by empty catch blocks. They are now
@@ -431,8 +431,13 @@ class ShopViewModel @Inject constructor(
     fun syncCommentsFromServer(reelId: String) {
         viewModelScope.launch { repository.syncCommentsFromServer(reelId) }
     }
+    private var commentSendInFlight = false
     fun addCommentToReel(reelId: String, text: String, imageUri: android.net.Uri? = null, onComplete: () -> Unit = {}) {
         if (text.trim().isBlank() && imageUri == null) return
+        // Single-flight: the sheet used to clear the text only in onComplete,
+        // so a double-tap / IME-send + tap sent the same comment twice.
+        if (commentSendInFlight) return
+        commentSendInFlight = true
         if (!com.example.core.util.ConnectivityUtil.isOnline(getApplication())) {
             android.widget.Toast.makeText(getApplication(), "لا يوجد اتصال — تعذر إرسال التعليق", android.widget.Toast.LENGTH_SHORT).show()
             return
@@ -445,9 +450,13 @@ class ShopViewModel @Inject constructor(
                 }
                 addNotification("تعليق جديد: ${newlyCreated.commentText.take(15)} من ${newlyCreated.merchantName}")
                 onComplete()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("ShopVM", "addCommentToReel failed reel=$reelId", e)
                 android.widget.Toast.makeText(getApplication(), "تعذر إرسال التعليق، حاول مجدداً", android.widget.Toast.LENGTH_SHORT).show()
+            } finally {
+                commentSendInFlight = false
             }
         }
     }

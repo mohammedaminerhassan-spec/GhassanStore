@@ -202,7 +202,6 @@ fun DashboardScreen(
             item {
                 DashboardHeader(
                     overview = dashboardOverview,
-                    fallbackViews = totalViews,
                     productsCount = merchantProductsCount,
                     reelsCount = merchantReelsCount,
                     onRefresh = { dashboardViewModel.refresh() }
@@ -288,17 +287,10 @@ private fun buildChartData(series: List<DashboardPoint>): DashboardChartData {
 @Composable
 private fun DashboardHeader(
     overview: DashboardOverview?,
-    fallbackViews: Int,
     productsCount: Int,
     reelsCount: Int,
     onRefresh: () -> Unit
 ) {
-    val totals = overview?.totals
-    val growth = overview?.growth
-    val viewsValue = totals?.views?.let { formatAnalyticsCount(it) } ?: "$fallbackViews"
-    val clicksValue = totals?.let { formatAnalyticsCount(it.clicks) } ?: "—"
-    val ordersValue = totals?.let { formatAnalyticsCount(it.orders) } ?: "—"
-    val revenueValue = totals?.let { String.format(java.util.Locale.US, "%.0f %s", it.revenue, it.currency) } ?: "—"
     Column(
         modifier = Modifier.fillMaxWidth()
             .background(LocalAppColors.current.background)
@@ -419,7 +411,7 @@ private fun TimePeriodSelector(selectedPeriod: TimePeriod, onPeriodChange: (Time
             val isSelected = period == selectedPeriod
             Surface(
                 onClick = { onPeriodChange(period) },
-                modifier = Modifier.weight(1f).height(38.dp),
+                modifier = Modifier.weight(1f).height(48.dp),
                 shape = RoundedCornerShape(AppRadius.sm),
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
             ) {
@@ -461,8 +453,6 @@ private fun SingleChartWithRatio(
         ChartMetric.FAVORITES -> MaterialTheme.colorScheme.error
         ChartMetric.REVENUE -> LocalAppColors.current.success
     }
-    val currency = "MAD"
-
     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -695,7 +685,7 @@ private fun MetricSwitcher(selected: ChartMetric, onSelect: (ChartMetric) -> Uni
             val isSelected = metric == selected
             Surface(
                 onClick = { onSelect(metric) },
-                modifier = Modifier.weight(1f).height(36.dp),
+                modifier = Modifier.weight(1f).height(48.dp),
                 shape = RoundedCornerShape(AppRadius.sm),
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
             ) {

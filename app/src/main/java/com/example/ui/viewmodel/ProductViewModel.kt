@@ -328,11 +328,4 @@ class ProductViewModel @Inject constructor(
         _draftWhatsAppNumber.value = ""
     }
     fun clearError() { _error.value = null }
-    companion object {
-        val categories = listOf(
-            "إلكترونيات", "ملابس", "سيارات", "عقارات", "منزل وحديقة",
-            "رياضة", "صحة وجمال", "أطفال", "كتب", "أخرى"
-        )
-        val currencies = listOf("MAD", "USD", "EUR", "SAR")
-    }
 }

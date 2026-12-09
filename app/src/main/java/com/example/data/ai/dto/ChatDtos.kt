@@ -82,7 +82,11 @@ data class ApiProductShareDto(
 @JsonClass(generateAdapter = true)
 data class MessagesListResponseDto(
     val messages: List<ApiMessageDto>? = null,
-    val hasMore: Boolean = false
+    val hasMore: Boolean = false,
+    // Backend cursor pagination (ConversationController): next_cursor points
+    // at the oldest message of this page when more history exists.
+    @Json(name = "next_cursor") val nextCursor: String? = null,
+    @Json(name = "prev_cursor") val prevCursor: String? = null
 )
 @JsonClass(generateAdapter = true)
 data class SendMessageRequestDto(

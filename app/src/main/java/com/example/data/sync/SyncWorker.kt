@@ -74,7 +74,15 @@ class SyncWorker @AssistedInject constructor(
             if (resp?.isSuccessful == true) {
                 try { secureStorage.remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
             } else {
-                try { com.example.data.calls.CallRepository.registerPushToken(pending) } catch (_: Exception) {}
+                // Fallback succeeded? Clear the pending flag too (was: only
+                // the first attempt cleared it, so the same token
+                // re-registered every 15 minutes for the life of the install).
+                val fallbackOk = try {
+                    com.example.data.calls.CallRepository.registerPushToken(pending)
+                } catch (_: Exception) { false }
+                if (fallbackOk) {
+                    try { secureStorage.remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
+                }
             }
         } catch (_: Exception) {}
     }

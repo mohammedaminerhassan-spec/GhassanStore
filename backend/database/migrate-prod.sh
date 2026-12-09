@@ -87,6 +87,16 @@ at_end_of_chain=$(psql "$DATABASE_URL" -tAX -c \
                             WHERE table_schema='public' AND table_name='merchants'
                               AND column_name='account_type')
                AND EXISTS (SELECT 1 FROM pg_indexes WHERE indexname='idx_messages_unread')
+               AND EXISTS (SELECT 1 FROM pg_indexes WHERE indexname='idx_products_merchant')
+               AND EXISTS (SELECT 1 FROM information_schema.columns
+                            WHERE table_schema='public' AND table_name='products'
+                              AND column_name='moderation_claimed_at')
+               AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+                            WHERE table_schema='public' AND table_name='products'
+                              AND column_name='rating' AND column_default LIKE '%4.8%')
+               AND EXISTS (SELECT 1 FROM information_schema.columns
+                            WHERE table_schema='public' AND table_name='products'
+                              AND column_name='moderation_claim_token')
           THEN 't' ELSE 'f' END")
 if [ "$BASELINE" = "1" ] && [ "$at_end_of_chain" != "t" ]; then
   echo "[migrate] FATAL: --baseline refused: this database does not look like it is at the end of the chain" >&2
@@ -113,6 +123,11 @@ record_applied() {
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \
     "INSERT INTO migration_ledger(filename) VALUES ('$1') ON CONFLICT DO NOTHING"
 }
+# NOTE (P1-11 residual): files containing CREATE INDEX CONCURRENTLY cannot
+# run inside a transaction, so those still apply in autocommit and the
+# ledger row lands after the file + verify. Every file now has a verify
+# query, and a kill mid-file leaves a re-runnable state (all migrations are
+# idempotent); fully atomic ledger+DDL needs per-file transaction splits.
 apply() {
   label="$1"; file="$2"; verify_sql="$3"; expected="$4"
   if is_applied "$file"; then
@@ -160,19 +175,19 @@ apply "20/45" "20_merchants_phone_unique.sql" "SELECT count(*) FROM pg_indexes W
 apply "21/45" "21_performance_and_correctness.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_likes_rank'" "1"
 apply "22/45" "22_p1_fixes.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='calls' AND column_name='ring_expires_at'" "1"
 apply "23/45" "23_p1_product_moderation.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='products' AND column_name='moderation_status'" "1"
-apply "24/45" "24_conversation_seq_backfill.sql"        ""  ""
-apply "25/45" "25_notifications_jsonb_safety.sql"       ""  ""
-apply "26/45" "26_maintenance_jobs.sql"                 ""  ""
+apply "24/45" "24_conversation_seq_backfill.sql"        "SELECT count(*) FROM pg_indexes WHERE indexname='ux_messages_conv_seq_unique'" "1"
+apply "25/45" "25_notifications_jsonb_safety.sql"       "SELECT count(*) FROM information_schema.tables WHERE table_name='notifications_metadata_json_quarantine'" "1"
+apply "26/45" "26_maintenance_jobs.sql"                 "SELECT count(*) FROM information_schema.tables WHERE table_name='maintenance_jobs'" "1"
 apply "27/45" "27_messages_idempotency_scope.sql"       "SELECT count(*) FROM pg_indexes WHERE indexname='ux_messages_conversation_idempotency'" "1"
 apply "28/45" "28_messages_idempotency_drop_global.sql"   "SELECT count(*) FROM pg_indexes WHERE indexname='ux_messages_idempotency'" "0"
-apply "29/45" "29_subscription_expiry.sql"              ""  ""
-apply "30/45" "30_payments_refund_integrity.sql"        ""  ""
-apply "31/45" "31_drop_dead_objects.sql"                ""  ""
-apply "32/45" "32_missing_indexes.sql"                  ""  ""
-apply "33/45" "33_public_feed_covering_index.sql"       ""  ""
-apply "34/45" "34_drop_duplicate_indexes.sql"           ""  ""
-apply "35/45" "35_denormalized_counters.sql"            ""  ""
-apply "36/45" "36_constraints_hardening.sql"            ""  ""
+apply "29/45" "29_subscription_expiry.sql"              "SELECT count(*) FROM pg_indexes WHERE indexname='idx_merchants_has_subscription'" "1"
+apply "30/45" "30_payments_refund_integrity.sql"        "SELECT count(*) FROM pg_constraint WHERE conname='chk_payments_status'" "1"
+apply "31/45" "31_drop_dead_objects.sql"                "SELECT count(*) FROM information_schema.tables WHERE table_name='ai_cache'" "0"
+apply "32/45" "32_missing_indexes.sql"                  "SELECT count(*) FROM pg_indexes WHERE indexname='idx_refresh_family'" "1"
+apply "33/45" "33_public_feed_covering_index.sql"       "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_public_cursor'" "1"
+apply "34/45" "34_drop_duplicate_indexes.sql"           "SELECT count(*) FROM pg_indexes WHERE indexname='idx_merchants_email'" "0"
+apply "35/45" "35_denormalized_counters.sql"            "SELECT count(*) FROM information_schema.columns WHERE table_name='merchants' AND column_name='products_count'" "1"
+apply "36/45" "36_constraints_hardening.sql"            "SELECT count(*) FROM pg_constraint WHERE conname='chk_products_moderation_status'" "1"
 apply "37/45" "37_query_shaping_indexes.sql"           "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_popular'" "1"
 apply "38/45" "38_object_storage.sql"                  "SELECT count(*) FROM information_schema.columns WHERE table_name='media_assets' AND column_name='object_key'" "1"
 apply "39/45" "39_public_feed_cursor.sql"              "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_public_feed_cursor'" "1"
@@ -189,7 +204,8 @@ apply "49/50" "49_professional_mode.sql" "SELECT count(*) FROM information_schem
 apply "50/50" "50_final_index_cleanup.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_merchant'" "1"
 apply "51/51" "51_product_moderation_claim_lease.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='products' AND column_name='moderation_claimed_at' AND data_type='timestamp with time zone'" "1"
 apply "52/52" "52_rating_default_zero.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='products' AND column_name='rating' AND column_default LIKE '%4.8%'" "0"
-echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 52, including professional-mode account separation, final index cleanup, the product moderation claim lease and the rating default fix."
+apply "53/53" "53_audit_hardening.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='products' AND column_name='moderation_claim_token'" "1"
+echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 53, including professional-mode account separation, final index cleanup, the product moderation claim lease, the rating default fix and the audit hardening migration."
 
 
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"

@@ -311,7 +311,28 @@ void scheduleProductVisualModeration(const std::string& id,
     loop->runAfter(delaySeconds, [id, expectedTitle, expectedDescription, expectedCategory, attempt, loop]() {
         const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
             [id, expectedTitle, expectedDescription, expectedCategory, attempt, loop]() {
+                // Claim lease with fencing token (mirrors reels/migration 44,
+                // products gained the token column in migration 53): only
+                // the claim holder may publish/reject, and only while its
+                // token still matches — a 10-minute lease expiry lets a
+                // recovery worker take over a stuck job safely.
+                bool claimed = false;
+                std::string claimToken;
+                const auto releaseClaim = [&]() {
+                    if (!claimed) return;
+                    try {
+                        auto releaseDb = g_db ? g_db : drogon::app().getDbClient();
+                        if (releaseDb) releaseDb->execSqlSync(
+                            "UPDATE products SET moderation_claimed_at=NULL, moderation_claim_token=NULL "
+                            "WHERE id=$1 AND is_deleted=false AND moderation_status='pending' "
+                            "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
+                            "AND moderation_claim_token=$5::uuid",
+                            id, expectedTitle, expectedDescription, expectedCategory, claimToken);
+                    } catch (...) {}
+                    claimed = false;
+                };
                 const auto retryLater = [&]() {
+                    releaseClaim();
                     if (attempt < 3)
                         scheduleProductVisualModeration(id, expectedTitle, expectedDescription,
                                                         expectedCategory, attempt + 1);
@@ -330,17 +351,28 @@ void scheduleProductVisualModeration(const std::string& id,
                             // with an audit log instead of hiding every product
                             // forever when the moderation provider is absent.
     try {
+                                const auto claimRows = db->execSqlSync(
+                                    "UPDATE products SET moderation_claimed_at=NOW(), moderation_claim_token=gen_random_uuid() "
+                                    "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                                    "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
+                                    "AND (moderation_claimed_at IS NULL OR moderation_claimed_at < NOW() - INTERVAL '10 minutes') "
+                                    "RETURNING moderation_claim_token::text AS claim_token",
+                                    id, expectedTitle, expectedDescription, expectedCategory);
+                                if (claimRows.empty()) return;
+                                claimed = true;
+                                claimToken = claimRows[0]["claim_token"].as<std::string>();
                                 const auto digestRows = db->execSqlSync(
                                     "SELECT md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'')) AS image_digest "
                                     "FROM products WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending'", id);
                                 if (!digestRows.empty()) {
                                     const auto changed = db->execSqlSync(
-                                        "UPDATE products SET is_visible=true,moderation_status='approved' "
+                                        "UPDATE products SET is_visible=true,moderation_status='approved',moderation_claimed_at=NULL,moderation_claim_token=NULL "
                                         "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                                         "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                                        "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,''))=$5 RETURNING id",
+                                        "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,''))=$5 "
+                                        "AND moderation_claim_token=$6::uuid RETURNING id",
                                         id, expectedTitle, expectedDescription, expectedCategory,
-                                        digestRows[0]["image_digest"].as<std::string>());
+                                        digestRows[0]["image_digest"].as<std::string>(), claimToken);
                                     if (!changed.empty()) invalidateProductModerationCaches(id);
                                 }
                             } catch (...) {}
@@ -351,6 +383,22 @@ void scheduleProductVisualModeration(const std::string& id,
                                  << " attempt=" << (attempt + 1);
                         retryLater();
                         return;
+                    }
+
+                    // Claim this job before spending provider quota: if the
+                    // claim fails, another attempt/worker owns it (or the
+                    // content changed) — never moderate the same product twice.
+                    {
+                        const auto claimRows = db->execSqlSync(
+                            "UPDATE products SET moderation_claimed_at=NOW(), moderation_claim_token=gen_random_uuid() "
+                            "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
+                            "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
+                            "AND (moderation_claimed_at IS NULL OR moderation_claimed_at < NOW() - INTERVAL '10 minutes') "
+                            "RETURNING moderation_claim_token::text AS claim_token",
+                            id, expectedTitle, expectedDescription, expectedCategory);
+                        if (claimRows.empty()) return;
+                        claimed = true;
+                        claimToken = claimRows[0]["claim_token"].as<std::string>();
                     }
 
                     const auto rows = db->execSqlSync(
@@ -373,7 +421,7 @@ void scheduleProductVisualModeration(const std::string& id,
                         "AND p.moderation_status='pending' AND p.title=$2 "
                         "AND COALESCE(p.description,'')=$3 AND COALESCE(p.category,'')=$4",
                         id, expectedTitle, expectedDescription, expectedCategory);
-                    if (rows.empty()) return;
+                    if (rows.empty()) { releaseClaim(); return; }
 
                     // Text classification also runs off the request path. The specialized
                     // safeguard model returns only a policy verdict; it does not rewrite copy.
@@ -388,11 +436,12 @@ void scheduleProductVisualModeration(const std::string& id,
                     const std::string imageDigestAtCheck = rows[0]["image_digest"].as<std::string>();
                     if (!textResult.isSafe) {
                         const auto rejected = db->execSqlSync(
-                            "UPDATE products SET is_visible=false,moderation_status='rejected' "
+                            "UPDATE products SET is_visible=false,moderation_status='rejected',moderation_claimed_at=NULL,moderation_claim_token=NULL "
                             "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                             "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                            "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,''))=$5 RETURNING id",
-                            id, expectedTitle, expectedDescription, expectedCategory, imageDigestAtCheck);
+                            "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,''))=$5 "
+                            "AND moderation_claim_token=$6::uuid RETURNING id",
+                            id, expectedTitle, expectedDescription, expectedCategory, imageDigestAtCheck, claimToken);
                         if (!rejected.empty()) {
                             invalidateProductModerationCaches(id);
                             LOG_WARN << "product-moderation: text rejected id=" << id;
@@ -442,6 +491,7 @@ void scheduleProductVisualModeration(const std::string& id,
                     // With no inspectable media (or none at all), a successful
                     // text verdict is enough. A truly invalid URL still blocks.
                     if (invalidUrl || imageUrls.size() > 14 || imageDigest.empty()) {
+                        releaseClaim();
                         LOG_WARN << "product-vision: invalid/empty media set; product remains pending id=" << id;
                         return;
                     }
@@ -470,16 +520,18 @@ void scheduleProductVisualModeration(const std::string& id,
                     }
 
                     const char* updateSql = allSafe
-                        ? "UPDATE products SET is_visible=true,moderation_status='approved' "
+                        ? "UPDATE products SET is_visible=true,moderation_status='approved',moderation_claimed_at=NULL,moderation_claim_token=NULL "
                           "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                           "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,''))=$5 RETURNING id"
-                        : "UPDATE products SET is_visible=false,moderation_status='rejected' "
+                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,''))=$5 "
+                          "AND moderation_claim_token=$6::uuid RETURNING id"
+                        : "UPDATE products SET is_visible=false,moderation_status='rejected',moderation_claimed_at=NULL,moderation_claim_token=NULL "
                           "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                           "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,''))=$5 RETURNING id";
+                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,''))=$5 "
+                          "AND moderation_claim_token=$6::uuid RETURNING id";
                     const auto changed = db->execSqlSync(
-                        updateSql, id, expectedTitle, expectedDescription, expectedCategory, imageDigest);
+                        updateSql, id, expectedTitle, expectedDescription, expectedCategory, imageDigest, claimToken);
                     if (changed.empty()) {
                         // The content changed during moderation or an admin made
                         // a decision. Do not overwrite the newer state.
@@ -515,11 +567,11 @@ void scheduleProductVisualModeration(const std::string& id,
 }
 
 }
-// Recover a bounded batch of interrupted product moderation jobs. Products
-// have no claim lease until migration 51; the 2-minute age guard keeps the
-// sweep from duplicating the initial in-memory schedule (which finishes its
-// retries within ~2 minutes), and the lease check prevents duplicate
-// provider work across overlapping scans.
+// Recover a bounded batch of interrupted product moderation jobs. The
+// 2-minute age guard keeps the sweep from duplicating the initial in-memory
+// schedule (which finishes its retries within ~2 minutes); the scheduler
+// itself claims each job with a fencing token (migration 53), so recovery
+// only SELECTs candidates — the same shape as reel recovery.
 void ProductController::recoverPendingModeration() {
     if (!::utils::WorkerPools::analyticsPool().enqueue([] {
         try {
@@ -529,19 +581,13 @@ void ProductController::recoverPendingModeration() {
                 return;
             }
             const auto rows = db->execSqlSync(
-                "WITH claimable AS ("
-                "  SELECT id FROM products"
+                "SELECT id, COALESCE(title,'') AS title,"
+                "COALESCE(description,'') AS description,"
+                "COALESCE(category,'') AS category FROM products"
                 "  WHERE is_deleted=false AND is_visible=false AND moderation_status='pending'"
                 "  AND created_at < NOW() - INTERVAL '2 minutes'"
                 "  AND (moderation_claimed_at IS NULL OR moderation_claimed_at < NOW() - INTERVAL '10 minutes')"
-                "  ORDER BY created_at ASC LIMIT 200 FOR UPDATE SKIP LOCKED"
-                "), claimed AS ("
-                "  UPDATE products p SET moderation_claimed_at=NOW()"
-                "  FROM claimable c WHERE p.id=c.id"
-                "  RETURNING p.id, COALESCE(p.title,'') AS title,"
-                "            COALESCE(p.description,'') AS description,"
-                "            COALESCE(p.category,'') AS category)"
-                "SELECT id,title,description,category FROM claimed");
+                "  ORDER BY created_at ASC LIMIT 200");
             for (const auto& row : rows) {
                 scheduleProductVisualModeration(row["id"].as<std::string>(),
                     row["title"].as<std::string>(), row["description"].as<std::string>(),
@@ -831,7 +877,12 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     // (text + image calls), so unbounded loops burn provider quota.
     {
         long long hits = 0;
-        if (::utils::RedisCache::instance().incrWithTtl("product:create:" + uid, 3600, hits) && hits > 20) {
+        // Fail closed on a Redis outage: fall back to the bounded in-process
+        // counter instead of silently disabling the budget (each create
+        // schedules paid provider moderation).
+        const bool counted = ::utils::RedisCache::instance().incrWithTtl("product:create:" + uid, 3600, hits)
+                          || ::utils::RedisCache::instance().incrLocalWithTtl("product:create:" + uid, 3600, hits);
+        if (!counted || hits > 20) {
             Json::Value e; e["error"]="rate_limited"; auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
         }
     }
@@ -1299,6 +1350,7 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
             // fail together. They used to be two independent auto-commit
             // statements, so a failure in between could hide a product that
             // still carried the old content.
+            auto commitResponded = std::make_shared<std::atomic<bool>>(false);
             auto trx = db->newTransaction();
             if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
     try {
@@ -1361,34 +1413,48 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 }
                 }
                 if (scheduleAsyncModeration) {
-                    trx->execSqlSync("UPDATE products SET is_visible=false, moderation_status='pending' WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", id, uid);
+                    trx->execSqlSync("UPDATE products SET is_visible=false, moderation_status='pending', moderation_claimed_at=NULL, moderation_claim_token=NULL WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", id, uid);
                 }
-                trx->setCommitCallback([id](bool ok) {
-                    if (!ok) {
-                        LOG_ERROR << "product update commit FAILED, product " << id << " was NOT saved";
+                // Defer the response until PostgreSQL confirms the commit
+                // (same pattern as create): answering first reported
+                // "updated" for edits the commit then rejected, and already
+                // invalidated caches / scheduled moderation for them.
+                trx->setCommitCallback([id, cb, commitResponded, scheduleAsyncModeration, scheduleVisionScan, modTitle, modDesc, modCategory](bool ok) mutable {
+                    if (!commitResponded->exchange(true)) {
+                        if (!ok) {
+                            LOG_ERROR << "product update commit FAILED, product " << id << " was NOT saved";
+                            Json::Value e; e["error"]="commit_failed";
+                            auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r);
+                            return;
+                        }
+                        ::utils::LruCache::instance().del("product:" + id);
+                        ::utils::RedisCache::instance().del("product:" + id);
+                        ::utils::LruCache::instance().del("product_own:" + id);
+                        ::utils::RedisCache::instance().del("product_own:" + id);
+                        ::utils::LruCache::incrementProductVersion();
+                        Json::Value out; out["id"]=id; out["message"]="updated";
+                        if (scheduleAsyncModeration) {
+                            out["moderation_status"] = "pending";
+                            out["is_visible"] = false;
+                        }
+                        if (scheduleVisionScan)
+                            scheduleProductVisualModeration(id, modTitle, modDesc, modCategory);
+                        cb(::utils::jsonResponse(out));
                     }
                 });
                 trx.reset();  // commit
+                return;
             } catch (const std::exception& e) {
                 if (trx) { try { trx->rollback(); } catch (...) {} }
                 LOG_ERROR << "product update failed: " << e.what();
                 Json::Value err; err["error"]="internal";
-                auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r); return;
+                auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError);
+                if (!commitResponded->exchange(true)) cb(r);
+                return;
             }
         }
-        ::utils::LruCache::instance().del("product:" + id);
-        ::utils::RedisCache::instance().del("product:" + id);
-        ::utils::LruCache::instance().del("product_own:" + id);
-        ::utils::RedisCache::instance().del("product_own:" + id);
-        ::utils::LruCache::incrementProductVersion();
-        Json::Value out; out["id"]=id; out["message"]="updated";
-        if (scheduleAsyncModeration) {
-            out["moderation_status"] = "pending";
-            out["is_visible"] = false;
-        }
-        if (scheduleVisionScan)
-            scheduleProductVisualModeration(id, modTitle, modDesc, modCategory);
-        cb(::utils::jsonResponse(out));
+        // Success is reported from the commit callback above; reaching this
+        // point without it means an exception path already responded.
     } catch (const std::exception& e) {
         LOG_ERROR << "Product update error: " << e.what();
         Json::Value err; err["error"]="internal";
@@ -1409,6 +1475,7 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    auto commitResponded = std::make_shared<std::atomic<bool>>(false);
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -1427,17 +1494,31 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
             try { trx->rollback(); } catch (...) {}
             throw;
         }
+        // Defer the response/caches until the commit is confirmed (create
+        // pattern): reset() commits asynchronously, so answering here
+        // reported "deleted" even when PostgreSQL rejected the commit.
+        trx->setCommitCallback([id, cb, commitResponded](bool ok) mutable {
+            if (!commitResponded->exchange(true)) {
+                if (!ok) {
+                    LOG_ERROR << "product delete commit FAILED, product " << id << " was NOT deleted";
+                    Json::Value e; e["error"]="commit_failed";
+                    auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r);
+                    return;
+                }
+                ::utils::LruCache::instance().del("product:" + id);
+                ::utils::RedisCache::instance().del("product:" + id);
+                ::utils::LruCache::instance().del("product_own:" + id);
+                ::utils::RedisCache::instance().del("product_own:" + id);
+                ::utils::LruCache::incrementProductVersion();
+                Json::Value out; out["message"]="deleted"; out["id"]=id; out["media_purge"]="scheduled";
+                cb(::utils::jsonResponse(out));
+            }
+        });
         trx.reset();  // commit
-        ::utils::LruCache::instance().del("product:" + id);
-        ::utils::RedisCache::instance().del("product:" + id);
-        ::utils::LruCache::instance().del("product_own:" + id);
-        ::utils::RedisCache::instance().del("product_own:" + id);
-        ::utils::LruCache::incrementProductVersion();
-        Json::Value out; out["message"]="deleted"; out["id"]=id; out["media_purge"]="scheduled";
-        cb(::utils::jsonResponse(out));
     } catch (const std::exception& e) {
         LOG_ERROR << "Product delete error: " << e.what();
         Json::Value err; err["error"]="internal";
-        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError);
+        if (!commitResponded->exchange(true)) cb(r);
     }
 }

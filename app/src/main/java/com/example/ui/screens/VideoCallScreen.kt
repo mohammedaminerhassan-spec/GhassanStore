@@ -323,7 +323,7 @@ fun VideoCallScreen(
             showControls = false
         }
     }
-    LaunchedEffect(agoraManager) {
+    LaunchedEffect(agoraManager, localSurface) {
         agoraManager?.let { mgr ->
             localSurface?.let { mgr.setupLocalVideo(it) }
         }
@@ -415,12 +415,20 @@ fun VideoCallScreen(
                 AndroidView(
                     factory = { ctx ->
                         SurfaceView(ctx).also { view ->
-                            agoraManager?.setupRemoteVideo(remoteUid ?: 0, view)
+                            val uid = remoteUid ?: 0
+                            view.tag = uid
+                            if (uid > 0) agoraManager?.setupRemoteVideo(uid, view)
                         }
                     },
+                    // Re-bind ONLY when the remote uid actually changes:
+                    // the old update block re-ran setupRemoteVideo on every
+                    // recomposition (timer ticks included).
                     update = { view ->
                         val uid = remoteUid ?: 0
-                        if (uid > 0) agoraManager?.setupRemoteVideo(uid, view)
+                        if (uid > 0 && view.tag != uid) {
+                            view.tag = uid
+                            agoraManager?.setupRemoteVideo(uid, view)
+                        }
                     },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -503,10 +511,10 @@ fun VideoCallScreen(
                             agoraManager?.setupLocalVideo(view)
                         }
                     },
-                    update = { view ->
-                        localSurface = view
-                        agoraManager?.setupLocalVideo(view)
-                    },
+                    // No state writes / re-setup in update: factory runs once
+                    // per view, and LaunchedEffect(agoraManager, localSurface)
+                    // below binds whenever either side arrives/changes.
+                    update = { },
                     modifier = Modifier.fillMaxSize()
                 )
                 Box(
@@ -553,7 +561,7 @@ fun VideoCallScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.14f))
                             .clickable(
@@ -590,7 +598,7 @@ fun VideoCallScreen(
                     }
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.14f))
                             .clickable(

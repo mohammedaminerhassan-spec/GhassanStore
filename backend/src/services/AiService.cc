@@ -8,6 +8,7 @@
 #include <json/json.h>
 #include <openssl/evp.h>
 #include <algorithm>
+#include <future>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -44,7 +45,17 @@ std::string extractAssistantContent(const Json::Value& j) {
         if (!choices.isArray() || choices.empty()) return {};
         const Json::Value& msg = choices[0]["message"];
         std::string content = msg.get("content", "").asString();
-        if (content.empty()) content = msg.get("reasoning_content", "").asString();
+        // Never fall back to reasoning_content: live-verified (2026-12-09)
+        // the nemotron model can also place its chain-of-thought directly
+        // in content. Strip any <think>...</think> block defensively;
+        // enable_thinking=false in chat() is the primary switch.
+        for (;;) {
+            const size_t open = content.find("<think>");
+            if (open == std::string::npos) break;
+            const size_t close = content.find("</think>", open);
+            if (close == std::string::npos) { content.erase(open); break; }
+            content.erase(open, close + 8 - open);
+        }
         return content;
     } catch (...) {
         return {};
@@ -117,6 +128,9 @@ std::string AiService::chat(const std::string& userMessage, const std::string& h
     req["max_tokens"] = 768;
     req["temperature"] = 0.35;
     req["stream"] = false;
+    // Nemotron reasoning models otherwise spend the whole token budget on
+    // chain-of-thought and return it as the visible reply (live-verified).
+    req["chat_template_kwargs"]["enable_thinking"] = false;
 
     Json::Value msgs(Json::arrayValue);
     const std::string sysCtx = sanitizeUntrusted(storeContext, 3500);
@@ -233,14 +247,22 @@ ModerationResult AiService::moderate(const std::string& title, const std::string
         req["contents"][0]["parts"][0]["text"] = userText;
         req["generationConfig"]["temperature"] = 0.0;
         // Only a verdict is needed: keep output (and therefore quota) minimal.
-    req["generationConfig"]["maxOutputTokens"] = 48;
+        // 256 (was 48, live-verified broken 2026-12-09): thinking tokens
+        // count against maxOutputTokens on this model family, so 48 often
+        // truncated the JSON verdict -> "moderation output invalid" and
+        // products stuck pending while the API key was perfectly healthy.
+    req["generationConfig"]["maxOutputTokens"] = 256;
         req["generationConfig"]["responseMimeType"] = "application/json";
         std::vector<std::string> headers = {
             "Content-Type: application/json",
             "x-goog-api-key: " + geminiKey
         };
         ::utils::CircuitBreaker::ProbeGuard probe(modBreaker);
-        resp = http_->postJsonWithHeaders(url, ::utils::jsonString(req), headers, timeoutSeconds);
+        // Floor of 20s: callers pass 6-8s, but live-verified Gemini latency
+        // exceeds that (products stuck 'pending' after 6s timeouts with
+        // 0 bytes received, 2026-12-09). Moderation runs on worker pools,
+        // so the longer budget does not block request threads.
+        resp = http_->postJsonWithHeaders(url, ::utils::jsonString(req), headers, std::max<long>(timeoutSeconds, 20));
         if (resp.code != 200) {
             LOG_WARN << "Gemini moderation failed: HTTP " << resp.code << " err=" << resp.error
                      << " model=" << gemModel;
@@ -282,6 +304,8 @@ ModerationResult AiService::moderate(const std::string& title, const std::string
         }
         modBreaker.onFailure();
         probe.dismiss();
+        LOG_WARN << "Gemini moderation output invalid; content starts: "
+                 << content.substr(0, 200);
         r.providerFailed = true;
         r.reason = "moderation output invalid";
         return r;
@@ -346,16 +370,30 @@ ModerationResult AiService::moderateImages(const std::vector<std::string>& image
         parts.append(textPart);
 
         constexpr size_t kMaxModerationImageBytes = 2 * 1024 * 1024;
+        // Fetch the (<=3) images in parallel: sequentially, three slow GETs
+        // cost up to 24s of moderation-pool time per product. Results are
+        // collected by index, so part order is unchanged. HttpClient curl
+        // handles are thread-local; each future is joined via get() below.
+        std::vector<std::future<std::pair<bool, std::string>>> fetched;
+        fetched.reserve(imageUrls.size());
         for (const auto& imageUrl : imageUrls) {
-            const auto imgResp = http_->get(imageUrl, "", 8L);
-            if (imgResp.code != 200 || imgResp.body.empty() || imgResp.body.size() > kMaxModerationImageBytes) {
+            fetched.emplace_back(std::async(std::launch::async, [this, imageUrl]() {
+                const auto imgResp = http_->get(imageUrl, "", 8L);
+                const bool ok = imgResp.code == 200 && !imgResp.body.empty() &&
+                    imgResp.body.size() <= kMaxModerationImageBytes;
+                return std::make_pair(ok, ok ? base64Encode(imgResp.body) : std::string{});
+            }));
+        }
+        for (size_t idx = 0; idx < imageUrls.size(); ++idx) {
+            const auto [ok, b64] = fetched[idx].get();
+            if (!ok) {
                 r.providerFailed = true;
                 r.reason = "failed to fetch moderation image";
                 return r;
             }
             Json::Value imgPart;
-            imgPart["inlineData"]["mimeType"] = guessImageMime(imageUrl);
-            imgPart["inlineData"]["data"] = base64Encode(imgResp.body);
+            imgPart["inlineData"]["mimeType"] = guessImageMime(imageUrls[idx]);
+            imgPart["inlineData"]["data"] = b64;
             parts.append(imgPart);
         }
 
@@ -364,7 +402,7 @@ ModerationResult AiService::moderateImages(const std::vector<std::string>& image
         req["contents"][0]["role"] = "user";
         req["contents"][0]["parts"] = parts;
         req["generationConfig"]["temperature"] = 0.0;
-        req["generationConfig"]["maxOutputTokens"] = 64;
+        req["generationConfig"]["maxOutputTokens"] = 256;
         req["generationConfig"]["responseMimeType"] = "application/json";
 
         std::vector<std::string> headers = {
@@ -372,7 +410,7 @@ ModerationResult AiService::moderateImages(const std::vector<std::string>& image
             "x-goog-api-key: " + geminiKey
         };
         ::utils::CircuitBreaker::ProbeGuard probe(visionBreaker);
-        const auto resp = http_->postJsonWithHeaders(url, ::utils::jsonString(req), headers, timeoutSeconds);
+        const auto resp = http_->postJsonWithHeaders(url, ::utils::jsonString(req), headers, std::max<long>(timeoutSeconds, 20));
         if (resp.code != 200) {
             LOG_WARN << "Gemini visual moderation failed: HTTP " << resp.code << " err=" << resp.error
                      << " model=" << gemModel;
@@ -534,7 +572,7 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
     req["contents"][0]["role"] = "user";
     req["contents"][0]["parts"] = parts;
     req["generationConfig"]["temperature"] = 0.0;
-    req["generationConfig"]["maxOutputTokens"] = 64;
+    req["generationConfig"]["maxOutputTokens"] = 256;
     req["generationConfig"]["responseMimeType"] = "application/json";
 
     const std::vector<std::string> headers = {
@@ -542,7 +580,7 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
         "x-goog-api-key: " + geminiKey
     };
     ::utils::CircuitBreaker::ProbeGuard probe(videoBreaker);
-    const auto resp = http_->postJsonWithHeaders(url, ::utils::jsonString(req), headers, timeoutSeconds);
+    const auto resp = http_->postJsonWithHeaders(url, ::utils::jsonString(req), headers, std::max<long>(timeoutSeconds, 20));
     if (resp.code != 200) {
         LOG_WARN << "Gemini video moderation failed: HTTP " << resp.code << " model=" << gemModel;
         if (resp.code == 0 || resp.code >= 500) {

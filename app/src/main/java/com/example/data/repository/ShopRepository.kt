@@ -65,8 +65,17 @@ class ShopRepository @Inject constructor(
     suspend fun deleteAccount(password: String? = null): Boolean = auth.deleteAccount(password)
     fun logout() = auth.logout()
     suspend fun tryRefreshTokenSilently(): Boolean = auth.tryRefreshTokenSilently()
-    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) =
-        auth.updateProfile(name, phone, avatar, cover)
+    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) {
+        // Upload picked local images first (mirrors activateProfessionalMode)
+        // so the server sync in AuthStore receives durable URLs.
+        val uploadedAvatar = if (avatar.isNotBlank()) media.uploadToCdn(avatar, "profile") else ""
+        val uploadedCover = if (cover.isNotBlank()) media.uploadToCdn(cover, "profile") else ""
+        auth.updateProfile(
+            name, phone,
+            uploadedAvatar.ifBlank { avatar },
+            uploadedCover.ifBlank { cover }
+        )
+    }
     suspend fun activateProfessionalMode(
         storeName: String,
         storeDescription: String,

@@ -406,16 +406,28 @@ class MessagingStore(
         val next = (recentWindow.value + 100).coerceAtMost(500)
         if (next != recentWindow.value) recentWindow.value = next
     }
+    // Backend cursor format (ConversationController): base64url("<seq>:<id>")
+    // of the oldest message we already hold; the server returns the next
+    // page strictly older than that anchor. (The previous offset math used
+    // MAX(seq) as "oldest" with a constant offset, so page 2+ re-fetched the
+    // same rows forever and history beyond the first window was unreachable.)
+    private fun encodeOlderCursor(seq: Long, id: String): String =
+        android.util.Base64.encodeToString(
+            "$seq:$id".toByteArray(Charsets.UTF_8),
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+        )
+
     suspend fun loadOlderMessages(conversationId: String, limit: Int = 100): Int = withContext(Dispatchers.IO) {
         try {
             val page = limit.coerceIn(1, 100)
-            val localOldest = shopDao.latestConversationSeq(conversationId) ?: 0L
-            val offset = if (localOldest > 0L) page else 0
-            val response = aiApiService.getConversationMessages(conversationId, limit = page, offset = offset)
+            val oldest = shopDao.oldestMessageRef(conversationId)
+            val cursor = oldest?.takeIf { it.conversationSeq > 0L }?.let {
+                encodeOlderCursor(it.conversationSeq, it.id)
+            }
+            val response = aiApiService.getConversationMessages(conversationId, limit = page, cursor = cursor)
             if (!response.isSuccessful) return@withContext 0
             val remote = response.body()?.messages.orEmpty()
             if (remote.isEmpty()) return@withContext 0
-            val minSeq = shopDao.latestConversationSeq(conversationId) ?: Long.MAX_VALUE
             val myId = session.currentUserValue()?.id
             val existingIds = shopDao.findExistingMessageIds(
                 remote.map { it.id }.filter { it.isNotBlank() }).toHashSet()
@@ -423,7 +435,6 @@ class MessagingStore(
             for (message in remote) {
                 if (message.id.isBlank()) continue
                 if (message.id in existingIds) continue
-                if (message.conversationSeq > 0L && message.conversationSeq >= minSeq) continue
                 val product = message.product
                 entities += com.example.data.database.MessageEntity(
                     id = message.id,

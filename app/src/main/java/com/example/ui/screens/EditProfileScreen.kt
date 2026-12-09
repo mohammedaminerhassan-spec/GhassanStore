@@ -66,6 +66,7 @@ fun EditProfileScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? -> uri?.let { coverUri = it.toString() } }
     fun saveProfile() {
+        if (isSaving) return
         if (user == null) {
             // Never send blank fields while the profile is still loading: that
             // is what erased the account name and phone.
@@ -250,6 +251,8 @@ fun EditProfileScreen(
             PrimaryButton(
                 text = if (lang == AppLanguage.ENGLISH) "Save Changes" else "حفظ التغييرات",
                 onClick = { saveProfile() },
+                enabled = !isSaving,
+                isLoading = isSaving,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)

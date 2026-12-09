@@ -52,8 +52,7 @@ class SyncStore(
                         )
                     )
                     if (!resp.isSuccessful && resp.code() != 409) { ok = false; continue }
-                    shopDao.deleteProductById(localId)
-                    if (resp.isSuccessful) {
+                    val serverEntity = if (resp.isSuccessful) {
                         val created = resp.body()
                         val createdStatus = created?.moderationStatus?.trim()?.lowercase()
                             ?.takeIf { it == "approved" || it == "pending" || it == "rejected" }
@@ -62,67 +61,52 @@ class SyncStore(
                         // crash the sync worker and kill the app offline.
                         val isVisible = created != null && created.id == serverId &&
                             created.isVisible && createdStatus == "approved"
-                        shopDao.insertProduct(
+                        p.copy(
+                            id = serverId,
+                            logoUri = remoteLogo,
+                            imagesUris = remoteImages,
+                            barcodeImageUri = remoteBarcode,
+                            isVisible = isVisible,
+                            moderationStatus = createdStatus ?: "unknown"
+                        )
+                    } else {
+                        val serverDto = runCatching { aiApiService.getProductById(serverId).body() }.getOrNull()
+                        if (serverDto != null && serverDto.id.isNotBlank()) {
+                            com.example.data.database.ProductEntity(
+                                id = serverDto.id, title = serverDto.title, description = serverDto.description,
+                                price = serverDto.price, currency = serverDto.currency, category = serverDto.category,
+                                quantity = serverDto.quantity,
+                                logoUri = remoteLogo.ifBlank { serverDto.logoUri },
+                                imagesUris = remoteImages.ifBlank { serverDto.imagesUris },
+                                reelsUri = "", merchantId = serverDto.merchantId, merchantName = serverDto.merchantName,
+                                merchantPhone = serverDto.merchantPhone, likes = serverDto.likes, rating = serverDto.rating,
+                                dateAdded = if (serverDto.dateAdded != 0L) serverDto.dateAdded else p.dateAdded,
+                                latitude = serverDto.latitude, longitude = serverDto.longitude, address = serverDto.address,
+                                commercialZone = serverDto.commercialZone, facebookLink = serverDto.facebookLink,
+                                instagramLink = serverDto.instagramLink, whatsappNumber = serverDto.whatsappNumber,
+                                barcodeValue = serverDto.barcodeValue,
+                                barcodeImageUri = remoteBarcode.ifBlank { serverDto.barcodeImageUri },
+                                barcodeType = serverDto.barcodeType,
+                                isVisible = (serverDto.isVisible ?: false) && serverDto.moderationStatus == "approved",
+                                moderationStatus = serverDto.moderationStatus
+                                    .takeIf { it == "approved" || it == "pending" || it == "rejected" }
+                                    ?: "unknown"
+                            ).resolved()
+                        } else {
                             p.copy(
                                 id = serverId,
                                 logoUri = remoteLogo,
                                 imagesUris = remoteImages,
                                 barcodeImageUri = remoteBarcode,
-                                isVisible = isVisible,
-                                moderationStatus = createdStatus ?: "unknown"
-                            )
-                        )
-                    } else {
-                        val serverDto = runCatching { aiApiService.getProductById(serverId).body() }.getOrNull()
-                        if (serverDto != null && serverDto.id.isNotBlank()) {
-                            shopDao.insertProduct(
-                                com.example.data.database.ProductEntity(
-                                    id = serverDto.id, title = serverDto.title, description = serverDto.description,
-                                    price = serverDto.price, currency = serverDto.currency, category = serverDto.category,
-                                    quantity = serverDto.quantity,
-                                    logoUri = remoteLogo.ifBlank { serverDto.logoUri },
-                                    imagesUris = remoteImages.ifBlank { serverDto.imagesUris },
-                                    reelsUri = "", merchantId = serverDto.merchantId, merchantName = serverDto.merchantName,
-                                    merchantPhone = serverDto.merchantPhone, likes = serverDto.likes, rating = serverDto.rating,
-                                    dateAdded = if (serverDto.dateAdded != 0L) serverDto.dateAdded else p.dateAdded,
-                                    latitude = serverDto.latitude, longitude = serverDto.longitude, address = serverDto.address,
-                                    commercialZone = serverDto.commercialZone, facebookLink = serverDto.facebookLink,
-                                    instagramLink = serverDto.instagramLink, whatsappNumber = serverDto.whatsappNumber,
-                                    barcodeValue = serverDto.barcodeValue,
-                                    barcodeImageUri = remoteBarcode.ifBlank { serverDto.barcodeImageUri },
-                                    barcodeType = serverDto.barcodeType,
-                                    isVisible = (serverDto.isVisible ?: false) && serverDto.moderationStatus == "approved",
-                                    moderationStatus = serverDto.moderationStatus
-                                        .takeIf { it == "approved" || it == "pending" || it == "rejected" }
-                                        ?: "unknown"
-                                ).resolved()
-                            )
-                        } else {
-                            shopDao.insertProduct(
-                                p.copy(
-                                    id = serverId,
-                                    logoUri = remoteLogo,
-                                    imagesUris = remoteImages,
-                                    barcodeImageUri = remoteBarcode,
-                                    isVisible = false,
-                                    moderationStatus = "unknown"
-                                )
+                                isVisible = false,
+                                moderationStatus = "unknown"
                             )
                         }
                     }
-                    val orphanedReels = shopDao.getReelsByProductId(localId, limit = 500)
-                    for (reel in orphanedReels) {
-                        try {
-                            shopDao.insertReel(reel.copy(productId = serverId))
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (_: Exception) { }
-                    }
-                    try {
-                        shopDao.updateReelOutboxProductId(localId, serverId)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (_: Exception) {}
+                    // Atomic delete+insert+reel/outbox remap (was three
+                    // separate phases; process death between delete and
+                    // insert lost the local row until the next feed sync).
+                    shopDao.remapLocalProduct(localId, serverEntity)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) { ok = false }

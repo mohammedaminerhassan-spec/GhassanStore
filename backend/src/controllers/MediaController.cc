@@ -712,6 +712,31 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             return;
         }
 
+        // The presigned PUT is bound to the declared length + content type
+        // (Presign.cc), and completion re-verifies the stored object's
+        // Content-Type (from the HEAD above) against the mime type reserved
+        // for its extension — an HTML polyglot under a trusted media URL is
+        // rejected here even if it somehow reached the bucket.
+        {
+            const std::string ext0 = ::utils::MediaCleanup::extensionOf(objectKey);
+            const std::string expectedCt = ::utils::MediaCleanup::mimeForExtension(ext0);
+            std::string norm;
+            const std::string actualMain = remote.contentType.substr(0, remote.contentType.find(';'));
+            for (char c : actualMain) {
+                if (c == ' ' || c == '\t') continue;
+                norm.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            }
+            if (norm.empty()) {
+                Json::Value e; e["error"]="storage_verification_failed";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            }
+            if (norm != expectedCt) {
+                releaseUnattachedReservation();
+                Json::Value e; e["error"]="content_type_mismatch";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k415UnsupportedMediaType); cb(r); return;
+            }
+        }
+
         // Content-Length and Content-Type are client-controlled at upload time.
         // Verify a small signed GET range so bogus extensions cannot bypass
         // local-upload signature checks; the full media body never enters RAM.

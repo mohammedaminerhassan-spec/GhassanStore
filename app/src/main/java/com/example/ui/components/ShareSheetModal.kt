@@ -91,6 +91,9 @@ fun ShareSheetModal(
     var searchQuery by remember { mutableStateOf("") }
     val selectedIds = remember { mutableStateListOf<String>() }
     var isSending by remember { mutableStateOf(false) }
+    // Targets already served during this sheet session: a retry after a
+    // partial failure must not re-send to everyone (see stable keys below).
+    val sentTargetIds = remember(payload) { mutableStateListOf<String>() }
 
     LaunchedEffect(showChatPicker) {
         if (showChatPicker) {
@@ -339,7 +342,7 @@ fun ShareSheetModal(
                         enabled = selectedIds.isNotEmpty() && !isSending,
                         onClick = {
                             isSending = true
-                            val targets = allRecipients.filter { it.userId in selectedIds }
+                            val targets = allRecipients.filter { it.userId in selectedIds && it.userId !in sentTargetIds }
                             val product = payload.productShare
                             scope.launch {
                                 var sentCount = 0
@@ -353,12 +356,20 @@ fun ShareSheetModal(
                                                 target.avatar
                                             )
                                         if (!convId.isNullOrBlank()) {
+                                            // Stable per-(payload, target) idempotency
+                                            // key: even if this sheet session dies,
+                                            // a later retry de-dupes server-side
+                                            // instead of duplicating messages.
+                                            val shareKey = "sh_${payload.shareUrl.hashCode()}_${target.userId}"
                                             val ok = if (product != null) {
-                                                chatVm.sendProductMessageAwait(convId, product)
+                                                chatVm.sendProductMessageAwait(convId, product, shareKey)
                                             } else {
-                                                chatVm.sendTextMessageAwait(convId, payload.shareText)
+                                                chatVm.sendTextMessageAwait(convId, payload.shareText, shareKey)
                                             }
-                                            if (ok) sentCount++
+                                            if (ok) {
+                                                sentCount++
+                                                sentTargetIds.add(target.userId)
+                                            }
                                         }
                                     }
                                 } catch (_: Exception) {

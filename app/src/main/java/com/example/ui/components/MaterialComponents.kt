@@ -189,7 +189,8 @@ fun GsChip(
     FilterChip(
         selected = selected,
         onClick = onClick ?: {},
-        modifier = modifier.height(36.dp).padding(horizontal = 12.dp),
+        // 48dp minimum touch target (was a fixed 36dp, below Material guidance)
+        modifier = modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp),
         label = { Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.Medium) },
         leadingIcon = icon?.let { { Icon(imageVector = it, contentDescription = null, modifier = Modifier.size(18.dp)) } },
         trailingIcon = if (closable) {{ Icon(imageVector = Icons.Default.Close, contentDescription = "إزالة", modifier = Modifier.size(18.dp)) }} else null,

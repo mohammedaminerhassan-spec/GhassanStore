@@ -25,6 +25,7 @@
 #include "controllers/CallController.h"
 #include "controllers/ReelController.h"
 #include "controllers/ProductController.h"
+#include "controllers/OrderController.h"
 #include <memory>
 #include <cstdlib>
 #include <chrono>
@@ -304,6 +305,27 @@ int main() {
     } else {
         LOG_FATAL << "JWT_SECRET missing or <32 chars — aborting (set 64 hex: openssl rand -hex 32)";
         return 1;
+    }
+    // PAYPAL_FAKE_MODE completes checkouts with no charge (dev/test unlock
+    // flow). It must never survive into a real deployment: refuse to start
+    // when live PayPal or a managed-cloud marker says money is real. The
+    // local compose stack sets ENV=prod with sandbox PayPal, so ENV alone
+    // cannot be the tripwire — live mode / cloud markers are.
+    {
+        const char* fakeVal = std::getenv("PAYPAL_FAKE_MODE");
+        const std::string fakeStr = fakeVal ? fakeVal : "";
+        const bool fakeOn = (fakeStr == "1" || fakeStr == "true" || fakeStr == "TRUE");
+        if (fakeOn) {
+            const char* ppMode = std::getenv("PAYPAL_MODE");
+            const bool liveMode = ppMode && std::string(ppMode) == "live";
+            if (liveMode || envFlag("RENDER") || envFlag("ORACLE_CLOUD")) {
+                LOG_FATAL << "PAYPAL_FAKE_MODE is enabled in a production-like environment — "
+                             "refusing to start (checkouts would be free); set PAYPAL_FAKE_MODE=0";
+                return 1;
+            }
+            LOG_WARN << "PAYPAL_FAKE_MODE is ENABLED — checkouts are simulated with no charge. "
+                        "Dev/test only; NEVER deploy with this on";
+        }
     }
     // AI providers: NVIDIA for assistant chat, Gemini for all moderation.
     // (Groq was removed: its models failed too often in production.)
@@ -762,6 +784,10 @@ int main() {
             };
             drogon::app().getLoop()->runAfter(30.0, runMaintenanceJobs);
             drogon::app().getLoop()->runEvery(3600, runMaintenanceJobs);
+            // Expire pending orders older than 24h so their stock reservation
+            // cannot park a product's inventory forever (restock inside).
+            drogon::app().getLoop()->runAfter(60.0, [] { OrderController::expireStalePendingOrders(); });
+            drogon::app().getLoop()->runEvery(900.0, [] { OrderController::expireStalePendingOrders(); });
         } catch (...) {}
     });
     LOG_INFO << "WorkerPools effective capacity cpu=" << ::utils::WorkerPools::cpuPool().capacity()

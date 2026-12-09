@@ -33,6 +33,8 @@ class ShopPayPalController(
         secureStorage.getString(StorageKeys.PENDING_PAYPAL_PLAN_ID, "") ?: ""
     private val _isCreatingOrder = MutableStateFlow(false)
     val isCreatingOrder: StateFlow<Boolean> = _isCreatingOrder.asStateFlow()
+    private val _isCapturingOrder = MutableStateFlow(false)
+    val isCapturingOrder: StateFlow<Boolean> = _isCapturingOrder.asStateFlow()
     fun initiatePayPalPayment(
         context: Context,
         planId: String,
@@ -67,17 +69,25 @@ class ShopPayPalController(
     fun capturePayPalOrder(onSuccess: () -> Unit, onError: (String) -> Unit) {
         val orderId = pendingPayPalOrderId
         if (orderId.isBlank()) { onError("لا يوجد طلب دفع معلق"); return }
+        // Single-flight (mirrors create): intent re-delivery on rotation /
+        // process restore used to fire concurrent captures of the same order.
+        if (_isCapturingOrder.value) return
+        _isCapturingOrder.value = true
         scope.launch {
-            when (val result = payPalRepository.captureOrder(orderId)) {
-                is Result.Success -> {
-                    pendingPayPalOrderId = ""
-                    pendingPlanId = ""
-                    secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, "")
-                    secureStorage.putString(StorageKeys.PENDING_PAYPAL_PLAN_ID, "")
-                    checkSubscriptionStatus(onSuccess)
+            try {
+                when (val result = payPalRepository.captureOrder(orderId)) {
+                    is Result.Success -> {
+                        pendingPayPalOrderId = ""
+                        pendingPlanId = ""
+                        secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, "")
+                        secureStorage.putString(StorageKeys.PENDING_PAYPAL_PLAN_ID, "")
+                        checkSubscriptionStatus(onSuccess)
+                    }
+                    is Result.Error -> onError("تعذر تأكيد الدفع")
+                    is Result.Loading -> {}
                 }
-                is Result.Error -> onError("تعذر تأكيد الدفع")
-                is Result.Loading -> {}
+            } finally {
+                _isCapturingOrder.value = false
             }
         }
     }

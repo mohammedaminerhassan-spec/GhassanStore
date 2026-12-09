@@ -268,7 +268,7 @@ void SocialController::followingBlocking(const HttpRequestPtr& req, std::functio
     // as a JSON array. The client renders a following list incrementally, so a
     // bounded page is both sufficient and far cheaper on memory and latency.
     limit = std::clamp(limit, 1, 200);
-    offset = std::clamp(offset, 0, 100000);
+    offset = std::clamp(offset, 0, 2000);  // deep-OFFSET bound (was 100000 rows walked per request)
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "followingBlocking")) return;
@@ -304,7 +304,7 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
         if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
     } catch (...) {}
     limit = std::clamp(limit, 1, 100);
-    offset = std::clamp(offset, 0, 100000);
+    offset = std::clamp(offset, 0, 2000);  // deep-OFFSET bound (was 100000 rows walked per request)
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "listNotificationsFor")) return;
@@ -415,7 +415,7 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
         if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
     } catch (...) {}
     limit = std::clamp(limit, 1, 200);
-    offset = std::clamp(offset, 0, 100000);
+    offset = std::clamp(offset, 0, 2000);  // deep-OFFSET bound (was 100000 rows walked per request)
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "listCommentsBlocking")) return;

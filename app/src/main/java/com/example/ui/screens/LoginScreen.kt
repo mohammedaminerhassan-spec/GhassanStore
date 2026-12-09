@@ -29,6 +29,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -475,8 +477,16 @@ private fun AuthSegmentedTabs(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val tabWidth = maxWidth / 2
+            // RTL-aware pill: in RTL the Row mirrors (signup tab sits at the
+            // right), so a physical offset landed the pill on the wrong tab
+            // in the default Arabic UI.
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             val pillOffset by animateDpAsState(
-                targetValue = if (isSignupMode) 0.dp else tabWidth,
+                targetValue = if (isSignupMode) {
+                    if (isRtl) tabWidth else 0.dp
+                } else {
+                    if (isRtl) 0.dp else tabWidth
+                },
                 animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
                 label = "pill_offset"
             )

@@ -968,8 +968,10 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
         long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         if (exp < now) return out;
         if (j.get("type","").asString()!="refresh") return out;
-        if (j.isMember("iss") && j.get("iss","").asString()!=jwt_->getIssuer()) return out;
-        if (j.isMember("aud") && j.get("aud","").asString()!=jwt_->getAudience()) return out;
+        // Issued refresh tokens always carry iss/aud (JwtUtil::generate*):
+        // require them present and matching, never optionally skip.
+        if (j.get("iss","").asString()!=jwt_->getIssuer()) return out;
+        if (j.get("aud","").asString()!=jwt_->getAudience()) return out;
         std::string userId = j.get("sub","").asString();
         if (userId.empty()) return out;
         std::string hash = sha256Hex(refreshToken);
@@ -1053,13 +1055,10 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
                                     if (!tomb[0]["age"].isNull()) consumedAgeSec = tomb[0]["age"].as<long long>();
                                 }
                             } catch (...) {}
-                            if (famId.empty()) {
-                                try {
-                                    auto fam = db_->execSqlSync(
-                                        "SELECT family_id FROM refresh_tokens WHERE user_id=$1 LIMIT 1", userId);
-                                    if (!fam.empty() && !fam[0][0].isNull()) famId = fam[0][0].as<std::string>();
-                                } catch (...) {}
-                            }
+                            // No unordered fallback family pick: LIMIT 1 with
+                            // no ORDER BY could revoke an unrelated family
+                            // (or none). Empty famId falls through to the
+                            // revoke-all branch below.
                         }
                         // A retry or a second in-flight refresh reuses the same
                         // token within seconds. Revoking the family there logs
@@ -1075,6 +1074,14 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
                                 userId, famId);
                             LOG_WARN << "Invalidated refresh family " << famId
                                      << " for user " << userId;
+                        } else {
+                            // Unknown family (e.g. pre-migration tombstone
+                            // whose family_id was never backfilled): fail
+                            // safe and revoke every refresh token the user
+                            // has instead of revoking nothing.
+                            db_->execSqlSync(
+                                "DELETE FROM refresh_tokens WHERE user_id=$1", userId);
+                            LOG_WARN << "Refresh replay with unknown family; revoked all refresh tokens for user " << userId;
                         }
                     } catch (...) {
                         LOG_WARN << "Family invalidation failed (schema missing?) for user " << userId;

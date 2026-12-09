@@ -82,6 +82,9 @@ fun ContentManagementScreen(
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable { mutableStateOf(0) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    // Destructive actions wait for an explicit confirmation (were one-tap).
+    var pendingDeleteProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var pendingDeleteReel by remember { mutableStateOf<ReelEntity?>(null) }
     var showAddProductSheet by rememberSaveable { mutableStateOf(false) }
     val animProgress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
@@ -122,7 +125,7 @@ fun ContentManagementScreen(
                 listOf("المنتجات (${products.size})", "الريلز (${reels.size})").forEachIndexed { i, label ->
                     val isSelected = selectedTab == i
                     Box(
-                        modifier = Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp)).then(
+                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(10.dp)).then(
                             if (isSelected) Modifier.background(MaterialTheme.colorScheme.primary)
                             else Modifier.background(Color.Transparent)
                         ).clickable { selectedTab = i },
@@ -137,33 +140,69 @@ fun ContentManagementScreen(
             if (selectedTab == 0) {
                 ProductsList(products = products,
                     onEdit = { editingProduct = it },
-                    onDelete = { product ->
-                        productViewModel.deleteProduct(product.id) { ok ->
-                            Toast.makeText(
-                                context,
-                                if (ok) "تم حذف المنتج" else "تعذر حذف المنتج — تحقق من الاتصال",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            if (ok) onPublishSuccess()
-                        }
-                    },
+                    onDelete = { product -> pendingDeleteProduct = product },
                     onAdd = { showAddProductSheet = true },
                     animProgress = { animProgress.value })
             } else {
                 ReelsList(reels = reels,
-                    onDelete = { reel ->
-                        reelViewModel.softDeleteReel(reel.id) { ok ->
-                            Toast.makeText(
-                                context,
-                                if (ok) "تم حذف الريل" else "تعذر حذف الريل — تحقق من الاتصال",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            if (ok) onPublishSuccess()
-                        }
-                    },
+                    onDelete = { reel -> pendingDeleteReel = reel },
                     animProgress = { animProgress.value })
             }
         }
+    }
+    pendingDeleteProduct?.let { product ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteProduct = null },
+            containerColor = LocalAppColors.current.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("حذف المنتج", fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground) },
+            text = { Text("هل تريد حذف «${product.title}» نهائياً؟ لا يمكن التراجع.", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteProduct = null
+                        productViewModel.deleteProduct(product.id) { ok ->
+                            Toast.makeText(context, if (ok) "تم حذف المنتج" else "تعذر حذف المنتج — تحقق من الاتصال", Toast.LENGTH_SHORT).show()
+                            // Stay in the list (StateFlow-backed: the row
+                            // disappears on its own). Used to navigate Home.
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("حذف", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingDeleteProduct = null }, shape = RoundedCornerShape(12.dp)) {
+                    Text("تراجع")
+                }
+            }
+        )
+    }
+    pendingDeleteReel?.let { reel ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteReel = null },
+            containerColor = LocalAppColors.current.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("حذف الريلز", fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground) },
+            text = { Text("هل تريد حذف هذا الريلز نهائياً؟ لا يمكن التراجع.", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteReel = null
+                        reelViewModel.softDeleteReel(reel.id) { ok ->
+                            Toast.makeText(context, if (ok) "تم حذف الريل" else "تعذر حذف الريل — تحقق من الاتصال", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("حذف", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingDeleteReel = null }, shape = RoundedCornerShape(12.dp)) {
+                    Text("تراجع")
+                }
+            }
+        )
     }
     if (showAddProductSheet) {
         SimpleAddProductSheet(
@@ -260,8 +299,8 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(modifier = Modifier.size(32.dp), onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) }
-                IconButton(modifier = Modifier.size(32.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) }
+                IconButton(modifier = Modifier.size(48.dp), onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) }
+                IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) }
             }
         }
     }
@@ -309,7 +348,7 @@ private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgr
                     }
                 }
             }
-            IconButton(modifier = Modifier.size(32.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) }
         }
     }
 }

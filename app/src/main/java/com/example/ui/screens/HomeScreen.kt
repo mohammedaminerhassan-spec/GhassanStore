@@ -67,7 +67,6 @@ fun HomeScreen(
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val products by productViewModel.products.collectAsStateWithLifecycle()
     val favoriteProductIds by productViewModel.favoriteProductIds.collectAsStateWithLifecycle()
-    val searchHistory by productViewModel.searchHistory.collectAsStateWithLifecycle()
     val showOnlyFavorites by productViewModel.showOnlyFavorites.collectAsStateWithLifecycle()
     val isLoading by productViewModel.isLoading.collectAsStateWithLifecycle()
     val isRefreshing by productViewModel.isRefreshing.collectAsStateWithLifecycle()
@@ -797,101 +796,6 @@ fun HomeAppBar(
                     .border(1.dp, Color.White.copy(alpha = 0.06f), CircleShape)
             ) {
                 Icon(Icons.Default.Menu, contentDescription = "القائمة", tint = LocalAppColors.current.onBackground, modifier = Modifier.size(22.dp))
-            }
-        }
-    }
-}
-@Composable
-fun SearchSuggestionsDropdown(
-    filteredSuggestions: List<String>,
-    searchHistory: List<String>,
-    onSuggestionClick: (String) -> Unit,
-    onHistoryClick: (String) -> Unit,
-    onHistoryRemove: (String) -> Unit,
-    onClearHistory: () -> Unit,
-    lang: AppLanguage
-) {
-    AnimatedVisibility(
-        visible = filteredSuggestions.isNotEmpty() || searchHistory.isNotEmpty(),
-        enter = fadeIn() + expandVertically(),
-        exit = fadeOut() + shrinkVertically()
-    ) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(AppRadius.lg),
-            border = BorderStroke(1.dp, LocalAppColors.current.border)
-        ) {
-            Column {
-                if (filteredSuggestions.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                        Text(text = "اقتراحات", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Bold)
-                    }
-                    filteredSuggestions.take(4).forEach { suggestion ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSuggestionClick(suggestion) }
-                                .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
-                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.md),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Search, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(16.dp))
-                            Text(text = suggestion, style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurface)
-                        }
-                    }
-                }
-                if (searchHistory.isNotEmpty()) {
-                    GsDivider(modifier = Modifier.padding(horizontal = AppSpacing.md))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
-                        ) {
-                            Icon(Icons.Default.History, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(14.dp))
-                            Text(text = "سجل البحث", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Bold)
-                        }
-                        Text(text = "مسح", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.clickable { onClearHistory() })
-                    }
-                    searchHistory.take(5).forEach { histItem ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onHistoryClick(histItem) }
-                                .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(AppSpacing.md),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.History, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(16.dp))
-                                Text(text = histItem, style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurface)
-                            }
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "إزالة",
-                                tint = LocalAppColors.current.onSurfaceMuted,
-                                modifier = Modifier.size(16.dp).clickable { onHistoryRemove(histItem) }
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(AppSpacing.sm))
             }
         }
     }

@@ -6,6 +6,7 @@ import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.HTTP
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 import com.squareup.moshi.Json
@@ -196,6 +197,14 @@ data class ActivateProfessionalModeRequestDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class UpdateProfileRequestDto(
+    @Json(name = "name") val name: String,
+    @Json(name = "phone") val phone: String = "",
+    @Json(name = "avatar_uri") val avatarUri: String = "",
+    @Json(name = "cover_uri") val coverUri: String = ""
+)
+
+@JsonClass(generateAdapter = true)
 data class ActivateProfessionalModeResponseDto(
     @Json(name = "ok") val ok: Boolean = false,
     @Json(name = "user") val user: UserDto? = null
@@ -222,6 +231,8 @@ interface AuthApiService {
     suspend fun getMe(@Header("Authorization") auth: String): Response<LoginResponseDto>
     @POST("api/v1/auth/professional-mode")
     suspend fun activateProfessionalMode(@Body request: ActivateProfessionalModeRequestDto): Response<ActivateProfessionalModeResponseDto>
+    @PUT("api/v1/auth/profile")
+    suspend fun updateProfile(@Body request: UpdateProfileRequestDto): Response<ActivateProfessionalModeResponseDto>
     @POST("api/v1/auth/logout")
     suspend fun logout(
         @Header("Authorization") auth: String,

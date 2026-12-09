@@ -371,7 +371,7 @@ fun ProductDetailsScreen(
                             IconButton(
                                 onClick = { if (orderQuantity > 1) orderQuantity-- },
                                 enabled = orderQuantity > 1,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     Icons.Default.Remove,
@@ -391,7 +391,7 @@ fun ProductDetailsScreen(
                             IconButton(
                                 onClick = { if (orderQuantity < maxOrderable) orderQuantity++ },
                                 enabled = orderQuantity < maxOrderable,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     Icons.Default.Add,
@@ -403,6 +403,7 @@ fun ProductDetailsScreen(
                         }
                     }
                 }
+                val isOwnProduct = currentUser?.id == product.merchantId
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -433,7 +434,7 @@ fun ProductDetailsScreen(
                         containerColor = MaterialTheme.colorScheme.primary,
                         disabledContainerColor = LocalAppColors.current.surfaceHigh
                     ),
-                    enabled = !isOrdering && !isOutOfStock
+                    enabled = !isOrdering && !isOutOfStock && !isOwnProduct
                 ) {
                     if (isOrdering) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
@@ -441,13 +442,16 @@ fun ProductDetailsScreen(
                         Icon(Icons.Default.ShoppingBag, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (isOutOfStock) "نفدت الكمية" else "طلب ${orderQuantity.toString()}",
+                            text = when {
+                                isOwnProduct -> "منتجك"
+                                isOutOfStock -> "نفدت الكمية"
+                                else -> "طلب ${orderQuantity.toString()}"
+                            },
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp
                         )
                     }
                 }
-                val isOwnProduct = currentUser?.id == product.merchantId
                 OutlinedButton(
                         onClick = {
                             if (isChatting || isOwnProduct) return@OutlinedButton
@@ -657,7 +661,9 @@ fun ProductDetailsScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // rating 0 means "unrated" (backend default since
+                    // migration 52) — never render a fabricated 0.0 score.
+                    if (product.rating > 0) Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             Icons.Default.Star,
                             contentDescription = "التقييم",
@@ -998,7 +1004,7 @@ private fun ContactChip(
             Icon(icon, null, tint = color, modifier = Modifier.size(20.dp))
         }
         Text(label, color = LocalAppColors.current.onBackground, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        Text(sub, color = LocalAppColors.current.onSurfaceMuted, fontSize = 9.sp, maxLines = 1)
+        Text(sub, color = LocalAppColors.current.onSurfaceMuted, fontSize = 10.sp, maxLines = 1)
     }
 }
 @Composable

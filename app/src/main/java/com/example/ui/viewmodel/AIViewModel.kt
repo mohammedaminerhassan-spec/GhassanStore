@@ -239,6 +239,7 @@ class AIViewModel @Inject constructor(
         totalViews: Int = 0,
         totalLikes: Int = 0
     ) {
+        if (_isCoachLoading.value) return // single-flight: suggestion chips stay tappable while loading
         if (!com.example.core.util.ConnectivityUtil.isOnline(getApplication())) {
             _error.value = "لا يوجد اتصال بالإنترنت. حاول مرة أخرى."
             return

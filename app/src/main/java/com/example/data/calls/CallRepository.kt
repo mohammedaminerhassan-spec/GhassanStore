@@ -16,16 +16,17 @@ class CallRepository @Inject constructor(
     init {
         bind(this)
     }
-    suspend fun registerPushToken(fcmToken: String) {
+    suspend fun registerPushToken(fcmToken: String): Boolean {
         // Remember the token that is currently registered with the backend so
         // logout can unregister this device instead of leaving it subscribed
         // to push notifications for the next user of the device.
         try {
             secureStorage.putString(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN, fcmToken)
         } catch (_: Exception) {}
-        try {
-            authApiService.registerPush(PushRegisterRequestDto(fcmToken, "android"))
-        } catch (_: Exception) {}
+        return try {
+            authApiService.registerPush(PushRegisterRequestDto(fcmToken, "android")).isSuccessful
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { false }
     }
     suspend fun createCall(calleeId: String, callType: String): CallDto? {
         return try {
@@ -76,7 +77,7 @@ class CallRepository @Inject constructor(
             }
             return repo
         }
-        suspend fun registerPushToken(fcmToken: String) = orWarn("registerPushToken")?.registerPushToken(fcmToken)
+        suspend fun registerPushToken(fcmToken: String): Boolean = orWarn("registerPushToken")?.registerPushToken(fcmToken) ?: false
         suspend fun createCall(calleeId: String, callType: String) = orWarn("createCall")?.createCall(calleeId, callType)
         suspend fun respond(callId: Long, accept: Boolean): Boolean = orWarn("respond")?.respond(callId, accept) ?: false
         suspend fun endCall(callId: Long) { orWarn("endCall")?.endCall(callId) }

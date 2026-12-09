@@ -71,6 +71,7 @@ fun SettingsScreen(
     val scrollState = rememberScrollState()
     val cacheScope = rememberCoroutineScope()
     var showLangDialog by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var showSecurityDialog by remember { mutableStateOf(false) }
     var selectedTheme by remember(isDark) {
@@ -416,7 +417,13 @@ fun SettingsScreen(
                             data = Uri.parse("mailto:support@ghassanstore.ma")
                             putExtra(Intent.EXTRA_SUBJECT, "${Localization.getString("support_label", lang)} - Ghassanstore")
                         }
-                        context.startActivity(intent)
+                        // No mail app installed → ActivityNotFoundException
+                        // used to crash the screen on tap.
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            Toast.makeText(context, Localization.getString("no_mail_app", lang).takeIf { it != "no_mail_app" } ?: "لا يوجد تطبيق بريد على جهازك", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 )
                 HorizontalDivider(
@@ -532,7 +539,7 @@ fun SettingsScreen(
                 .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
                 .background(LocalAppColors.current.surface)
-                .clickable { authViewModel.logout() }
+                .clickable { showLogoutConfirm = true }
         ) {
             Row(
                 modifier = Modifier.padding(16.dp),
@@ -569,13 +576,34 @@ fun SettingsScreen(
         }
         Spacer(modifier = Modifier.height(32.dp))
         Text(
-            text = "Ghassanstore v${com.example.BuildConfig.VERSION_NAME} • 2026",
+            text = "Ghassanstore v${com.example.BuildConfig.VERSION_NAME}",
             style = MaterialTheme.typography.labelSmall,
             color = LocalAppColors.current.onSurfaceDim,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 32.dp),
             textAlign = TextAlign.Center
+        )
+    }
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            containerColor = LocalAppColors.current.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text(Localization.getString("logout", lang), fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground) },
+            text = { Text(Localization.getString("logout_subtitle", lang), style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted) },
+            confirmButton = {
+                Button(
+                    onClick = { showLogoutConfirm = false; authViewModel.logout() },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text(Localization.getString("logout", lang), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showLogoutConfirm = false }, shape = RoundedCornerShape(12.dp)) {
+                    Text(Localization.getString("cancel", lang))
+                }
+            }
         )
     }
     if (showLangDialog) {
@@ -934,27 +962,5 @@ private fun SecurityCard(
         )
     }
 }
-fun launchWhatsAppOwner(context: Context) {
-    val phone = "+" + com.example.core.common.SupportContact.WHATSAPP_NUMBER
-    val msg = "مرحباً، أود الاستفسار عن الدعم الفني لتطبيق Ghassanstore."
-    try {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            data = Uri.parse("https://api.whatsapp.com/send?phone=$phone&text=${java.net.URLEncoder.encode(msg, "UTF-8")}")
-        }
-        context.startActivity(intent)
-    } catch (e: Exception) {
-        Toast.makeText(context, "الرجاء تثبيت تطبيق واتساب!", Toast.LENGTH_LONG).show()
-    }
-}
-fun launchBugReportEmail(context: Context) {
-    val emailIntent = Intent(Intent.ACTION_SENDTO).apply {
-        data = Uri.parse("mailto:support@ghassanstore.ma")
-        putExtra(Intent.EXTRA_SUBJECT, "إبلاغ عن عطل — Ghassanstore")
-        putExtra(Intent.EXTRA_TEXT, "تفاصيل المشكلة:\n\nالجهاز:\nنظام التشغيل:")
-    }
-    try {
-        context.startActivity(Intent.createChooser(emailIntent, "إرسال تقرير..."))
-    } catch (e: Exception) {
-        Toast.makeText(context, "لا توجد تطبيقات بريد على جهازك!", Toast.LENGTH_LONG).show()
-    }
-}
+// (Dead launchWhatsAppOwner/launchBugReportEmail helpers removed — zero
+// call sites; the support row above opens mailto directly with a guard.)

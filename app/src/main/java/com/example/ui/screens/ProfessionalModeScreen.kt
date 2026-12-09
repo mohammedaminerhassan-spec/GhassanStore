@@ -51,6 +51,7 @@ import com.example.R
 import com.example.core.localization.Localization
 import com.example.ui.theme.Brand
 import com.example.ui.theme.BrandLight
+import com.example.ui.theme.LocalAppColors
 import com.example.ui.viewmodel.AuthViewModel
 import kotlinx.coroutines.launch
 
@@ -97,7 +98,7 @@ fun ProfessionalModeScreen(
         }) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = Color(0xFF12101A),
+                color = LocalAppColors.current.surface,
                 border = androidx.compose.foundation.BorderStroke(1.dp, BrandLight.copy(alpha = 0.45f)),
                 tonalElevation = 8.dp
             ) {
@@ -126,14 +127,14 @@ fun ProfessionalModeScreen(
                     }
                     Text(
                         text = Localization.getString("pro_mode_welcome_title", lang),
-                        color = Color.White,
+                        color = LocalAppColors.current.onBackground,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center
                     )
                     Text(
                         text = Localization.getString("pro_mode_welcome_body", lang),
-                        color = Color(0xFFD1D5DB),
+                        color = LocalAppColors.current.onSurfaceMuted,
                         fontSize = 14.sp,
                         textAlign = TextAlign.Center,
                         lineHeight = 20.sp
@@ -194,14 +195,16 @@ fun ProfessionalModeScreen(
         }
     }
 
+    // Theme-aware surfaces (was a hard-coded always-black page that ignored
+    // light mode entirely, unlike every other screen in the app).
     Scaffold(
-        containerColor = Color.Black,
+        containerColor = LocalAppColors.current.background,
         topBar = {
             TopAppBar(
                 title = {
                     Text(
                         text = Localization.getString("pro_mode_title", lang),
-                        color = Color.White,
+                        color = LocalAppColors.current.onBackground,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
                     )
@@ -211,18 +214,18 @@ fun ProfessionalModeScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = Localization.getString("back_label", lang),
-                            tint = Color.White
+                            tint = LocalAppColors.current.onBackground
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = LocalAppColors.current.background)
             )
         },
         bottomBar = {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.Black)
+                    .background(LocalAppColors.current.background)
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 20.dp, vertical = 14.dp)
@@ -288,7 +291,7 @@ fun ProfessionalModeScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .background(LocalAppColors.current.background)
                 .padding(innerPadding)
                 .imePadding()
                 .verticalScroll(scrollState),
@@ -359,7 +362,7 @@ fun ProfessionalModeScreen(
                 ) {
                         Text(
                             text = Localization.getString("pro_setup_card_title", lang),
-                            color = Color.White,
+                            color = LocalAppColors.current.onBackground,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -370,7 +373,7 @@ fun ProfessionalModeScreen(
                                 .fillMaxWidth()
                                 .height(130.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xFF1C1C26))
+                                .background(LocalAppColors.current.surfaceVariant)
                                 .clickable { coverPicker.launch("image/*") }
                         ) {
                             if (coverUri.isNotBlank()) {
@@ -388,7 +391,7 @@ fun ProfessionalModeScreen(
                                     Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = BrandLight)
                                     Text(
                                         text = Localization.getString("pro_cover_label", lang),
-                                        color = Color(0xFF9CA3AF),
+                                        color = LocalAppColors.current.onSurfaceMuted,
                                         fontSize = 12.sp
                                     )
                                 }
@@ -399,7 +402,7 @@ fun ProfessionalModeScreen(
                                     .padding(10.dp)
                                     .size(64.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF262634))
+                                    .background(LocalAppColors.current.surfaceHigh)
                                     .border(2.dp, BrandLight, CircleShape)
                                     .clickable { avatarPicker.launch("image/*") },
                                 contentAlignment = Alignment.Center
@@ -412,7 +415,7 @@ fun ProfessionalModeScreen(
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
-                                    Icon(Icons.Default.Storefront, contentDescription = null, tint = Color.White)
+                                    Icon(Icons.Default.Storefront, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted)
                                 }
                             }
                         }
@@ -430,12 +433,12 @@ fun ProfessionalModeScreen(
                                 .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
+                                focusedTextColor = LocalAppColors.current.onBackground,
+                                unfocusedTextColor = LocalAppColors.current.onBackground,
                                 focusedBorderColor = BrandLight,
-                                unfocusedBorderColor = Color(0xFF333344),
+                                unfocusedBorderColor = LocalAppColors.current.border,
                                 focusedLabelColor = BrandLight,
-                                unfocusedLabelColor = Color(0xFF9CA3AF)
+                                unfocusedLabelColor = LocalAppColors.current.onSurfaceMuted
                             )
                         )
 
@@ -450,12 +453,12 @@ fun ProfessionalModeScreen(
                                 .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
+                                focusedTextColor = LocalAppColors.current.onBackground,
+                                unfocusedTextColor = LocalAppColors.current.onBackground,
                                 focusedBorderColor = BrandLight,
-                                unfocusedBorderColor = Color(0xFF333344),
+                                unfocusedBorderColor = LocalAppColors.current.border,
                                 focusedLabelColor = BrandLight,
-                                unfocusedLabelColor = Color(0xFF9CA3AF)
+                                unfocusedLabelColor = LocalAppColors.current.onSurfaceMuted
                             )
                         )
 
@@ -470,12 +473,12 @@ fun ProfessionalModeScreen(
                                 .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
+                                focusedTextColor = LocalAppColors.current.onBackground,
+                                unfocusedTextColor = LocalAppColors.current.onBackground,
                                 focusedBorderColor = BrandLight,
-                                unfocusedBorderColor = Color(0xFF333344),
+                                unfocusedBorderColor = LocalAppColors.current.border,
                                 focusedLabelColor = BrandLight,
-                                unfocusedLabelColor = Color(0xFF9CA3AF)
+                                unfocusedLabelColor = LocalAppColors.current.onSurfaceMuted
                             )
                         )
                     }
@@ -493,8 +496,8 @@ private fun ProFeatureRow(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF111116),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF222230))
+        color = LocalAppColors.current.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, LocalAppColors.current.border)
     ) {
         Row(
             modifier = Modifier
@@ -512,8 +515,8 @@ private fun ProFeatureRow(
                 Icon(icon, contentDescription = null, tint = BrandLight, modifier = Modifier.size(22.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Text(subtitle, color = Color(0xFF9CA3AF), fontSize = 12.sp, lineHeight = 16.sp)
+                Text(title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(subtitle, color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, lineHeight = 16.sp)
             }
         }
     }

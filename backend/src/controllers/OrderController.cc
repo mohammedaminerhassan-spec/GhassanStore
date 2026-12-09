@@ -153,6 +153,15 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         const std::string uid = verifyBearer(bearer);
         if (uid.empty()) return err(k401Unauthorized, "unauthorized");
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
+        // Per-user creation budget: every order decrements stock inside its
+        // transaction, so an unbounded loop can zero a victim product's
+        // inventory. Fail closed on a Redis outage (local fallback counter).
+        {
+            long long hits = 0;
+            const bool counted = ::utils::RedisCache::instance().incrWithTtl("order:create:" + uid, 3600, hits)
+                              || ::utils::RedisCache::instance().incrLocalWithTtl("order:create:" + uid, 3600, hits);
+            if (!counted || hits > 10) return err(k429TooManyRequests, "rate_limited");
+        }
         auto j = ::utils::JsonIn::parseBody(req);
         if (!j) return err(k400BadRequest, "invalid_json");
         const std::string productId = (*j).get("product_id", "").asString().empty()
@@ -217,6 +226,16 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             int stock = 0;
             if (!prow[0]["quantity"].isNull()) { try { stock = prow[0]["quantity"].as<int>(); } catch (...) { stock = 0; } }
             if (stock < qty) { try { trx->rollback(); } catch (...) {} return err(k409Conflict, "insufficient_stock"); }
+            // Cap outstanding pending orders per buyer: many small orders
+            // must not park a product's stock indefinitely either (the
+            // hourly creation limiter alone does not bound the total).
+            {
+                auto pend = trx->execSqlSync(
+                    "SELECT count(*) AS n FROM orders WHERE buyer_id=$1 AND status='pending'", uid);
+                long long pendN = 0;
+                try { if (!pend.empty() && !pend[0]["n"].isNull()) pendN = pend[0]["n"].as<long long>(); } catch (...) {}
+                if (pendN >= 50) { try { trx->rollback(); } catch (...) {} return err(k429TooManyRequests, "too_many_pending_orders"); }
+            }
             const std::string merchantId = prow[0]["merchant_id"].as<std::string>();
             if (merchantId == uid) { try { trx->rollback(); } catch (...) {} return err(k400BadRequest, "cannot_order_own_product"); }
             // A banned merchant's products are not purchasable (fail closed).
@@ -319,6 +338,67 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         }
     }, std::move(cb));
 }
+// Pending orders reserve stock from creation time. Without an expiry, a
+// buyer could park a product's entire inventory forever by simply never
+// paying/confirming. Cancel stale pendings (24h) and restock, reusing the
+// exact lock+restock+invalidate sequence from updateStatus=cancelled.
+void OrderController::expireStalePendingOrders() {
+    if (!::utils::WorkerPools::analyticsPool().enqueue([] {
+        try {
+            auto db = dbClient();
+            if (!db) return;
+            auto rows = db->execSqlSync(
+                "SELECT id FROM orders WHERE status='pending' "
+                "AND created_at < NOW() - INTERVAL '24 hours' "
+                "ORDER BY created_at ASC LIMIT 100");
+            int expired = 0;
+            for (const auto& row : rows) {
+                const std::string oid = row["id"].as<std::string>();
+                std::string productId, buyer, merchant;
+                int qty = 0;
+                {
+                    auto trx = db->newTransaction();
+                    if (!trx) continue;
+                    try {
+                        auto upd = trx->execSqlSync(
+                            "UPDATE orders SET status='cancelled' WHERE id=$1 AND status='pending' "
+                            "RETURNING product_id, quantity, buyer_id, merchant_id", oid);
+                        if (upd.empty()) { try { trx->rollback(); } catch (...) {} continue; }
+                        productId = upd[0]["product_id"].as<std::string>();
+                        qty = upd[0]["quantity"].as<int>();
+                        buyer = upd[0]["buyer_id"].as<std::string>();
+                        merchant = upd[0]["merchant_id"].as<std::string>();
+                        if (qty > 0 && !productId.empty()) {
+                            trx->execSqlSync("SELECT id FROM products WHERE id=$1 FOR UPDATE", productId);
+                            trx->execSqlSync("UPDATE products SET quantity = quantity + $1 WHERE id=$2", qty, productId);
+                        }
+                    } catch (...) {
+                        try { trx->rollback(); } catch (...) {}
+                        continue;
+                    }
+                    trx.reset();  // commit cancel + restock together
+                }
+                if (!productId.empty()) {
+                    ::utils::LruCache::instance().del("product:" + productId);
+                    ::utils::RedisCache::instance().del("product:" + productId);
+                    ::utils::LruCache::incrementProductVersion();
+                }
+                notifyStatusChange(db, buyer, oid, "cancelled");
+                notifyStatusChange(db, merchant, oid, "cancelled");
+                ++expired;
+            }
+            if (expired > 0)
+                LOG_INFO << "orders: expired " << expired << " stale pending orders (stock restocked)";
+        } catch (const std::exception& e) {
+            LOG_WARN << "orders: pending expiry sweep failed: " << e.what();
+        } catch (...) {
+            LOG_WARN << "orders: pending expiry sweep failed: unknown error";
+        }
+    })) {
+        LOG_WARN << "orders: pending expiry sweep skipped (analytics queue full)";
+    }
+}
+
 void OrderController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string bearer;
     const std::string auth = req->getHeader("Authorization");
@@ -331,7 +411,7 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
     limit = std::clamp(limit, 1, 100);
     int offset = 0;
     try { if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset")); } catch (...) {}
-    offset = std::clamp(offset, 0, 10000);
+    offset = std::clamp(offset, 0, 2000);  // deep-OFFSET bound (cursor pagination is preferred)
     const std::string cursor = req->getParameter("cursor");
     ::utils::offloadResponse(::utils::WorkerPools::readPool(), [bearer, role, limit, cursor, offset]() {
         const std::string uid = verifyBearer(bearer);

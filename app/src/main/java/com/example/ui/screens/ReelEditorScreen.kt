@@ -111,39 +111,13 @@ fun ReelEditorScreen(
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? -> uri?.let { customAudioUri = it } }
-    var hasMediaPermission by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= 33) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-            } else {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-            }
-        )
-    }
-    // The action that was waiting for the permission grant. Without this the
-    // first tap on "choose a video" opened the permission dialog and the file
-    // picker never opened afterwards, because the callback only updated a
-    // flag.
-    var pendingMediaAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val mediaPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { perms ->
-        hasMediaPermission = perms.values.any { it }
-        val action = pendingMediaAction
-        pendingMediaAction = null
-        if (hasMediaPermission) {
-            action?.invoke()
-        } else {
-            Toast.makeText(context, "إذن الوسائط مطلوب لاختيار الفيديو", Toast.LENGTH_SHORT).show()
-        }
-    }
+    // (Dead permission state/launcher removed: ensureMediaPermission below
+    // never launched it — SAF pickers need no broad media permission.)
     fun ensureMediaPermission(onGranted: () -> Unit) {
         // All pickers here are SAF (ActivityResultContracts.GetContent): they
         // grant per-file access and need no broad media permission. Gating
         // them behind READ_MEDIA_* forced users to grant images+audio+video
         // just to pick one video.
-        hasMediaPermission = true
         onGranted()
     }
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()

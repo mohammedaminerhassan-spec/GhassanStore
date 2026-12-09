@@ -101,18 +101,8 @@ fun AddProductScreen(
     // implementation invoked onGranted() immediately, before the permission
     // dialog had even been answered, and never continued the action after the
     // grant landed.
-    var pendingImagePickerAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val addProductMediaPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { perms ->
-        val action = pendingImagePickerAction
-        pendingImagePickerAction = null
-        if (perms.values.any { it }) {
-            action?.invoke()
-        } else {
-            Toast.makeText(context, "إذن الوسائط مطلوب لاختيار الصور", Toast.LENGTH_SHORT).show()
-        }
-    }
+    // (Dead permission launcher removed: ensureAddProductMediaPermission
+    // below never launched it — SAF pickers need no broad permission.)
     fun ensureAddProductMediaPermission(onGranted: () -> Unit) {
         // The image picker is SAF (GetMultipleContents): per-file grants, no
         // READ_MEDIA_IMAGES needed.

@@ -78,7 +78,8 @@ interface AiApiService {
     suspend fun getConversationMessages(
         @Path("conversationId") conversationId: String,
         @Query("limit") limit: Int = 50,
-        @Query("offset") offset: Int = 0
+        @Query("offset") offset: Int = 0,
+        @Query("cursor") cursor: String? = null
     ): Response<MessagesListResponseDto>
     @Multipart
     @POST("api/v1/media/upload")

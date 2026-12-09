@@ -30,6 +30,9 @@ class VoiceRecorder(private val context: Context) {
             while (isActive) {
                 delay(250)
                 _duration.value = ((System.currentTimeMillis() - startedAt) / 1000L).toInt()
+                // Live amplitude (was declared but never written — the ticker
+                // only updated duration, so `amplitude` was permanently 0).
+                _amplitude.value = try { recorder?.maxAmplitude ?: 0 } catch (_: Exception) { 0 }
             }
         }
     }

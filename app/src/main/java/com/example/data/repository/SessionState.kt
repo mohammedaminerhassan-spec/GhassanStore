@@ -29,6 +29,20 @@ class SessionState(
     private val reelReactions = MutableStateFlow<Map<String, String>>(emptyMap())
     @Volatile private var pendingLocalClear: Job? = null
     val scope: CoroutineScope get() = appScope
+    // Access-token expiry from the (unverified) payload — enough for the
+    // restore decision; the server remains the authority on validity.
+    private fun jwtExpired(token: String): Boolean {
+        return try {
+            val parts = token.split(".")
+            if (parts.size != 3) return false
+            val payload = android.util.Base64.decode(
+                parts[1],
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+            )
+            val exp = org.json.JSONObject(String(payload, Charsets.UTF_8)).optLong("exp", 0L)
+            exp in 1 until (System.currentTimeMillis() / 1000L)
+        } catch (_: Exception) { false }
+    }
     fun restoreSession() {
         val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null)
         val loggedInUserId = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
@@ -39,7 +53,13 @@ class SessionState(
         // start fall through to Login even though a valid token and userId
         // were still stored. Token + userId are the session contract; the
         // display name is cosmetic and falls back to email, then to the id.
-        if (!token.isNullOrBlank() && !canonicalId.isNullOrBlank()) {
+        // An expired access token is only restorable when a refresh token
+        // exists to renew it; expired-without-refresh drops the dead
+        // credentials instead of resurrecting a zombie session every launch
+        // (home screen with every API 401ing and the WS reconnect-looping).
+        val accessExpired = !token.isNullOrBlank() && jwtExpired(token)
+        val hasRefresh = !secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN, null).isNullOrBlank()
+        if (!token.isNullOrBlank() && !canonicalId.isNullOrBlank() && (!accessExpired || hasRefresh)) {
             val phone = secureStorage.getString(StorageKeys.LOGGED_IN_PHONE, "") ?: ""
             val avatar = secureStorage.getString(StorageKeys.LOGGED_IN_AVATAR, "") ?: ""
             val cover = secureStorage.getString(StorageKeys.LOGGED_IN_COVER, "") ?: ""
@@ -75,6 +95,10 @@ class SessionState(
             val nowToken = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null)
             if (nowToken != token) return
             _currentUser.value = null
+            if (accessExpired && !hasRefresh) {
+                secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
+                secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)
+            }
             if (!token.isNullOrBlank() && canonicalId.isNullOrBlank()) {
                 secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
                 secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)

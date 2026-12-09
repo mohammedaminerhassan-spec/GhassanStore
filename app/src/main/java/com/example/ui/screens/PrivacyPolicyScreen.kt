@@ -106,9 +106,16 @@ fun PrivacyPolicyScreen(
                         WebView(ctx).apply {
                             webView = this
                             webViewClient = object : WebViewClient() {
-                                // Only https navigations allowed (block intent:/file:/tel: redirects).
+                                // Only https navigations to the legal pages' own
+                                // hosts are allowed inside the WebView; anything
+                                // else (intent:/file:/tel: schemes and arbitrary
+                                // https phishing hosts) is blocked.
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
-                                    return request?.url?.scheme != "https"
+                                    val url = request?.url ?: return true
+                                    if (url.scheme != "https") return true
+                                    val allowedHosts = listOf(privacyUrl, termsUrl, deletionUrl)
+                                        .mapNotNull { runCatching { android.net.Uri.parse(it).host }.getOrNull() }
+                                    return url.host !in allowedHosts
                                 }
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     isLoading = true

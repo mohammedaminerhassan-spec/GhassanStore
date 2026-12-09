@@ -405,17 +405,17 @@ class ChatViewModel @Inject constructor(
      * need to know whether the message was actually accepted by the server.
      * The fire-and-forget variants above only expose failures through _error.
      */
-    suspend fun sendTextMessageAwait(conversationId: String, text: String): Boolean {
+    suspend fun sendTextMessageAwait(conversationId: String, text: String, idempotencyKey: String = java.util.UUID.randomUUID().toString()): Boolean {
         val clean = text.trim()
         if (clean.isEmpty()) return false
-        val idem = java.util.UUID.randomUUID().toString()
+        val idem = idempotencyKey
         val result = messageRepository.sendMessage(conversationId, clean, idem)
         if (result is Result.Success) {
             try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
         return result is Result.Success
     }
-    suspend fun sendProductMessageAwait(conversationId: String, product: ProductShareDto): Boolean {
+    suspend fun sendProductMessageAwait(conversationId: String, product: ProductShareDto, idempotencyKey: String = java.util.UUID.randomUUID().toString()): Boolean {
         val result = messageRepository.sendProductMessage(
             conversationId,
             com.example.domain.repository.ProductShare(
@@ -426,7 +426,7 @@ class ChatViewModel @Inject constructor(
                 imageUri = product.image,
                 merchantId = ""
             ),
-            java.util.UUID.randomUUID().toString()
+            idempotencyKey
         )
         if (result is Result.Success) {
             try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}

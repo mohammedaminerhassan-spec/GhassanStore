@@ -14,6 +14,7 @@ public:
         ADD_METHOD_TO(AuthController::refresh, "/api/v1/auth/refresh", drogon::Post);
         ADD_METHOD_TO(AuthController::me, "/api/v1/auth/me", drogon::Get);
         ADD_METHOD_TO(AuthController::activateProfessionalMode, "/api/v1/auth/professional-mode", drogon::Post);
+        ADD_METHOD_TO(AuthController::updateProfile, "/api/v1/auth/profile", drogon::Put);
         ADD_METHOD_TO(AuthController::deleteAccount, "/api/v1/auth/account", drogon::Delete);
         ADD_METHOD_TO(AuthController::checkEmail, "/api/v1/auth/check-email", drogon::Get);
         ADD_METHOD_TO(AuthController::verifyEmail, "/api/v1/auth/verify-email", drogon::Post);
@@ -32,6 +33,7 @@ public:
     void refresh(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
     void me(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
     void activateProfessionalMode(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
+    void updateProfile(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
     void deleteAccount(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
     void checkEmail(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);
     void verifyEmail(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb);

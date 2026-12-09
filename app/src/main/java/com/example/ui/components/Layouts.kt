@@ -19,12 +19,16 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.theme.*
 @Composable
 fun GradientBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    val colors = LocalAppColors.current
+    // Theme-aware glow: the hard-coded deep-violet #1A0A3D blob rendered
+    // dark even on light-theme screens that use this background.
+    val glowTop = if (colors.isDark) Color(0xFF1A0A3D) else Brand.copy(alpha = 0.10f)
     Box(
         modifier = modifier.background(
             Brush.radialGradient(
                 colors = listOf(
-                    Color(0xFF1A0A3D),
-                    LocalAppColors.current.background
+                    glowTop,
+                    colors.background
                 ),
                 radius = 800f
             )

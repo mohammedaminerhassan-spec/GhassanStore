@@ -143,7 +143,7 @@ fun BarcodeDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Verified, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Verified, contentDescription = null, tint = Success, modifier = Modifier.size(18.dp))
                         Text("بيانات المنتج الحقيقي", color = BrandLight, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                     HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.3f))
@@ -159,12 +159,14 @@ fun BarcodeDetailScreen(
                         Text(product.description, color = LocalAppColors.current.onSurface, fontSize = 13.sp, lineHeight = 18.sp)
                     }
                     Text(
-                        "✓ تم المسح بنجاح — QR مربع أو باركود مستطيل حقيقي",
-                        color = Color(0xFF10B981),
+                        // Plain product view — no scanning happened here, so
+                        // do not claim a successful scan.
+                        "بيانات موثقة من متجر البائع",
+                        color = Success,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().background(Color(0xFF10B981).copy(alpha = 0.12f), RoundedCornerShape(8.dp)).padding(8.dp)
+                        modifier = Modifier.fillMaxWidth().background(Success.copy(alpha = 0.12f), RoundedCornerShape(8.dp)).padding(8.dp)
                     )
                 }
             }

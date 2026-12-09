@@ -9,8 +9,15 @@ import kotlinx.coroutines.launch
 class ShopAiCoachController(
     private val scope: CoroutineScope,
     private val getSalesCoachResponse: GetSalesCoachResponseUseCase,
-    private val appLanguage: StateFlow<AppLanguage>
+    // Language is resolved from SecureStorage at call time: the previous
+    // ShopViewModel-owned StateFlow was only written at init, so coach
+    // prompts stayed in the old language after a settings switch (P1-27).
+    private val secureStorage: com.example.core.security.SecureStorage
 ) {
+    private fun currentLanguageName(): String {
+        val code = secureStorage.getString(com.example.core.security.StorageKeys.LANG_CODE, AppLanguage.ARABIC.code)
+        return (AppLanguage.entries.find { it.code == code } ?: AppLanguage.ARABIC).displayName
+    }
     fun inspectAndGenerateAd(
         title: String,
         category: String,
@@ -22,7 +29,7 @@ class ShopAiCoachController(
                 title = title,
                 description = desc,
                 category = category,
-                targetLanguageName = appLanguage.value.displayName
+                targetLanguageName = currentLanguageName()
             )
             when (result) {
                 is Result.Success -> {
@@ -53,7 +60,7 @@ class ShopAiCoachController(
                 title = title,
                 description = desc,
                 category = category,
-                targetLanguageName = appLanguage.value.displayName
+                targetLanguageName = currentLanguageName()
             )
             when (result) {
                 is Result.Success -> {

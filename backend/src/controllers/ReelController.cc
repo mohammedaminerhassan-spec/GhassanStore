@@ -709,7 +709,11 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     // provider calls, so unbounded loops burn provider quota.
     {
         long long hits = 0;
-        if (::utils::RedisCache::instance().incrWithTtl("reel:create:" + uid, 3600, hits) && hits > 20) {
+        // Fail closed on a Redis outage (local fallback counter; see
+        // ProductController) — each create schedules paid moderation calls.
+        const bool counted = ::utils::RedisCache::instance().incrWithTtl("reel:create:" + uid, 3600, hits)
+                          || ::utils::RedisCache::instance().incrLocalWithTtl("reel:create:" + uid, 3600, hits);
+        if (!counted || hits > 20) {
             Json::Value e; e["error"]="rate_limited"; auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
         }
     }
@@ -1073,6 +1077,7 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
         Json::Value e; e["error"]="invalid_id";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
     }
+    auto commitResponded = std::make_shared<std::atomic<bool>>(false);
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -1096,17 +1101,31 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
             try { trx->rollback(); } catch (...) {}
             throw;
         }
+        // Defer the response/caches until the commit is confirmed (create
+        // pattern): reset() commits asynchronously, so answering here
+        // reported "deleted" even when PostgreSQL rejected the commit.
+        trx->setCommitCallback([id, cb, commitResponded](bool ok) mutable {
+            if (!commitResponded->exchange(true)) {
+                if (!ok) {
+                    LOG_ERROR << "reel delete commit FAILED, reel " << id << " was NOT deleted";
+                    Json::Value e; e["error"]="commit_failed";
+                    auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r);
+                    return;
+                }
+                ::utils::LruCache::instance().del("reel:" + id);
+                ::utils::RedisCache::instance().del("reel:" + id);
+                ::utils::LruCache::incrementReelVersion();
+                Json::Value out; out["message"]="deleted";
+                out["id"]=id;
+                out["media_purge"]="scheduled";
+                cb(::utils::jsonResponse(out));
+            }
+        });
         trx.reset();  // commit
-        ::utils::LruCache::instance().del("reel:" + id);
-        ::utils::RedisCache::instance().del("reel:" + id);
-        ::utils::LruCache::incrementReelVersion();
-        Json::Value out; out["message"]="deleted";
-        out["id"]=id;
-        out["media_purge"]="scheduled";
-        cb(::utils::jsonResponse(out));
     } catch (...) {
         Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError);
+        if (!commitResponded->exchange(true)) cb(r);
     }
 }
 void ReelController::update(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {

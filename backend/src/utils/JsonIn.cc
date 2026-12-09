@@ -320,7 +320,11 @@ int JsonIn::asInt() const
 {
     if (hasFallback_)
         return fallback_.asInt();
-    return static_cast<int>(asInt64());
+    // Clamp instead of truncating: values >2^31 used to wrap silently.
+    const long long v = asInt64();
+    if (v > std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();
+    if (v < std::numeric_limits<int>::min()) return std::numeric_limits<int>::min();
+    return static_cast<int>(v);
 }
 
 unsigned long long JsonIn::asUInt64() const

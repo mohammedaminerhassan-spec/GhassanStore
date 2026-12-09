@@ -21,6 +21,8 @@ import com.example.core.security.SecureStorage
 import com.example.core.security.StorageKeys
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,7 +31,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
+@AndroidEntryPoint
 class MyFirebaseMessagingService : FirebaseMessagingService() {
+    // The Hilt singleton (was: a fresh SecureStorage per onNewToken call —
+    // separate secureBroken/memFallback state, so a Keystore hiccup there
+    // silently lost the pending token while the app's own instance worked).
+    @Inject lateinit var secureStorage: SecureStorage
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     companion object {
         const val CHANNEL_CALLS = "calls"
@@ -121,10 +128,10 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         try {
-            SecureStorage(applicationContext).putString(StorageKeys.PENDING_FCM_TOKEN, token)
+            secureStorage.putString(StorageKeys.PENDING_FCM_TOKEN, token)
             // Keep the currently registered token so logout can unregister this
             // device server-side instead of leaving it subscribed to push.
-            SecureStorage(applicationContext).putString(StorageKeys.ACTIVE_FCM_TOKEN, token)
+            secureStorage.putString(StorageKeys.ACTIVE_FCM_TOKEN, token)
         } catch (_: Exception) {}
         serviceScope.launch {
             try { CallRepository.registerPushToken(token) } catch (_: Exception) {}
@@ -136,6 +143,18 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     }
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
+        // Never notify for a logged-out/previous account: if backend token
+        // deletion lags logout, pushes for account A must not surface on
+        // account B's session. (Token presence gate — validity is the
+        // server's call; an expired-but-present token still only rings for
+        // the same signed-in user.)
+        val hasSessionToken = try {
+            !secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null).isNullOrBlank()
+        } catch (_: Exception) { false }
+        if (!hasSessionToken) {
+            android.util.Log.w("FCM", "Dropped push: no active session token")
+            return
+        }
         // A push can arrive before the user ever opened the app: the channels
         // used to be created only by MainActivity, so those notifications
         // were silently dropped.

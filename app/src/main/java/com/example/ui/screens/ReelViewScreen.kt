@@ -146,7 +146,7 @@ fun ReelViewScreen(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(top = 40.dp, start = 16.dp)
-                .size(40.dp)
+                .size(48.dp)
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f), CircleShape)
         ) {
             Icon(
@@ -161,7 +161,7 @@ fun ReelViewScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(top = 40.dp, end = 16.dp)
-                .size(40.dp)
+                .size(48.dp)
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f), CircleShape)
         ) {
             Icon(

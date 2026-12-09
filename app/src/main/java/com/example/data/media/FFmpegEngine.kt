@@ -172,10 +172,14 @@ object FFmpegEngine {
                                 progressJob?.cancel()
                                 pollScope.cancel()
                                 if (outputFile.exists() && outputFile.length() > 0L) {
-                                    if (onProgress != null) onProgress(1f)
+                                    // Isolated: a throwing progress callback must
+                                    // never skip the resume below (that hang
+                                    // would hold one of only 2 semaphore slots
+                                    // forever and brick all transcoding).
+                                    try { onProgress?.invoke(1f) } catch (_: Throwable) {}
                                     if (cont.isActive) cont.resume(Result.success(Unit))
                                 } else {
-                                    if (outputFile.exists()) outputFile.delete()
+                                    runCatching { if (outputFile.exists()) outputFile.delete() }
                                     if (cont.isActive) cont.resume(Result.failure(Exception("Transform produced empty output")))
                                 }
                             } catch (_: Throwable) {
@@ -189,7 +193,7 @@ object FFmpegEngine {
                             try {
                                 progressJob?.cancel()
                                 pollScope.cancel()
-                                if (outputFile.exists()) outputFile.delete()
+                                runCatching { if (outputFile.exists()) outputFile.delete() }
                                 if (cont.isActive) cont.resume(
                                     Result.failure(Exception("Transform failed: ${exportException.message ?: "unknown"}"))
                                 )

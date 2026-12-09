@@ -328,6 +328,7 @@ class ProfileViewModel @Inject constructor(
         reelMoreJob?.cancel()
     }
     fun updateProfile(name: String, phone: String, avatar: String, cover: String, onDone: ((Boolean) -> Unit)? = null) {
+        if (_isLoading.value) return // single-flight: double-taps double-saved + double-popped
         _isLoading.value = true
         viewModelScope.launch {
             var ok = false

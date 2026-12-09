@@ -255,7 +255,7 @@ fun CategoriesBrowserScreen(
                             val isSelected = selectedCategory == cat.name
                             Row(
                                 modifier = Modifier
-                                    .height(42.dp)
+                                    .height(48.dp)
                                     .background(if (isSelected) colors.surface else Color.Transparent)
                                     .clickable { selectedCategory = cat.name },
                                 verticalAlignment = Alignment.CenterVertically
@@ -375,16 +375,31 @@ fun CategoriesBrowserScreen(
                                     enabled = !isLoadingMore,
                                     onClick = {
                                         val cursor = nextCursor ?: return@OutlinedButton
+                                        // Capture the filter at click time: reading
+                                        // live state inside the coroutine let a
+                                        // mid-flight category switch append
+                                        // old-cursor results into the new list.
+                                        val catAtClick = selectedCategory
+                                        val queryAtClick = searchQuery
                                         isLoadingMore = true
                                         scope.launch {
-                                            val (moreItems, newCursor) = productViewModel.fetchCatalogProducts(
-                                                category = selectedCategory,
-                                                search = searchQuery,
-                                                cursor = cursor
-                                            )
-                                            remoteProducts = (remoteProducts + moreItems).distinctBy { it.id }
-                                            nextCursor = newCursor
-                                            isLoadingMore = false
+                                            try {
+                                                val (moreItems, newCursor) = productViewModel.fetchCatalogProducts(
+                                                    category = catAtClick,
+                                                    search = queryAtClick,
+                                                    cursor = cursor
+                                                )
+                                                if (selectedCategory == catAtClick && searchQuery == queryAtClick) {
+                                                    remoteProducts = (remoteProducts + moreItems).distinctBy { it.id }
+                                                    nextCursor = newCursor
+                                                }
+                                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                                throw e
+                                            } catch (_: Exception) {
+                                                // Keep cursor/rows; the button stays usable.
+                                            } finally {
+                                                isLoadingMore = false
+                                            }
                                         }
                                     }
                                 ) {

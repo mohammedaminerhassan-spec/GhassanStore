@@ -45,7 +45,10 @@ fun ReelTrackingScreen(
 ) {
     val context = LocalContext.current
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
-    val directReel by viewModel.observeReelById(reelId).collectAsStateWithLifecycle(initialValue = null)
+    // remember(): observeReelById creates a NEW Room Flow per call, so
+    // collecting it unremembered restarted the query on every recomposition
+    // (the same bug already fixed in ExploreScreen).
+    val directReel by remember(reelId) { viewModel.observeReelById(reelId) }.collectAsStateWithLifecycle(initialValue = null)
     val reels by reelViewModel.reels.collectAsStateWithLifecycle()
     val reel = remember(directReel, reels, reelId) { directReel ?: reels.find { it.id == reelId } }
 var editTitle by rememberSaveable { mutableStateOf("") }

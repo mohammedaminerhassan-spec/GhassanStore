@@ -36,4 +36,7 @@ class OrdersViewModel @Inject constructor(
     }
     fun addOrder(product: com.example.data.database.ProductEntity, qty: Int = 1) = repository.addOrder(product, qty)
     fun removeOrder(id: String) = repository.removeOrder(id)
+    // Server-backed cancel (restocks + syncs to other devices); the
+    // repository rolls the optimistic status back if the call fails.
+    fun cancelOrder(id: String) = repository.updateStatus(id, "cancelled")
 }

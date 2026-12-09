@@ -89,7 +89,11 @@ class AuthStoreSessionPersistenceTest {
 
         verify(secureStorage, org.mockito.kotlin.atLeastOnce())
             .putString(SecureStorage.KEY_USER_ID, "merchant_77")
-        verify(secureStorage).putString(StorageKeys.LOGGED_IN_EMAIL, "")
+        // applySession no longer writes blank profile fields (they would
+        // erase a stored profile on a partial user object); the email that
+        // lands here is persistUserSession's id fallback for the blank
+        // merchant email — proving later writes still ran after the throw.
+        verify(secureStorage).putString(StorageKeys.LOGGED_IN_EMAIL, "merchant_77")
         verify(session).setCurrentUser(any())
     }
 

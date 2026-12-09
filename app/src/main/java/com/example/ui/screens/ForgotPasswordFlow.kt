@@ -335,7 +335,7 @@ fun ForgotPasswordFlow(
         if (!requireOnline()) return
         val target = email.trim()
         if (target.contains('@')) {
-            authViewModel.verifyPasswordReset(target, code)
+            scope.launch { authViewModel.verifyPasswordReset(target, code) }
         } else {
             val normalized = try {
                 normalizeMoroccanPhone(target)
@@ -354,13 +354,23 @@ fun ForgotPasswordFlow(
                     .addOnCompleteListener { task ->
                         if (task.isSuccessful) {
                             scope.launch {
-                                try {
+                                val verified = try {
                                     authViewModel.verifyPasswordReset(normalized, code)
                                 } catch (_: Exception) {
+                                    false
                                 } finally {
                                     firebaseLoading = false
                                 }
-                                onStepChange(3)
+                                // Advance ONLY on a backend-verified code.
+                                // The old fire-and-forget call returned
+                                // instantly, so step 3 was reached even when
+                                // the backend rejected the code.
+                                if (verified) {
+                                    onStepChange(3)
+                                } else {
+                                    otpErrorTrigger++
+                                    toast("الرمز غير صحيح أو منتهي الصلاحية", true)
+                                }
                             }
                         } else {
                             firebaseLoading = false

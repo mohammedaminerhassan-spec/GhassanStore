@@ -134,8 +134,14 @@ class ReelUploadWorker @AssistedInject constructor(
                 val thumbUri = android.net.Uri.parse(outbox.localVideoUri)
                 val thumbResult = FFmpegEngine.generateThumbnail(workerContext, thumbUri, 1f)
                 if (thumbResult.isSuccess) {
-                    remoteThumbnail = shopRepository.uploadToCdn(thumbResult.getOrThrow().absolutePath, kind = "reel")
-                    if (remoteThumbnail.isBlank()) remoteThumbnail = ""
+                    val thumbFile = thumbResult.getOrThrow()
+                    try {
+                        remoteThumbnail = shopRepository.uploadToCdn(thumbFile.absolutePath, kind = "reel")
+                    } finally {
+                        // The generated thumbnail is a temp file: delete it
+                        // after upload (moderation frames below already did).
+                        runCatching { if (thumbFile.exists()) thumbFile.delete() }
+                    }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Thumbnail gen/upload failed for reel=$reelId: ${e.message}")

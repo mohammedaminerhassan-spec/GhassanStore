@@ -114,6 +114,10 @@ fun ChatScreen(
     }
     var isRecording by remember { mutableStateOf(false) }
     var recorderDuration by remember { mutableIntStateOf(0) }
+    // Latch against the send→mic morph double-tap: clearing the text flips
+    // the button to Mic instantly, so a second tap meant as a double-send
+    // started a recording instead (700ms guard).
+    var lastSendAtMs by remember { mutableLongStateOf(0L) }
     val emptyProductsFlow = remember { MutableStateFlow(emptyList<com.example.data.database.ProductEntity>()) }
     val allProductsState = productViewModel?.allProducts ?: emptyProductsFlow
     val allProducts by allProductsState.collectAsStateWithLifecycle()
@@ -497,7 +501,9 @@ fun ChatScreen(
                         }
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            "الرسائل مشفرة وآمنة",
+                            // Transport is TLS (WSS) in transit; messages are
+                            // stored server-side, so do not claim E2E encryption.
+                            "اتصال مشفر وآمن",
                             color = LocalAppColors.current.onSurface,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
@@ -619,7 +625,7 @@ fun ChatScreen(
                         ) {
                             IconButton(
                                 onClick = { showAttachmentSheet = true },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.AttachFile, contentDescription = "إرفاق", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(22.dp))
                             }
@@ -646,6 +652,7 @@ fun ChatScreen(
                                     if (textMessage.isNotBlank()) {
                                         chatViewModel.sendTextMessage(conversationId, textMessage)
                                         textMessage = ""
+                                        lastSendAtMs = System.currentTimeMillis()
                                     }
                                 })
                             )
@@ -660,7 +667,7 @@ fun ChatScreen(
                                         imagePickerLauncher.launch("image/*")
                                     }
                                 },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.CameraAlt, contentDescription = "الكاميرا", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(22.dp))
                             }
@@ -676,7 +683,8 @@ fun ChatScreen(
                                     if (hasText) {
                                         chatViewModel.sendTextMessage(conversationId, textMessage)
                                         textMessage = ""
-                                    } else {
+                                        lastSendAtMs = System.currentTimeMillis()
+                                    } else if (System.currentTimeMillis() - lastSendAtMs >= 700L) {
                                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                                             recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                         } else {

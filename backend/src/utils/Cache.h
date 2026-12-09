@@ -124,6 +124,12 @@ public:
     bool set(const std::string& key, const std::string& val, int ttlSec);
     bool del(const std::string& key);
     bool incrWithTtl(const std::string& key, int ttlSec, long long& out);
+    // In-process fixed-window counter used ONLY as the fallback when Redis is
+    // unavailable, so a Redis outage cannot silently disable rate limits
+    // (product/reel/order creation budgets feed paid moderation calls).
+    // Returns false when the bounded local map is full (fail closed: callers
+    // must treat false as "limited", same as a blown budget).
+    bool incrLocalWithTtl(const std::string& key, int ttlSec, long long& out);
     bool setIfAbsentWithTtl(const std::string& key, const std::string& value, int ttlSec, bool& inserted);
     bool isAvailable() const { return available_.load(); }
     // Changes on observed Redis failures and successful recovery. Consumers that

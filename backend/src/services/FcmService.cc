@@ -317,18 +317,46 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
     {
         const size_t workers = std::min<size_t>(8, validTokens.size());
         std::atomic<size_t> next{0};
-        std::vector<std::thread> threads;
-        threads.reserve(workers);
-        for (size_t w = 0; w < workers; ++w) {
-            threads.emplace_back([&] {
-                for (;;) {
-                    const size_t i = next.fetch_add(1, std::memory_order_relaxed);
-                    if (i >= validTokens.size()) break;
-                    sendOne(validTokens[i]);
+        // Global fan-out budget: concurrent batches (many users notified at
+        // once) must not multiply into hundreds of raw threads. Over budget
+        // sends inline on the calling thread instead.
+        static std::atomic<int> activeBatchWorkers{0};
+        const int kMaxBatchWorkers = 24;
+        const int prevActive = activeBatchWorkers.fetch_add(static_cast<int>(workers), std::memory_order_relaxed);
+        if (prevActive + static_cast<int>(workers) > kMaxBatchWorkers) {
+            activeBatchWorkers.fetch_sub(static_cast<int>(workers), std::memory_order_relaxed);
+            for (const auto& t : validTokens) sendOne(t);
+        } else {
+            std::vector<std::thread> threads;
+            threads.reserve(workers);
+            size_t spawned = 0;
+            try {
+                for (size_t w = 0; w < workers; ++w) {
+                    threads.emplace_back([&] {
+                        for (;;) {
+                            const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                            if (i >= validTokens.size()) break;
+                            sendOne(validTokens[i]);
+                        }
+                    });
+                    ++spawned;
                 }
-            });
+            } catch (...) {
+                // Thread creation failed under resource pressure. Spawned
+                // workers still drain the shared queue; if none spawned,
+                // the inline pass below sends everything. (Unguarded, the
+                // exception destroyed joinable threads -> std::terminate,
+                // i.e. a crash exactly under overload.)
+                LOG_WARN << "FCM batch: thread spawn failed after " << spawned << " workers; continuing";
+            }
+            for (auto& th : threads) {
+                if (th.joinable()) th.join();
+            }
+            activeBatchWorkers.fetch_sub(static_cast<int>(workers), std::memory_order_relaxed);
+            if (spawned == 0) {
+                for (const auto& t : validTokens) sendOne(t);
+            }
         }
-        for (auto& th : threads) th.join();
     }
     if (delivered.load(std::memory_order_relaxed)) LOG_DEBUG << "FCM batch delivered " << delivered.load(std::memory_order_relaxed) << "/" << tokens.size();
     return anyOk.load(std::memory_order_relaxed);

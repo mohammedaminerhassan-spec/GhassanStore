@@ -38,6 +38,7 @@ fun OrdersScreen(
     val orders by ordersViewModel.orders.collectAsStateWithLifecycle()
     val isLoading by ordersViewModel.isLoading.collectAsStateWithLifecycle()
     val loadError by ordersViewModel.error.collectAsStateWithLifecycle()
+    var pendingCancelOrder by remember { mutableStateOf<com.example.data.repository.Order?>(null) }
     androidx.compose.runtime.LaunchedEffect(Unit) { ordersViewModel.refresh() }
     Scaffold(
         containerColor = LocalAppColors.current.background,
@@ -109,11 +110,39 @@ fun OrdersScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(orders, key = { it.id }) { order ->
-                        OrderCard(order = order, onProductClick = onProductClick, onRemove = { ordersViewModel.removeOrder(order.id) })
+                        OrderCard(order = order, onProductClick = onProductClick, onRemove = {
+                            // Server orders go through a real cancel (restock +
+                            // cross-device sync); only never-sent local orders
+                            // are removed locally. (Was: local-only filter that
+                            // resurrected on every refresh.)
+                            if (order.status == "pending_sync") ordersViewModel.removeOrder(order.id)
+                            else pendingCancelOrder = order
+                        })
                     }
                 }
             }
         }
+    }
+    pendingCancelOrder?.let { order ->
+        AlertDialog(
+            onDismissRequest = { pendingCancelOrder = null },
+            containerColor = LocalAppColors.current.surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("إلغاء الطلب", fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground) },
+            text = { Text("هل تريد إلغاء طلب «${order.product.title}»؟ سيتم إرجاع الكمية إلى المخزون وإشعار البائع.", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted) },
+            confirmButton = {
+                Button(
+                    onClick = { pendingCancelOrder = null; ordersViewModel.cancelOrder(order.id) },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("إلغاء الطلب", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingCancelOrder = null }, shape = RoundedCornerShape(12.dp)) {
+                    Text("تراجع")
+                }
+            }
+        )
     }
 }
 @Composable

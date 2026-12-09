@@ -109,6 +109,12 @@ object CallSignaling {
         handleJsonEvent(event)
     }
     fun handleJsonEvent(event: JSONObject) {
+        // Guard (mirrors handleMessage's generation checks): after stop()
+        // (logout) in-flight ChatWS frames must not mutate call state.
+        // NOTE: connect()/scheduleReconnect below are legacy dead code —
+        // start() intentionally never connects (events are multiplexed
+        // over ChatWebSocketClient); scheduled for removal in cleanup.
+        if (!shouldRun) return
         when (event.optString("type")) {
             "call_incoming" -> {
                 val session = CallSessionManager.Session(

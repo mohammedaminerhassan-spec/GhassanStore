@@ -42,7 +42,10 @@ fun AccountSettingsScreen(
     var accountInfo by remember { mutableStateOf<UserDto?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var deletePassword by remember { mutableStateOf("") }
-    var isDeleting by rememberSaveable { mutableStateOf(false) }
+    // NOT saveable: a saveable flag re-fired deleteAccount() from
+    // LaunchedEffect after process death with the password already reset
+    // to "" — a destructive replay with wrong credentials.
+    var isDeleting by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         accountInfo = shopViewModel.fetchCurrentAccount()
     }
@@ -219,8 +222,11 @@ fun AccountSettingsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        isDeleting = true
                         showDeleteDialog = false
+                        isDeleting = true
+                        // Direct call from the click handler (the password is
+                        // still in memory here); no effect-driven replay.
+                        authViewModel.deleteAccount(deletePassword.ifBlank { null })
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
                     shape = RoundedCornerShape(12.dp)
@@ -241,11 +247,8 @@ fun AccountSettingsScreen(
         )
     }
     val accountDeleted by authViewModel.accountDeleted.collectAsStateWithLifecycle()
-    LaunchedEffect(isDeleting) {
-        if (isDeleting) {
-            authViewModel.deleteAccount(deletePassword.ifBlank { null })
-        }
-    }
+    // (Deletion is invoked directly from the confirm button above — an
+    // effect keyed on the flag replayed it after process death.)
     LaunchedEffect(accountDeleted) {
         if (accountDeleted == true) {
             Toast.makeText(context, Localization.getString("account_deleted", lang), Toast.LENGTH_LONG).show()

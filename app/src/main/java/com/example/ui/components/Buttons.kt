@@ -137,12 +137,15 @@ fun GradientActionButton(
         enabled = enabled,
         shape = RoundedCornerShape(AppRadius.lg),
         colors = ButtonDefaults.buttonColors(
-            containerColor = Brand,
+            // The gradient parameter used to be ignored (solid Brand always
+            // rendered); the brush now paints behind a transparent container.
+            containerColor = Color.Transparent,
             contentColor = Color.White,
             disabledContainerColor = LocalAppColors.current.surfaceVariant,
             disabledContentColor = LocalAppColors.current.onSurfaceMuted
         ),
         modifier = modifier.height(52.dp).fillMaxWidth()
+            .then(if (enabled) Modifier.background(Brush.linearGradient(gradient), RoundedCornerShape(AppRadius.lg)) else Modifier)
     ) {
         Text(
             text = text,

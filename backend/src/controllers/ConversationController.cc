@@ -445,7 +445,11 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 // loop would burn quota. 30/min is far above human use.
                 {
                     long long hits = 0;
-                    if (::utils::RedisCache::instance().incrWithTtl("chat:rest:" + uid, 60, hits) && hits > 30) {
+                    // Fail closed on a Redis outage via the local fallback
+                    // counter (every REST send triggers a moderation call).
+                    const bool counted = ::utils::RedisCache::instance().incrWithTtl("chat:rest:" + uid, 60, hits)
+                                      || ::utils::RedisCache::instance().incrLocalWithTtl("chat:rest:" + uid, 60, hits);
+                    if (!counted || hits > 30) {
                         done(errorResp(k429TooManyRequests, "rate_limited"));
                         return;
                     }

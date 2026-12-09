@@ -42,11 +42,22 @@ fun StatCard(
     color: Color = BrandLight,
     modifier: Modifier = Modifier
 ) {
+    val colors = LocalAppColors.current
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(AppRadius.lg))
-            .background(Brush.linearGradient(GradientCard))
-            .border(1.dp, Color.White.copy(alpha=0.06f), RoundedCornerShape(AppRadius.lg))
+            // Theme-aware surface: the dark gradient + white value text were
+            // hard-coded, so light mode rendered dark tiles whose muted
+            // labels had almost no contrast.
+            .background(
+                if (colors.isDark) Brush.linearGradient(GradientCard)
+                else Brush.linearGradient(listOf(colors.surface, colors.surfaceVariant))
+            )
+            .border(
+                1.dp,
+                if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.border,
+                RoundedCornerShape(AppRadius.lg)
+            )
     ) {
         Column(
             modifier = Modifier.padding(AppSpacing.lg),
@@ -71,7 +82,7 @@ fun StatCard(
                 text = value,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Black,
-                color = Color.White
+                color = colors.onBackground
             )
             Text(
                 text = label,

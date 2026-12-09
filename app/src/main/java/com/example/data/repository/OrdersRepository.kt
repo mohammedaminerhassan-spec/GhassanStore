@@ -20,7 +20,11 @@ data class Order(
     val product: ProductEntity,
     val quantity: Int = 1,
     val status: String = "pending",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    // Explicit retry identity: only a caller retrying the SAME logical
+    // purchase (same token) dedupes onto a pending_sync row. Distinct
+    // user-initiated purchases always mint a fresh order.
+    val clientToken: String = ""
 )
 @Singleton
 class OrdersRepository @Inject constructor(
@@ -79,7 +83,8 @@ class OrdersRepository @Inject constructor(
                             ),
                             quantity = o.optInt("quantity", 1).coerceIn(1, 999),
                             status = normalizeServerStatus(o.optString("status", "pending")),
-                            createdAt = o.optLong("created_at", System.currentTimeMillis())
+                            createdAt = o.optLong("created_at", System.currentTimeMillis()),
+                            clientToken = o.optString("client_token", "")
                         )
                     )
                 }
@@ -110,6 +115,7 @@ class OrdersRepository @Inject constructor(
                         .put("quantity", o.quantity)
                         .put("status", o.status)
                         .put("created_at", o.createdAt)
+                        .put("client_token", o.clientToken)
                 )
             }
             secureStorage.putString(ownerKey(owner), arr.toString())
@@ -225,19 +231,24 @@ class OrdersRepository @Inject constructor(
     suspend fun submitOrder(
         product: ProductEntity,
         quantity: Int = 1,
-        requireServer: Boolean = false
+        requireServer: Boolean = false,
+        retryToken: String? = null
     ): Result<String> =
         withContext(Dispatchers.IO) {
             val owner = currentOwnerKey()
             switchAccount(owner)
             val qty = quantity.coerceIn(1, 999)
             val order = synchronized(stateLock) {
+                // Dedupe ONLY an explicit retry of the same logical purchase
+                // (same retryToken). The old (product, qty) match collapsed
+                // two distinct intentional buys into the first order.
                 _orders.value.firstOrNull {
-                    it.status == "pending_sync" && it.product.id == product.id && it.quantity == qty
+                    it.status == "pending_sync" && retryToken != null && it.clientToken == retryToken
                 } ?: Order(
                     product = product,
                     quantity = qty,
-                    status = if (orderApi == null && !requireServer) "pending" else "pending_sync"
+                    status = if (orderApi == null && !requireServer) "pending" else "pending_sync",
+                    clientToken = retryToken.orEmpty()
                 ).also { _orders.value = listOf(it) + _orders.value }
             }
             persistInBackground(owner)

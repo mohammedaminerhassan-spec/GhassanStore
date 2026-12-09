@@ -91,7 +91,10 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             return
         }
         try {
-            securePrefsOrThrow(key).edit().putString(key, value).apply()
+            // Critical keys commit() synchronously: apply() can lose a token
+            // written by a successful login if the process dies before flush.
+            val editor = securePrefsOrThrow(key).edit().putString(key, value)
+            if (isCriticalKey(key)) editor.commit() else editor.apply()
             memFallback.remove(key)
             try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
         } catch (e: Exception) {
@@ -150,7 +153,8 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             return
         }
         try {
-            securePrefsOrThrow(key).edit().putBoolean(key, value).apply()
+            val editor = securePrefsOrThrow(key).edit().putBoolean(key, value)
+            if (isCriticalKey(key)) editor.commit() else editor.apply()
             memFallback.remove(key)
             try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
         } catch (e: Exception) {
@@ -256,12 +260,14 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
         memFallback.remove(key)
         try { uiPrefs.edit().remove(key).apply() } catch (_: Exception) {}
         try {
-            if (!isUiOnlyKey(key)) securePrefsOrThrow(key).edit().remove(key).apply()
+            // commit(): an apply()ed removal can resurrect a deleted token
+            // on the next launch if the process dies before the flush.
+            if (!isUiOnlyKey(key)) securePrefsOrThrow(key).edit().remove(key).commit()
         } catch (_: Exception) {}
     }
     fun clear() {
         memFallback.clear()
-        try { securePrefsOrThrow("clear").edit().clear().apply() } catch (_: Exception) {}
+        try { securePrefsOrThrow("clear").edit().clear().commit() } catch (_: Exception) {}
         try { uiPrefs.edit().clear().apply() } catch (_: Exception) {}
     }
     fun clearSession() {
@@ -276,12 +282,12 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
         try {
             val ed = securePrefsOrThrow("clearSession").edit()
             keys.forEach { ed.remove(it) }
-            ed.apply()
+            ed.commit()
         } catch (_: Exception) {}
         try {
             val ed = uiPrefs.edit()
             keys.forEach { ed.remove(it) }
-            ed.apply()
+            ed.commit()
         } catch (_: Exception) {}
         try { com.example.data.ai.remote.TokenStore.clearToken() } catch (_: Exception) {}
     }

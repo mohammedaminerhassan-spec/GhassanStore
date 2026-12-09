@@ -12,6 +12,26 @@ size_t HttpClient::writeCb(char* ptr, size_t size, size_t nmemb, void* userdata)
     str->append(ptr, chunk);
     return chunk;
 }
+size_t HttpClient::headerCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    auto* out = static_cast<std::string*>(userdata);
+    const std::string line(ptr, size * nmemb);
+    const std::string prefix = "content-type:";
+    if (line.size() > prefix.size()) {
+        bool match = true;
+        for (std::size_t i = 0; i < prefix.size(); ++i) {
+            char c = line[i];
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (c != prefix[i]) { match = false; break; }
+        }
+        if (match) {
+            std::string v = line.substr(prefix.size());
+            while (!v.empty() && (v.back() == '\r' || v.back() == '\n' || v.back() == ' ' || v.back() == '\t')) v.pop_back();
+            const std::size_t b = v.find_first_not_of(" \t");
+            if (b != std::string::npos) *out = v.substr(b);
+        }
+    }
+    return size * nmemb;
+}
 void HttpClient::ensureGlobalInit() {
     std::call_once(initFlag_, []{ curl_global_init(CURL_GLOBAL_DEFAULT); });
 }
@@ -88,6 +108,8 @@ HttpClient::Response HttpClient::head(const std::string& url, long timeoutSec) {
     if (!curl) { res.error = "curl init failed"; return res; }
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, &HttpClient::headerCb);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &res.contentType);
     applyCommon(curl, timeoutSec);
     return perform(curl, std::move(res));
 }

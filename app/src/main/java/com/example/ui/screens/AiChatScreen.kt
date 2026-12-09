@@ -79,14 +79,18 @@ fun AiChatScreen(
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
     val appLanguage by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    // Payload cap matching the backend's consumption (it reads at most 10
+    // products / 10 reels, titles+descriptions truncated to 80 chars in
+    // ModerationController::appendItems): the full catalogue (300-cap
+    // stateflow, full descriptions) used to be uploaded on EVERY message.
     val userProducts = remember(allProductsState, currentUser) {
-        allProductsState.filter { it.merchantId == currentUser?.id }.map {
-            ProductContextDto(it.id, it.title, it.description, it.price, it.currency, it.category, it.logoUri)
+        allProductsState.filter { it.merchantId == currentUser?.id }.take(12).map {
+            ProductContextDto(it.id, it.title, it.description.take(80), it.price, it.currency, it.category, it.logoUri)
         }
     }
     val userReels = remember(allReelsState, currentUser) {
-        allReelsState.filter { it.merchantId == currentUser?.id }.map {
-            ReelContextDto(it.id, it.description, it.viewsCount, it.likesCount, it.thumbnailUri)
+        allReelsState.filter { it.merchantId == currentUser?.id }.take(12).map {
+            ReelContextDto(it.id, it.description.take(80), it.viewsCount, it.likesCount, it.thumbnailUri)
         }
     }
     val totalViews = remember(userReels) { userReels.sumOf { it.views } }
@@ -140,7 +144,7 @@ fun AiChatScreen(
                     }
                 },
                 actions = {
-                    if (isPremium && messages.isNotEmpty() && messages.last().first == "assistant") {
+                    if (messages.isNotEmpty() && messages.last().first == "assistant") {
                         IconButton(onClick = {
                             try {
                                 val markdown = messages.last().second
@@ -173,7 +177,7 @@ fun AiChatScreen(
                             Icon(Icons.Default.Download, contentDescription = "حفظ كـ MD", tint = BrandLight)
                         }
                     }
-                    if (isPremium && messages.isNotEmpty()) {
+                    if (messages.isNotEmpty()) {
                         IconButton(onClick = { aiViewModel.clearCoachChat() }) {
                             Icon(Icons.Default.DeleteSweep, contentDescription = "مسح المحادثة", tint = appColors.onSurfaceMuted)
                         }
@@ -183,12 +187,11 @@ fun AiChatScreen(
             )
         }
     ) { padding ->
-        if (!isPremium) {
-            LockedAiScreen(
-                modifier = Modifier.padding(padding),
-                onSubscribeClick = onNavigateToSubscription
-            )
-        } else {
+        // AI assistant unlocked (owner request, to test the NVIDIA model
+        // against his real store): the premium lock was client-only — the
+        // backend salescoach endpoint serves any authenticated user
+        // (quota-limited) and enriches context from the DB server-side.
+        run {
             Column(
                 modifier = Modifier
                     .fillMaxSize()

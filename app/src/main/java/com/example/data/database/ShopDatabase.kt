@@ -274,6 +274,25 @@ interface ShopDao {
         if (incrementUnread) incrementConversationUnread(conversationId)
         return true
     }
+    /**
+     * Atomic offline-flush remap: delete the local_ row, insert the server
+     * row, and re-point its reels/outbox — all in one transaction, so
+     * process death mid-flush can no longer leave the product missing
+     * until the next feed sync (the old sequence was three separate DAO
+     * phases in SyncStore).
+     */
+    @androidx.room.Transaction
+    suspend fun remapLocalProduct(localId: String, updated: ProductEntity) {
+        deleteProductById(localId)
+        insertProduct(updated)
+        val serverId = updated.id
+        if (serverId != localId) {
+            for (reel in getReelsByProductId(localId, limit = 500)) {
+                insertReel(reel.copy(productId = serverId))
+            }
+            updateReelOutboxProductId(localId, serverId)
+        }
+    }
     @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC")
     fun getAllProducts(): Flow<List<ProductEntity>>
     @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT :limit")
@@ -400,6 +419,9 @@ interface ShopDao {
     suspend fun maxConversationSeq(conversationId: String): Long?
     @Query("SELECT conversationSeq FROM messages WHERE conversationId = :conversationId AND conversationSeq > 0 ORDER BY conversationSeq DESC LIMIT 1")
     suspend fun latestConversationSeq(conversationId: String): Long?
+    // Oldest local message (the cursor anchor for older-history pagination).
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND conversationSeq > 0 ORDER BY conversationSeq ASC, id ASC LIMIT 1")
+    suspend fun oldestMessageRef(conversationId: String): MessageEntity?
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: MessageEntity)
     @Insert(onConflict = OnConflictStrategy.REPLACE)

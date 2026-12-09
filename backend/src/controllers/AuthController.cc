@@ -6,6 +6,7 @@
 #include "../utils/WorkerPools.h"
 #include "../utils/RequestOffload.h"
 #include "../utils/Cache.h"
+#include "../utils/MediaCleanup.h"
 #include "../utils/ClientIp.h"
 #include "../utils/ApiUtil.h"
 #include "../utils/AuthGuard.h"
@@ -680,8 +681,13 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db || !g_jwt) { out["error"]="service_unavailable"; auto r=::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
         const std::string hash = codeHash(code);
+        // Declared outside the try: Drogon COMMITS a transaction destroyed
+        // during stack unwinding, which used to burn the verification code
+        // (used_at set, uncommitted on paper) when the merchant UPDATE below
+        // threw — the account stayed unverified with a consumed code.
+        std::shared_ptr<drogon::orm::Transaction> trx;
         try {
-            auto trx = db->newTransaction();
+            trx = db->newTransaction();
             if (!trx) { out["error"]="service_unavailable"; auto r=::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
             auto rows = trx->execSqlSync(
                 "UPDATE email_verification_tokens SET used_at=NOW() "
@@ -709,8 +715,12 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
             const std::string userId = rows[0]["user_id"].as<std::string>();
             trx->execSqlSync("UPDATE merchants SET is_verified=true, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", userId);
             out["verified"] = true;
+            trx.reset();  // explicit commit before responding
             return ::utils::jsonResponse(out);
-        } catch (...) { out["error"]="verification_failed"; auto r=::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
+        } catch (...) {
+            if (trx) { try { trx->rollback(); } catch (...) {} }
+            out["error"]="verification_failed"; auto r=::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r;
+        }
     }, std::move(cb));
 }
 void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -1103,6 +1113,140 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
             return ::utils::jsonResponse(out);
         } catch (const std::exception& e) {
             LOG_ERROR << "activateProfessionalMode failed: " << e.what();
+            Json::Value err; err["error"] = "internal";
+            auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); return r;
+        }
+    }, std::move(cb));
+}
+void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    std::string auth = req->getHeader("Authorization");
+    std::string userId;
+    if (auth.rfind("Bearer ", 0) == 0 && auth.size() > 7 && g_jwt) {
+        userId = g_jwt->verifyAccessToken(auth.substr(7));
+    }
+    if (userId.empty()) {
+        Json::Value out; out["error"] = "unauthorized";
+        auto r = ::utils::jsonResponse(out); r->setStatusCode(k401Unauthorized); cb(r); return;
+    }
+    auto json = ::utils::JsonIn::parseBody(req);
+    if (!json || !json->isObject()) {
+        Json::Value e; e["error"] = "invalid_json";
+        auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    auto trimCopy = [](std::string s) {
+        const auto f = s.find_first_not_of(" \t\n\r");
+        if (f == std::string::npos) return std::string{};
+        const auto l = s.find_last_not_of(" \t\n\r");
+        return s.substr(f, l - f + 1);
+    };
+    const bool hasName = (*json).isMember("name");
+    const bool hasPhone = (*json).isMember("phone");
+    const bool hasAvatar = (*json).isMember("avatar_uri") || (*json).isMember("avatarUri");
+    const bool hasCover = (*json).isMember("cover_uri") || (*json).isMember("coverUri");
+    auto getStr = [&](const char* snake, const char* camel) {
+        if ((*json).isMember(snake)) return trimCopy((*json).get(snake, "").asString());
+        if (camel && (*json).isMember(camel)) return trimCopy((*json).get(camel, "").asString());
+        return std::string{};
+    };
+    const std::string name = getStr("name", nullptr);
+    const std::string phone = getStr("phone", nullptr);
+    const std::string avatarUri = getStr("avatar_uri", "avatarUri");
+    const std::string coverUri = getStr("cover_uri", "coverUri");
+    if (hasName && (name.size() < 2 || name.size() > 120)) {
+        Json::Value e; e["error"] = "invalid_name";
+        auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    if (hasPhone && phone.size() > 32) {
+        Json::Value e; e["error"] = "invalid_phone";
+        auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    if ((hasAvatar && avatarUri.size() > 2048) || (hasCover && coverUri.size() > 2048) ||
+        (hasAvatar && !avatarUri.empty() && !::utils::MediaCleanup::isAllowedPublicMediaReference(avatarUri, false)) ||
+        (hasCover && !coverUri.empty() && !::utils::MediaCleanup::isAllowedPublicMediaReference(coverUri, false))) {
+        Json::Value e; e["error"] = "invalid_media_uri";
+        auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(),
+        [userId, hasName, name, hasPhone, phone, hasAvatar, avatarUri, hasCover, coverUri]() {
+        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (!db) {
+            Json::Value e; e["error"] = "database_unavailable";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); return r;
+        }
+        try {
+            auto chk = db->execSqlSync(
+                "SELECT is_banned, COALESCE(name,'') AS name, COALESCE(phone,'') AS phone, "
+                "COALESCE(avatar_uri,'') AS avatar_uri, COALESCE(cover_uri,'') AS cover_uri "
+                "FROM merchants WHERE id=$1 LIMIT 1", userId);
+            if (chk.empty()) {
+                Json::Value e; e["error"] = "not_found";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); return r;
+            }
+            bool banned = false;
+            try { banned = !chk[0]["is_banned"].isNull() && chk[0]["is_banned"].as<bool>(); } catch (...) {}
+            if (banned) {
+                Json::Value e; e["error"] = "Account suspended";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); return r;
+            }
+            const auto& cur = chk[0];
+            const std::string curName = cur["name"].isNull() ? "" : cur["name"].as<std::string>();
+            const std::string newName = hasName ? name : curName;
+            const std::string newPhone = hasPhone ? phone : (cur["phone"].isNull() ? "" : cur["phone"].as<std::string>());
+            const std::string newAvatar = (hasAvatar && !avatarUri.empty()) ? avatarUri
+                : (cur["avatar_uri"].isNull() ? "" : cur["avatar_uri"].as<std::string>());
+            const std::string newCover = (hasCover && !coverUri.empty()) ? coverUri
+                : (cur["cover_uri"].isNull() ? "" : cur["cover_uri"].as<std::string>());
+            auto res = db->execSqlSync(
+                "UPDATE merchants SET name=$2, phone=$3, avatar_uri=$4, cover_uri=$5, "
+                "updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1 "
+                "RETURNING id,email,name,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
+                "COALESCE(cover_uri,'') AS cover_uri,is_verified,has_subscription,is_banned,"
+                "COALESCE(is_google_account,false) AS is_google_account,"
+                "COALESCE(account_type,'personal') AS account_type,"
+                "COALESCE(store_description,'') AS store_description,"
+                "COALESCE(store_address,'') AS store_address",
+                userId, newName, newPhone, newAvatar, newCover);
+            if (res.empty()) {
+                Json::Value e; e["error"] = "not_found";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); return r;
+            }
+            if (hasName && newName != curName) {
+                try {
+                    db->execSqlSync("UPDATE products SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", newName, userId);
+                    db->execSqlSync("UPDATE reels SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", newName, userId);
+                    ::utils::LruCache::incrementProductVersion();
+                    ::utils::LruCache::incrementReelVersion();
+                } catch (...) {}
+            }
+            const auto& row = res[0];
+            Json::Value u;
+            u["id"] = row["id"].as<std::string>();
+            try { u["email"] = row["email"].as<std::string>(); } catch (...) {}
+            try { u["name"] = row["name"].as<std::string>(); } catch (...) {}
+            try { u["phone"] = row["phone"].as<std::string>(); } catch (...) {}
+            try { u["avatar_uri"] = row["avatar_uri"].as<std::string>(); } catch (...) {}
+            u["avatar_url"] = u.get("avatar_uri", "").asString();
+            try { u["cover_uri"] = row["cover_uri"].as<std::string>(); } catch (...) {}
+            try { u["is_verified"] = !row["is_verified"].isNull() && row["is_verified"].as<bool>(); } catch (...) { u["is_verified"] = false; }
+            try { u["has_subscription"] = !row["has_subscription"].isNull() && row["has_subscription"].as<bool>(); } catch (...) { u["has_subscription"] = false; }
+            try { u["is_banned"] = !row["is_banned"].isNull() && row["is_banned"].as<bool>(); } catch (...) { u["is_banned"] = false; }
+            try { u["is_google_account"] = !row["is_google_account"].isNull() && row["is_google_account"].as<bool>(); } catch (...) { u["is_google_account"] = false; }
+            u["account_type"] = row["account_type"].isNull() ? "personal" : row["account_type"].as<std::string>();
+            u["store_description"] = row["store_description"].isNull() ? "" : row["store_description"].as<std::string>();
+            u["store_address"] = row["store_address"].isNull() ? "" : row["store_address"].as<std::string>();
+            u["auth_provider"] = u.get("is_google_account", false).asBool() ? "google" : "local";
+            Json::Value out;
+            out["ok"] = true;
+            out["user"] = u;
+            return ::utils::jsonResponse(out);
+        } catch (const std::exception& e) {
+            const std::string what = e.what();
+            if (what.find("phone") != std::string::npos &&
+                (what.find("unique") != std::string::npos || what.find("duplicate") != std::string::npos)) {
+                Json::Value err; err["error"] = "phone_in_use";
+                auto r = ::utils::jsonResponse(err); r->setStatusCode(k409Conflict); return r;
+            }
+            LOG_ERROR << "updateProfile failed: " << e.what();
             Json::Value err; err["error"] = "internal";
             auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); return r;
         }

@@ -102,7 +102,7 @@ fun MessagesScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(LocalAppColors.current.surfaceVariant)
                     .clickable { onBack() }
@@ -138,7 +138,7 @@ fun MessagesScreen(
             }
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(BrandLight.copy(alpha = 0.15f))
                     .border(1.dp, BrandLight.copy(alpha = 0.3f), CircleShape)

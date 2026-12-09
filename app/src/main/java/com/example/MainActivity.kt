@@ -77,6 +77,10 @@ class MainActivity : ComponentActivity() {
                 val user = currentUser
                 if (user != null) {
                     CallSignaling.start()
+                    // App-scope socket ownership: chat + call signaling stay
+                    // alive for the process, not only while ChatViewModel
+                    // happens to exist (P1-13).
+                    chatWsClient.connectDefault()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
                         !notifPermissionPrompted()
@@ -105,6 +109,10 @@ class MainActivity : ComponentActivity() {
                     handleNotificationDeepLink(callIntent)
                     handlePayPalDeepLink(callIntent, authViewModel, shopViewModel)
                     callIntentState.value = null
+                    // Consume the activity intent: recreation (rotation /
+                    // process restore) re-reads getIntent() in onCreate and
+                    // used to replay the same deep link / PayPal capture.
+                    setIntent(Intent())
                 }
             }
             val isDark by authViewModel.isDarkTheme.collectAsStateWithLifecycle()
@@ -150,6 +158,18 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (callId <= 0 || channel.isBlank()) return
+        // Intent extras are untrusted (exported activity): any on-device app
+        // could forge them. Auto-accept is therefore honored ONLY when the
+        // FCM accept tap set EXTRA_AUTO_ACCEPT *and* a ringing session for
+        // this exact call already exists (created in-process from the
+        // authenticated FCM payload) — a bare forged intent can never
+        // create an auto-accepted session, but the real accept tap now
+        // upgrades the ringing session instead of doing nothing.
+        val acceptTapped = intent.getBooleanExtra(MyFirebaseMessagingService.EXTRA_AUTO_ACCEPT, false)
+        val existing = CallSessionManager.session.value
+        val honorAutoAccept = acceptTapped && existing != null &&
+            existing.callId == callId &&
+            CallSessionManager.state.value == CallSessionManager.State.RINGING
         CallSessionManager.startIncoming(
             CallSessionManager.Session(
                 callId = callId,
@@ -159,11 +179,7 @@ class MainActivity : ComponentActivity() {
                 peerName = peerName,
                 peerAvatar = peerAvatar,
                 peerInitial = peerName.firstOrNull()?.toString() ?: "?",
-                // Intent extras are untrusted (exported activity): any on-device
-                // app could forge them, so never auto-accept a call from here.
-                // Auto-accept is only honored on the server-originated FCM/WS
-                // paths, where the payload arrives over authenticated channels.
-                autoAccept = false
+                autoAccept = honorAutoAccept
             )
         )
         // Only send the user to Android settings when a call is actually
