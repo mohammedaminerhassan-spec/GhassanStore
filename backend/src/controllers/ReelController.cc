@@ -48,33 +48,8 @@ const char* const kReelDetailCols =
     "COALESCE(NULLIF(merchant_avatar,''),COALESCE((SELECT avatar_uri FROM merchants WHERE id = reels.merchant_id),'')) AS merchant_avatar,"
     "COALESCE(moderation_status,'approved') AS moderation_status,"
     "date_added,created_at FROM reels ";
-void buildReelJson(const drogon::orm::Row& r, Json::Value& j) {
-    j["id"] = r["id"].as<std::string>();
-    j["video_uri"] = r["video_uri"].isNull() ? "" : r["video_uri"].as<std::string>();
-    j["thumbnail_uri"] = r["thumbnail_uri"].isNull() ? "" : r["thumbnail_uri"].as<std::string>();
-    j["audio_uri"] = r["audio_uri"].isNull() ? "" : r["audio_uri"].as<std::string>();
-    j["description"] = r["description"].isNull() ? "" : r["description"].as<std::string>();
-    j["product_id"] = r["product_id"].isNull() ? "" : r["product_id"].as<std::string>();
-    if (!r["title"].isNull()) j["title"] = r["title"].as<std::string>();
-    if (!r["category"].isNull()) j["category"] = r["category"].as<std::string>();
-    if (!r["language"].isNull()) j["language"] = r["language"].as<std::string>();
-    j["media_type"] = r["media_type"].isNull() ? "" : r["media_type"].as<std::string>();
-    j["mime_type"] = r["mime_type"].isNull() ? "" : r["mime_type"].as<std::string>();
-    try { j["file_size"] = Json::Int64(r["file_size"].as<long long>()); } catch (...) { j["file_size"] = Json::Int64(0); }
-    try { j["duration_seconds"] = r["duration_seconds"].as<int>(); } catch (...) { j["duration_seconds"] = 0; }
-    try { j["width"] = r["width"].as<int>(); } catch (...) { j["width"] = 0; }
-    try { j["height"] = r["height"].as<int>(); } catch (...) { j["height"] = 0; }
-    j["is_visible"] = true;
-    j["moderation_status"] = r["moderation_status"].isNull() ? "approved" : r["moderation_status"].as<std::string>();
-    try { j["created_at"] = r["created_at"].isNull() ? "" : r["created_at"].as<std::string>(); } catch (...) { j["created_at"] = ""; }
-    if (!r["merchant_id"].isNull()) j["merchant_id"] = r["merchant_id"].as<std::string>();
-    if (!r["merchant_name"].isNull()) j["merchant_name"] = r["merchant_name"].as<std::string>();
-    j["merchant_avatar"] = r["merchant_avatar"].isNull() ? "" : r["merchant_avatar"].as<std::string>();
-    try { j["views_count"] = r["views_count"].as<int>(); } catch (...) { j["views_count"] = 0; }
-    try { j["likes_count"] = r["likes_count"].as<int>(); } catch (...) { j["likes_count"] = 0; }
-    try { j["comments_count"] = r["comments_count"].as<int>(); } catch (...) { j["comments_count"] = 0; }
-    try { j["date_added"] = Json::Int64(r["date_added"].as<long long>()); } catch (...) {}
-}
+// Detail objects are written by appendReelJson below (RowJson streaming,
+// same fields/order as the old Json::Value tree builder).
 // Direct row -> JSON writer for the reel feed. The detail endpoint keeps
 // using the jsoncpp tree (it serves a single object), but a feed page used to
 // build a tree of thousands of nodes and then serialise it a second time.
@@ -345,23 +320,58 @@ void scheduleReelModeration(const std::string& id,
                 claimed = true;
                 claimToken = rows[0]["claim_token"].as<std::string>();
                 const std::string frameJson = rows[0]["frame_json"].as<std::string>();
-                Json::Value frameValue;
                 // A reel without extracted frames is legitimate (short videos,
                 // clients that cannot sample frames). Requiring EXACTLY three
                 // permanently rejected every such reel. Accept 0..3 frames and
                 // fall back to text-only moderation when there are none.
-                if (!::utils::parseFast(frameJson, frameValue) || !frameValue.isArray() || frameValue.size() > 3) {
-                    rejectMalformedFrames("invalid_frame_array");
-                    return;
-                }
+                // Parsed with simdjson directly (no Json::Value conversion).
                 std::vector<std::string> frames;
-                frames.reserve(frameValue.size());
-                for (const auto& value : frameValue) {
-                    if (!value.isString()) {
+                {
+                    bool framesMalformed = false;
+                    bool framesNonString = false;
+#ifdef GS_HAVE_SIMDJSON
+                    ::utils::FastDoc frameDoc;
+                    if (!frameDoc.load(frameJson)) {
+                        framesMalformed = true;
+                    } else {
+                        auto frameArr = frameDoc.root().get_array();
+                        if (frameArr.error() || frameArr.value_unsafe().size() > 3) {
+                            framesMalformed = true;
+                        } else {
+                            frames.reserve(frameArr.value_unsafe().size());
+                            for (auto el : frameArr.value_unsafe()) {
+                                if (el.type() != simdjson::dom::element_type::STRING) {
+                                    framesNonString = true;
+                                    break;
+                                }
+                                auto sv = el.get_string();
+                                if (sv.error()) { framesNonString = true; break; }
+                                frames.emplace_back(sv.value_unsafe());
+                            }
+                        }
+                    }
+#else
+                    Json::Value frameValue;
+                    if (!::utils::parseFast(frameJson, frameValue) || !frameValue.isArray() || frameValue.size() > 3) {
+                        framesMalformed = true;
+                    } else {
+                        frames.reserve(frameValue.size());
+                        for (const auto& value : frameValue) {
+                            if (!value.isString()) { framesNonString = true; break; }
+                            frames.push_back(value.asString());
+                        }
+                    }
+#endif
+                    if (framesMalformed) {
+                        rejectMalformedFrames("invalid_frame_array");
+                        return;
+                    }
+                    if (framesNonString) {
                         rejectMalformedFrames("non_string_frame_url");
                         return;
                     }
-                    const std::string url = value.asString();
+                }
+                for (const auto& url : frames) {
                     const std::string ext = ::utils::MediaCleanup::extensionOf(url);
                     const bool imageExt = ext == ".jpg" || ext == ".jpeg" || ext == ".png" ||
                                           ext == ".webp" || ext == ".gif";
@@ -370,7 +380,6 @@ void scheduleReelModeration(const std::string& id,
                         rejectMalformedFrames("disallowed_frame_url");
                         return;
                     }
-                    frames.push_back(url);
                 }
                 const std::string videoUri = rows[0]["video_uri"].isNull()
                     ? std::string{} : rows[0]["video_uri"].as<std::string>();
@@ -549,8 +558,8 @@ void ReelController::list(const HttpRequestPtr& req, std::function<void(const Ht
 void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ReelListQuery q;
     if (!parseReelListQuery(req, q)) {
-        Json::Value e; e["error"] = q.errorCode ? q.errorCode : "invalid_request";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError(q.errorCode ? q.errorCode : "invalid_request");
+        r->setStatusCode(k400BadRequest); cb(r); return;
     }
     const int limit = q.limit;
     const std::string& merchantId = q.merchantId;
@@ -582,9 +591,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         if (ok && !payload.empty()) {
             resp = reelListResponseFromCache(payload, "HIT-COALESCED");
         } else {
-            Json::Value err;
-            err["error"] = "internal";
-            resp = ::utils::jsonResponse(err);
+            resp = ::utils::jsonError("internal");
             resp->setStatusCode(k500InternalServerError);
         }
         (*cbHolder)(resp);
@@ -614,7 +621,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
     ::utils::FlightGuard flight(cacheKey, true);
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return; }
+        if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return; }
         drogon::orm::Result res{nullptr};
         if (hasCursor) {
             const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND r.moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=r.merchant_id AND m.is_banned) AND (r.date_added < $1 OR (r.date_added = $1 AND r.id < $2))";
@@ -687,8 +694,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         (*cbHolder)(resp);
     } catch (const std::exception& e) {
         LOG_ERROR << "reel list failed: " << e.what();
-        Json::Value err; err["error"] = "internal";
-        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError);
         (*cbHolder)(r);
     }
 }
@@ -703,7 +709,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
-    if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     // Per-user creation budget: each create schedules text+video moderation
     // provider calls, so unbounded loops burn provider quota.
@@ -714,11 +720,11 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         const bool counted = ::utils::RedisCache::instance().incrWithTtl("reel:create:" + uid, 3600, hits)
                           || ::utils::RedisCache::instance().incrLocalWithTtl("reel:create:" + uid, 3600, hits);
         if (!counted || hits > 20) {
-            Json::Value e; e["error"]="rate_limited"; auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+            auto r = ::utils::jsonError("rate_limited"); r->setStatusCode(k429TooManyRequests); cb(r); return;
         }
     }
     auto j = ::utils::JsonIn::parseBody(req);
-    if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (!j) { auto r = ::utils::jsonError("invalid json"); r->setStatusCode(k400BadRequest); cb(r); return; }
     // Declared outside the try so the catch can roll it back: Drogon COMMITS a
     // transaction whose destructor runs without an explicit commit/rollback.
     std::shared_ptr<drogon::orm::Transaction> trx;
@@ -726,11 +732,11 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     try {
         std::string id = (*j).get("id","").asString();
         if (id.empty()) id = drogon::utils::getUuid();
-        if (id.size() > 128) { Json::Value e; e["error"]="invalid id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (id.size() > 128) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
         std::string merchant_id = (*j).get("merchant_id","").asString();
         if (merchant_id.empty()) merchant_id = (*j).get("merchantId","").asString();
         if (merchant_id.empty()) merchant_id = uid;
-        if (merchant_id != uid) { Json::Value e; e["error"]="forbidden: merchant mismatch"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
+        if (merchant_id != uid) { auto r = ::utils::jsonError("forbidden: merchant mismatch"); r->setStatusCode(k403Forbidden); cb(r); return; }
         std::string title = (*j).get("title","").asString();
         if (title.size() > 200) title = ::utils::truncateUtf8(title, 200);
         std::string desc = (*j).get("description","").asString();
@@ -746,24 +752,22 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         std::string video_uri = (*j).get("video_uri","").asString();
         if (video_uri.empty()) video_uri = (*j).get("videoUri","").asString();
         if (video_uri.empty()) video_uri = (*j).get("video_url","").asString();
-        if (!mediaUrlOk(video_uri, false)) { Json::Value e; e["error"]="invalid video"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (!mediaUrlOk(video_uri, false)) { auto r = ::utils::jsonError("invalid video"); r->setStatusCode(k400BadRequest); cb(r); return; }
         std::string thumb = (*j).get("thumbnail_uri","").asString();
         if (thumb.empty()) thumb = (*j).get("thumbnailUri","").asString();
-        if (!mediaUrlOk(thumb, true)) { Json::Value e; e["error"]="invalid thumbnail"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (!mediaUrlOk(thumb, true)) { auto r = ::utils::jsonError("invalid thumbnail"); r->setStatusCode(k400BadRequest); cb(r); return; }
         std::string audio = (*j).get("audio_uri","").asString();
         if (audio.empty()) audio = (*j).get("audioUri","").asString();
-        if (!mediaUrlOk(audio, true)) { Json::Value e; e["error"]="invalid audio"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (!mediaUrlOk(audio, true)) { auto r = ::utils::jsonError("invalid audio"); r->setStatusCode(k400BadRequest); cb(r); return; }
         std::vector<std::string> moderationFrameUrls;
         if (j->isMember("moderation_frame_urls")) {
             const auto& suppliedFrames = (*j)["moderation_frame_urls"];
             if (!suppliedFrames.isArray() || suppliedFrames.size() > 3) {
-                Json::Value e; e["error"]="invalid_moderation_frames";
-                auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+                auto r = ::utils::jsonError("invalid_moderation_frames"); r->setStatusCode(k400BadRequest); cb(r); return;
             }
             for (const auto& value : suppliedFrames) {
                 if (!value.isString()) {
-                    Json::Value e; e["error"]="invalid_moderation_frame";
-                    auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+                    auto r = ::utils::jsonError("invalid_moderation_frame"); r->setStatusCode(k400BadRequest); cb(r); return;
                 }
                 const std::string frameUrl = value.asString();
                 const std::string ext = ::utils::MediaCleanup::extensionOf(frameUrl);
@@ -771,8 +775,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                                       ext == ".webp" || ext == ".gif";
                 if (!imageExt || frameUrl.rfind("https://", 0) != 0 ||
                     !mediaUrlOk(frameUrl, false)) {
-                    Json::Value e; e["error"]="invalid_moderation_frame";
-                    auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+                    auto r = ::utils::jsonError("invalid_moderation_frame"); r->setStatusCode(k400BadRequest); cb(r); return;
                 }
                 if (std::find(moderationFrameUrls.begin(), moderationFrameUrls.end(), frameUrl) == moderationFrameUrls.end())
                     moderationFrameUrls.push_back(frameUrl);
@@ -784,30 +787,31 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         const char* permEnv = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
         const bool permissiveNoKey = permEnv && std::string(permEnv) == "1";
         if ((!moderationFrameUrls.empty() || (isVideoReel && !permissiveNoKey)) && moderationFrameUrls.size() != 3) {
-            Json::Value e; e["error"]="exactly_three_unique_moderation_frames_required";
-            auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+            auto r = ::utils::jsonError("exactly_three_unique_moderation_frames_required"); r->setStatusCode(k400BadRequest); cb(r); return;
         }
-        Json::Value frameArray(Json::arrayValue);
-        for (const auto& frameUrl : moderationFrameUrls) frameArray.append(frameUrl);
-        const std::string moderationFramesJson = ::utils::jsonString(frameArray);
+        ::utils::JsonBuilder frameArrayB;
+        frameArrayB.beginArr();
+        for (const auto& frameUrl : moderationFrameUrls) frameArrayB.str(frameUrl);
+        frameArrayB.endArr();
+        const std::string moderationFramesJson = frameArrayB.take();
         std::string product_id = (*j).get("product_id","").asString();
         if (product_id.empty()) product_id = (*j).get("productId","").asString();
-        if (product_id.size() > 128) { Json::Value e; e["error"]="invalid product_id"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (product_id.size() > 128) { auto r = ::utils::jsonError("invalid product_id"); r->setStatusCode(k400BadRequest); cb(r); return; }
         int duration = readBoundedInt(*j, "duration_seconds", 0, 180, 0);
-        if (duration < 0) { Json::Value e; e["error"]="invalid duration_seconds"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (duration < 0) { auto r = ::utils::jsonError("invalid duration_seconds"); r->setStatusCode(k400BadRequest); cb(r); return; }
         int width = readBoundedInt(*j, "width", 0, 8192, 0);
-        if (width < 0) { Json::Value e; e["error"]="invalid width"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (width < 0) { auto r = ::utils::jsonError("invalid width"); r->setStatusCode(k400BadRequest); cb(r); return; }
         int height = readBoundedInt(*j, "height", 0, 8192, 0);
-        if (height < 0) { Json::Value e; e["error"]="invalid height"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (height < 0) { auto r = ::utils::jsonError("invalid height"); r->setStatusCode(k400BadRequest); cb(r); return; }
         const std::string mediaType = (*j).get("media_type","video").asString() == "audio" ? "audio" : "video";
         const std::string mimeType = ::utils::MediaCleanup::mimeForExtension(::utils::MediaCleanup::extensionOf(video_uri));
         const long long fileSize = ::utils::MediaCleanup::fileSizeOf(video_uri);
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto merchant = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri, COALESCE(account_type,'personal') AS account_type FROM merchants WHERE id=$1", merchant_id);
-        if (merchant.empty()) { Json::Value e; e["error"]="merchant not found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (merchant.empty()) { auto r = ::utils::jsonError("merchant not found"); r->setStatusCode(k400BadRequest); cb(r); return; }
         const std::string acctType = merchant[0]["account_type"].isNull() ? "personal" : merchant[0]["account_type"].as<std::string>();
-        if (acctType != "professional") { Json::Value e; e["error"]="professional_mode_required"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
+        if (acctType != "professional") { auto r = ::utils::jsonError("professional_mode_required"); r->setStatusCode(k403Forbidden); cb(r); return; }
         merchant_name = merchant[0]["name"].as<std::string>();
         if (merchant_name.size() > 200) merchant_name = ::utils::truncateUtf8(merchant_name, 200);
         const std::string merchant_avatar = merchant[0]["avatar_uri"].as<std::string>();
@@ -823,8 +827,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             const std::string existingOwner = dup[0]["merchant_id"].isNull()
                 ? std::string{} : dup[0]["merchant_id"].as<std::string>();
             if (existingOwner != uid) {
-                Json::Value e; e["error"]="reel_exists";
-                auto r=::utils::jsonResponse(e); r->setStatusCode(k409Conflict); cb(r);
+                auto r = ::utils::jsonError("reel_exists"); r->setStatusCode(k409Conflict); cb(r);
                 return true;
             }
             const std::string existingStatus = dup[0]["moderation_status"].as<std::string>();
@@ -832,20 +835,18 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             try { dbVisible = !dup[0]["is_visible"].isNull() && dup[0]["is_visible"].as<bool>(); } catch (...) {}
             // Public feeds require both approved moderation and visibility.
             const bool existingVisible = dbVisible && existingStatus == "approved";
-            Json::Value out;
-            out["id"] = id;
-            out["message"] = "already_exists";
-            out["status"] = existingVisible ? "published"
-                : (existingStatus == "rejected" ? "rejected"
-                   : (existingStatus == "approved" ? "hidden" : "pending_moderation"));
-            out["moderation_status"] = existingStatus;
-            out["is_visible"] = existingVisible;
-            out["product_id"] = dup[0]["product_id"].as<std::string>();
-            out["video_uri"] = dup[0]["video_uri"].as<std::string>();
-            out["thumbnail_uri"] = dup[0]["thumbnail_uri"].as<std::string>();
-            out["audio_uri"] = dup[0]["audio_uri"].as<std::string>();
-            out["merchant_id"] = existingOwner;
-            cb(::utils::jsonResponse(out));
+            ::utils::JsonBuilder out;
+            out.beginObj().strField("id", id).strField("message", "already_exists")
+               .strField("status", existingVisible ? "published"
+                    : (existingStatus == "rejected" ? "rejected"
+                       : (existingStatus == "approved" ? "hidden" : "pending_moderation")))
+               .strField("moderation_status", existingStatus).boolField("is_visible", existingVisible)
+               .strField("product_id", dup[0]["product_id"].as<std::string>())
+               .strField("video_uri", dup[0]["video_uri"].as<std::string>())
+               .strField("thumbnail_uri", dup[0]["thumbnail_uri"].as<std::string>())
+               .strField("audio_uri", dup[0]["audio_uri"].as<std::string>())
+               .strField("merchant_id", existingOwner).endObj();
+            cb(::utils::jsonResponse(std::move(out)));
             return true;
         };
         if (respondExisting()) return;
@@ -861,16 +862,14 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                     "OR (storage_kind='local' AND local_path=$3)) LIMIT 1",
                     uid, frameUrl, localFramePath);
                 if (ownedFrame.empty()) {
-                    Json::Value e; e["error"]="moderation_frame_not_owned_or_already_attached";
-                    auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+                    auto r = ::utils::jsonError("moderation_frame_not_owned_or_already_attached"); r->setStatusCode(k403Forbidden); cb(r); return;
                 }
             }
         }
         if (!product_id.empty()) {
             auto prow = db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND is_deleted=false", product_id);
             if (prow.empty()) {
-                Json::Value e; e["error"]="product_not_found";
-                auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+                auto r = ::utils::jsonError("product_not_found"); r->setStatusCode(k404NotFound); cb(r); return;
             }
         }
         const bool isVisible = false;
@@ -886,7 +885,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             "media_type,mime_type,file_size,duration_seconds,width,height,merchant_id,merchant_name,merchant_avatar,moderation_frame_urls,is_visible,moderation_status,moderation_publish_intent) "
             "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::boolean,$20,$21::boolean) ON CONFLICT (id) DO NOTHING RETURNING id";
         trx = db->newTransaction();
-        if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!trx) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         drogon::orm::Result ins{nullptr};
         const std::string visibleStr = isVisible ? "true" : "false";
         const std::string moderationStatus = isVisible ? "approved" : "pending";
@@ -907,8 +906,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             try { trx->rollback(); } catch (...) {}
             trx.reset();
             if (respondExisting()) return;
-            Json::Value e; e["error"]="reel not created";
-            auto r=::utils::jsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
+            auto r = ::utils::jsonError("reel not created"); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
         const std::string kindRef = "reels";
         {
@@ -930,8 +928,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             if (!ok) {
                 LOG_ERROR << "reel create commit FAILED, reel " << id << " was NOT saved";
                 if (!commitResponded->exchange(true)) {
-                    Json::Value e; e["error"] = "commit_failed";
-                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r);
+                    auto r = ::utils::jsonError("commit_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r);
                 }
                 return;
             }
@@ -939,26 +936,17 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             scheduleReelModeration(id, title, cat, finalDesc, true);
             // No version bump on create: reel stays hidden until moderation
             // approval bumps the version.
-            Json::Value out;
-            out["id"] = id;
-            out["message"] = publishMessage;
-            out["status"] = publishStatus;
-            out["moderation_status"] = moderationStatus;
-            out["is_visible"] = isVisible;
-            out["video_uri"] = video_uri;
-            out["thumbnail_uri"] = thumb;
-            out["audio_uri"] = audio;
-            out["product_id"] = product_id;
-            out["merchant_id"] = merchant_id;
-            out["merchant_name"] = merchant_name;
-            out["merchant_avatar"] = merchant_avatar;
-            out["file_size"] = Json::Int64(fileSize);
-            out["mime_type"] = mimeType;
-            out["media_type"] = mediaType;
-            out["duration_seconds"] = duration;
-            out["width"] = width;
-            out["height"] = height;
-            if (!commitResponded->exchange(true)) cb(::utils::jsonResponse(out));
+            ::utils::JsonBuilder out;
+            out.beginObj().strField("id", id).strField("message", publishMessage)
+               .strField("status", publishStatus).strField("moderation_status", moderationStatus)
+               .boolField("is_visible", isVisible).strField("video_uri", video_uri)
+               .strField("thumbnail_uri", thumb).strField("audio_uri", audio)
+               .strField("product_id", product_id).strField("merchant_id", merchant_id)
+               .strField("merchant_name", merchant_name).strField("merchant_avatar", merchant_avatar)
+               .intField("file_size", static_cast<long long>(fileSize)).strField("mime_type", mimeType)
+               .strField("media_type", mediaType).intField("duration_seconds", duration)
+               .intField("width", width).intField("height", height).endObj();
+            if (!commitResponded->exchange(true)) cb(::utils::jsonResponse(std::move(out)));
             ::utils::LruCache::instance().del("reel:" + id);
             ::utils::RedisCache::instance().del("reel:" + id);
         });
@@ -967,8 +955,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     } catch (const std::exception& e) {
         if (trx) { try { trx->rollback(); } catch (...) {} }
         if (!commitResponded->exchange(true)) {
-            Json::Value err; err["error"] = "internal";
-            auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+            auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
         }
     }
 }
@@ -981,8 +968,7 @@ void ReelController::getOne(const HttpRequestPtr& req, std::function<void(const 
 }
 void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     if (id.empty() || id.size() > 128) {
-        Json::Value e; e["error"]="invalid_id";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid_id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     std::string viewerUid;
     {
@@ -999,8 +985,7 @@ void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<voi
             cb(r);
         };
         auto serve404 = [&]() {
-            Json::Value e; e["error"]="not_found";
-            auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r);
+            auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); cb(r);
         };
         if (auto c = ::utils::LruCache::instance().getShared(cacheKey)) {
             if (*c == "__404__") { serve404(); return; }
@@ -1015,7 +1000,7 @@ void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<voi
             return;
         }
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         if (!viewerUid.empty()) {
             // Owner preview: pending/rejected own reels are visible to their
             // owner (mirrors product detail). Served uncached so a pending
@@ -1024,10 +1009,10 @@ void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<voi
                 std::string(kReelDetailCols) + "WHERE id=$1 AND is_deleted=false", id);
             if (!ores.empty() && !ores[0]["merchant_id"].isNull() &&
                 ores[0]["merchant_id"].as<std::string>() == viewerUid) {
-                Json::Value j;
-                buildReelJson(ores[0], j);
+                std::string body;
+                appendReelJson(body, ores[0]);
                 auto r = HttpResponse::newHttpResponse();
-                r->setBody(::utils::jsonString(j));
+                r->setBody(std::move(body));
                 ::utils::markJson(r);
                 cb(r); return;
             }
@@ -1040,11 +1025,8 @@ void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<voi
             serve404();
             return;
         }
-        Json::Value j;
-        buildReelJson(res[0], j);
-        // utils::jsonString is the same writer the rest of the backend uses;
-        // it is several times faster than jsoncpp's own serialiser.
-        const std::string body = ::utils::jsonString(j);
+        std::string body;
+        appendReelJson(body, res[0]);
         auto resp = HttpResponse::newHttpResponse();
         resp->setBody(body);
         ::utils::markJson(resp);
@@ -1053,8 +1035,7 @@ void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<voi
         ::utils::RedisCache::instance().set(cacheKey, body, 10);
         cb(resp);
     } catch (...) {
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 void ReelController::remove(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
@@ -1069,31 +1050,27 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
     std::string uid;
     if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) {
-        Json::Value e; e["error"]="unauthorized";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+        auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) {
-        Json::Value e; e["error"]="invalid_id";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid_id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     auto commitResponded = std::make_shared<std::atomic<bool>>(false);
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto chk = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1 AND is_deleted=false", id);
         if (chk.empty()) {
-            Json::Value e; e["error"]="not_found";
-            auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+            auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); cb(r); return;
         }
         if (chk[0]["merchant_id"].as<std::string>() != uid) {
-            Json::Value e; e["error"]="forbidden";
-            auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+            auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); cb(r); return;
         }
         // Row + media bookkeeping succeed or fail together (mirrors product
         // delete): two auto-commit statements could desync on failure.
         auto trx = db->newTransaction();
-        if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!trx) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         try {
             trx->execSqlSync("UPDATE reels SET is_deleted=true WHERE id=$1", id);
             ::utils::MediaCleanup::markDeletedByRef(trx, "reels", id);
@@ -1108,23 +1085,20 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
             if (!commitResponded->exchange(true)) {
                 if (!ok) {
                     LOG_ERROR << "reel delete commit FAILED, reel " << id << " was NOT deleted";
-                    Json::Value e; e["error"]="commit_failed";
-                    auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r);
+                    auto r = ::utils::jsonError("commit_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r);
                     return;
                 }
                 ::utils::LruCache::instance().del("reel:" + id);
                 ::utils::RedisCache::instance().del("reel:" + id);
                 ::utils::LruCache::incrementReelVersion();
-                Json::Value out; out["message"]="deleted";
-                out["id"]=id;
-                out["media_purge"]="scheduled";
-                cb(::utils::jsonResponse(out));
+                ::utils::JsonBuilder out;
+                out.beginObj().strField("message", "deleted").strField("id", id).strField("media_purge", "scheduled").endObj();
+                cb(::utils::jsonResponse(std::move(out)));
             }
         });
         trx.reset();  // commit
     } catch (...) {
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError);
         if (!commitResponded->exchange(true)) cb(r);
     }
 }
@@ -1140,34 +1114,29 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
     std::string uid;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) {
-        Json::Value e; e["error"] = "unauthorized";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+        auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) {
-        Json::Value e; e["error"] = "invalid_id";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid_id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     auto j = ::utils::JsonIn::parseBody(req);
     if (!j) {
-        Json::Value e; e["error"] = "invalid json";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid json"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
-        if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto chk = db->execSqlSync(
             "SELECT merchant_id, COALESCE(moderation_status,'approved') AS moderation_status, "
             "COALESCE(title,'') AS title, COALESCE(category,'') AS category, "
             "COALESCE(description,'') AS description, is_visible, moderation_publish_intent "
             "FROM reels WHERE id=$1 AND is_deleted=false", id);
         if (chk.empty()) {
-            Json::Value e; e["error"]="not_found";
-            auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+            auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); cb(r); return;
         }
         if (chk[0]["merchant_id"].as<std::string>() != uid) {
-            Json::Value e; e["error"]="forbidden";
-            auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+            auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); cb(r); return;
         }
         const std::string oldTitle = chk[0]["title"].as<std::string>();
         const std::string oldCategory = chk[0]["category"].as<std::string>();
@@ -1232,16 +1201,16 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             responseModerationStatus = "pending";
         } else if (hasVisibilityField) {
             if (requestedVisibility && oldModerationStatus != "approved") {
-                Json::Value e; e["error"]="reel_not_approved";
-                auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
+                auto r = ::utils::jsonError("reel_not_approved"); r->setStatusCode(k403Forbidden); cb(r); return;
             }
             responseVisible = requestedVisibility;
             pushSet("is_visible", requestedVisibility ? "true" : "false", "::boolean");
             pushSet("moderation_publish_intent", requestedVisibility ? "true" : "false", "::boolean");
         }
         if (sets.empty()) {
-            Json::Value out; out["id"]=id; out["message"]="updated";
-            cb(::utils::jsonResponse(out));
+            ::utils::JsonBuilder out;
+            out.beginObj().strField("id", id).strField("message", "updated").endObj();
+            cb(::utils::jsonResponse(std::move(out)));
             return;
         }
         std::string setSql;
@@ -1270,30 +1239,26 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             default: break;
         }
         if (n > 6) {
-            Json::Value e; e["error"]="too many fields";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+            auto r = ::utils::jsonError("too many fields"); r->setStatusCode(k400BadRequest); cb(r); return;
         }
         if (upd.empty()) {
-            Json::Value e; e["error"]="not_found";
-            auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+            auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); cb(r); return;
         }
         ::utils::LruCache::instance().del("reel:" + id);
         ::utils::RedisCache::instance().del("reel:" + id);
         ::utils::LruCache::incrementReelVersion();
-        Json::Value out;
-        out["id"]=id;
-        out["message"]="updated";
+        ::utils::JsonBuilder out;
+        out.beginObj().strField("id", id).strField("message", "updated");
         if (contentChanged) {
-            out["moderation_status"] = responseModerationStatus;
-            out["is_visible"] = responseVisible;
+            out.strField("moderation_status", responseModerationStatus).boolField("is_visible", responseVisible);
         }
+        out.endObj();
         if (contentChanged) {
             scheduleReelModeration(id, nextTitle, nextCategory, nextDescription, visibleAfterModeration);
         }
-        cb(::utils::jsonResponse(out));
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 void ReelController::addView(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
@@ -1308,13 +1273,11 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
     std::string uid;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) {
-        Json::Value e; e["error"] = "unauthorized";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+        auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) {
-        Json::Value e; e["error"] = "invalid_id";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid_id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
         const std::string pubKey = "reel_pub:" + id;
@@ -1322,8 +1285,7 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
         if (!pubState) {
             auto dbCheck = g_db ? g_db : drogon::app().getDbClient();
             if (!dbCheck) {
-                Json::Value e; e["error"] = "service_unavailable";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+                auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
             auto exists = dbCheck->execSqlSync(
                 "SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true AND COALESCE(moderation_status,'approved')='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=reels.merchant_id AND m.is_banned) LIMIT 1",
@@ -1333,27 +1295,21 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             pubState = val;
         }
         if (*pubState != "1") {
-            Json::Value e; e["error"] = "reel_not_found";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+            auto r = ::utils::jsonError("reel_not_found"); r->setStatusCode(k404NotFound); cb(r); return;
         }
         const std::string debounceKey = "view:" + uid + ":" + id;
         const auto recordResult =
             ::utils::RedisCache::instance().recordReelViewIfNew(debounceKey, id, 86400);
         if (recordResult == ::utils::ReelViewRecordResult::Recorded) {
-            Json::Value out;
-            out["deduped"] = false;
-            out["queued"] = true;
-            out["durable"] = true;
-            out["message"] = "view_count_queued";
-            cb(::utils::jsonResponse(out));
+            ::utils::JsonBuilder out;
+            out.beginObj().boolField("deduped", false).boolField("queued", true).boolField("durable", true).strField("message", "view_count_queued").endObj();
+            cb(::utils::jsonResponse(std::move(out)));
             return;
         }
         if (recordResult == ::utils::ReelViewRecordResult::Duplicate) {
-            Json::Value out;
-            out["deduped"] = true;
-            out["queued"] = false;
-            out["message"] = "view_already_counted";
-            cb(::utils::jsonResponse(out));
+            ::utils::JsonBuilder out;
+            out.beginObj().boolField("deduped", true).boolField("queued", false).strField("message", "view_already_counted").endObj();
+            cb(::utils::jsonResponse(std::move(out)));
             return;
         }
         if (recordResult == ::utils::ReelViewRecordResult::Indeterminate) {
@@ -1361,9 +1317,9 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             // Never fall back to a direct SQL increment here: that could count
             // the same view twice. A retry is safe because the dedupe marker and
             // pending increment are created atomically by that script.
-            Json::Value e; e["error"] = "view_recording_uncertain";
-            e["retryable"] = true;
-            auto r = ::utils::jsonResponse(e);
+            ::utils::JsonBuilder eb;
+            eb.beginObj().strField("error", "view_recording_uncertain").boolField("retryable", true).endObj();
+            auto r = ::utils::jsonResponse(std::move(eb));
             r->setStatusCode(k503ServiceUnavailable);
             cb(r);
             return;
@@ -1376,9 +1332,9 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
         const bool redisDebounceClaimed =
             recordResult == ::utils::ReelViewRecordResult::CapacityReached;
         if (!redisDebounceClaimed) {
-            Json::Value e; e["error"] = "view_counter_unavailable";
-            e["retryable"] = true;
-            auto r = ::utils::jsonResponse(e);
+            ::utils::JsonBuilder eb;
+            eb.beginObj().strField("error", "view_counter_unavailable").boolField("retryable", true).endObj();
+            auto r = ::utils::jsonResponse(std::move(eb));
             r->setStatusCode(k503ServiceUnavailable);
             cb(r);
             return;
@@ -1390,8 +1346,7 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
             releaseDebounceClaim();
-            Json::Value e; e["error"]="service_unavailable";
-            auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         drogon::orm::Result res{nullptr};
         try {
@@ -1407,20 +1362,15 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
         }
         if (res.empty()) {
             releaseDebounceClaim();
-            Json::Value e; e["error"] = "not_found";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+            auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); cb(r); return;
         }
         const int newVc = res[0]["views_count"].as<int>();
         const std::string countKey = "reel:vc:" + id;
         localViewCache.put(countKey, std::to_string(newVc), 300);
-        Json::Value out;
-        out["views_count"] = newVc;
-        out["deduped"] = false;
-        out["queued"] = false;
-        out["durable"] = true;
-        cb(::utils::jsonResponse(out));
+        ::utils::JsonBuilder out;
+        out.beginObj().intField("views_count", newVc).boolField("deduped", false).boolField("queued", false).boolField("durable", true).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (...) {
-        Json::Value err; err["error"] = "internal";
-        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }

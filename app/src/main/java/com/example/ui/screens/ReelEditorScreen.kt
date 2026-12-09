@@ -280,20 +280,20 @@ fun ReelEditorScreen(
                 var remoteVideoForError = ""
                 if (online) {
                     val (serverOk, serverVisible) = withContext(Dispatchers.IO) {
-                        val rv = viewModel.repository.uploadToCdn(persistentVideo) { p ->
+                        val rv = viewModel.repository.uploadToCdn(persistentVideo, kind = "reel") { p ->
                             viewModel.updateReelUploadProgress(reelId, 0.5f + p * 0.3f)
                         }
                         remoteVideoForError = rv
-                        if (rv.isBlank()) throw IllegalStateException("video upload failed (type=product)")
+                        if (rv.isBlank()) throw IllegalStateException("video upload failed")
                         viewModel.updateReelUploadProgress(reelId, 0.82f)
                         val rt = if (persistentThumb != persistentVideo && persistentThumb.isNotBlank()) {
-                            viewModel.repository.uploadToCdn(persistentThumb) { p ->
+                            viewModel.repository.uploadToCdn(persistentThumb, kind = "reel") { p ->
                                 viewModel.updateReelUploadProgress(reelId, 0.82f + p * 0.06f)
                             }
                         } else rv
                         viewModel.updateReelUploadProgress(reelId, 0.9f)
                         val ra = if (persistentAudio.isNotBlank()) {
-                            viewModel.repository.uploadToCdn(persistentAudio)
+                            viewModel.repository.uploadToCdn(persistentAudio, kind = "reel")
                         } else ""
                         // Sample three points of the compressed video on-device so the
                         // server can moderate actual frames without decoding a large video
@@ -308,7 +308,7 @@ fun ReelEditorScreen(
                         try {
                             for (frame in sampledFrames) {
                                 val frameUrl = try {
-                                    viewModel.repository.uploadToCdn(Uri.fromFile(frame).toString())
+                                    viewModel.repository.uploadToCdn(Uri.fromFile(frame).toString(), kind = "reel")
                                 } finally {
                                     runCatching { frame.delete() }
                                 }
@@ -499,11 +499,12 @@ fun ReelEditorScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                // No imePadding/navigationBarsPadding here: ReelPublishBar
+                // (bottomBar slot) already applies both and `padding`
+                // includes its keyboard-raised height (see AddProductScreen).
                 .padding(padding)
-                .imePadding()
                 .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Spacer(Modifier.height(4.dp))

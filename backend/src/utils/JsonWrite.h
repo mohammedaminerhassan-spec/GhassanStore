@@ -9,6 +9,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 namespace utils
 {
 namespace detail
@@ -249,6 +250,140 @@ inline std::string jsonString(const Json::Value &v)
     detail::appendAny(out, v);
     return out;
 }
+
+// Streaming JSON writer: builds the response body directly into one string
+// with NO Json::Value tree (no per-field std::string copies, no map nodes).
+// This is the write-side counterpart of the simdjson request parser
+// (JsonIn/FastDoc): simdjson itself is parse-only, so outbound JSON is
+// produced here with the same table-driven escaping + to_chars numbers as
+// appendAny above. Usage:
+//   JsonBuilder b;
+//   b.beginObj().strField("id", row.id).intField("price", 99).endObj();
+//   auto resp = jsonResponseStr(b.take());
+// Arrays: b.beginArr(); ...items...; b.endArr();
+class JsonBuilder
+{
+public:
+    JsonBuilder() { out_.reserve(1024); }
+    explicit JsonBuilder(std::size_t reserveBytes) { out_.reserve(reserveBytes); }
+
+    JsonBuilder &beginObj()
+    {
+        beforeValue();
+        out_.push_back('{');
+        stack_.push_back(Ctx{true, true, false});
+        return *this;
+    }
+    JsonBuilder &endObj()
+    {
+        out_.push_back('}');
+        if (!stack_.empty()) stack_.pop_back();
+        return *this;
+    }
+    JsonBuilder &beginArr()
+    {
+        beforeValue();
+        out_.push_back('[');
+        stack_.push_back(Ctx{false, true, false});
+        return *this;
+    }
+    JsonBuilder &endArr()
+    {
+        out_.push_back(']');
+        if (!stack_.empty()) stack_.pop_back();
+        return *this;
+    }
+    JsonBuilder &key(std::string_view k)
+    {
+        beforeValue();
+        detail::appendEscaped(out_, k.data(), k.size());
+        out_.push_back(':');
+        if (!stack_.empty()) stack_.back().afterKey = true;
+        return *this;
+    }
+    JsonBuilder &str(std::string_view v)
+    {
+        beforeValue();
+        detail::appendEscaped(out_, v.data(), v.size());
+        return *this;
+    }
+    JsonBuilder &num(double d)
+    {
+        beforeValue();
+        detail::appendNumber(out_, d);
+        return *this;
+    }
+    JsonBuilder &integer(long long v)
+    {
+        beforeValue();
+        detail::appendInteger(out_, v);
+        return *this;
+    }
+    JsonBuilder &uinteger(unsigned long long v)
+    {
+        beforeValue();
+        detail::appendInteger(out_, v);
+        return *this;
+    }
+    JsonBuilder &boolean(bool v)
+    {
+        beforeValue();
+        out_.append(v ? "true" : "false", v ? 4 : 5);
+        return *this;
+    }
+    JsonBuilder &nullval()
+    {
+        beforeValue();
+        out_.append("null", 4);
+        return *this;
+    }
+    // Append a pre-serialized JSON fragment (array element or field value).
+    JsonBuilder &raw(std::string_view json)
+    {
+        beforeValue();
+        out_.append(json);
+        return *this;
+    }
+    JsonBuilder &valueless(std::string_view json)
+    {
+        out_.append(json);
+        return *this;
+    }
+    // Named field shortcuts (object context).
+    JsonBuilder &strField(std::string_view k, std::string_view v) { key(k); return str(v); }
+    JsonBuilder &intField(std::string_view k, long long v) { key(k); return integer(v); }
+    JsonBuilder &uintField(std::string_view k, unsigned long long v) { key(k); return uinteger(v); }
+    JsonBuilder &numField(std::string_view k, double v) { key(k); return num(v); }
+    JsonBuilder &boolField(std::string_view k, bool v) { key(k); return boolean(v); }
+    JsonBuilder &nullField(std::string_view k) { key(k); return nullval(); }
+    JsonBuilder &rawField(std::string_view k, std::string_view json) { key(k); return valueless(json); }
+
+    const std::string &str() const { return out_; }
+    std::string take() { return std::move(out_); }
+    std::size_t size() const { return out_.size(); }
+
+private:
+    struct Ctx
+    {
+        bool isObj;
+        bool first;
+        bool afterKey = false;
+    };
+    void beforeValue()
+    {
+        if (stack_.empty()) return;
+        Ctx &c = stack_.back();
+        if (c.isObj && c.afterKey)
+        {
+            c.afterKey = false;
+            return;
+        }
+        if (!c.first) out_.push_back(',');
+        c.first = false;
+    }
+    std::string out_;
+    std::vector<Ctx> stack_;
+};
 inline int asIntClamped(const Json::Value &v, int fallback, int lo, int hi)
 {
     if (v.isNull() || !v.isNumeric())
@@ -381,5 +516,24 @@ inline drogon::HttpResponsePtr jsonResponse(const Json::Value &v)
     resp->setBody(std::move(body));
     markJson(resp);
     return resp;
+}
+// Streaming-builder counterpart: body is already serialized JSON text.
+inline drogon::HttpResponsePtr jsonResponseStr(std::string body)
+{
+    auto resp = drogon::HttpResponse::newHttpResponse();
+    resp->setBody(std::move(body));
+    markJson(resp);
+    return resp;
+}
+inline drogon::HttpResponsePtr jsonResponse(JsonBuilder &&b)
+{
+    return jsonResponseStr(b.take());
+}
+// {"error":"..."} response without building a Json::Value tree.
+inline drogon::HttpResponsePtr jsonError(std::string_view msg)
+{
+    JsonBuilder b;
+    b.beginObj().strField("error", msg).endObj();
+    return jsonResponseStr(b.take());
 }
 }

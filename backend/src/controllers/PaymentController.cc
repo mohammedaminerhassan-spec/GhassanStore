@@ -253,8 +253,7 @@ std::string authUser(const drogon::HttpRequestPtr& req) {
     return g_jwt->verifyAccessToken(h.substr(7));
 }
 drogon::HttpResponsePtr errorResponse(int code, const std::string& msg) {
-    Json::Value e; e["error"] = msg;
-    auto r = ::utils::jsonResponse(e);
+    auto r = ::utils::jsonError(msg);
     r->setStatusCode(static_cast<drogon::HttpStatusCode>(code));
     return r;
 }
@@ -268,10 +267,9 @@ int planDays(const std::string& plan) {
 }
 }
 void PaymentController::plans(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
-    Json::Value out(Json::objectValue);
-    Json::Value plans(Json::arrayValue);
+    ::utils::JsonBuilder out;
+    out.beginObj().key("plans").beginArr();
     auto add = [&](const char* id, const char* name, const std::string& price, const char* interval) {
-        Json::Value p;
         bool valid = !price.empty() && price.size() <= 16;
         size_t dots = 0;
         for (char c : price) {
@@ -281,14 +279,13 @@ void PaymentController::plans(const drogon::HttpRequestPtr&, std::function<void(
         if (!valid) { LOG_ERROR << "Invalid PayPal amount for plan " << id; return; }
         double numericPrice = 0.0;
         try { numericPrice = std::stod(price); } catch (...) { LOG_ERROR << "Invalid PayPal numeric amount for plan " << id; return; }
-        p["id"] = id; p["name"] = name; p["price"] = numericPrice; p["currency"] = env("PAYPAL_CURRENCY", "USD"); p["interval"] = interval;
-        p["features"] = Json::Value(Json::arrayValue);
-        plans.append(p);
+        out.beginObj().strField("id", id).strField("name", name).numField("price", numericPrice).strField("currency", env("PAYPAL_CURRENCY", "USD")).strField("interval", interval)
+           .key("features").beginArr().endArr().endObj();
     };
     add("premium_monthly", "Premium Monthly", planAmount("premium_monthly"), "month");
     add("premium_yearly", "Gold Yearly", planAmount("premium_yearly"), "year");
-    out["plans"] = plans;
-    cb(::utils::jsonResponse(out));
+    out.endArr().endObj();
+    cb(::utils::jsonResponse(std::move(out)));
 }
 void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     const std::string uid = authUser(req);
@@ -303,24 +300,21 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
         ::utils::HttpClient http;
         const auto token = fakeMode ? std::string("fake") : paypalAccessToken(http);
         if (token.empty()) return errorResponse(drogon::k503ServiceUnavailable, "paypal_unavailable");
-        Json::Value payload;
-        payload["intent"] = "CAPTURE";
-        Json::Value unit;
-        unit["reference_id"] = uid;
-        unit["custom_id"] = uid;
-        Json::Value value; value["currency_code"] = env("PAYPAL_CURRENCY", "USD"); value["value"] = amount;
-        unit["amount"] = value;
-        Json::Value units(Json::arrayValue); units.append(unit); payload["purchase_units"] = units;
-        Json::Value appCtx;
-                appCtx["brand_name"] = "GhassanStore";
-        appCtx["user_action"] = "PAY_NOW";
         auto joinUrl = [](const std::string& base, const std::string& path) {
             if (base.empty()) return path;
             return base.back() == '/' ? base + path : base + "/" + path;
         };
-        appCtx["return_url"] = env("PAYPAL_RETURN_URL", joinUrl(env("BASE_URL", ""), "payment/success"));
-        appCtx["cancel_url"] = env("PAYPAL_CANCEL_URL", joinUrl(env("BASE_URL", ""), "payment/cancel"));
-        payload["application_context"] = appCtx;
+        ::utils::JsonBuilder payloadB;
+        payloadB.beginObj().strField("intent", "CAPTURE")
+            .key("purchase_units").beginArr().beginObj()
+            .strField("reference_id", uid).strField("custom_id", uid)
+            .key("amount").beginObj().strField("currency_code", env("PAYPAL_CURRENCY", "USD")).strField("value", amount).endObj()
+            .endObj().endArr()
+            .key("application_context").beginObj().strField("brand_name", "GhassanStore").strField("user_action", "PAY_NOW")
+            .strField("return_url", env("PAYPAL_RETURN_URL", joinUrl(env("BASE_URL", ""), "payment/success")))
+            .strField("cancel_url", env("PAYPAL_CANCEL_URL", joinUrl(env("BASE_URL", ""), "payment/cancel"))).endObj()
+            .endObj();
+        const std::string payloadStr = payloadB.take();
         Json::Value body;
         std::string createdOrderId;
         if (fakeMode) {
@@ -337,7 +331,7 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
             body["links"] = links;
             LOG_WARN << "PAYPAL_FAKE_MODE: simulated PayPal order created (no charge)";
         } else {
-            auto r = http.postJson(paypalBase() + "/v2/checkout/orders", ::utils::jsonString(payload), token, true);
+            auto r = http.postJson(paypalBase() + "/v2/checkout/orders", payloadStr, token, true);
             if (r.code < 200 || r.code >= 300) {
                 try { LOG_ERROR << "PayPal create-order failed: HTTP " << r.code; } catch (...) {}
                 return errorResponse(drogon::k502BadGateway, "paypal_create_order_failed");
@@ -378,15 +372,13 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
         } catch (...) {
             return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         }
-        Json::Value out;
-        out["order_id"] = createdOrderId;
-        out["status"] = body.get("status", "CREATED").asString();
         std::string approval;
         for (const auto& link : body.get("links", Json::Value(Json::arrayValue))) {
             if (link.get("rel", "").asString() == "approve") { approval = link.get("href", "").asString(); break; }
         }
-        out["approval_url"] = approval;
-        return ::utils::jsonResponse(out);
+        ::utils::JsonBuilder out;
+        out.beginObj().strField("order_id", createdOrderId).strField("status", body.get("status", "CREATED").asString()).strField("approval_url", approval).endObj();
+        return ::utils::jsonResponse(std::move(out));
     }, std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
@@ -423,13 +415,9 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                 "SELECT 1 FROM payments WHERE paypal_order_id=$1 AND user_id=$2 AND status='completed' LIMIT 1",
                 orderId, uid);
             if (!done.empty()) {
-                Json::Value out;
-                out["success"] = true;
-                out["status"] = "COMPLETED";
-                out["authoritative"] = true;
-                out["message"] = "already_completed";
-                out["plan_id"] = planId;
-                return ::utils::jsonResponse(out);
+                ::utils::JsonBuilder out;
+                out.beginObj().boolField("success", true).strField("status", "COMPLETED").boolField("authoritative", true).strField("message", "already_completed").strField("plan_id", planId).endObj();
+                return ::utils::jsonResponse(std::move(out));
             }
         } catch (...) {}
         const bool fakeMode = paypalFakeMode();
@@ -457,16 +445,18 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
         status = body.get("status", "").asString();
         }
-        Json::Value out;
-        out["success"] = (status == "COMPLETED");
-        out["status"] = status;
-        out["authoritative"] = true;
+        auto makeCaptureOut = [&](bool success, const std::string& message, bool includePlan) {
+            ::utils::JsonBuilder b;
+            b.beginObj().boolField("success", success).strField("status", status).boolField("authoritative", true).strField("message", message);
+            if (includePlan) b.strField("plan_id", planId);
+            b.endObj();
+            return ::utils::jsonResponse(std::move(b));
+        };
         if (status != "COMPLETED") {
-            out["message"] = "paypal_order_not_completed";
             // Must not be a 200 for the same reason as the verification failure
             // below: a client that only inspects the status code would treat an
             // uncaptured order as a successful purchase.
-            auto r = ::utils::jsonResponse(out);
+            auto r = makeCaptureOut(false, "paypal_order_not_completed", false);
             r->setStatusCode(k402PaymentRequired);
             return r;
         }
@@ -504,13 +494,10 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                           << " amount=" << capturedCents << " expected=" << expectedCents
                           << " currency=" << capturedCurrency << " ref_ok=" << (shapeOk ? 1 : 0);
             } catch (...) {}
-            out["success"] = false;
-            out["message"] = "capture_verification_failed";
-            out["authoritative"] = true;
             {
                 // A rejected capture must not be a 200: clients that only inspect
                 // the status code would otherwise treat it as a successful purchase.
-                auto r = ::utils::jsonResponse(out);
+                auto r = makeCaptureOut(false, "capture_verification_failed", false);
                 r->setStatusCode(k402PaymentRequired);
                 return r;
             }
@@ -545,9 +532,7 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                         existing[0]["currency"].as<std::string>() == capturedCurrency &&
                         existing[0]["status"].as<std::string>() == "completed") {
                         trx.reset();
-                        out["message"] = "already_completed";
-                        out["plan_id"] = planId;
-                        return ::utils::jsonResponse(out);
+                        return makeCaptureOut(true, "already_completed", true);
                     }
                     try { trx->rollback(); } catch (...) {}
                     trx.reset();
@@ -568,17 +553,11 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             trx.reset();
         } catch (const std::exception& e) {
             try { LOG_ERROR << "PayPal capture activation failed: " << e.what(); } catch (...) {}
-            out["success"] = false;
-            out["message"] = "activation_failed";
-            { auto r = ::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
+            { auto r = makeCaptureOut(false, "activation_failed", false); r->setStatusCode(k503ServiceUnavailable); return r; }
         } catch (...) {
-            out["success"] = false;
-            out["message"] = "activation_failed";
-            { auto r = ::utils::jsonResponse(out); r->setStatusCode(k503ServiceUnavailable); return r; }
+            { auto r = makeCaptureOut(false, "activation_failed", false); r->setStatusCode(k503ServiceUnavailable); return r; }
         }
-        out["message"] = "payment_completed";
-        out["plan_id"] = planId;
-        return ::utils::jsonResponse(out);
+        return makeCaptureOut(true, "payment_completed", true);
     }, std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void PaymentController::subscriptionStatus(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
@@ -592,15 +571,17 @@ void PaymentController::subscriptionStatus(const drogon::HttpRequestPtr& req, st
             auto r = db->execSqlSync(
                 "SELECT plan_id,status,expires_at FROM subscriptions WHERE user_id=$1 AND status='active' "
                 "AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY expires_at DESC NULLS LAST LIMIT 1", uid);
-            Json::Value out;
-            out["active"] = false; out["plan_id"] = ""; out["status"] = "inactive"; out["current_period_end"] = "";
+            ::utils::JsonBuilder out;
+            out.beginObj();
             if (!r.empty()) {
-                out["active"] = true;
-                out["plan_id"] = r[0]["plan_id"].as<std::string>();
-                out["status"] = r[0]["status"].as<std::string>();
-                if (!r[0]["expires_at"].isNull()) out["current_period_end"] = r[0]["expires_at"].as<std::string>();
+                out.boolField("active", true).strField("plan_id", r[0]["plan_id"].as<std::string>())
+                   .strField("status", r[0]["status"].as<std::string>())
+                   .strField("current_period_end", r[0]["expires_at"].isNull() ? "" : r[0]["expires_at"].as<std::string>());
+            } else {
+                out.boolField("active", false).strField("plan_id", "").strField("status", "inactive").strField("current_period_end", "");
             }
-            return ::utils::jsonResponse(out);
+            out.endObj();
+            return ::utils::jsonResponse(std::move(out));
         } catch (const std::exception& e) {
             try { LOG_ERROR << "payments/subscription/status failed: " << e.what(); } catch (...) {}
             return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
@@ -638,8 +619,9 @@ void PaymentController::cancelSubscription(const drogon::HttpRequestPtr& req, st
         } catch (...) {
             return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         }
-        Json::Value out; out["active"] = false; out["status"] = "cancelled"; out["plan_id"] = "";
-        return ::utils::jsonResponse(out);
+        ::utils::JsonBuilder out;
+        out.beginObj().boolField("active", false).strField("status", "cancelled").strField("plan_id", "").endObj();
+        return ::utils::jsonResponse(std::move(out));
     }, std::move(cb));
 }
 void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
@@ -803,8 +785,7 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                         drogon::utils::getUuid(), userId, env("PAYPAL_CURRENCY", "USD"), payStatus, eventId, orderId);
                 }
                 trx.reset();
-                Json::Value ack; ack["ok"] = true;
-                return ::utils::jsonResponse(ack);
+                return ::utils::jsonResponseStr("{\"ok\":true}");
             }
             if (eventType != "PAYMENT.CAPTURE.COMPLETED" && eventType != "CHECKOUT.ORDER.COMPLETED") {
                 try { trx->rollback(); } catch (...) {}

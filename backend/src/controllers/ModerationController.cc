@@ -81,16 +81,14 @@ bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpRespon
         if (::utils::RedisCache::instance().incrWithTtl(key, 86400, n) && n <= cap)
             return true;
         if (n > cap) {
-            Json::Value e; e["error"] = "ai_quota_exceeded";
-            auto r = ::utils::jsonResponse(e);
+            auto r = ::utils::jsonError("ai_quota_exceeded");
             r->setStatusCode(k429TooManyRequests);
             cb(r);
             return false;
         }
     }
     if (quota.allow(uid, cap)) return true;
-    Json::Value e; e["error"] = "ai_quota_exceeded";
-    auto r = ::utils::jsonResponse(e);
+    auto r = ::utils::jsonError("ai_quota_exceeded");
     r->setStatusCode(k429TooManyRequests);
     cb(r);
     return false;
@@ -98,8 +96,7 @@ bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpRespon
 }
 void ModerationController::check(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) {
-        Json::Value e; e["error"]="unauthorized";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+        auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
         [req](auto&& workerCb){ checkBlocking(req, std::move(workerCb)); },
@@ -127,33 +124,27 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     if (cat.size() > 200) cat = ::utils::truncateUtf8(cat, 200);
     if (desc.size() > 4000) desc = ::utils::truncateUtf8(desc, 4000);
     if (!g_ai) {
-        Json::Value e; e["error"] = "moderation_unavailable";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
+        auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
         cb(r); return;
     }
     services::ModerationResult r;
     if (g_ai) r = g_ai->moderate(title, cat, desc, lang);
-    Json::Value out;
-    out["evaluated"] = !r.providerFailed;
+    ::utils::JsonBuilder out;
+    out.beginObj().boolField("evaluated", !r.providerFailed);
     if (r.providerFailed) {
-        out["is_safe"] = false;
-        out["verdict"] = "unavailable";
+        out.boolField("is_safe", false).strField("verdict", "unavailable");
     } else {
-        out["is_safe"] = r.isSafe;
-        out["verdict"] = r.isSafe ? "safe" : "unsafe";
+        out.boolField("is_safe", r.isSafe).strField("verdict", r.isSafe ? "safe" : "unsafe");
     }
-    out["reason"]=r.reason;
-    out["generated_description"]=r.generatedDescription;
-    Json::Value violations(Json::arrayValue);
-    for (const auto& v : r.violations) violations.append(v);
-    out["violations"] = violations;
-    out["confidence_score"] = r.confidenceScore;
-    cb(::utils::jsonResponse(out));
+    out.strField("reason", r.reason).strField("generated_description", r.generatedDescription)
+       .key("violations").beginArr();
+    for (const auto& v : r.violations) out.str(v);
+    out.endArr().numField("confidence_score", r.confidenceScore).endObj();
+    cb(::utils::jsonResponse(std::move(out)));
 }
 void ModerationController::salesCoach(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) {
-        Json::Value e; e["error"]="unauthorized";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+        auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
         [req](auto&& workerCb){ salesCoachBlocking(req, std::move(workerCb)); },
@@ -173,7 +164,8 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     if (merchant.size() > 200) merchant = ::utils::truncateUtf8(merchant, 200);
     if (msg.size() > 4000) msg = ::utils::truncateUtf8(msg, 4000);
     if (language.size() > 60) language = ::utils::truncateUtf8(language, 60);
-    Json::Value aiHist(Json::arrayValue);
+    ::utils::JsonBuilder aiHistB;
+    aiHistB.beginArr();
     if (j && (*j).isMember("history") && (*j)["history"].isArray()) {
         const auto& h = (*j)["history"];
         const size_t start = h.size() > 12 ? h.size() - 12 : 0;
@@ -183,13 +175,13 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
             std::string content = turn.get("message","").asString();
             if (content.size() > 1000) content = ::utils::truncateUtf8(content, 1000);
             if (content.empty()) continue;
-            Json::Value m;
-            m["role"] = (sender == "assistant" || sender == "ai") ? "assistant" : "user";
-            m["content"] = content;
-            aiHist.append(std::move(m));
+            aiHistB.beginObj()
+                   .strField("role", (sender == "assistant" || sender == "ai") ? "assistant" : "user")
+                   .strField("content", content).endObj();
         }
     }
-    std::string histStr = ::utils::jsonString(aiHist);
+    aiHistB.endArr();
+    std::string histStr = aiHistB.take();
     std::string storeCtx = "Merchant: " + merchant +
         " | products:" + std::to_string(products) +
         " reels:" + std::to_string(reels) +
@@ -302,8 +294,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
         }
     } catch (...) {}
     if (msg.empty()) {
-        Json::Value e; e["error"]="message_required";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("message_required"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     std::string reply;
     bool is_plan = false;
@@ -323,20 +314,18 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
         catch (...) { reply.clear(); }
     }
     if (reply.empty()) {
-        Json::Value e; e["error"]="ai_unavailable";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        auto r = ::utils::jsonError("ai_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
     }
-    Json::Value out; out["reply"]=reply;
-    out["is_business_plan"]=is_plan;
-    cb(::utils::jsonResponse(out));
+    ::utils::JsonBuilder out;
+    out.beginObj().strField("reply", reply).boolField("is_business_plan", is_plan).endObj();
+    cb(::utils::jsonResponse(std::move(out)));
 }
 void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     check(req, std::move(cb));
 }
 void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!requireAuth(req)) {
-        Json::Value e; e["error"] = "unauthorized";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
+        auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     // URL-based vision keeps image bytes out of backend RAM. Admission is heavy
     // because up to 12 images may require four provider calls.
@@ -344,8 +333,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         if (!aiQuotaAllow(req, done, 60, "analyze_images")) return;
         const auto j = ::utils::JsonIn::parseBody(req);
         if (!j || !j->isObject()) {
-            Json::Value e; e["error"] = "invalid_json";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;
+            auto r = ::utils::jsonError("invalid_json"); r->setStatusCode(k400BadRequest); done(r); return;
         }
 
         std::string title = (*j).get("title", "").asString();
@@ -359,23 +347,19 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         if (j->isMember("image_urls")) {
             const auto& supplied = (*j)["image_urls"];
             if (!supplied.isArray()) {
-                Json::Value e; e["error"] = "invalid_image_urls";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;
+                auto r = ::utils::jsonError("invalid_image_urls"); r->setStatusCode(k400BadRequest); done(r); return;
             }
             if (supplied.size() > 12) {
-                Json::Value e; e["error"] = "too_many_images";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k413RequestEntityTooLarge); done(r); return;
+                auto r = ::utils::jsonError("too_many_images"); r->setStatusCode(k413RequestEntityTooLarge); done(r); return;
             }
             for (Json::ArrayIndex i = 0; i < supplied.size(); ++i) {
                 if (!supplied[i].isString()) {
-                    Json::Value e; e["error"] = "invalid_image_url";
-                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;
+                    auto r = ::utils::jsonError("invalid_image_url"); r->setStatusCode(k400BadRequest); done(r); return;
                 }
                 std::string imageUrl = supplied[i].asString();
                 if (imageUrl.empty()) continue;
                 if (!::utils::MediaCleanup::isAllowedPublicMediaUrl(imageUrl, false)) {
-                    Json::Value e; e["error"] = "invalid_image_url";
-                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;
+                    auto r = ::utils::jsonError("invalid_image_url"); r->setStatusCode(k400BadRequest); done(r); return;
                 }
                 // Local product uploads are allowed by the media validator, but
                 // the provider requires an absolute, publicly fetchable URL.
@@ -383,14 +367,12 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
                     std::string base = ::utils::MediaCleanup::publicBaseUrl();
                     while (!base.empty() && base.back() == '/') base.pop_back();
                     if (base.rfind("https://", 0) != 0) {
-                        Json::Value e; e["error"] = "public_image_base_unavailable";
-                        auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); done(r); return;
+                        auto r = ::utils::jsonError("public_image_base_unavailable"); r->setStatusCode(k503ServiceUnavailable); done(r); return;
                     }
                     imageUrl = base + imageUrl;
                 }
                 if (imageUrl.size() > 2048 || imageUrl.rfind("https://", 0) != 0) {
-                    Json::Value e; e["error"] = "invalid_image_url";
-                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); done(r); return;
+                    auto r = ::utils::jsonError("invalid_image_url"); r->setStatusCode(k400BadRequest); done(r); return;
                 }
                 if (std::find(imageUrls.begin(), imageUrls.end(), imageUrl) == imageUrls.end())
                     imageUrls.push_back(std::move(imageUrl));
@@ -398,8 +380,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         }
 
         if (!g_ai) {
-            Json::Value e; e["error"] = "moderation_unavailable";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
+            auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
             r->addHeader("Retry-After", "30"); done(r); return;
         }
 
@@ -409,26 +390,19 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         if (imageUrls.empty()) {
             const auto result = g_ai->moderate(title, category, description, "ar", 8L);
             if (result.providerFailed) {
-                Json::Value e; e["error"] = "moderation_unavailable";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
+                auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
                 r->addHeader("Retry-After", "30"); done(r); return;
             }
-            Json::Value out;
-            out["is_safe"] = result.isSafe;
-            out["reason"] = result.reason;
-            out["violations"] = Json::Value(Json::arrayValue);
-            if (!result.isSafe && !result.reason.empty()) out["violations"].append(result.reason);
-            out["generated_description"] = result.generatedDescription;
-            out["confidence_score"] = 0.75;
-            out["evaluated"] = true;
-            out["image_count"] = 0;
-            out["image_urls"] = Json::Value(Json::arrayValue);
-            out["text_evaluated"] = true;
-            out["images_analyzed"] = false;
-            out["images_inspected"] = false;
-            out["scope"] = "text_only";
-            out["note"] = "no images supplied; only the text description was moderated";
-            done(::utils::jsonResponse(out));
+            ::utils::JsonBuilder out;
+            out.beginObj().boolField("is_safe", result.isSafe).strField("reason", result.reason)
+               .key("violations").beginArr();
+            if (!result.isSafe && !result.reason.empty()) out.str(result.reason);
+            out.endArr().strField("generated_description", result.generatedDescription)
+               .numField("confidence_score", 0.75).boolField("evaluated", true).intField("image_count", 0)
+               .key("image_urls").beginArr().endArr().boolField("text_evaluated", true)
+               .boolField("images_analyzed", false).boolField("images_inspected", false)
+               .strField("scope", "text_only").strField("note", "no images supplied; only the text description was moderated").endObj();
+            done(::utils::jsonResponse(std::move(out)));
             return;
         }
 
@@ -437,7 +411,6 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         std::string safeReason;
         std::string unsafeReason;
         std::string generated = description;
-        Json::Value violations(Json::arrayValue);
         std::vector<std::string> seenViolations;
         for (std::size_t start = 0; start < imageUrls.size(); start += 3) {
             const std::size_t end = std::min(imageUrls.size(), start + 3);
@@ -445,8 +418,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
                                                   imageUrls.begin() + static_cast<std::ptrdiff_t>(end));
             const auto result = g_ai->moderateImages(batch, title, category, description, "ar", 8L);
             if (result.providerFailed) {
-                Json::Value e; e["error"] = "moderation_unavailable";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
+                auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
                 r->addHeader("Retry-After", "30"); done(r); return;
             }
             allSafe = allSafe && result.isSafe;
@@ -461,25 +433,21 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
                 if (seenViolations.size() >= 8) break;
                 if (std::find(seenViolations.begin(), seenViolations.end(), violation) != seenViolations.end()) continue;
                 seenViolations.push_back(violation);
-                violations.append(violation);
             }
         }
 
-        Json::Value out;
-        out["is_safe"] = allSafe;
-        out["reason"] = unsafeReason.empty() ? safeReason : unsafeReason;
-        out["violations"] = violations;
-        out["generated_description"] = ::utils::truncateUtf8(generated, 200);
-        out["confidence_score"] = minConfidence;
-        out["evaluated"] = true;
-        out["image_count"] = static_cast<Json::UInt>(imageUrls.size());
-        out["image_urls"] = Json::Value(Json::arrayValue);
-        for (const auto& url : imageUrls) out["image_urls"].append(url);
-        out["text_evaluated"] = true;
-        out["images_analyzed"] = true;
-        out["images_inspected"] = true;
-        out["scope"] = "text_and_images";
-        out["note"] = "the listing text and every supplied image were inspected";
-        done(::utils::jsonResponse(out));
+        ::utils::JsonBuilder out;
+        out.beginObj().boolField("is_safe", allSafe)
+           .strField("reason", unsafeReason.empty() ? safeReason : unsafeReason)
+           .key("violations").beginArr();
+        for (const auto& v : seenViolations) out.str(v);
+        out.endArr().strField("generated_description", ::utils::truncateUtf8(generated, 200))
+           .numField("confidence_score", minConfidence).boolField("evaluated", true)
+           .intField("image_count", static_cast<long long>(imageUrls.size()))
+           .key("image_urls").beginArr();
+        for (const auto& url : imageUrls) out.str(url);
+        out.endArr().boolField("text_evaluated", true).boolField("images_analyzed", true).boolField("images_inspected", true)
+           .strField("scope", "text_and_images").strField("note", "the listing text and every supplied image were inspected").endObj();
+        done(::utils::jsonResponse(std::move(out)));
     }, std::move(cb), ::utils::Governor::Class::Heavy);
 }

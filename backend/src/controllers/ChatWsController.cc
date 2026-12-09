@@ -377,9 +377,7 @@ void ChatWsController::startHeartbeatOnce() {
         startWsFanoutOnce();
         drogon::app().getLoop()->runEvery(kPingIntervalSec, [] {
             const auto now = std::chrono::steady_clock::now();
-            Json::Value ping;
-            ping["type"] = "ping";
-            const std::string pingStr = jsonCompact(ping);
+            const std::string pingStr = "{\"type\":\"ping\"}";
             std::vector<WsSnapshot> toPing;
             std::vector<WsSnapshot> toClose;
             for (auto& sh : shards_) {
@@ -445,10 +443,9 @@ void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, 
         try { wsConn->shutdown(); } catch (...) {}
         return;
     }
-    Json::Value out;
-    out["type"] = "connected";
-    out["user_id"] = userId;
-    wsConn->send(jsonCompact(out));
+    ::utils::JsonBuilder outB;
+    outB.beginObj().strField("type", "connected").strField("user_id", userId).endObj();
+    wsConn->send(outB.take());
 }
 void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) {
     // Header only: a bearer token in the query string ends up in nginx and
@@ -549,15 +546,15 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
     if (message.empty()) return;
     if (message.size() > 71680) {
         try {
-            Json::Value e; e["type"] = "error"; e["error"] = "message_too_large";
-            if (wsConn && wsConn->connected()) wsConn->send(jsonCompact(e));
+            if (wsConn && wsConn->connected()) wsConn->send("{\"type\":\"error\",\"error\":\"message_too_large\"}");
         } catch (...) {}
         return;
     }
     auto sendWsError = [&wsConn](const std::string& code) {
         try {
-            Json::Value e; e["type"] = "error"; e["error"] = code;
-            if (wsConn && wsConn->connected()) wsConn->send(jsonCompact(e));
+            ::utils::JsonBuilder eb;
+            eb.beginObj().strField("type", "error").strField("error", code).endObj();
+            if (wsConn && wsConn->connected()) wsConn->send(eb.take());
         } catch (...) {}
     };
     try {
@@ -617,8 +614,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
         return;
     }
     if (msgType == "pong" || msgType == "ping") {
-        Json::Value out; out["type"] = "pong";
-        wsConn->send(jsonCompact(out));
+        wsConn->send("{\"type\":\"pong\"}");
         return;
     }
     if (msgType == "typing") {
@@ -638,15 +634,11 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
         }
         auto sendTyping = [convId, senderId, isTyping](const std::string& targetId) {
             if (targetId.empty()) return;
-            Json::Value t;
-            t["type"] = "typing";
-            t["conversation_id"] = convId;
-            t["conversationId"] = convId;
-            t["user_id"] = senderId;
-            t["userId"] = senderId;
-            t["is_typing"] = isTyping;
-            t["isTyping"] = isTyping;
-            ChatWsController::sendToUser(targetId, t);
+            ::utils::JsonBuilder tb;
+            tb.beginObj().strField("type", "typing").strField("conversation_id", convId).strField("conversationId", convId)
+              .strField("user_id", senderId).strField("userId", senderId)
+              .boolField("is_typing", isTyping).boolField("isTyping", isTyping).endObj();
+            ChatWsController::sendToUser(targetId, tb.take());
         };
         if (members.valid) {
             if (senderId != members.user1 && senderId != members.user2) return;
@@ -702,9 +694,11 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                     return;
                 }
                 auto ackFn = [wsConn, msgType, allowed]() {
-                    Json::Value out; out["type"] = msgType + "_ack"; out["ok"] = allowed;
-                    if (!allowed) out["error"] = "forbidden";
-                    try { if (wsConn && wsConn->connected()) wsConn->send(jsonCompact(out)); } catch (...) {}
+                    ::utils::JsonBuilder outB;
+                    outB.beginObj().strField("type", msgType + "_ack").boolField("ok", allowed);
+                    if (!allowed) outB.strField("error", "forbidden");
+                    outB.endObj();
+                    try { if (wsConn && wsConn->connected()) wsConn->send(outB.take()); } catch (...) {}
                 };
                 queueSafe(std::move(ackFn));
             });
@@ -735,15 +729,12 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                     const std::string expectedType = rows[0]["call_type"].as<std::string>();
                     if (!((senderId == caller && targetId == callee) || (senderId == callee && targetId == caller))) return;
                     if (roomName != channel || (!callType.empty() && callType != expectedType)) return;
-                    Json::Value out;
-                    out["type"] = "signal";
-                    out["fromUserId"] = senderId;
-                    out["signalType"] = signalType;
-                    out["payload"] = payload;
-                    out["callType"] = expectedType;
-                    out["roomName"] = channel;
-                    out["callId"] = Json::Int64(callId);
-                    ChatWsController::sendToUser(targetId, out);
+                    ::utils::JsonBuilder outB;
+                    outB.beginObj().strField("type", "signal").strField("fromUserId", senderId)
+                        .strField("signalType", signalType).rawField("payload", ::utils::jsonString(payload))
+                        .strField("callType", expectedType).strField("roomName", channel)
+                        .intField("callId", callId).endObj();
+                    ChatWsController::sendToUser(targetId, outB.take());
                 } catch (...) {}
             });
         (void)accepted;
@@ -783,7 +774,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
     std::string locationJson;
     if (mType == "location") {
         const auto& src = j.isMember("location") && j["location"].isObject() ? j["location"] : j;
-        Json::Value loc;
         double lat = 0, lng = 0;
         std::string address, name;
         try {
@@ -798,11 +788,9 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
         }
         if (address.size() > 1600) address.resize(::utils::utf8SafeCut(address, 1600));
         if (name.size() > 480) name.resize(::utils::utf8SafeCut(name, 480));
-        loc["lat"] = lat;
-        loc["lng"] = lng;
-        loc["address"] = address;
-        loc["name"] = name;
-        locationJson = jsonCompact(loc);
+        ::utils::JsonBuilder locB;
+        locB.beginObj().numField("lat", lat).numField("lng", lng).strField("address", address).strField("name", name).endObj();
+        locationJson = locB.take();
     }
     std::string idempotencyKey = j.get("idempotency_key", "").asString();
     if (idempotencyKey.empty()) idempotencyKey = j.get("idempotencyKey", "").asString();
@@ -832,10 +820,9 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                 // Private attachments must be uploads owned by the sender.
                 if (!::utils::MediaCleanup::ownsPrivateMedia(db, senderId, mediaUrl) ||
                     !::utils::MediaCleanup::ownsPrivateMedia(db, senderId, thumbnailUrl)) {
-                    Json::Value err;
-                    err["type"] = "error";
-                    err["code"] = "INVALID_MEDIA";
-                    ChatWsController::sendToUser(senderId, err);
+                    ::utils::JsonBuilder errB;
+                    errB.beginObj().strField("type", "error").strField("code", "INVALID_MEDIA").endObj();
+                    ChatWsController::sendToUser(senderId, errB.take());
                     return;
                 }
                 trx = db->newTransaction();
@@ -852,11 +839,9 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                         LOG_WARN << "Idempotency key collision detected for chat message";
                         try { trx->rollback(); } catch (...) {}
                         try {
-                            Json::Value colErr;
-                            colErr["type"] = "error";
-                            colErr["code"] = "IDEMPOTENCY_COLLISION";
-                            colErr["idempotency_key"] = idempotencyKey;
-                            ChatWsController::sendToUser(senderId, colErr);
+                            ::utils::JsonBuilder colErrB;
+                            colErrB.beginObj().strField("type", "error").strField("code", "IDEMPOTENCY_COLLISION").strField("idempotency_key", idempotencyKey).endObj();
+                            ChatWsController::sendToUser(senderId, colErrB.take());
                         } catch (...) {}
                         return;
                     }
@@ -919,21 +904,17 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                 if (trx) { try { trx->rollback(); } catch (...) {} }
                 LOG_ERROR << "Chat persistence transaction failed: " << e.what();
                 try {
-                    Json::Value err;
-                    err["type"] = "error";
-                    err["code"] = "PERSIST_FAILED";
-                    err["reason"] = "message could not be stored, please retry";
-                    ChatWsController::sendToUser(senderId, err);
+                    ::utils::JsonBuilder errB;
+                    errB.beginObj().strField("type", "error").strField("code", "PERSIST_FAILED").strField("reason", "message could not be stored, please retry").endObj();
+                    ChatWsController::sendToUser(senderId, errB.take());
                 } catch (...) {}
                 return;
             } catch (...) {
                 if (trx) { try { trx->rollback(); } catch (...) {} }
                 try {
-                    Json::Value err;
-                    err["type"] = "error";
-                    err["code"] = "PERSIST_FAILED";
-                    err["reason"] = "message could not be stored, please retry";
-                    ChatWsController::sendToUser(senderId, err);
+                    ::utils::JsonBuilder errB;
+                    errB.beginObj().strField("type", "error").strField("code", "PERSIST_FAILED").strField("reason", "message could not be stored, please retry").endObj();
+                    ChatWsController::sendToUser(senderId, errB.take());
                 } catch (...) {}
                 return;
             }
@@ -951,52 +932,36 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             } catch (...) {}
             auto deliverFn = [result, convId, senderId, senderName, senderAvatar, text, mediaUrl, mType, idempotencyKey, durationSeconds, fileName, fileSize, mimeType, thumbnailUrl, productJson, locationJson]() {
                 if (!result.ok) return;
-                Json::Value ack;
-                ack["type"] = "msg_ack";
-                ack["idempotency_key"] = idempotencyKey;
-                ack["server_id"] = result.serverId;
-                ack["conversation_seq"] = Json::Int64(result.sequence);
-                ack["timestamp"] = Json::Int64(result.timestamp);
-                ack["duplicate"] = result.duplicate;
-                ChatWsController::sendToUser(senderId, ack);
-                Json::Value out;
-                out["type"] = "new_message";
-                out["conversation_id"] = convId;
-                out["conversationId"] = convId;
-                out["message"]["id"] = result.serverId;
-                out["message"]["sender_id"] = senderId;
-                out["message"]["senderId"] = senderId;
-                out["message"]["sender_name"] = senderName;
-                out["message"]["senderName"] = senderName;
-                out["message"]["sender_avatar"] = senderAvatar;
-                out["message"]["senderAvatar"] = senderAvatar;
-                out["message"]["text"] = text;
-                out["message"]["message_type"] = mType;
-                out["message"]["messageType"] = mType;
-                out["message"]["media_url"] = mediaUrl;
-                out["message"]["mediaUrl"] = mediaUrl;
-                out["message"]["durationSeconds"] = durationSeconds;
-                out["message"]["fileName"] = fileName;
-                out["message"]["fileSize"] = Json::Int64(fileSize);
-                out["message"]["mimeType"] = mimeType;
-                out["message"]["thumbnailUrl"] = thumbnailUrl;
+                ::utils::JsonBuilder ackB;
+                ackB.beginObj().strField("type", "msg_ack").strField("idempotency_key", idempotencyKey).strField("server_id", result.serverId)
+                    .intField("conversation_seq", result.sequence).intField("timestamp", result.timestamp).boolField("duplicate", result.duplicate).endObj();
+                ChatWsController::sendToUser(senderId, ackB.take());
+                ::utils::JsonBuilder out;
+                out.beginObj().strField("type", "new_message").strField("conversation_id", convId).strField("conversationId", convId)
+                   .key("message").beginObj().strField("id", result.serverId).strField("sender_id", senderId).strField("senderId", senderId)
+                   .strField("sender_name", senderName).strField("senderName", senderName)
+                   .strField("sender_avatar", senderAvatar).strField("senderAvatar", senderAvatar)
+                   .strField("text", text).strField("message_type", mType).strField("messageType", mType)
+                   .strField("media_url", mediaUrl).strField("mediaUrl", mediaUrl)
+                   .intField("durationSeconds", durationSeconds).strField("fileName", fileName)
+                   .intField("fileSize", fileSize).strField("mimeType", mimeType).strField("thumbnailUrl", thumbnailUrl);
                 const std::string blob = locationJson.empty() ? productJson : locationJson;
     // The broadcast frame is built on the event-loop thread; the two embedded
-    // blobs are parsed with simdjson instead of a fresh jsoncpp reader.
+    // blobs are validated with simdjson and embedded raw when objects.
     if (!blob.empty()) {
         Json::Value pv;
         if (::utils::parseFast(blob, pv) && pv.isObject())
-            out["message"]["product"] = pv;
+            out.rawField("product", ::utils::jsonString(pv));
     }
     if (mType == "location" && !locationJson.empty()) {
         Json::Value lv;
         if (::utils::parseFast(locationJson, lv) && lv.isObject())
-            out["message"]["location"] = lv;
+            out.rawField("location", ::utils::jsonString(lv));
     }
-                out["message"]["conversation_seq"] = Json::Int64(result.sequence);
-                out["message"]["created_at"] = Json::Int64(result.timestamp);
-                out["message"]["createdAt"] = Json::Int64(result.timestamp);
-                const std::string jsonStr = jsonCompact(out);
+                out.intField("conversation_seq", result.sequence)
+                   .intField("created_at", result.timestamp).intField("createdAt", result.timestamp)
+                   .endObj().endObj();
+                const std::string jsonStr = out.take();
                 if (result.targetId == senderId) {
                     ChatWsController::sendToUser(senderId, jsonStr);
                 } else {
@@ -1021,9 +986,8 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                                         "SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 5",
                                         tid);
                                     if (tokRows.empty()) return;
-                                    Json::Value extra;
-                                    extra["conversation_id"] = cid;
-                                    extra["sender_id"] = sid;
+                                    ::utils::JsonBuilder extraB;
+                                    extraB.beginObj().strField("conversation_id", cid).strField("sender_id", sid);
                                     std::vector<std::string> toks;
                                     toks.reserve(tokRows.size());
                                     for (const auto& row : tokRows) {
@@ -1048,9 +1012,8 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                                         } catch (...) {}
                                     }
                                     if (sname.empty()) sname = "Ghassanstore";
-                                    extra["sender_name"] = sname;
-                                    extra["sender_avatar"] = savatar;
-                                    const std::string ej = ::utils::jsonString(extra);
+                                    extraB.strField("sender_name", sname).strField("sender_avatar", savatar).endObj();
+                                    const std::string ej = extraB.take();
                                     g_fcm->sendBatch(toks, sname, preview, "new_message", ej);
                                 } catch (...) {}
                             });
@@ -1068,56 +1031,44 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             [senderId, persistTask = std::move(persistTask)](services::ModerationResult mod) {
                 if (mod.providerFailed) {
                     if (!::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
-                        Json::Value err;
-                        err["type"] = "error";
-                        err["code"] = "MODERATION_UNAVAILABLE";
-                        err["reason"] = "Message moderation temporarily unavailable; please retry shortly";
-                        ChatWsController::sendToUser(senderId, err);
+                        ::utils::JsonBuilder errB;
+                        errB.beginObj().strField("type", "error").strField("code", "MODERATION_UNAVAILABLE").strField("reason", "Message moderation temporarily unavailable; please retry shortly").endObj();
+                        ChatWsController::sendToUser(senderId, errB.take());
                         return;
                     }
                 } else if (!mod.isSafe) {
-                    Json::Value err;
-                    err["type"] = "error";
-                    err["code"] = "CONTENT_POLICY_VIOLATION";
-                    err["reason"] = mod.reason.empty() ? "message violated community safety guidelines" : mod.reason;
-                    ChatWsController::sendToUser(senderId, err);
+                    ::utils::JsonBuilder errB;
+                    errB.beginObj().strField("type", "error").strField("code", "CONTENT_POLICY_VIOLATION").strField("reason", mod.reason.empty() ? "message violated community safety guidelines" : mod.reason).endObj();
+                    ChatWsController::sendToUser(senderId, errB.take());
                     return;
                 }
                 const bool accepted = ::utils::WorkerPools::chatPool().enqueue(std::move(persistTask));
                 if (!accepted) {
-                    Json::Value err;
-                    err["type"] = "error";
-                    err["code"] = "SERVER_BUSY";
-                    err["message"] = "Message queue is temporarily full; please retry.";
-                    ChatWsController::sendToUser(senderId, err);
+                    ::utils::JsonBuilder errB;
+                    errB.beginObj().strField("type", "error").strField("code", "SERVER_BUSY").strField("message", "Message queue is temporarily full; please retry.").endObj();
+                    ChatWsController::sendToUser(senderId, errB.take());
                 }
             });
         if (!modQueued) {
             if (::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
                 const bool accepted = ::utils::WorkerPools::chatPool().enqueue(std::move(persistTask));
                 if (!accepted) {
-                    Json::Value err;
-                    err["type"] = "error";
-                    err["code"] = "SERVER_BUSY";
-                    err["message"] = "Message queue is temporarily full; please retry.";
-                    wsConn->send(jsonCompact(err));
+                    ::utils::JsonBuilder errB;
+                    errB.beginObj().strField("type", "error").strField("code", "SERVER_BUSY").strField("message", "Message queue is temporarily full; please retry.").endObj();
+                    wsConn->send(errB.take());
                 }
             } else {
-                Json::Value err;
-                err["type"] = "error";
-                err["code"] = "MODERATION_UNAVAILABLE";
-                err["reason"] = "Message moderation temporarily unavailable; please retry shortly";
-                wsConn->send(jsonCompact(err));
+                ::utils::JsonBuilder errB;
+                errB.beginObj().strField("type", "error").strField("code", "MODERATION_UNAVAILABLE").strField("reason", "Message moderation temporarily unavailable; please retry shortly").endObj();
+                wsConn->send(errB.take());
             }
         }
     } else {
         const bool accepted = ::utils::WorkerPools::chatPool().enqueue(std::move(persistTask));
         if (!accepted) {
-            Json::Value err;
-            err["type"] = "error";
-            err["code"] = "SERVER_BUSY";
-            err["message"] = "Message queue is temporarily full; please retry.";
-            wsConn->send(jsonCompact(err));
+            ::utils::JsonBuilder errB;
+            errB.beginObj().strField("type", "error").strField("code", "SERVER_BUSY").strField("message", "Message queue is temporarily full; please retry.").endObj();
+            wsConn->send(errB.take());
         }
     }
     } catch (const Json::LogicError&) {

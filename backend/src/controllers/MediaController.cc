@@ -144,14 +144,13 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ",0)==0) {
-        if (!g_jwt) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!g_jwt) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         uid = g_jwt->verifyAccessToken(auth.substr(7));
     }
-    if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (!redisUploadBurst(uid, kMaxBurst, kBurstWindowSec)) {
-        Json::Value e; e["error"]="too_many_uploads";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("too_many_uploads");
         r->setStatusCode(k429TooManyRequests);
         r->addHeader("Retry-After", std::to_string(kBurstWindowSec));
         cb(r); return;
@@ -163,35 +162,32 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
                 const auto v = static_cast<std::size_t>(std::stoull(cl));
                 constexpr std::size_t kMaxWire = 17u * 1024u * 1024u;
                 if (v > kMaxWire) {
-                    Json::Value e; e["error"]="file too large (16M max)";
-                    auto r=::utils::jsonResponse(e); r->setStatusCode(k413RequestEntityTooLarge); cb(r); return;
+                    auto r = ::utils::jsonError("file too large (16M max)"); r->setStatusCode(k413RequestEntityTooLarge); cb(r); return;
                 }
             } catch (...) {}
         }
     }
     drogon::MultiPartParser parser;
     if (parser.parse(req) != 0) {
-        Json::Value err; err["error"]="invalid multipart";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid multipart"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     auto files = parser.getFiles();
     if (files.empty()) {
-        Json::Value err; err["error"]="no file";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("no file"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    if (files.size() != 1) { Json::Value e; e["error"]="exactly one file is required"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (files.size() != 1) { auto r = ::utils::jsonError("exactly one file is required"); r->setStatusCode(k400BadRequest); cb(r); return; }
     const size_t MAX_FILE = 16 * 1024 * 1024;
-    for (auto &f : files) if (f.fileLength() > MAX_FILE) { Json::Value e; e["error"]="file too large (16M max)"; auto r=::utils::jsonResponse(e); r->setStatusCode(k413RequestEntityTooLarge); cb(r); return; }
+    for (auto &f : files) if (f.fileLength() > MAX_FILE) { auto r = ::utils::jsonError("file too large (16M max)"); r->setStatusCode(k413RequestEntityTooLarge); cb(r); return; }
     for (auto &f : files) {
         auto orig = f.getFileName();
         if (orig.find("..") != std::string::npos || orig.find('/') != std::string::npos || orig.find('\\') != std::string::npos ||
             orig.find('\r') != std::string::npos || orig.find('\n') != std::string::npos || orig.find(':') != std::string::npos || orig.size() > 128) {
-            Json::Value e; e["error"]="invalid filename"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+            auto r = ::utils::jsonError("invalid filename"); r->setStatusCode(k400BadRequest); cb(r); return;
         }
     }
     const std::string typeParam = req->getParameter("type");
     if (!assetKindOk(typeParam)) {
-        Json::Value e; e["error"]="invalid media type"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid media type"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     // Chat attachments use the private media route too. Treating "chat"
     // as public stored the bytes under /uploads/products and returned a
@@ -214,7 +210,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     std::string mimeType;
     for (auto &f : files) {
         const std::string ext = safeExtFrom(f.getFileName());
-        if (ext.empty()) { Json::Value e; e["error"]="unsupported file type"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+        if (ext.empty()) { auto r = ::utils::jsonError("unsupported file type"); r->setStatusCode(k400BadRequest); cb(r); return; }
         const long long fileLen = static_cast<long long>(f.fileLength());
         try {
             const auto sp = std::filesystem::space(subDir);
@@ -223,17 +219,14 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             if (sp.available < kDiskReserveBytes || sp.available - kDiskReserveBytes < incomingBytes) {
                 LOG_WARN << "Upload rejected: insufficient disk headroom (available=" << sp.available
                          << ", incoming=" << incomingBytes << ")";
-                Json::Value e; e["error"]="storage_unavailable";
-                auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+                auto r = ::utils::jsonError("storage_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
         } catch (const std::exception& ex) {
             LOG_ERROR << "Upload rejected: unable to inspect storage capacity: " << ex.what();
-            Json::Value e; e["error"] = "storage_unavailable";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            auto r = ::utils::jsonError("storage_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         } catch (...) {
             LOG_ERROR << "Upload rejected: unable to inspect storage capacity";
-            Json::Value e; e["error"] = "storage_unavailable";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            auto r = ::utils::jsonError("storage_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
 
         const long long quotaMb = envQuotaMb();
@@ -248,26 +241,25 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         };
         if (!quotaDb) {
             LOG_ERROR << "Upload rejected: database unavailable, quota cannot be enforced";
-            Json::Value e; e["error"]="storage_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            auto r = ::utils::jsonError("storage_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         try {
             auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint) AS total", uid, std::to_string(fileLen));
             if (qr.empty() || qr[0]["total"].isNull()) {
                 try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) {}
                 LOG_ERROR << "Upload rejected: quota reservation returned no result";
-                Json::Value e; e["error"] = "storage_unavailable";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+                auto r = ::utils::jsonError("storage_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
             const long long total = qr[0]["total"].as<long long>();
             if (total > quotaMb * 1024 * 1024) {
                 try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) {}
-                Json::Value e; e["error"]="quota_exceeded"; auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+                auto r = ::utils::jsonError("quota_exceeded"); r->setStatusCode(k429TooManyRequests); cb(r); return;
             }
             quotaReserved = true;
             reservedBytes = fileLen;
         } catch (...) {
             LOG_ERROR << "Upload rejected: upload quota store unavailable (apply 07_media_quota.sql)";
-            Json::Value e; e["error"]="storage_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            auto r = ::utils::jsonError("storage_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         const std::string newName = drogon::utils::getUuid() + ext;
         const std::string savePath = subDir + "/" + newName;
@@ -275,7 +267,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             f.saveAs(savePath);
         } catch (...) {
             releaseQuota();
-            Json::Value e; e["error"]="upload failed"; auto r=::utils::jsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
+            auto r = ::utils::jsonError("upload failed"); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
         bool sizeOk = false;
         try {
@@ -285,7 +277,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         } catch (...) { sizeOk = false; }
         if (!sizeOk) {
             std::filesystem::remove(savePath); releaseQuota();
-            Json::Value e; e["error"]="upload failed"; auto r=::utils::jsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
+            auto r = ::utils::jsonError("upload failed"); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
         if (byteSize != fileLen && quotaReserved) {
             const long long delta = byteSize - fileLen;
@@ -300,7 +292,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
                 } catch (...) { overQuota = true; }
                 if (overQuota) {
                     std::filesystem::remove(savePath); releaseQuota();
-                    Json::Value e; e["error"]="quota_exceeded"; auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+                    auto r = ::utils::jsonError("quota_exceeded"); r->setStatusCode(k429TooManyRequests); cb(r); return;
                 }
             } else {
                 try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(-delta)); } catch (...) {}
@@ -309,24 +301,23 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         }
         if (!::utils::MediaCleanup::validateFileSignature(savePath, ext, byteSize)) {
             std::filesystem::remove(savePath); releaseQuota();
-            Json::Value e; e["error"]="invalid file content"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+            auto r = ::utils::jsonError("invalid file content"); r->setStatusCode(k400BadRequest); cb(r); return;
         }
         mimeType = ::utils::MediaCleanup::mimeForExtension(ext);
         cdnUrl = isPrivate ? ::utils::MediaCleanup::privateUrlFor(newName) : ::utils::MediaCleanup::publicUrlFor(newName);
         if (!::utils::MediaCleanup::registerUpload(quotaDb, ::utils::StorageKind::Local, assetKind, uid, newName, "", byteSize, mimeType)) {
             std::filesystem::remove(savePath); releaseQuota();
-            Json::Value e; e["error"]="upload failed"; auto r=::utils::jsonResponse(e); r->setStatusCode(k500InternalServerError); cb(r); return;
+            auto r = ::utils::jsonError("upload failed"); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
         break;
     }
-    Json::Value out;
-    out["cdn_url"]=cdnUrl; out["url"]=cdnUrl;
-    out["file_name"] = ::utils::MediaCleanup::localRelativePath(cdnUrl);
-    out["byte_size"] = Json::Int64(byteSize);
-    out["file_size"] = Json::Int64(byteSize);
-    out["mime_type"] = mimeType;
-    out["is_private"] = isPrivate;
-    cb(::utils::jsonResponse(out));
+    ::utils::JsonBuilder out;
+    out.beginObj().strField("cdn_url", cdnUrl).strField("url", cdnUrl)
+       .strField("file_name", ::utils::MediaCleanup::localRelativePath(cdnUrl))
+       .intField("byte_size", static_cast<long long>(byteSize))
+       .intField("file_size", static_cast<long long>(byteSize))
+       .strField("mime_type", mimeType).boolField("is_private", isPrivate).endObj();
+    cb(::utils::jsonResponse(std::move(out)));
 }
 void MediaController::presign(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ::utils::offloadCallback(::utils::WorkerPools::mediaPool(),
@@ -339,9 +330,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     std::string uid;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) {
-        Json::Value e;
-        e["error"] = "unauthorized";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("unauthorized");
         r->setStatusCode(k401Unauthorized);
         cb(r);
         return;
@@ -351,17 +340,13 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     if (!presigner.enabled()) {
         // The direct path is optional. The device falls back to the upload
         // endpoint, which still works.
-        Json::Value e;
-        e["error"] = "direct_upload_not_available";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("direct_upload_not_available");
         r->setStatusCode(k501NotImplemented);
         cb(r);
         return;
     }
     if (!redisUploadBurst(uid, kMaxBurst, kBurstWindowSec)) {
-        Json::Value e;
-        e["error"] = "too_many_uploads";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("too_many_uploads");
         r->setStatusCode(k429TooManyRequests);
         r->addHeader("Retry-After", std::to_string(kBurstWindowSec));
         cb(r);
@@ -369,9 +354,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     }
     auto j = ::utils::JsonIn::parseBody(req);
     if (!j) {
-        Json::Value e;
-        e["error"] = "invalid json";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("invalid json");
         r->setStatusCode(k400BadRequest);
         cb(r);
         return;
@@ -384,9 +367,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     if (!isPublicKind(type)) {
         // Private/chat attachments must pass through the backend's private
         // path, where each download is authorized against conversation membership.
-        Json::Value e;
-        e["error"] = "unsupported_type";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("unsupported_type");
         r->setStatusCode(k400BadRequest);
         cb(r);
         return;
@@ -395,9 +376,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     if (!isPublicKind(kind)) {
         // A presigned URL always targets the public object base, so it must
         // never be issued for a private/chat media asset.
-        Json::Value e;
-        e["error"] = "unsupported_media_kind";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("unsupported_media_kind");
         r->setStatusCode(k400BadRequest);
         cb(r);
         return;
@@ -405,9 +384,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     const std::string contentType = (*j).get("content_type", "").asString();
     const std::string ext = extForContentType(contentType);
     if (ext.empty()) {
-        Json::Value e;
-        e["error"] = "unsupported_content_type";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("unsupported_content_type");
         r->setStatusCode(k400BadRequest);
         cb(r);
         return;
@@ -420,27 +397,22 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     }
     const auto& pconf = presigner.config();
     if (size <= 0) {
-        Json::Value e;
-        e["error"] = "invalid_size";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("invalid_size");
         r->setStatusCode(k400BadRequest);
         cb(r);
         return;
     }
     if (size > pconf.maxBytes) {
-        Json::Value e;
-        e["error"] = "file_too_large";
-        e["max_bytes"] = static_cast<Json::Int64>(pconf.maxBytes);
-        auto r = ::utils::jsonResponse(e);
+        ::utils::JsonBuilder eb;
+        eb.beginObj().strField("error", "file_too_large").intField("max_bytes", static_cast<long long>(pconf.maxBytes)).endObj();
+        auto r = ::utils::jsonResponse(std::move(eb));
         r->setStatusCode(k413RequestEntityTooLarge);
         cb(r);
         return;
     }
     auto quotaDb = g_db ? g_db : drogon::app().getDbClient();
     if (!quotaDb) {
-        Json::Value e;
-        e["error"] = "storage_unavailable";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("storage_unavailable");
         r->setStatusCode(k503ServiceUnavailable);
         cb(r);
         return;
@@ -453,9 +425,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
         auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint) AS total", uid,
                                        std::to_string(size));
         if (qr.empty() || qr[0]["total"].isNull()) {
-            Json::Value e;
-            e["error"] = "storage_unavailable";
-            auto r = ::utils::jsonResponse(e);
+            auto r = ::utils::jsonError("storage_unavailable");
             r->setStatusCode(k503ServiceUnavailable);
             cb(r);
             return;
@@ -465,17 +435,13 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
             try {
                 quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size));
             } catch (...) {}
-            Json::Value e;
-            e["error"] = "quota_exceeded";
-            auto r = ::utils::jsonResponse(e);
+            auto r = ::utils::jsonError("quota_exceeded");
             r->setStatusCode(k429TooManyRequests);
             cb(r);
             return;
         }
     } catch (...) {
-        Json::Value e;
-        e["error"] = "storage_unavailable";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("storage_unavailable");
         r->setStatusCode(k503ServiceUnavailable);
         cb(r);
         return;
@@ -487,9 +453,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
         try {
             quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size));
         } catch (...) {}
-        Json::Value e;
-        e["error"] = error.empty() ? "presign_failed" : error;
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError(error.empty() ? "presign_failed" : error);
         r->setStatusCode(k400BadRequest);
         cb(r);
         return;
@@ -514,21 +478,15 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     }
     if (!assetRegistered) {
         try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size)); } catch (...) {}
-        Json::Value e; e["error"] = "asset_registration_failed";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        auto r = ::utils::jsonError("asset_registration_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
     }
-    Json::Value out;
-    out["upload_url"] = upload.uploadUrl;
-    out["object_key"] = upload.objectKey;
-    out["public_url"] = upload.publicUrl;
-    out["content_type"] = contentType;
-    out["method"] = "PUT";
-    out["expires_in"] = upload.expiresIn;
-    out["max_bytes"] = static_cast<Json::Int64>(upload.maxBytes);
-    Json::Value headers;
-    headers["Content-Type"] = contentType;
-    out["headers"] = headers;
-    auto r = ::utils::jsonResponse(out);
+    ::utils::JsonBuilder out;
+    out.beginObj().strField("upload_url", upload.uploadUrl).strField("object_key", upload.objectKey)
+       .strField("public_url", upload.publicUrl).strField("content_type", contentType)
+       .strField("method", "PUT").intField("expires_in", upload.expiresIn)
+       .intField("max_bytes", static_cast<long long>(upload.maxBytes))
+       .key("headers").beginObj().strField("Content-Type", contentType).endObj().endObj();
+    auto r = ::utils::jsonResponse(std::move(out));
     r->addHeader("Cache-Control", "no-store");
     cb(r);
 }
@@ -543,9 +501,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
     std::string uid;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) {
-        Json::Value e;
-        e["error"] = "unauthorized";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("unauthorized");
         r->setStatusCode(k401Unauthorized);
         cb(r);
         return;
@@ -553,27 +509,21 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     auto j = ::utils::JsonIn::parseBody(req);
     if (!j) {
-        Json::Value e;
-        e["error"] = "invalid json";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("invalid json");
         r->setStatusCode(k400BadRequest);
         cb(r);
         return;
     }
     const std::string objectKey = (*j).get("object_key", "").asString();
     if (objectKey.empty() || objectKey.size() > 512) {
-        Json::Value e;
-        e["error"] = "invalid_object_key";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("invalid_object_key");
         r->setStatusCode(k400BadRequest);
         cb(r);
         return;
     }
     auto& presigner = ::utils::Presigner::instance();
     if (!presigner.enabled()) {
-        Json::Value e;
-        e["error"] = "direct_upload_not_available";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("direct_upload_not_available");
         r->setStatusCode(k501NotImplemented);
         cb(r);
         return;
@@ -581,18 +531,14 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
     // The key has to be one this backend signed, and it has to belong to
     // the caller.
     if (presigner.keyFromPublicUrl(presigner.publicUrl(objectKey)) != objectKey) {
-        Json::Value e;
-        e["error"] = "invalid_object_key";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("invalid_object_key");
         r->setStatusCode(k400BadRequest);
         cb(r);
         return;
     }
     auto db = g_db ? g_db : drogon::app().getDbClient();
     if (!db) {
-        Json::Value e;
-        e["error"] = "storage_unavailable";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("storage_unavailable");
         r->setStatusCode(k503ServiceUnavailable);
         cb(r);
         return;
@@ -604,9 +550,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         size = 0;
     }
     if (size <= 0 || size > presigner.config().maxBytes) {
-        Json::Value e;
-        e["error"] = "invalid_size";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("invalid_size");
         r->setStatusCode(k400BadRequest);
         cb(r);
         return;
@@ -619,9 +563,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             "SELECT id, byte_size FROM media_assets WHERE storage_kind='object' AND object_key=$1 AND owner_id=$2 AND deleted_at IS NULL",
             objectKey, uid);
         if (res.empty()) {
-            Json::Value e;
-            e["error"] = "unknown_upload";
-            auto r = ::utils::jsonResponse(e);
+            auto r = ::utils::jsonError("unknown_upload");
             r->setStatusCode(k404NotFound);
             cb(r);
             return;
@@ -629,9 +571,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         long long reservedSize = -1;
         try { reservedSize = res[0]["byte_size"].as<long long>(); } catch (...) {}
         if (reservedSize != size) {
-            Json::Value e;
-            e["error"] = "size_mismatch";
-            auto r = ::utils::jsonResponse(e);
+            auto r = ::utils::jsonError("size_mismatch");
             r->setStatusCode(k400BadRequest);
             cb(r);
             return;
@@ -679,9 +619,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         std::string headUrl;
         std::string signError;
         if (!presigner.presignHead(objectKey, headUrl, signError)) {
-            Json::Value e;
-            e["error"] = "storage_verification_unavailable";
-            auto r = ::utils::jsonResponse(e);
+            auto r = ::utils::jsonError("storage_verification_unavailable");
             r->setStatusCode(k503ServiceUnavailable);
             cb(r);
             return;
@@ -690,23 +628,18 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         const auto remote = http.head(headUrl, 8);
         if (remote.code < 200 || remote.code >= 300) {
             if (remote.code == 404) releaseUnattachedReservation();
-            Json::Value e;
-            e["error"] = remote.code == 404 ? "upload_not_found" : "storage_verification_failed";
-            auto r = ::utils::jsonResponse(e);
+            auto r = ::utils::jsonError(remote.code == 404 ? "upload_not_found" : "storage_verification_failed");
             r->setStatusCode(remote.code == 404 ? k409Conflict : k503ServiceUnavailable);
             cb(r);
             return;
         }
         // Missing Content-Length is inconclusive, so keep the reservation for retry.
         if (remote.contentLength < 0) {
-            Json::Value e; e["error"] = "storage_verification_failed";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            auto r = ::utils::jsonError("storage_verification_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         if (remote.contentLength != size) {
             releaseUnattachedReservation();
-            Json::Value e;
-            e["error"] = "size_mismatch";
-            auto r = ::utils::jsonResponse(e);
+            auto r = ::utils::jsonError("size_mismatch");
             r->setStatusCode(k400BadRequest);
             cb(r);
             return;
@@ -727,13 +660,11 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
                 norm.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
             }
             if (norm.empty()) {
-                Json::Value e; e["error"]="storage_verification_failed";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+                auto r = ::utils::jsonError("storage_verification_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
             if (norm != expectedCt) {
                 releaseUnattachedReservation();
-                Json::Value e; e["error"]="content_type_mismatch";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k415UnsupportedMediaType); cb(r); return;
+                auto r = ::utils::jsonError("content_type_mismatch"); r->setStatusCode(k415UnsupportedMediaType); cb(r); return;
             }
         }
 
@@ -742,15 +673,13 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         // local-upload signature checks; the full media body never enters RAM.
         std::string getUrl;
         if (!presigner.presignGet(objectKey, getUrl, signError)) {
-            Json::Value e; e["error"] = "storage_signature_check_unavailable";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            auto r = ::utils::jsonError("storage_signature_check_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         const long long headerEnd = std::min<long long>(127, size - 1);
         const auto headerRange = http.getRange(getUrl, 0, headerEnd, 8);
         if (headerRange.code != 206 ||
             headerRange.body.size() != static_cast<std::size_t>(headerEnd + 1)) {
-            Json::Value e; e["error"] = "storage_signature_check_unavailable";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            auto r = ::utils::jsonError("storage_signature_check_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         const std::string ext = ::utils::MediaCleanup::extensionOf(objectKey);
         std::string tailBytes;
@@ -759,16 +688,14 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             const auto tailRange = http.getRange(getUrl, tailStart, size - 1, 8);
             if (tailRange.code != 206 ||
                 tailRange.body.size() != static_cast<std::size_t>(size - tailStart)) {
-                Json::Value e; e["error"] = "storage_signature_check_unavailable";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+                auto r = ::utils::jsonError("storage_signature_check_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
             tailBytes = tailRange.body;
         }
         if (!::utils::MediaCleanup::validateRemoteFileSignature(ext, size, headerRange.body, tailBytes)) {
             // Never mark attached media deleted from a delayed completion callback.
             releaseUnattachedReservation();
-            Json::Value e; e["error"] = "invalid_file_signature";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k415UnsupportedMediaType); cb(r); return;
+            auto r = ::utils::jsonError("invalid_file_signature"); r->setStatusCode(k415UnsupportedMediaType); cb(r); return;
         }
         // The URL is handed to every viewer (and to the moderation provider),
         // so it must answer an UNSIGNED request. A private bucket used to
@@ -791,8 +718,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
                          << anon.code << ") key=" << objectKey
                          << " - check STORAGE_UPLOAD_PUBLIC_BASE / bucket policy";
                 releaseUnattachedReservation();
-                Json::Value e; e["error"] = "storage_public_url_unavailable";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+                auto r = ::utils::jsonError("storage_public_url_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
         }
         bool assetUpdated = false;
@@ -809,22 +735,17 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             // The upload reservation belongs to this user. Releasing it is safe
             // when we cannot reattach the completed object to its registry row.
             try { db->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size)); } catch (...) {}
-            Json::Value e; e["error"] = "asset_registration_failed";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+            auto r = ::utils::jsonError("asset_registration_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
-        Json::Value out;
-        out["cdn_url"] = publicUrl;
-        out["url"] = publicUrl;
-        out["object_key"] = objectKey;
-        out["byte_size"] = static_cast<Json::Int64>(size);
-        auto r = ::utils::jsonResponse(out);
+        ::utils::JsonBuilder out;
+        out.beginObj().strField("cdn_url", publicUrl).strField("url", publicUrl)
+           .strField("object_key", objectKey).intField("byte_size", static_cast<long long>(size)).endObj();
+        auto r = ::utils::jsonResponse(std::move(out));
         r->addHeader("Cache-Control", "no-store");
         cb(r);
     } catch (const std::exception& e) {
         LOG_ERROR << "media complete failed: " << e.what();
-        Json::Value err;
-        err["error"] = "storage_unavailable";
-        auto r = ::utils::jsonResponse(err);
+        auto r = ::utils::jsonError("storage_unavailable");
         r->setStatusCode(k503ServiceUnavailable);
         cb(r);
     }
@@ -834,14 +755,12 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
     std::string uid;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) {
-        Json::Value e; e["error"] = "unauthorized";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized);
+        auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized);
         cb(r); return;
     }
     const std::string relative = ::utils::MediaCleanup::localRelativePath(::utils::MediaCleanup::privateUrlFor(filename));
     if (relative.empty()) {
-        Json::Value e; e["error"] = "invalid filename";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest);
+        auto r = ::utils::jsonError("invalid filename"); r->setStatusCode(k400BadRequest);
         cb(r); return;
     }
     const std::string mediaUrl = ::utils::MediaCleanup::privateUrlFor(filename);
@@ -852,24 +771,20 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
-            Json::Value e; e["error"] = "service_unavailable";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); return r;
+            auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
         }
         if (!std::filesystem::exists(filePath)) {
-            Json::Value e; e["error"] = "file_not_found";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); return r;
+            auto r = ::utils::jsonError("file_not_found"); r->setStatusCode(k404NotFound); return r;
         }
         try {
             auto access = db->execSqlSync(
                 "SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id "
                 "WHERE (m.media_url=$1 OR m.thumbnail_url=$1) AND (c.user1_id=$2 OR c.user2_id=$2) LIMIT 1", mediaUrl, uid);
             if (access.empty()) {
-                Json::Value e; e["error"] = "forbidden";
-                auto r = ::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); return r;
+                auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); return r;
             }
         } catch (...) {
-            Json::Value e; e["error"] = "authorization_unavailable";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); return r;
+            auto r = ::utils::jsonError("authorization_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
         }
         auto resp = HttpResponse::newHttpResponse();
         resp->setStatusCode(k200OK);

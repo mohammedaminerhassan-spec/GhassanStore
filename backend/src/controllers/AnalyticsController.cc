@@ -145,9 +145,9 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
         auto cat = db->execSqlSync(catSql, uid);
         long long curViews = 0, curClicks = 0, curFavs = 0, curOrders = 0;
         double curRevenue = 0.0;
-        Json::Value series(Json::arrayValue);
+        ::utils::JsonBuilder seriesB;
+        seriesB.beginArr();
         for (auto& r : rows) {
-            Json::Value pt;
             std::string label;
             try { label = r["label"].as<std::string>(); } catch (...) { label = ""; }
             const long long v = r["views"].as<long long>();
@@ -157,14 +157,10 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             double rev = 0.0;
             try { rev = r["revenue"].as<double>(); } catch (...) { rev = 0.0; }
             curViews += v; curClicks += c; curFavs += f; curOrders += o; curRevenue += rev;
-            pt["date"] = label;
-            pt["views"] = Json::Int64(v);
-            pt["clicks"] = Json::Int64(c);
-            pt["favorites"] = Json::Int64(f);
-            pt["orders"] = Json::Int64(o);
-            pt["revenue"] = rev;
-            series.append(pt);
+            seriesB.beginObj().strField("date", label).intField("views", v).intField("clicks", c)
+                   .intField("favorites", f).intField("orders", o).numField("revenue", rev).endObj();
         }
+        seriesB.endArr();
         double pViews = 0, pClicks = 0, pFavs = 0, pOrders = 0, pRevenue = 0;
         if (!prev.empty()) {
             try { pViews = prev[0]["views"].as<double>(); } catch (...) {}
@@ -173,17 +169,19 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             try { pOrders = prev[0]["orders"].as<double>(); } catch (...) {}
             try { pRevenue = prev[0]["revenue"].as<double>(); } catch (...) {}
         }
-        Json::Value topArr(Json::arrayValue);
+        ::utils::JsonBuilder topB;
+        topB.beginArr();
         for (auto& r : top) {
-            Json::Value t;
-            try { t["product_id"] = r["id"].as<std::string>(); } catch (...) { t["product_id"] = ""; }
-            try { t["title"] = r["title"].as<std::string>(); } catch (...) { t["title"] = ""; }
-            try { t["logo_uri"] = r["logo_uri"].as<std::string>(); } catch (...) { t["logo_uri"] = ""; }
-            try { t["views"] = Json::Int64(r["views"].as<long long>()); } catch (...) { t["views"] = Json::Int64(0); }
-            try { t["clicks"] = Json::Int64(r["clicks"].as<long long>()); } catch (...) { t["clicks"] = Json::Int64(0); }
-            try { t["favorites"] = Json::Int64(r["favs"].as<long long>()); } catch (...) { t["favorites"] = Json::Int64(0); }
-            topArr.append(t);
+            topB.beginObj();
+            try { topB.strField("product_id", r["id"].as<std::string>()); } catch (...) { topB.strField("product_id", ""); }
+            try { topB.strField("title", r["title"].as<std::string>()); } catch (...) { topB.strField("title", ""); }
+            try { topB.strField("logo_uri", r["logo_uri"].as<std::string>()); } catch (...) { topB.strField("logo_uri", ""); }
+            try { topB.intField("views", r["views"].as<long long>()); } catch (...) { topB.intField("views", 0); }
+            try { topB.intField("clicks", r["clicks"].as<long long>()); } catch (...) { topB.intField("clicks", 0); }
+            try { topB.intField("favorites", r["favs"].as<long long>()); } catch (...) { topB.intField("favorites", 0); }
+            topB.endObj();
         }
+        topB.endArr();
         long long totalProducts = 0, activeProducts = 0, newProducts = 0;
         std::string currency = "MAD";
         if (!cat.empty()) {
@@ -192,34 +190,24 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             try { newProducts = cat[0]["fresh"].as<long long>(); } catch (...) {}
             try { currency = cat[0]["currency"].as<std::string>(); } catch (...) {}
         }
-        Json::Value totals;
-        totals["views"] = Json::Int64(curViews);
-        totals["clicks"] = Json::Int64(curClicks);
-        totals["favorites"] = Json::Int64(curFavs);
-        totals["orders"] = Json::Int64(curOrders);
-        totals["revenue"] = curRevenue;
-        totals["currency"] = currency;
-        totals["products"] = static_cast<int>(totalProducts);
-        totals["active_products"] = static_cast<int>(activeProducts);
-        totals["new_products"] = static_cast<int>(newProducts);
-        Json::Value rates;
-        rates["ctr"] = curViews > 0 ? static_cast<double>(curClicks) / static_cast<double>(curViews) : 0.0;
-        rates["conversion"] = curViews > 0 ? static_cast<double>(curOrders) / static_cast<double>(curViews) : 0.0;
-        Json::Value growth;
-        growth["views"] = growthPct(static_cast<double>(curViews), pViews);
-        growth["clicks"] = growthPct(static_cast<double>(curClicks), pClicks);
-        growth["favorites"] = growthPct(static_cast<double>(curFavs), pFavs);
-        growth["orders"] = growthPct(static_cast<double>(curOrders), pOrders);
-        growth["revenue"] = growthPct(curRevenue, pRevenue);
-        Json::Value out;
-        out["period"] = period;
-        out["generated_at"] = Json::Int64(nowMs());
-        out["totals"] = totals;
-        out["rates"] = rates;
-        out["growth"] = growth;
-        out["series"] = series;
-        out["top_products"] = topArr;
-        auto resp = ::utils::jsonResponse(out);
+        ::utils::JsonBuilder out;
+        out.beginObj().strField("period", period).intField("generated_at", nowMs())
+           .key("totals").beginObj()
+           .intField("views", curViews).intField("clicks", curClicks).intField("favorites", curFavs)
+           .intField("orders", curOrders).numField("revenue", curRevenue).strField("currency", currency)
+           .intField("products", static_cast<int>(totalProducts)).intField("active_products", static_cast<int>(activeProducts))
+           .intField("new_products", static_cast<int>(newProducts)).endObj()
+           .key("rates").beginObj()
+           .numField("ctr", curViews > 0 ? static_cast<double>(curClicks) / static_cast<double>(curViews) : 0.0)
+           .numField("conversion", curViews > 0 ? static_cast<double>(curOrders) / static_cast<double>(curViews) : 0.0).endObj()
+           .key("growth").beginObj()
+           .numField("views", growthPct(static_cast<double>(curViews), pViews))
+           .numField("clicks", growthPct(static_cast<double>(curClicks), pClicks))
+           .numField("favorites", growthPct(static_cast<double>(curFavs), pFavs))
+           .numField("orders", growthPct(static_cast<double>(curOrders), pOrders))
+           .numField("revenue", growthPct(curRevenue, pRevenue)).endObj()
+           .rawField("series", seriesB.str()).rawField("top_products", topB.str()).endObj();
+        auto resp = ::utils::jsonResponse(std::move(out));
         resp->addHeader("X-Cache", "MISS");
         // The response body is already the serialised payload: reuse it for
         // both cache tiers instead of running a second (jsoncpp) serialiser.

@@ -38,9 +38,7 @@ drogon::orm::DbClientPtr dbClient() {
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
 }
 HttpResponsePtr errorResp(HttpStatusCode code, const std::string& value) {
-    Json::Value e;
-    e["error"] = value;
-    auto r = ::utils::jsonResponse(e);
+    auto r = ::utils::jsonError(value);
     r->setStatusCode(code);
     return r;
 }
@@ -115,23 +113,17 @@ void pushChatNotification(const std::string& senderId, const std::string& target
                         }
                     } catch (...) {}
                 }
-                Json::Value ex;
-                ex["conversation_id"] = conversationId;
-                ex["sender_id"] = senderId;
-                ex["actor_id"] = senderId;
-                ex["actor_name"] = senderName;
-                ex["actor_avatar"] = senderAvatar;
-                const std::string extra = ::utils::jsonString(ex);
+                ::utils::JsonBuilder exB;
+                exB.beginObj().strField("conversation_id", conversationId).strField("sender_id", senderId).strField("actor_id", senderId).strField("actor_name", senderName).strField("actor_avatar", senderAvatar).endObj();
+                const std::string extra = exB.take();
                 const std::string body = truncateUtf8(preview, 120);
                 try {
-                    Json::Value meta;
-                    meta["type"] = "message";
-                    meta["conversation_id"] = conversationId;
-                    meta["sender_id"] = senderId;
+                    ::utils::JsonBuilder metaB;
+                    metaB.beginObj().strField("type", "message").strField("conversation_id", conversationId).strField("sender_id", senderId).endObj();
                     db->execSqlSync(
                         "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
                         drogon::utils::getUuid(), targetId, senderName, body, "message",
-                        ::utils::jsonString(meta));
+                        metaB.take());
                 } catch (...) {}
                 if (!g_fcm) return;
                 std::vector<std::string> tokens;
@@ -216,32 +208,32 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                     "ORDER BY c.last_message_at DESC, c.id DESC LIMIT $2",
                     uid,
                     std::to_string(limit + 1));
-                Json::Value out(Json::arrayValue);
+                ::utils::JsonBuilder out;
+                out.beginArr();
                 const bool hasMore = static_cast<int>(rows.size()) > limit;
                 const std::size_t count = hasMore ? static_cast<std::size_t>(limit) : rows.size();
                 for (std::size_t i = 0; i < count; ++i) {
                     const auto& r = rows[i];
-                    Json::Value v;
-                    v["id"] = r["id"].as<std::string>();
-                    v["name"] = r["other_name"].as<std::string>();
-                    v["otherUserId"] = (uid == r["user1_id"].as<std::string>())
-                        ? r["user2_id"].as<std::string>() : r["user1_id"].as<std::string>();
-                    v["otherUserAvatar"] = r["other_avatar"].as<std::string>();
-                    v["otherUserOnline"] = r["is_online"].as<bool>();
-                    v["lastMessage"] = r["last_message"].as<std::string>();
-                    v["time"] = std::to_string(r["last_message_at"].as<long long>());
                     long long unread = 0;
                     try { unread = r["unread_count"].as<long long>(); } catch (...) {}
-                    v["unreadCount"] = Json::Int64(unread < 0 ? 0 : unread);
-                    out.append(std::move(v));
+                    out.beginObj().strField("id", r["id"].as<std::string>())
+                       .strField("name", r["other_name"].as<std::string>())
+                       .strField("otherUserId", (uid == r["user1_id"].as<std::string>())
+                            ? r["user2_id"].as<std::string>() : r["user1_id"].as<std::string>())
+                       .strField("otherUserAvatar", r["other_avatar"].as<std::string>())
+                       .boolField("otherUserOnline", r["is_online"].as<bool>())
+                       .strField("lastMessage", r["last_message"].as<std::string>())
+                       .strField("time", std::to_string(r["last_message_at"].as<long long>()))
+                       .intField("unreadCount", unread < 0 ? 0 : unread).endObj();
                 }
+                out.endArr();
                 std::string nextCursor;
                 if (hasMore && count > 0) {
                     const auto& last = rows[count - 1];
                     nextCursor = ::utils::JwtUtil::base64UrlEncode(
                         std::to_string(last["last_message_at"].as<long long>()) + ":" + last["id"].as<std::string>());
                 }
-                auto resp = ::utils::jsonResponse(out);
+                auto resp = ::utils::jsonResponse(std::move(out));
                 resp->addHeader("X-Next-Cursor", nextCursor);
                 resp->addHeader("X-Has-More", hasMore ? "1" : "0");
                 done(resp);
@@ -328,9 +320,8 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                         id, static_cast<long long>(limit + 1));
                 }
                 const bool hasMore = rows.size() > static_cast<size_t>(limit);
-                Json::Value out;
-                out["hasMore"] = hasMore;
-                out["messages"] = Json::Value(Json::arrayValue);
+                ::utils::JsonBuilder out;
+                out.beginObj().boolField("hasMore", hasMore).key("messages").beginArr();
                 const size_t n = std::min<size_t>(rows.size(), static_cast<size_t>(limit));
                 long long oldestSeq = 0;
                 std::string oldestId;
@@ -338,32 +329,31 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                 std::string newestId;
                 for (size_t k = 0; k < n; ++k) {
                     const auto& r = descRows ? rows[n - 1 - k] : rows[k];
-                    Json::Value m;
-                    m["id"] = r["id"].as<std::string>();
-                    m["senderId"] = r["sender_id"].as<std::string>();
-                    m["senderName"] = r["sender_name"].as<std::string>();
-                    m["senderAvatar"] = r["sender_avatar"].as<std::string>();
-                    m["text"] = r["message_text"].as<std::string>();
-                    m["messageType"] = r["message_type"].as<std::string>();
-                    m["mediaUrl"] = r["media_url"].as<std::string>();
-                    m["durationSeconds"] = r["duration_seconds"].as<int>();
-                    m["fileName"] = r["file_name"].as<std::string>();
-                    m["fileSize"] = Json::Int64(r["file_size"].as<long long>());
-                    m["mimeType"] = r["mime_type"].as<std::string>();
-                    m["thumbnailUrl"] = r["thumbnail_url"].as<std::string>();
+                    const long long seq = r["conversation_seq"].as<long long>();
+                    out.beginObj().strField("id", r["id"].as<std::string>())
+                       .strField("senderId", r["sender_id"].as<std::string>())
+                       .strField("senderName", r["sender_name"].as<std::string>())
+                       .strField("senderAvatar", r["sender_avatar"].as<std::string>())
+                       .strField("text", r["message_text"].as<std::string>())
+                       .strField("messageType", r["message_type"].as<std::string>())
+                       .strField("mediaUrl", r["media_url"].as<std::string>())
+                       .intField("durationSeconds", r["duration_seconds"].as<int>())
+                       .strField("fileName", r["file_name"].as<std::string>())
+                       .intField("fileSize", r["file_size"].as<long long>())
+                       .strField("mimeType", r["mime_type"].as<std::string>())
+                       .strField("thumbnailUrl", r["thumbnail_url"].as<std::string>());
                     if (r["message_type"].as<std::string>() == "product" ||
                         r["message_type"].as<std::string>() == "location") {
                         const auto product = parseProductJson(r["product_json"].as<std::string>());
                         if (!product.isNull() && product.isObject()) {
-                            m["product"] = product;
-                            if (r["message_type"].as<std::string>() == "location") m["location"] = product;
+                            const std::string productRaw = ::utils::jsonString(product);
+                            out.rawField("product", productRaw);
+                            if (r["message_type"].as<std::string>() == "location") out.rawField("location", productRaw);
                         }
                     }
-                    const long long seq = r["conversation_seq"].as<long long>();
-                    m["conversation_seq"] = Json::Int64(seq);
-                    m["conversationSeq"] = Json::Int64(seq);
-                    m["isRead"] = r["is_read"].as<bool>();
-                    m["createdAt"] = Json::Int64(r["timestamp"].as<long long>());
+                    out.intField("conversation_seq", seq).intField("conversationSeq", seq)
+                       .boolField("isRead", r["is_read"].as<bool>())
+                       .intField("createdAt", r["timestamp"].as<long long>());
                     if (k == 0) {
                         oldestSeq = seq;
                         oldestId = r["id"].as<std::string>();
@@ -372,17 +362,19 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                         newestSeq = seq;
                         newestId = r["id"].as<std::string>();
                     }
-                    out["messages"].append(std::move(m));
+                    out.endObj();
                 }
+                out.endArr();
                 if (hasMore && !oldestId.empty()) {
-                    out["next_cursor"] =
-                        ::utils::JwtUtil::base64UrlEncode(std::to_string(oldestSeq) + ":" + oldestId);
+                    out.strField("next_cursor",
+                        ::utils::JwtUtil::base64UrlEncode(std::to_string(oldestSeq) + ":" + oldestId));
                 }
                 if (hasCursor && !newestId.empty()) {
-                    out["prev_cursor"] =
-                        ::utils::JwtUtil::base64UrlEncode(std::to_string(newestSeq) + ":" + newestId);
+                    out.strField("prev_cursor",
+                        ::utils::JwtUtil::base64UrlEncode(std::to_string(newestSeq) + ":" + newestId));
                 }
-                auto resp = ::utils::jsonResponse(out);
+                out.endObj();
+                auto resp = ::utils::jsonResponse(std::move(out));
                 if (legacyOffset) resp->addHeader("Deprecation", "true");
                 done(resp);
             } catch (const std::exception& ex) {
@@ -548,13 +540,9 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 }
                 trx.reset();
                 const std::string target = (uid == u1) ? u2 : u1;
-                Json::Value out;
-                out["type"] = "new_message";
-                out["conversation_id"] = id;
-                out["conversationId"] = id;
-                out["message"]["id"] = msgId;
-                out["message"]["sender_id"] = uid;
-                out["message"]["senderId"] = uid;
+                ::utils::JsonBuilder out;
+                out.beginObj().strField("type", "new_message").strField("conversation_id", id).strField("conversationId", id)
+                   .key("message").beginObj().strField("id", msgId).strField("sender_id", uid).strField("senderId", uid);
                 // The WebSocket send path includes these; without them the REST
                 // broadcast (the only path the Android client actually uses)
                 // left every live message with a blank sender name/avatar.
@@ -568,27 +556,22 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                             savatar = sr[0]["avatar_uri"].as<std::string>();
                         }
                     } catch (...) {}
-                    out["message"]["sender_name"] = sname;
-                    out["message"]["senderName"] = sname;
-                    out["message"]["sender_avatar"] = savatar;
-                    out["message"]["senderAvatar"] = savatar;
+                    out.strField("sender_name", sname).strField("senderName", sname)
+                       .strField("sender_avatar", savatar).strField("senderAvatar", savatar);
                 }
-                out["message"]["text"] = text;
-                out["message"]["message_type"] = type;
-                out["message"]["messageType"] = type;
-                out["message"]["media_url"] = media;
-                out["message"]["mediaUrl"] = media;
-                out["message"]["durationSeconds"] = durationSeconds;
-                out["message"]["fileName"] = fileName;
-                out["message"]["fileSize"] = Json::Int64(fileSize);
-                out["message"]["mimeType"] = mimeType;
-                out["message"]["thumbnailUrl"] = thumbnailUrl;
+                out.strField("text", text).strField("message_type", type).strField("messageType", type)
+                   .strField("media_url", media).strField("mediaUrl", media)
+                   .intField("durationSeconds", durationSeconds).strField("fileName", fileName)
+                   .intField("fileSize", static_cast<long long>(fileSize))
+                   .strField("mimeType", mimeType).strField("thumbnailUrl", thumbnailUrl);
                 const auto product = parseProductJson(blobJson);
-                if (!product.isNull() && product.isObject()) out["message"]["product"] = product;
-                if (type == "location") out["message"]["location"] = product;
-                out["message"]["conversation_seq"] = Json::Int64(seq);
-                out["message"]["createdAt"] = Json::Int64(ts);
-                const std::string encoded = compactJson(out);
+                if (!product.isNull() && product.isObject()) {
+                    const std::string productRaw = ::utils::jsonString(product);
+                    out.rawField("product", productRaw);
+                    if (type == "location") out.rawField("location", productRaw);
+                }
+                out.intField("conversation_seq", seq).intField("createdAt", ts).endObj().endObj();
+                const std::string encoded = out.take();
                 auto fanout = [uid, target, encoded] {
                     ChatWsController::sendToUser(uid, encoded);
                     if (target != uid) ChatWsController::sendToUser(target, encoded);
@@ -612,12 +595,9 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                     }
                     (void)peerName; (void)peerAvatar;
                 }
-                Json::Value ack;
-                ack["id"] = msgId;
-                ack["createdAt"] = Json::Int64(ts);
-                ack["duplicate"] = duplicate;
-                ack["conversation_seq"] = Json::Int64(seq);
-                done(::utils::jsonResponse(ack));
+                ::utils::JsonBuilder ack;
+                ack.beginObj().strField("id", msgId).intField("createdAt", ts).boolField("duplicate", duplicate).intField("conversation_seq", seq).endObj();
+                done(::utils::jsonResponse(std::move(ack)));
             } catch (const std::exception& ex) {
                 if (trx) { try { trx->rollback(); } catch (...) {} }
                 LOG_ERROR << "send message failed: " << ex.what();
@@ -690,10 +670,9 @@ void ConversationController::markRead(const drogon::HttpRequestPtr& req,
                     "ON CONFLICT(conversation_id,user_id) DO UPDATE SET "
                     "last_read_seq=GREATEST(conversation_reads.last_read_seq,EXCLUDED.last_read_seq),updated_at=NOW()",
                     id, uid, std::to_string(target));
-                Json::Value out;
-                out["unreadCount"] = 0;
-                out["last_read_seq"] = Json::Int64(target);
-                done(::utils::jsonResponse(out));
+                ::utils::JsonBuilder out;
+                out.beginObj().intField("unreadCount", 0).intField("last_read_seq", target).endObj();
+                done(::utils::jsonResponse(std::move(out)));
             } catch (...) { done(errorResp(k503ServiceUnavailable, "mark_read_failed")); }
         }, std::move(cb));
 }
@@ -751,13 +730,12 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                     return;
                 }
                 trx.reset();
-                Json::Value out;
-                out["conversationId"] = conv;
-                out["otherUserId"] = userId;
-                out["otherUserName"] = target[0]["name"].as<std::string>();
-                out["otherUserAvatar"] = target[0]["avatar_uri"].as<std::string>();
-                out["otherUserOnline"] = false;
-                done(::utils::jsonResponse(out));
+                ::utils::JsonBuilder out;
+                out.beginObj().strField("conversationId", conv).strField("otherUserId", userId)
+                   .strField("otherUserName", target[0]["name"].as<std::string>())
+                   .strField("otherUserAvatar", target[0]["avatar_uri"].as<std::string>())
+                   .boolField("otherUserOnline", false).endObj();
+                done(::utils::jsonResponse(std::move(out)));
             } catch (...) { done(errorResp(k503ServiceUnavailable, "conversation_create_failed")); }
         }, std::move(cb));
 }

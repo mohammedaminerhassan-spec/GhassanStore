@@ -41,7 +41,8 @@ const char* clickActionFor(const std::string& type) {
     if (type == "order") return "OPEN_ORDERS";
     return "";
 }
-void flattenExtraData(const std::string& extraJson, Json::Value& data) {
+// Adds flattened string fields into the currently-open `data` object.
+void flattenExtraData(const std::string& extraJson, ::utils::JsonBuilder& data) {
     if (extraJson.empty() || extraJson.size() > 4096) return;
     Json::Value extra;
     if (!::utils::parseFast(extraJson, extra) || !extra.isObject()) return;
@@ -58,41 +59,43 @@ void flattenExtraData(const std::string& extraJson, Json::Value& data) {
         else {
             s = ::utils::jsonString(v);
         }
-        data[k] = ::utils::truncateUtf8(s, 256);
+        data.strField(k, ::utils::truncateUtf8(s, 256));
     }
 }
-Json::Value buildMessage(const std::string& token, const std::string& title,
+std::string buildMessage(const std::string& token, const std::string& title,
                          const std::string& body, const std::string& type,
                          const std::string& extraJson) {
-    Json::Value msg;
-    msg["message"]["token"] = token;
-    msg["message"]["notification"]["title"] = ::utils::truncateUtf8(title, 200);
-    msg["message"]["notification"]["body"] = ::utils::truncateUtf8(body, 500);
-    msg["message"]["data"]["type"] = ::utils::truncateUtf8(type, 64);
-    flattenExtraData(extraJson, msg["message"]["data"]);
+    const std::string truncTitle = ::utils::truncateUtf8(title, 200);
+    const std::string truncBody = ::utils::truncateUtf8(body, 500);
+    ::utils::JsonBuilder msg;
+    msg.beginObj().key("message").beginObj().strField("token", token)
+       .key("notification").beginObj().strField("title", truncTitle).strField("body", truncBody).endObj()
+       .key("data").beginObj().strField("type", ::utils::truncateUtf8(type, 64));
+    flattenExtraData(extraJson, msg);
     // Foreground deliveries never render the notification payload, so the
     // service only sees the data map; mirror title/body there as well.
-    msg["message"]["data"]["title"] = ::utils::truncateUtf8(title, 200);
-    msg["message"]["data"]["body"] = ::utils::truncateUtf8(body, 500);
-    msg["message"]["android"]["priority"] = "HIGH";
-    msg["message"]["android"]["notification"]["channel_id"] = channelIdFor(type);
+    msg.strField("title", truncTitle).strField("body", truncBody).endObj()
+       .key("android").beginObj().strField("priority", "HIGH")
+       .key("notification").beginObj().strField("channel_id", channelIdFor(type));
     const char* clickAction = clickActionFor(type);
     if (clickAction && *clickAction) {
-        msg["message"]["android"]["notification"]["click_action"] = clickAction;
+        msg.strField("click_action", clickAction);
     }
-    return msg;
+    msg.endObj().endObj().endObj().endObj();
+    return msg.take();
 }
-Json::Value buildCallDataOnlyMessage(const std::string& token,
+std::string buildCallDataOnlyMessage(const std::string& token,
                                      const std::string& extraJson) {
-    Json::Value msg;
-    msg["message"]["token"] = token;
-    msg["message"]["data"]["type"] = "call_incoming";
-    flattenExtraData(extraJson, msg["message"]["data"]);
-    msg["message"]["android"]["priority"] = "HIGH";
-    msg["message"]["android"]["direct_boot_ok"] = true;
-    msg["message"]["apns"]["headers"]["apns-priority"] = "10";
-    msg["message"]["apns"]["payload"]["aps"]["content-available"] = 1;
-    return msg;
+    ::utils::JsonBuilder msg;
+    msg.beginObj().key("message").beginObj().strField("token", token)
+       .key("data").beginObj().strField("type", "call_incoming");
+    flattenExtraData(extraJson, msg);
+    msg.endObj()
+       .key("android").beginObj().strField("priority", "HIGH").boolField("direct_boot_ok", true).endObj()
+       .key("apns").beginObj().key("headers").beginObj().strField("apns-priority", "10").endObj()
+       .key("payload").beginObj().key("aps").beginObj().intField("content-available", 1).endObj().endObj().endObj()
+       .endObj().endObj();
+    return msg.take();
 }
 void pruneStaleToken(const std::string& token) {
     // Never log the full device token - it is a push credential.
@@ -164,15 +167,15 @@ std::string FcmService::refreshAccessTokenNow() {
     const std::string& client_email = sa_.clientEmail;
     const std::string& private_key = sa_.privateKey;
     if (client_email.empty() || private_key.empty()) return "";
-    Json::Value header; header["alg"]="RS256"; header["typ"]="JWT";
-    Json::Value payload;
-    payload["iss"]=client_email;
-    payload["scope"]="https://www.googleapis.com/auth/firebase.messaging";
-    payload["aud"]="https://oauth2.googleapis.com/token";
-    payload["iat"]=Json::Int64(now);
-    payload["exp"]=Json::Int64(now + 3600);
-    std::string encH = ::utils::JwtUtil::base64UrlEncode(::utils::jsonString(header));
-    std::string encP = ::utils::JwtUtil::base64UrlEncode(::utils::jsonString(payload));
+    ::utils::JsonBuilder headerB;
+    headerB.beginObj().strField("alg", "RS256").strField("typ", "JWT").endObj();
+    ::utils::JsonBuilder payloadB;
+    payloadB.beginObj().strField("iss", client_email)
+            .strField("scope", "https://www.googleapis.com/auth/firebase.messaging")
+            .strField("aud", "https://oauth2.googleapis.com/token")
+            .intField("iat", now).intField("exp", now + 3600).endObj();
+    std::string encH = ::utils::JwtUtil::base64UrlEncode(headerB.take());
+    std::string encP = ::utils::JwtUtil::base64UrlEncode(payloadB.take());
     std::string signing = encH + "." + encP;
     std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(private_key.data(), (int)private_key.size()), BIO_free);
     if (!bio) return "";
@@ -205,8 +208,7 @@ bool FcmService::sendToToken(const std::string& token, const std::string& title,
     std::string access = getAccessToken();
     if (access.empty()) return false;
     std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
-    Json::Value msg = buildMessage(token, title, body, type, extraJson);
-    const std::string jsonStr = ::utils::jsonString(msg);
+    const std::string jsonStr = buildMessage(token, title, body, type, extraJson);
     std::vector<std::string> hdrs = {"Content-Type: application/json", "Authorization: Bearer " + access};
     const std::string authHeaderPrefix = "Authorization: Bearer ";
     auto isRetriable = [](long code) {
@@ -259,31 +261,13 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
     }
     if (validTokens.empty()) return false;
 
-    // FCM HTTP v1 requires per-message token targeting.
-    // Build the shared payload once and reuse across tokens.
-    Json::Value baseMsg;
-    baseMsg["message"]["notification"]["title"] = ::utils::truncateUtf8(title, 200);
-    baseMsg["message"]["notification"]["body"] = ::utils::truncateUtf8(body, 500);
-    baseMsg["message"]["data"]["type"] = ::utils::truncateUtf8(type, 64);
-    flattenExtraData(extraJson, baseMsg["message"]["data"]);
-    baseMsg["message"]["data"]["title"] = ::utils::truncateUtf8(title, 200);
-    baseMsg["message"]["data"]["body"] = ::utils::truncateUtf8(body, 500);
-    baseMsg["message"]["android"]["priority"] = "HIGH";
-    baseMsg["message"]["android"]["notification"]["channel_id"] = channelIdFor(type);
-    const char* clickAction = clickActionFor(type);
-    if (clickAction && *clickAction) {
-        baseMsg["message"]["android"]["notification"]["click_action"] = clickAction;
-    }
-
     // FCM targets are per-device, so a batch is N independent sends. Run
     // them concurrently with a bounded fan-out: sequentially, one slow
     // Google outage (8s x 2 attempts x tokens) starved the notification
     // pool. HttpClient handles are thread-local and
     // getAccessToken/pruneStaleToken are already thread-safe.
     auto sendOne = [&](const std::string& t) {
-        Json::Value msg = baseMsg;
-        msg["message"]["token"] = t;
-        const std::string bodyStr = ::utils::jsonString(msg);
+        const std::string bodyStr = buildMessage(t, title, body, type, extraJson);
         for (int attempt = 0; attempt < 2; ++attempt) {
             std::string curAccess;
             { std::lock_guard<std::mutex> lk(accessMtx); curAccess = accessToken; }
@@ -364,23 +348,17 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
 bool FcmService::sendCallIncoming(const std::string& token, long callId, const std::string& channel,
                                   const std::string& callType, const std::string& peerId,
                                   const std::string& peerName, const std::string& peerAvatar) {
-    Json::Value extra;
-    extra["call_id"]=std::to_string(callId);
-    extra["channel"]=channel;
-    extra["call_type"]=callType;
-    extra["peer_id"]=peerId;
-    extra["peer_name"]=peerName;
-    extra["peer_avatar"]=peerAvatar;
-    extra["actor_id"]=peerId;
-    extra["actor_name"]=peerName;
-    extra["actor_avatar"]=peerAvatar;
-    std::string ej = ::utils::jsonString(extra);
+    ::utils::JsonBuilder extraB;
+    extraB.beginObj().strField("call_id", std::to_string(callId)).strField("channel", channel)
+          .strField("call_type", callType).strField("peer_id", peerId).strField("peer_name", peerName)
+          .strField("peer_avatar", peerAvatar).strField("actor_id", peerId).strField("actor_name", peerName)
+          .strField("actor_avatar", peerAvatar).endObj();
+    std::string ej = extraB.take();
     if (token.empty() || projectId_.empty() || token.size() > 4096) return false;
     std::string access = getAccessToken();
     if (access.empty()) return false;
     std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
-    Json::Value msg = buildCallDataOnlyMessage(token, ej);
-    const std::string jsonStr = ::utils::jsonString(msg);
+    const std::string jsonStr = buildCallDataOnlyMessage(token, ej);
     std::vector<std::string> hdrs = {"Content-Type: application/json", "Authorization: Bearer " + access};
     bool didRefresh = false;
     for (int attempt = 0; attempt < 3; ++attempt) {

@@ -181,6 +181,17 @@
             android:foregroundServiceType="microphone|camera"
             android:exported="false" />
 
+        <!-- WorkManager's expedited/foreground workers (reel uploads) call
+             startForeground with the dataSync type. The library manifest
+             element carries no foregroundServiceType, which crashes the
+             whole process on Android 14+ ("foregroundServiceType 0x1 is
+             not a subset of ... 0x0", live-verified in logcat repeatedly).
+             Declare the type here so the merged service accepts it. -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:replace="android:foregroundServiceType" />
+
         <receiver
             android:name=".data.push.CallActionReceiver"
             android:exported="false" />

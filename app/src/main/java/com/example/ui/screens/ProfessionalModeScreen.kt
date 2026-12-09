@@ -292,8 +292,11 @@ fun ProfessionalModeScreen(
             modifier = modifier
                 .fillMaxSize()
                 .background(LocalAppColors.current.background)
+                // No imePadding here: the bottomBar already applies it, and
+                // innerPadding accounts for the (keyboard-raised) bar.
+                // Padding for IME in BOTH places double-shrunk the viewport,
+                // clipping the focused field under the top bar (live bug).
                 .padding(innerPadding)
-                .imePadding()
                 .verticalScroll(scrollState),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

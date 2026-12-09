@@ -255,6 +255,12 @@ class MediaStore(
             "content" -> context.contentResolver.openFileDescriptor(parsed, "r")
                 ?.use { it.statSize }?.takeIf { it > 0L }
             "file" -> parsed.path?.let { java.io.File(it).length() }?.takeIf { it > 0L }
+            // MediaStorage.copyUriToPersistent returns a raw absolute path
+            // (no scheme). Returning null here silently disabled the whole
+            // direct-to-storage path for editor/worker uploads (videos went
+            // through the backend multipart fallback and landed on local
+            // disk instead of object storage — live-verified 2026-12-09).
+            null -> uri.takeIf { it.startsWith("/") }?.let { java.io.File(it).length() }?.takeIf { it > 0L }
             else -> null
         }
     } catch (t: Throwable) {

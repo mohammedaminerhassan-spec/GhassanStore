@@ -25,8 +25,7 @@ drogon::orm::DbClientPtr dbClient() {
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
 }
 HttpResponsePtr err(int code, const std::string& e) {
-    Json::Value v; v["error"] = e;
-    auto r = ::utils::jsonResponse(v);
+    auto r = ::utils::jsonError(e);
     r->setStatusCode(static_cast<HttpStatusCode>(code));
     return r;
 }
@@ -93,20 +92,19 @@ std::string centsToStr(long long c) {
 std::string orderStatusOf(const drogon::orm::Row& r) {
     try { return r["status"].as<std::string>(); } catch (...) { return "pending"; }
 }
-Json::Value rowToOrder(const drogon::orm::Row& r) {
-    Json::Value o;
-    o["id"] = r["id"].as<std::string>();
-    o["buyer_id"] = r["buyer_id"].as<std::string>();
-    o["merchant_id"] = r["merchant_id"].as<std::string>();
-    o["product_id"] = r["product_id"].as<std::string>();
-    try { o["product_title"] = r["product_title"].as<std::string>(); } catch (...) { o["product_title"] = ""; }
-    try { o["quantity"] = r["quantity"].as<int>(); } catch (...) { o["quantity"] = 0; }
-    try { o["unit_price"] = r["unit_price"].as<double>(); } catch (...) { o["unit_price"] = 0.0; }
-    try { o["total_price"] = r["total_price"].as<double>(); } catch (...) { o["total_price"] = 0.0; }
-    try { o["currency"] = r["currency"].as<std::string>(); } catch (...) { o["currency"] = "MAD"; }
-    o["status"] = orderStatusOf(r);
-    try { o["created_at"] = r["created_at"].as<std::string>(); } catch (...) { o["created_at"] = ""; }
-    return o;
+void appendOrderJson(::utils::JsonBuilder& o, const drogon::orm::Row& r) {
+    o.beginObj().strField("id", r["id"].as<std::string>())
+     .strField("buyer_id", r["buyer_id"].as<std::string>())
+     .strField("merchant_id", r["merchant_id"].as<std::string>())
+     .strField("product_id", r["product_id"].as<std::string>());
+    try { o.strField("product_title", r["product_title"].as<std::string>()); } catch (...) { o.strField("product_title", ""); }
+    try { o.intField("quantity", r["quantity"].as<int>()); } catch (...) { o.intField("quantity", 0); }
+    try { o.numField("unit_price", r["unit_price"].as<double>()); } catch (...) { o.numField("unit_price", 0.0); }
+    try { o.numField("total_price", r["total_price"].as<double>()); } catch (...) { o.numField("total_price", 0.0); }
+    try { o.strField("currency", r["currency"].as<std::string>()); } catch (...) { o.strField("currency", "MAD"); }
+    o.strField("status", orderStatusOf(r));
+    try { o.strField("created_at", r["created_at"].as<std::string>()); } catch (...) { o.strField("created_at", ""); }
+    o.endObj();
 }
 void notifyStatusChange(drogon::orm::DbClientPtr db, const std::string& recipient,
                         const std::string& orderId, const std::string& status) {
@@ -191,10 +189,11 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 "WHERE o.buyer_id=$1 AND o.idempotency_key=$2 AND o.idempotency_key<>'' LIMIT 1",
                 uid, idem);
             if (!idem.empty() && !existing.empty()) {
-                Json::Value out;
-                out["order"] = rowToOrder(existing[0]);
-                out["duplicate"] = true;
-                return ::utils::jsonResponse(out);
+                ::utils::JsonBuilder out;
+                out.beginObj().key("order");
+                appendOrderJson(out, existing[0]);
+                out.boolField("duplicate", true).endObj();
+                return ::utils::jsonResponse(std::move(out));
             }
             trx = db->newTransaction();
             if (!trx) return err(k503ServiceUnavailable, "database_unavailable");
@@ -284,10 +283,11 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                         " FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 AND o.buyer_id=$2",
                         finalId, uid);
                     if (prev.empty()) return err(k409Conflict, "order_conflict");
-                    Json::Value out;
-                    out["order"] = rowToOrder(prev[0]);
-                    out["duplicate"] = true;
-                    return ::utils::jsonResponse(out);
+                    ::utils::JsonBuilder out;
+                    out.beginObj().key("order");
+                    appendOrderJson(out, prev[0]);
+                    out.boolField("duplicate", true).endObj();
+                    return ::utils::jsonResponse(std::move(out));
                 }
             }
             auto res = trx->execSqlSync(
@@ -300,10 +300,11 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 try { trx->rollback(); } catch (...) {}
                 return err(k500InternalServerError, "internal");
             }
-            Json::Value out;
-            out["order"] = rowToOrder(res[0]);
-            out["duplicate"] = duplicate;
-            auto created = ::utils::jsonResponse(out);
+            ::utils::JsonBuilder out;
+            out.beginObj().key("order");
+            appendOrderJson(out, res[0]);
+            out.boolField("duplicate", duplicate).endObj();
+            auto created = ::utils::jsonResponse(std::move(out));
             created->setStatusCode(k201Created);
             trx.reset();
             if (!duplicate) {
@@ -460,19 +461,19 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
                     uid, static_cast<long long>(limit + 1), static_cast<long long>(offset));
             }
             const bool hasMore = res.size() > static_cast<size_t>(limit);
-            Json::Value arr(Json::arrayValue);
             const size_t n = std::min<size_t>(res.size(), static_cast<size_t>(limit));
-            for (size_t i = 0; i < n; ++i) arr.append(rowToOrder(res[i]));
-            Json::Value out;
-            out["orders"] = arr;
-            out["hasMore"] = hasMore;
+            ::utils::JsonBuilder out;
+            out.beginObj().key("orders").beginArr();
+            for (size_t i = 0; i < n; ++i) appendOrderJson(out, res[i]);
+            out.endArr().boolField("hasMore", hasMore);
             if (hasMore && n > 0) {
                 try {
                     const auto& last = res[n - 1];
-                    out["nextCursor"] = last["created_at"].as<std::string>() + "," + last["id"].as<std::string>();
+                    out.strField("nextCursor", last["created_at"].as<std::string>() + "," + last["id"].as<std::string>());
                 } catch (...) {}
             }
-            auto resp = ::utils::jsonResponse(out);
+            out.endObj();
+            auto resp = ::utils::jsonResponse(std::move(out));
             if (!cursorUsed) resp->addHeader("Deprecation", "true");
             return resp;
         } catch (const drogon::orm::DrogonDbException& e) {
@@ -507,9 +508,11 @@ void OrderController::getOne(const HttpRequestPtr& req, std::function<void(const
             const std::string buyer = r0["buyer_id"].as<std::string>();
             const std::string merchant = r0["merchant_id"].as<std::string>();
             if (buyer != uid && merchant != uid) return err(k403Forbidden, "forbidden");
-            Json::Value out;
-            out["order"] = rowToOrder(r0);
-            return ::utils::jsonResponse(out);
+            ::utils::JsonBuilder out;
+            out.beginObj().key("order");
+            appendOrderJson(out, r0);
+            out.endObj();
+            return ::utils::jsonResponse(std::move(out));
         } catch (...) { return err(k500InternalServerError, "internal"); }
     }, std::move(cb));
 }
@@ -567,12 +570,14 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
             std::string("SELECT ") + kOrderColumns +
             " FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1", id);
         if (res2.empty()) return err(k500InternalServerError, "internal");
-        Json::Value out;
-        out["order"] = rowToOrder(res2[0]);
+        ::utils::JsonBuilder out;
+        out.beginObj().key("order");
+        appendOrderJson(out, res2[0]);
+        out.endObj();
         const std::string buyer2 = res2[0]["buyer_id"].as<std::string>();
         const std::string merchant2 = res2[0]["merchant_id"].as<std::string>();
         notifyStatusChange(db, buyer2 == uid ? merchant2 : buyer2, id, to);
-        return ::utils::jsonResponse(out);
+        return ::utils::jsonResponse(std::move(out));
     } catch (...) { return err(k500InternalServerError, "internal"); }
 }
 void OrderController::updateStatus(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {

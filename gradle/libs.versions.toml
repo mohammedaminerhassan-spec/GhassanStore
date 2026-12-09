@@ -7,7 +7,12 @@ googleDevtoolsKsp = "2.2.10-2.0.2"
 coreKtx = "1.15.0"
 activityCompose = "1.9.3"
 
-composeBom = "2024.12.01"
+# 2025.05.01 (Compose 1.8.1) is REQUIRED by multiplatform-markdown-renderer
+# 0.34.0, which is built against Compose 1.8.0: with the old 2024.12.01 BOM
+# (foundation 1.7.6) the Markdown composable linked against a BasicText
+# overload that does not exist in foundation 1.7.6 -> NoSuchMethodError
+# crash whenever an AI-chat reply rendered (live-verified in logcat).
+composeBom = "2025.05.01"
 
 navigationCompose = "2.8.5"
 

@@ -230,11 +230,14 @@ fun AddProductScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                // No imePadding/navigationBarsPadding here: the publish bar
+                // (bottomBar) already applies both, and `padding` includes
+                // its keyboard-raised height. Triple-counting the IME inset
+                // shrank the viewport until fields hid under the keyboard
+                // while the button floated with a dead gap (live bug).
                 .padding(padding)
-                .imePadding()
                 .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Spacer(Modifier.height(4.dp))
@@ -622,7 +625,8 @@ private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                 ) {
                     Text(
-                        text = "$filledSteps / 4",
+                        // LRM marks keep "1 / 4" from bidi-mirroring to "4 / 1" in RTL.
+                        text = "\u200E$filledSteps / 4\u200E",
                         color = MaterialTheme.colorScheme.primary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,

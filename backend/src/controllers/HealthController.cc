@@ -11,8 +11,12 @@
 #include "../utils/JsonWrite.h"
 using namespace drogon;
 namespace {
+struct ProbeOutcome {
+    std::string body;
+    bool notReady = false;
+};
 struct ReadinessProbe {
-    Json::Value body;
+    ProbeOutcome outcome;
     std::chrono::steady_clock::time_point at{};
     // True while one caller is running the real probe. Other callers wait for
     // it instead of being handed the previous (expired) body.
@@ -23,18 +27,12 @@ std::condition_variable g_probeCv;
 ReadinessProbe g_probe;
 static const auto g_startTime = std::chrono::steady_clock::now();
 constexpr auto kProbeTtl = std::chrono::seconds(2);
-Json::Value runProbe() {
-    Json::Value out;
-    out["status"] = "ready";
-    out["db"] = "down";
-    out["redis"] = false;
-    const auto now = std::chrono::steady_clock::now();
-    out["uptime_sec"] = static_cast<Json::Int64>(
-        std::chrono::duration_cast<std::chrono::seconds>(now - g_startTime).count());
-    out["version"] = "1.0.0";
+ProbeOutcome runProbe() {
+    bool redisUp = false;
     try {
-        out["redis"] = ::utils::RedisCache::instance().probe();
+        redisUp = ::utils::RedisCache::instance().probe();
     } catch (...) {}
+    bool dbUp = false;
     auto db = g_db;
     if (!db) {
         try { db = drogon::app().getDbClient(); } catch (...) { db = nullptr; }
@@ -42,20 +40,21 @@ Json::Value runProbe() {
     if (db) {
         try {
             auto ping = db->execSqlSync("SELECT 1");
-            out["db"] = ping.empty() ? "down" : "up";
+            dbUp = !ping.empty();
         } catch (...) {
-            out["db"] = "down";
+            dbUp = false;
         }
     }
-    const bool dbUp = out["db"].asString() == "up";
-    const bool redisUp = out["redis"].asBool();
-    out["redis_required"] = false;
-    if (!dbUp) out["status"] = "not_ready";
-    else if (!redisUp) out["status"] = "degraded";
-    return out;
+    const char* status = !dbUp ? "not_ready" : (!redisUp ? "degraded" : "ready");
+    const auto now = std::chrono::steady_clock::now();
+    ::utils::JsonBuilder out;
+    out.beginObj().strField("status", status).strField("db", dbUp ? "up" : "down").boolField("redis", redisUp)
+       .intField("uptime_sec", static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - g_startTime).count()))
+       .strField("version", "1.0.0").boolField("redis_required", false).endObj();
+    return ProbeOutcome{out.take(), !dbUp};
 }
 drogon::HttpResponsePtr probeResponse() {
-    Json::Value out;
+    ProbeOutcome out;
     // The timestamp is now published only together with the body it describes.
     // Previously an expired probe faked a fresh timestamp under the mutex, so a
     // concurrent caller could copy the stale body during the ~1 ms window
@@ -69,7 +68,7 @@ drogon::HttpResponsePtr probeResponse() {
             const bool fresh = computed &&
                                (std::chrono::steady_clock::now() - g_probe.at < kProbeTtl);
             if (fresh) {
-                out = g_probe.body;
+                out = g_probe.outcome;
                 break;
             }
             if (g_probe.refreshing) {
@@ -80,19 +79,17 @@ drogon::HttpResponsePtr probeResponse() {
             refresh = true;
         }
         if (refresh) {
-            Json::Value probed;
+            ProbeOutcome probed;
             try {
                 probed = runProbe();
             } catch (...) {
                 // Never leave waiters blocked and never publish a half probe.
-                probed = Json::Value(Json::objectValue);
-                probed["status"] = "not_ready";
-                probed["db"] = "down";
-                probed["redis"] = false;
+                probed.body = "{\"db\":\"down\",\"redis\":false,\"status\":\"not_ready\"}";
+                probed.notReady = true;
             }
             {
                 std::lock_guard<std::mutex> lk(g_probeMtx);
-                g_probe.body = probed;
+                g_probe.outcome = probed;
                 g_probe.at = std::chrono::steady_clock::now();
                 g_probe.refreshing = false;
             }
@@ -101,15 +98,13 @@ drogon::HttpResponsePtr probeResponse() {
             break;
         }
     }
-    auto r = ::utils::jsonResponse(out);
-    if (out["status"].asString() == "not_ready") r->setStatusCode(drogon::k503ServiceUnavailable);
+    auto r = ::utils::jsonResponseStr(out.body);
+    if (out.notReady) r->setStatusCode(drogon::k503ServiceUnavailable);
     return r;
 }
 }
 void HealthController::live(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
-    Json::Value out;
-    out["status"] = "ok";
-    cb(::utils::jsonResponse(out));
+    cb(::utils::jsonResponseStr("{\"status\":\"ok\"}"));
 }
 void HealthController::ready(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
     ::utils::offloadResponse(::utils::WorkerPools::healthPool(), []() {
@@ -152,7 +147,7 @@ drogon::HttpResponsePtr makeDeepLinkLanding(const std::string& kind, const std::
 }
 }
 void HealthController::assetLinks(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
-    Json::Value arr(Json::arrayValue);
+    std::vector<std::string> validFingerprints;
     const char* fpEnv = std::getenv("ANDROID_SHA256_FINGERPRINT");
     auto validFingerprint = [](const std::string& s) {
         int hexDigits = 0;
@@ -168,7 +163,6 @@ void HealthController::assetLinks(const drogon::HttpRequestPtr&, std::function<v
         // Comma-separated list: debug and release certificates can both be
         // listed (the array is part of the App Links verification format).
         std::string list(fpEnv);
-        Json::Value fingerprints(Json::arrayValue);
         std::size_t start = 0;
         while (start <= list.size()) {
             const std::size_t comma = list.find(',', start);
@@ -177,23 +171,24 @@ void HealthController::assetLinks(const drogon::HttpRequestPtr&, std::function<v
             const auto last = fp.find_last_not_of(" \t\r\n");
             fp = first == std::string::npos ? std::string{} : fp.substr(first, last - first + 1);
             if (!fp.empty()) {
-                if (validFingerprint(fp)) fingerprints.append(fp);
+                if (validFingerprint(fp)) validFingerprints.push_back(std::move(fp));
                 else LOG_WARN << "Ignoring malformed ANDROID_SHA256_FINGERPRINT entry";
             }
             if (comma == std::string::npos) break;
             start = comma + 1;
         }
-        if (!fingerprints.empty()) {
-            Json::Value entry;
-            entry["relation"] = Json::Value(Json::arrayValue);
-            entry["relation"].append("delegate_permission/common.handle_all_urls");
-            entry["target"]["namespace"] = "android_app";
-            entry["target"]["package_name"] = "com.example.ghassanstore";
-            entry["target"]["sha256_cert_fingerprints"] = std::move(fingerprints);
-            arr.append(entry);
-        }
     }
-    auto resp = ::utils::jsonResponse(arr);
+    ::utils::JsonBuilder ab;
+    ab.beginArr();
+    if (!validFingerprints.empty()) {
+        ab.beginObj().key("relation").beginArr().str("delegate_permission/common.handle_all_urls").endArr()
+          .key("target").beginObj().strField("namespace", "android_app").strField("package_name", "com.example.ghassanstore")
+          .key("sha256_cert_fingerprints").beginArr();
+        for (const auto& fp : validFingerprints) ab.str(fp);
+        ab.endArr().endObj().endObj();
+    }
+    ab.endArr();
+    auto resp = ::utils::jsonResponse(std::move(ab));
     cb(resp);
 }
 void HealthController::shareReel(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id) {

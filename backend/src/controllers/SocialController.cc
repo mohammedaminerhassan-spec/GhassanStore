@@ -101,8 +101,7 @@ static bool requireDb(const drogon::orm::DbClientPtr& db,
                       const char* where) {
     if (db) return true;
     LOG_ERROR << "SocialController::" << (where ? where : "?") << " database_unavailable (g_db null)";
-    Json::Value e; e["error"] = "service_unavailable";
-    auto r = ::utils::jsonResponse(e);
+    auto r = ::utils::jsonError("service_unavailable");
     r->setStatusCode(k503ServiceUnavailable);
     cb(r);
     return false;
@@ -115,11 +114,12 @@ static void pushNotification(const std::string& userId, const std::string& title
         try {
             auto db = g_db;
             if (db) {
-                Json::Value meta; meta["type"] = ty;
+                ::utils::JsonBuilder metaB;
+                metaB.beginObj().strField("type", ty).endObj();
                 try {
                     db->execSqlSync(
                         "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
-                        drogon::utils::getUuid(), uid, t, b, ty, ::utils::jsonString(meta));
+                        drogon::utils::getUuid(), uid, t, b, ty, metaB.take());
                 } catch (const std::exception& e) {
                     LOG_WARN << "pushNotification DB insert failed for user=" << uid << ": " << e.what();
                 } catch (...) {}
@@ -146,8 +146,7 @@ static void pushNotification(const std::string& userId, const std::string& title
     if (!queued) LOG_WARN << "pushNotification dropped, notification queue full, user=" << uid;
 }
 static void unauthorized(std::function<void(const HttpResponsePtr&)>& cb) {
-    Json::Value e; e["error"] = "unauthorized";
-    auto r = ::utils::jsonResponse(e);
+    auto r = ::utils::jsonError("unauthorized");
     r->setStatusCode(k401Unauthorized);
     cb(r);
 }
@@ -166,20 +165,17 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
     std::string target = j ? (*j).get("following_id","").asString() : "";
     if (target.empty()) target = j ? (*j).get("user_id","").asString() : "";
     if (target.empty() || target == me || target.size() > 128) {
-        Json::Value e; e["error"]="invalid following_id";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid following_id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     if (!socialActionAllowed(me, "follow", 30, 60)) {
-        Json::Value e; e["error"]="rate_limited";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+        auto r = ::utils::jsonError("rate_limited"); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "followBlocking")) return;
         auto exists = db->execSqlSync("SELECT 1 FROM merchants WHERE id=$1 AND is_banned=false", target);
         if (exists.empty()) {
-            Json::Value e; e["error"]="user not found";
-            auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+            auto r = ::utils::jsonError("user not found"); r->setStatusCode(k404NotFound); cb(r); return;
         }
         const std::string fid = me + "_" + target;
         const bool newlyFollowed = !db->execSqlSync(
@@ -195,16 +191,16 @@ void SocialController::followBlocking(const HttpRequestPtr& req, std::function<v
                 auto nres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", me);
                 if (!nres.empty()) { myName = nres[0]["name"].as<std::string>(); myAvatar = nres[0]["avatar_uri"].as<std::string>(); }
             } catch (...) {}
-            Json::Value fex; fex["actor_id"] = me; fex["actor_name"] = myName; fex["actor_avatar"] = myAvatar;
-            pushNotification(target, myName, myName + " بدأ يتابعك ✓", "follow", ::utils::jsonString(fex));
+            ::utils::JsonBuilder fexB;
+            fexB.beginObj().strField("actor_id", me).strField("actor_name", myName).strField("actor_avatar", myAvatar).endObj();
+            pushNotification(target, myName, myName + " بدأ يتابعك ✓", "follow", fexB.take());
         }
-        Json::Value out; out["ok"]=true;
-        out["already_following"] = !newlyFollowed;
-        cb(::utils::jsonResponse(out));
+        ::utils::JsonBuilder out;
+        out.beginObj().boolField("ok", true).boolField("already_following", !newlyFollowed).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
         LOG_ERROR << "SocialController::followBlocking failed: " << e.what();
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 void SocialController::unfollow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
@@ -219,12 +215,10 @@ void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) {
-        Json::Value e; e["error"]="invalid_id";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid_id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     if (!socialActionAllowed(me, "unfollow", 30, 60)) {
-        Json::Value e; e["error"]="rate_limited";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+        auto r = ::utils::jsonError("rate_limited"); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
     try {
         auto db = resolveDb();
@@ -240,12 +234,12 @@ void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function
         } catch (const std::exception& ne) {
             LOG_WARN << "SocialController::unfollowBlocking notif cleanup failed: " << ne.what();
         } catch (...) {}
-        Json::Value out; out["ok"]=true;
-        cb(::utils::jsonResponse(out));
+        ::utils::JsonBuilder out;
+        out.beginObj().boolField("ok", true).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
         LOG_ERROR << "SocialController::unfollowBlocking failed: " << e.what();
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 void SocialController::following(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -273,15 +267,14 @@ void SocialController::followingBlocking(const HttpRequestPtr& req, std::functio
         auto db = resolveDb();
         if (!requireDb(db, cb, "followingBlocking")) return;
         auto res = db->execSqlSync("SELECT following_id FROM followers WHERE follower_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", me, static_cast<long long>(limit), static_cast<long long>(offset));
-        Json::Value arr(Json::arrayValue);
-        for (auto &row : res) arr.append(row["following_id"].as<std::string>());
-        Json::Value out; out["following"] = arr;
-        out["count"] = (int)arr.size();
-        cb(::utils::jsonResponse(out));
+        ::utils::JsonBuilder out;
+        out.beginObj().key("following").beginArr();
+        for (auto &row : res) out.str(row["following_id"].as<std::string>());
+        out.endArr().intField("count", static_cast<int>(res.size())).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
         LOG_ERROR << "SocialController::followingBlocking failed: " << e.what();
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>& cb) {
@@ -291,8 +284,7 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
         if (auth.rfind("Bearer ", 0) == 0) me = g_jwt->verifyAccessToken(auth.substr(7));
     }
     if (me.empty()) {
-        Json::Value e; e["error"] = "unauthorized";
-        auto r = ::utils::jsonResponse(e);
+        auto r = ::utils::jsonError("unauthorized");
         r->setStatusCode(k401Unauthorized);
         cb(r);
         return;
@@ -311,31 +303,34 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
         auto res = db->execSqlSync(
             "SELECT id,title,body,type,is_read,created_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", me, static_cast<long long>(limit + 1), static_cast<long long>(offset));
         const bool hasMore = res.size() > static_cast<size_t>(limit);
-        Json::Value arr(Json::arrayValue);
+        ::utils::JsonBuilder out;
+        out.beginObj().key("notifications").beginArr();
+        int notifCount = 0;
         for (size_t i = 0; i < res.size() && i < static_cast<size_t>(limit); ++i) {
             auto row = res[i];
-            Json::Value n;
-            n["id"]=row["id"].as<std::string>();
-            n["title"]=row["title"].as<std::string>();
-            n["body"]=row["body"].as<std::string>();
-            n["type"]=row["type"].as<std::string>();
+            bool isRead = false;
             try {
-                n["is_read"] = row["is_read"].as<bool>();
+                isRead = row["is_read"].as<bool>();
             } catch (...) {
                 try {
                     const std::string s = row["is_read"].as<std::string>();
-                    n["is_read"] = (s == "t" || s == "true" || s == "1");
-                } catch (...) { n["is_read"] = false; }
+                    isRead = (s == "t" || s == "true" || s == "1");
+                } catch (...) { isRead = false; }
             }
-            try { n["created_at"]=Json::Int64(row["created_at"].as<long long>()); } catch (...) {}
-            arr.append(n);
+            out.beginObj().strField("id", row["id"].as<std::string>())
+               .strField("title", row["title"].as<std::string>())
+               .strField("body", row["body"].as<std::string>())
+               .strField("type", row["type"].as<std::string>())
+               .boolField("is_read", isRead);
+            try { out.intField("created_at", row["created_at"].as<long long>()); } catch (...) {}
+            out.endObj();
+            ++notifCount;
         }
-        Json::Value out; out["notifications"]=arr; out["count"]=(int)arr.size(); out["hasMore"]=hasMore;
-        cb(::utils::jsonResponse(out));
+        out.endArr().intField("count", notifCount).boolField("hasMore", hasMore).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
         LOG_ERROR << "SocialController::listNotificationsFor failed: " << e.what();
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 void SocialController::notificationsList(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -360,13 +355,13 @@ void SocialController::markReadBlocking(const HttpRequestPtr& req, std::function
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     try {
-        auto db = g_db; if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        auto db = g_db; if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         db->execSqlSync("UPDATE notifications SET is_read=TRUE WHERE id=$1 AND user_id=$2", id, me);
-        Json::Value out; out["ok"]=true;
-        cb(::utils::jsonResponse(out));
+        ::utils::JsonBuilder out;
+        out.beginObj().boolField("ok", true).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 void SocialController::markAllRead(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -381,7 +376,7 @@ void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::funct
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     try {
-        auto db = g_db; if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        auto db = g_db; if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         long long total = 0;
         // One set-based UPDATE instead of up to 40 batched round-trips of 5000
         // rows each (up to 200k row locks while holding a critical-pool thread).
@@ -390,11 +385,11 @@ void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::funct
             "WITH upd AS (UPDATE notifications SET is_read=TRUE "
             "WHERE user_id=$1 AND is_read=false RETURNING 1) SELECT COUNT(*) FROM upd", me);
         if (!done.empty() && !done[0][0].isNull()) total = done[0][0].as<long long>();
-        Json::Value out; out["ok"]=true; out["marked"]=static_cast<Json::Int64>(total);
-        cb(::utils::jsonResponse(out));
+        ::utils::JsonBuilder out;
+        out.beginObj().boolField("ok", true).intField("marked", static_cast<long long>(total)).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 void SocialController::listComments(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
@@ -406,8 +401,7 @@ void SocialController::listComments(const HttpRequestPtr& req, std::function<voi
 }
 void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     if (reelId.empty() || reelId.size() > 128) {
-        Json::Value e; e["error"] = "invalid_id";
-        auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid_id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     int limit = 200, offset = 0;
     try {
@@ -425,26 +419,27 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
             "ORDER BY c.timestamp ASC LIMIT $2 OFFSET $3",
             reelId, static_cast<long long>(limit + 1), static_cast<long long>(offset));
         const bool hasMore = res.size() > static_cast<size_t>(limit);
-        Json::Value arr(Json::arrayValue);
+        ::utils::JsonBuilder out;
+        out.beginObj().key("comments").beginArr();
+        int commentCount = 0;
         for (size_t i = 0; i < res.size() && i < static_cast<size_t>(limit); ++i) {
             auto row = res[i];
-            Json::Value c;
-            c["id"]=row["id"].as<std::string>();
-            c["reel_id"]=row["reel_id"].as<std::string>();
-            c["merchant_id"]=row["merchant_id"].as<std::string>();
-            c["merchant_name"]=row["merchant_name"].as<std::string>();
-            try { c["merchant_avatar"]=row["merchant_avatar"].as<std::string>(); } catch (...) {}
-            c["text"]=row["comment_text"].as<std::string>();
-            try { c["image_url"]=row["image_url"].as<std::string>(); } catch (...) { c["image_url"]=""; }
-            try { c["timestamp"]=Json::Int64(row["timestamp"].as<long long>()); } catch (...) {}
-            arr.append(c);
+            out.beginObj().strField("id", row["id"].as<std::string>())
+               .strField("reel_id", row["reel_id"].as<std::string>())
+               .strField("merchant_id", row["merchant_id"].as<std::string>())
+               .strField("merchant_name", row["merchant_name"].as<std::string>());
+            try { out.strField("merchant_avatar", row["merchant_avatar"].as<std::string>()); } catch (...) {}
+            out.strField("text", row["comment_text"].as<std::string>());
+            try { out.strField("image_url", row["image_url"].as<std::string>()); } catch (...) { out.strField("image_url", ""); }
+            try { out.intField("timestamp", row["timestamp"].as<long long>()); } catch (...) {}
+            out.endObj();
+            ++commentCount;
         }
-        Json::Value out; out["comments"]=arr; out["count"]=(int)arr.size(); out["hasMore"]=hasMore;
-        cb(::utils::jsonResponse(out));
+        out.endArr().intField("count", commentCount).boolField("hasMore", hasMore).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
         LOG_ERROR << "SocialController::listCommentsBlocking failed: " << e.what();
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 void SocialController::addComment(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
@@ -462,8 +457,7 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     if (reelId.empty() || reelId.size() > 128) {
-        Json::Value e; e["error"]="invalid_request";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid_request"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     auto j = ::utils::JsonIn::parseBody(req);
     std::string text = j ? (*j).get("text","").asString() : "";
@@ -471,20 +465,16 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     std::string imageUrl = j ? (*j).get("image_url","").asString() : "";
     if (imageUrl.empty() && j) imageUrl = (*j).get("imageUrl","").asString();
     if (imageUrl.size() > 2048) {
-        Json::Value e; e["error"]="invalid: image url too long";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid: image url too long"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     if (!imageUrl.empty() && !::utils::MediaCleanup::isAllowedPublicMediaUrl(imageUrl, false)) {
-        Json::Value e; e["error"]="invalid:image_url";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid:image_url"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     if ((text.empty() && imageUrl.empty()) || text.size() > 2000) {
-        Json::Value e; e["error"]="invalid: provide text or image";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid: provide text or image"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     if (!socialActionAllowed(me, "comment", 10, 60)) {
-        Json::Value e; e["error"]="rate_limited";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+        auto r = ::utils::jsonError("rate_limited"); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
     // Async moderation (same pattern as chat): never block the criticalPool
     // thread waiting on the provider. Text goes through moderateOnPoolAsync,
@@ -495,11 +485,10 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         try {
             auto db = resolveDb();
             if (!db) {
-                Json::Value e; e["error"]="internal";
-                auto r=::utils::jsonResponse(e); r->setStatusCode(k500InternalServerError); (*cbHolder)(r); return;
+                auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); (*cbHolder)(r); return;
             }
             auto rex = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=reels.merchant_id AND m.is_banned)", reelId);
-            if (rex.empty()) { Json::Value e; e["error"]="reel_not_found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); (*cbHolder)(r); return; }
+            if (rex.empty()) { auto r = ::utils::jsonError("reel_not_found"); r->setStatusCode(k404NotFound); (*cbHolder)(r); return; }
             const std::string ownerId = rex[0]["merchant_id"].as<std::string>();
             std::string myName = me, avatar = "";
             auto mres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') as avatar_uri FROM merchants WHERE id=$1", me);
@@ -520,7 +509,7 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
                         i += len; ++count;
                     }
                     pushNotification(ownerId, "تعليق جديد", preview.substr(0, cut), "comment",
-                        [&]{ Json::Value x; x["reel_id"]=reelId; x["actor_id"]=me; x["actor_name"]=myName; x["actor_avatar"]=avatar; return ::utils::jsonString(x); }());
+                        [&]{ ::utils::JsonBuilder x; x.beginObj().strField("reel_id",reelId).strField("actor_id",me).strField("actor_name",myName).strField("actor_avatar",avatar).endObj(); return x.take(); }());
                 }
             }
             // The reel detail/feed caches embed comments_count: drop the
@@ -528,35 +517,32 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
             // no global version bump — that nuked the whole feed cache).
             ::utils::LruCache::instance().del("reel:" + reelId);
             ::utils::RedisCache::instance().del("reel:" + reelId);
-            Json::Value out;
-            out["id"]=cid; out["reel_id"]=reelId; out["merchant_id"]=me; out["merchant_name"]=myName;
-            out["merchant_avatar"]=avatar; out["text"]=text; out["image_url"]=imageUrl; out["timestamp"]=Json::Int64(ts);
-            (*cbHolder)(::utils::jsonResponse(out));
+            ::utils::JsonBuilder out;
+            out.beginObj().strField("id",cid).strField("reel_id",reelId).strField("merchant_id",me).strField("merchant_name",myName)
+               .strField("merchant_avatar",avatar).strField("text",text).strField("image_url",imageUrl).intField("timestamp",ts).endObj();
+            (*cbHolder)(::utils::jsonResponse(std::move(out)));
         } catch (const std::exception& e) {
             LOG_ERROR << "SocialController::addCommentBlocking failed: " << e.what();
-            Json::Value err; err["error"]="internal";
-            auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); (*cbHolder)(r);
+            auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); (*cbHolder)(r);
         }
     };
     auto finishMod = [cbHolder, doInsert](services::ModerationResult mod) {
         if (mod.providerFailed) {
-            Json::Value e; e["error"] = "moderation_unavailable";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return;
+            auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return;
         }
         if (!mod.isSafe) {
-            Json::Value e; e["error"] = "content_policy_violation";
-            e["reason"] = mod.reason.empty() ? "comment violated community safety guidelines" : mod.reason;
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k422UnprocessableEntity); (*cbHolder)(r); return;
+            ::utils::JsonBuilder eb;
+            eb.beginObj().strField("error", "content_policy_violation")
+              .strField("reason", mod.reason.empty() ? "comment violated community safety guidelines" : mod.reason).endObj();
+            auto r = ::utils::jsonResponse(std::move(eb)); r->setStatusCode(k422UnprocessableEntity); (*cbHolder)(r); return;
         }
         if (!::utils::WorkerPools::criticalPool().enqueue(doInsert)) {
-            Json::Value e; e["error"] = "internal";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r);
+            auto r = ::utils::jsonError("internal"); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r);
         }
     };
     if (!text.empty() || !imageUrl.empty()) {
         if (!g_ai) {
-            Json::Value e; e["error"] = "moderation_unavailable";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return;
+            auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return;
         }
         if (!imageUrl.empty()) {
             const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
@@ -594,15 +580,14 @@ void SocialController::deleteCommentBlocking(const HttpRequestPtr& req, std::fun
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     if (reelId.empty() || reelId.size() > 128 || commentId.empty() || commentId.size() > 128) {
-        Json::Value e; e["error"]="invalid_request";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid_request"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "deleteCommentBlocking")) return;
         auto cres = db->execSqlSync(
             "SELECT merchant_id FROM comments WHERE id=$1 AND reel_id=$2", commentId, reelId);
-        if (cres.empty()) { Json::Value e; e["error"]="comment_not_found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
+        if (cres.empty()) { auto r = ::utils::jsonError("comment_not_found"); r->setStatusCode(k404NotFound); cb(r); return; }
         const std::string authorId = cres[0]["merchant_id"].as<std::string>();
         bool allowed = (authorId == me);
         if (!allowed) {
@@ -628,18 +613,18 @@ void SocialController::deleteCommentBlocking(const HttpRequestPtr& req, std::fun
                 }
             } catch (...) {}
         }
-        if (!allowed) { Json::Value e; e["error"]="forbidden"; auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return; }
+        if (!allowed) { auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); cb(r); return; }
         db->execSqlSync("DELETE FROM comments WHERE id=$1", commentId);
         ::utils::LruCache::instance().del("reel:" + reelId);
         ::utils::RedisCache::instance().del("reel:" + reelId);
         // No version bump: feed TTL (10s) bounds count staleness, and a bump
         // here would nuke the whole feed cache on every comment delete.
-        Json::Value out; out["deleted"] = true; out["id"] = commentId;
-        cb(::utils::jsonResponse(out));
+        ::utils::JsonBuilder out;
+        out.beginObj().boolField("deleted", true).strField("id", commentId).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
         LOG_ERROR << "SocialController::deleteCommentBlocking failed: " << e.what();
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 void SocialController::likeReel(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
@@ -654,8 +639,7 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     if (!socialActionAllowed(me, "like", 30, 60)) {
-        Json::Value e; e["error"]="rate_limited";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+        auto r = ::utils::jsonError("rate_limited"); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
     auto j = ::utils::JsonIn::parseBody(req);
     const bool liked = j ? (*j).get("liked", true).asBool() : true;
@@ -663,7 +647,7 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
         auto db = resolveDb();
         if (!requireDb(db, cb, "likeReelBlocking")) return;
         auto rex = db->execSqlSync("SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=reels.merchant_id AND m.is_banned)", reelId);
-        if (rex.empty()) { Json::Value e; e["error"]="reel_not_found"; auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return; }
+        if (rex.empty()) { auto r = ::utils::jsonError("reel_not_found"); r->setStatusCode(k404NotFound); cb(r); return; }
         int count = 0;
         bool stateChanged = false;
         if (liked) {
@@ -683,7 +667,7 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                 auto current = db->execSqlSync(
                     "SELECT likes_count FROM reels WHERE id=$1", reelId);
                 if (current.empty()) {
-                    cb(::utils::jsonResponse(Json::Value(Json::objectValue)));
+                    cb(::utils::jsonResponseStr("{}"));
                     return;
                 }
                 count = current[0]["likes_count"].as<int>();
@@ -717,8 +701,9 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                         auto lr = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') AS avatar_uri FROM merchants WHERE id=$1", me);
                         if (!lr.empty()) { likerName = lr[0]["name"].as<std::string>(); likerAvatar = lr[0]["avatar_uri"].as<std::string>(); }
                     } catch (...) {}
-                Json::Value lx; lx["reel_id"]=reelId; lx["actor_id"]=me; lx["actor_name"]=likerName; lx["actor_avatar"]=likerAvatar;
-                    pushNotification(ownerId, "إعجاب جديد ❤️", likerName + " أعجب بـ ريلزك", "like", ::utils::jsonString(lx));
+                ::utils::JsonBuilder lxB;
+                    lxB.beginObj().strField("reel_id",reelId).strField("actor_id",me).strField("actor_name",likerName).strField("actor_avatar",likerAvatar).endObj();
+                    pushNotification(ownerId, "إعجاب جديد ❤️", likerName + " أعجب بـ ريلزك", "like", lxB.take());
                 }
             }
         }
@@ -728,14 +713,12 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
             // No version bump on like toggle: would invalidate the entire
             // feed cache for a one-row count change (TTL bounds staleness).
         }
-        Json::Value out;
-        out["likes_count"] = count;
-        out["liked"] = liked;
-        cb(::utils::jsonResponse(out));
+        ::utils::JsonBuilder out;
+        out.beginObj().intField("likes_count", count).boolField("liked", liked).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
         LOG_ERROR << "SocialController::likeReelBlocking failed: " << e.what();
-        Json::Value err; err["error"] = "internal_error";
-        auto r = ::utils::jsonResponse(err);
+        auto r = ::utils::jsonError("internal_error");
         r->setStatusCode(k500InternalServerError);
         cb(r);
     }
@@ -782,35 +765,35 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
              // account_type is NOT NULL (migration 49): matching the bare column
              // lets the partial index idx_merchants_professional_created apply.
              " FROM merchants WHERE is_banned=FALSE AND account_type='professional' ORDER BY created_at DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit), offset);
-        Json::Value arr(Json::arrayValue);
+        ::utils::JsonBuilder out;
+        out.beginObj().key("users").beginArr();
+        int usersCount = 0;
         for (auto &row : res) {
-            Json::Value m;
-            m["id"]=row["id"].as<std::string>();
-            m["name"]=row["name"].as<std::string>();
-            const bool isSelf = (m["id"].asString() == me);
+            const std::string rowId = row["id"].as<std::string>();
+            const bool isSelf = (rowId == me);
+            out.beginObj().strField("id", rowId).strField("name", row["name"].as<std::string>());
             if (isSelf) {
-                try { m["email"]=row["email"].as<std::string>(); } catch (...) {}
-                try { m["phone"]=row["phone"].as<std::string>(); } catch (...) {}
+                try { out.strField("email", row["email"].as<std::string>()); } catch (...) {}
+                try { out.strField("phone", row["phone"].as<std::string>()); } catch (...) {}
             }
-            try { m["avatar_uri"]=row["avatar_uri"].as<std::string>(); } catch (...) {}
-            try { m["cover_uri"]=row["cover_uri"].as<std::string>(); } catch (...) {}
-            try { m["account_type"]=row["account_type"].as<std::string>(); } catch (...) { m["account_type"]="professional"; }
-            try { m["store_description"]=row["store_description"].as<std::string>(); } catch (...) {}
-            try { m["store_address"]=row["store_address"].as<std::string>(); } catch (...) {}
-            try { m["followers_count"]=row["followers_count"].as<int>(); } catch (...) { m["followers_count"]=0; }
-            try { m["products_count"]=row["products_count"].as<int>(); } catch (...) { m["products_count"]=0; }
-            try { m["reels_count"]=row["reels_count"].as<int>(); } catch (...) { m["reels_count"]=0; }
-            try { m["is_verified"]=row["is_verified"].as<bool>(); } catch (...) { try { m["is_verified"]=row["is_verified"].as<std::string>()=="t"||row["is_verified"].as<std::string>()=="true"||row["is_verified"].as<std::string>()=="1"; } catch (...) { m["is_verified"]=false; } }
-            try { m["has_subscription"]=row["has_subscription"].as<bool>(); } catch (...) { try { m["has_subscription"]=row["has_subscription"].as<std::string>()=="t"||row["has_subscription"].as<std::string>()=="true"||row["has_subscription"].as<std::string>()=="1"; } catch (...) { m["has_subscription"]=false; } }
-            arr.append(m);
+            try { out.strField("avatar_uri", row["avatar_uri"].as<std::string>()); } catch (...) {}
+            try { out.strField("cover_uri", row["cover_uri"].as<std::string>()); } catch (...) {}
+            try { out.strField("account_type", row["account_type"].as<std::string>()); } catch (...) { out.strField("account_type", "professional"); }
+            try { out.strField("store_description", row["store_description"].as<std::string>()); } catch (...) {}
+            try { out.strField("store_address", row["store_address"].as<std::string>()); } catch (...) {}
+            try { out.intField("followers_count", row["followers_count"].as<int>()); } catch (...) { out.intField("followers_count", 0); }
+            try { out.intField("products_count", row["products_count"].as<int>()); } catch (...) { out.intField("products_count", 0); }
+            try { out.intField("reels_count", row["reels_count"].as<int>()); } catch (...) { out.intField("reels_count", 0); }
+            try { out.boolField("is_verified", row["is_verified"].as<bool>()); } catch (...) { bool v=false; try { v = row["is_verified"].as<std::string>()=="t"||row["is_verified"].as<std::string>()=="true"||row["is_verified"].as<std::string>()=="1"; } catch (...) { v=false; } out.boolField("is_verified", v); }
+            try { out.boolField("has_subscription", row["has_subscription"].as<bool>()); } catch (...) { bool v=false; try { v = row["has_subscription"].as<std::string>()=="t"||row["has_subscription"].as<std::string>()=="true"||row["has_subscription"].as<std::string>()=="1"; } catch (...) { v=false; } out.boolField("has_subscription", v); }
+            out.endObj();
+            ++usersCount;
         }
-        Json::Value out; out["users"]=arr; out["count"]=(int)arr.size();
-        out["page"]=page; out["limit"]=limit;
-        cb(::utils::jsonResponse(out));
+        out.endArr().intField("count", usersCount).intField("page", page).intField("limit", limit).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
         LOG_ERROR << "SocialController::listMerchantsBlocking failed: " << e.what();
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
 void SocialController::deleteNotification(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
@@ -825,26 +808,23 @@ void SocialController::deleteNotificationBlocking(const HttpRequestPtr& req, std
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) {
-        Json::Value e; e["error"]="invalid_id";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+        auto r = ::utils::jsonError("invalid_id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "deleteNotificationBlocking")) return;
         auto res = db->execSqlSync("DELETE FROM notifications WHERE id=$1 AND user_id=$2 RETURNING id", id, me);
         if (res.empty()) {
-            Json::Value e; e["error"]="not_found";
-            auto r=::utils::jsonResponse(e); r->setStatusCode(k404NotFound); cb(r); return;
+            auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); cb(r); return;
         }
-        Json::Value out; out["ok"]=true;
-        cb(::utils::jsonResponse(out));
+        ::utils::JsonBuilder out;
+        out.beginObj().boolField("ok", true).endObj();
+        cb(::utils::jsonResponse(std::move(out)));
     } catch (const std::exception& e) {
         LOG_ERROR << "SocialController::deleteNotificationBlocking failed: " << e.what();
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     } catch (...) {
         LOG_ERROR << "SocialController::deleteNotificationBlocking failed (unknown)";
-        Json::Value err; err["error"]="internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r);
     }
 }
