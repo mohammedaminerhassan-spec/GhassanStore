@@ -212,6 +212,10 @@ fun LoginScreen(
         else -> null
     }
     val scrollState = rememberScrollState()
+    // Entrance: the auth card rises/fades in once when the screen appears
+    // (right after the splash hands over to composition).
+    var cardVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { cardVisible = true }
     Box(modifier = Modifier.fillMaxSize()) {
         Image(
             painter = painterResource(id = R.drawable.auth_background),
@@ -245,11 +249,27 @@ fun LoginScreen(
                     .padding(horizontal = 20.dp, vertical = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                AnimatedVisibility(
+                    visible = cardVisible,
+                    enter = fadeIn(animationSpec = tween(520)) +
+                        slideInVertically(
+                            initialOffsetY = { it / 3 },
+                            animationSpec = tween(620, easing = FastOutSlowInEasing)
+                        ) +
+                        scaleIn(
+                            initialScale = 0.97f,
+                            animationSpec = tween(620, easing = FastOutSlowInEasing)
+                        ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                // Glass card: translucent so the storefront photo shows
+                // through, with a soft light border + elevation for depth.
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(AppRadius.xl),
-                    color = com.example.ui.theme.DarkAppColors.surface.copy(alpha = 0.95f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, com.example.ui.theme.DarkAppColors.border.copy(alpha = 0.7f))
+                    color = Color(0x730D0A20),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                    shadowElevation = 12.dp
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
@@ -455,6 +475,7 @@ fun LoginScreen(
                                 onOpenPolicy = { onOpenPrivacy() }
                             )
                     }
+                }
                 }
                 Spacer(modifier = Modifier.height(30.dp))
             }
