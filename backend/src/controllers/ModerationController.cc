@@ -256,19 +256,19 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
                         }
                     }
                     auto rls = db->execSqlSync(
-                        "SELECT description, views, likes FROM reels WHERE merchant_id=$1 AND is_deleted=false "
+                        "SELECT description, views_count, likes_count FROM reels WHERE merchant_id=$1 AND is_deleted=false "
                         "ORDER BY date_added DESC LIMIT 8", uid);
                     if (!rls.empty()) {
                         dbCtx += " | MyReels:";
                         for (const auto& rl : rls) {
                             dbCtx += " [" + rl["description"].as<std::string>().substr(0, 50)
-                                  + " v:" + std::to_string(rl["views"].as<long long>())
-                                  + " l:" + std::to_string(rl["likes"].as<int>()) + "]";
+                                  + " v:" + std::to_string(rl["views_count"].as<long long>())
+                                  + " l:" + std::to_string(rl["likes_count"].as<int>()) + "]";
                         }
                     }
                     try {
                         auto ords = db->execSqlSync(
-                            "SELECT COUNT(*) AS cnt, COALESCE(SUM(total_price),0) AS rev FROM orders WHERE seller_id=$1", uid);
+                            "SELECT COUNT(*) AS cnt, COALESCE(SUM(total_price),0) AS rev FROM orders WHERE merchant_id=$1", uid);
                         if (!ords.empty()) {
                             dbCtx += " | Orders:" + std::to_string(ords[0]["cnt"].as<long long>())
                                   + " Rev:" + std::to_string(ords[0]["rev"].as<double>());
