@@ -11,8 +11,6 @@ import com.example.data.database.ProductEntity
 import javax.inject.Inject
 import com.example.domain.model.ai.*
 import com.example.domain.repository.ai.IAiProductAnalysisRepository
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -24,7 +22,6 @@ class AiProductAnalysisRepositoryImpl(
     private val localProductsProvider: (suspend () -> List<ProductEntity>)? = null
 ) : IAiProductAnalysisRepository {
     private val TAG = "AiProductAnalysisRepo"
-    private val moshi = Moshi.Builder().add(KotlinJsonAdapterFactory()).build()
     private fun analysisCacheKey(productId: String) = "analysis_v2_$productId"
     override suspend fun analyzeProduct(product: ProductEntity): Result<ProductAnalysisResult> {
         return try {

@@ -67,6 +67,10 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CERT_PINS", "\"$certPins\"")
     }
+    androidResources {
+        // Strip unused translations bundled by Play Services / AndroidX / Material.
+        localeFilters += listOf("en", "ar", "fr")
+    }
     signingConfigs {
         create("release") {
             val customPath = project.findProperty("KEYSTORE_PATH")?.toString()
@@ -335,7 +339,6 @@ dependencies {
   implementation(libs.firebase.messaging)
   implementation(libs.firebase.auth)
   implementation(libs.firebase.crashlytics)
-  implementation(libs.firebase.crashlytics.ndk)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services.auth)
   implementation(libs.googleid)
@@ -345,7 +348,6 @@ dependencies {
   implementation(libs.camera.camera2)
   implementation(libs.camera.lifecycle)
   implementation(libs.camera.view)
-  implementation(libs.mlkit.barcode.scanning)
   implementation(libs.zxing.core)
   implementation(libs.osmdroid)
   implementation(libs.play.services.location)

@@ -14,16 +14,16 @@ inline drogon::orm::DbClientPtr resolveDb() {
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
 }
 inline drogon::HttpResponsePtr errorResponse(drogon::HttpStatusCode code, const char* token) {
-    Json::Value e;
-    e["error"] = token;
-    auto r = ::utils::jsonResponse(e);
+    ::utils::JsonBuilder b(128);
+    b.beginObj().strField("error", token ? token : "").endObj();
+    auto r = ::utils::jsonResponseStr(b.take());
     r->setStatusCode(code);
     return r;
 }
 inline drogon::HttpResponsePtr errorResponse(drogon::HttpStatusCode code, const std::string& token) {
-    Json::Value e;
-    e["error"] = token;
-    auto r = ::utils::jsonResponse(e);
+    ::utils::JsonBuilder b(128 + token.size());
+    b.beginObj().strField("error", token).endObj();
+    auto r = ::utils::jsonResponseStr(b.take());
     r->setStatusCode(code);
     return r;
 }

@@ -19,8 +19,9 @@ std::string userId(const HttpRequestPtr& req) {
     return g_jwt->verifyAccessToken(a.substr(7));
 }
 HttpResponsePtr err(HttpStatusCode code, const char* msg) {
-    Json::Value e; e["error"] = msg;
-    auto r = ::utils::jsonResponse(e); r->setStatusCode(code); return r;
+    ::utils::JsonBuilder b(128);
+    b.beginObj().strField("error", msg ? msg : "").endObj();
+    auto r = ::utils::jsonResponseStr(b.take()); r->setStatusCode(code); return r;
 }
 long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(

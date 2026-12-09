@@ -57,12 +57,10 @@
 -keep class * extends androidx.room.Migration { *; }
 
 # -----------------------------------------------------------------------------
-# Dependency Injection (Hilt/Dagger)
+# Dependency Injection (Hilt/Dagger) - consumer rules handle required keeps
 # -----------------------------------------------------------------------------
 -dontwarn dagger.hilt.**
 -dontwarn javax.inject.**
--keep class dagger.hilt.** { *; }
--keep class javax.inject.** { *; }
 -keep class * extends dagger.hilt.android.internal.managers.ViewComponentManager$FragmentContextWrapper { *; }
 -keep @dagger.hilt.android.lifecycle.HiltViewModel class * { *; }
 -keep class * extends androidx.lifecycle.ViewModel { *; }
@@ -108,22 +106,15 @@
 -keep class io.agora.rtc.** { *; }
 -dontwarn io.agora.**
 
-# CameraX
+# CameraX (consumer rules handle required keeps)
 -dontwarn androidx.camera.**
--keep class androidx.camera.** { *; }
-
-# ML Kit Barcode
--dontwarn com.google.mlkit.**
--keep interface com.google.mlkit.vision.barcode.common.** { *; }
 
 # OSMDroid
 -dontwarn org.osmdroid.**
 -keep class org.osmdroid.** { *; }
 
-# Coil (Image Loading)
+# Coil (Image Loading - consumer rules handle required keeps)
 -dontwarn coil3.**
--keep class coil3.** { *; }
--keep class coil3.network.** { *; }
 
 # ZXing
 -dontwarn com.google.zxing.**
@@ -176,9 +167,3 @@
 # Keep BuildConfig
 # -----------------------------------------------------------------------------
 -keep class com.example.BuildConfig { *; }
-
-# -----------------------------------------------------------------------------
-# Keep R class
-# -----------------------------------------------------------------------------
--keep class com.example.R { *; }
--keep class com.example.R$* { *; }
