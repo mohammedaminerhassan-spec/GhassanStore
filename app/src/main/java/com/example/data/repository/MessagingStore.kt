@@ -1,4 +1,5 @@
 package com.example.data.repository
+import com.example.core.util.ServerTimestamp
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ShopDao
 import kotlinx.coroutines.Dispatchers
@@ -292,13 +293,12 @@ class MessagingStore(
         )
         localId
     }
-    suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto) {
+    /** Returns true when the message was newly inserted, false for a duplicate delivery. */
+    suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto): Boolean {
         val myId = session.currentUserValue()?.id
         val messageId = message.id.ifBlank { java.util.UUID.randomUUID().toString() }
-        if (shopDao.findMessageById(messageId) != null) return
-        val serverTs = message.createdAt.toLongOrNull()
-            ?: message.createdAt.toDoubleOrNull()?.toLong()
-            ?: System.currentTimeMillis()
+        if (shopDao.findMessageById(messageId) != null) return false
+        val serverTs = ServerTimestamp.parse(message.createdAt, System.currentTimeMillis())
         val msgEntity = com.example.data.database.MessageEntity(
             id = messageId,
             conversationId = conversationId,
@@ -331,7 +331,7 @@ class MessagingStore(
                 }.toString()
             } else ""
         )
-        shopDao.insertIncomingMessageAtomic(
+        return shopDao.insertIncomingMessageAtomic(
             entity = msgEntity,
             conversationId = conversationId,
             lastMessage = message.text.ifBlank { "📎 مرفق" },
@@ -361,7 +361,7 @@ class MessagingStore(
                     messageType = message.messageType,
                     mediaUrl = message.mediaUrl,
                     isRead = message.isRead || message.senderId == myId,
-                    timestamp = message.createdAt?.toLongOrNull() ?: System.currentTimeMillis(),
+                    timestamp = ServerTimestamp.parse(message.createdAt, System.currentTimeMillis()),
                     status = "SENT",
                     conversationSeq = message.conversationSeq,
                     durationSeconds = message.durationSeconds,
@@ -433,7 +433,7 @@ class MessagingStore(
                     messageType = message.messageType,
                     mediaUrl = message.mediaUrl,
                     isRead = message.isRead || message.senderId == myId,
-                    timestamp = message.createdAt?.toLongOrNull() ?: System.currentTimeMillis(),
+                    timestamp = ServerTimestamp.parse(message.createdAt, System.currentTimeMillis()),
                     status = "SENT",
                     conversationSeq = message.conversationSeq,
                     durationSeconds = message.durationSeconds,

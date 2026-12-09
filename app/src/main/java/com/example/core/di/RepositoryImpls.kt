@@ -85,9 +85,8 @@ class MessageRepositoryImpl(
         shopRepository.markConversationAsRead(conversationId)
         return Result.Success(Unit)
     }
-    override suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto): Result<Unit> {
-        shopRepository.saveIncomingMessage(conversationId, message)
-        return Result.Success(Unit)
+    override suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto): Result<Boolean> {
+        return Result.Success(shopRepository.saveIncomingMessage(conversationId, message))
     }
     override fun getConversation(conversationId: String) = shopRepository.getConversation(conversationId)
     override fun getMessages(conversationId: String) = shopRepository.getMessages(conversationId)

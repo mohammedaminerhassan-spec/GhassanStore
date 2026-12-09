@@ -9,7 +9,8 @@
 namespace utils {
 class JwtUtil {
 public:
-    explicit JwtUtil(std::string secret);
+    JwtUtil(std::string secret, std::string issuer = "ghassanstore",
+            std::string audience = "ghassanstore-api");
     ~JwtUtil();
     std::string generateAccessToken(const std::string& userId, const std::string& email);
     std::string generateRefreshToken(const std::string& userId);
@@ -20,8 +21,12 @@ public:
     static const std::string kIssuer;
     static const std::string kAudience;
     const std::string& getSecret() const { return secret_; }
+    const std::string& getIssuer() const { return issuer_; }
+    const std::string& getAudience() const { return audience_; }
 private:
     std::string secret_;
+    std::string issuer_;
+    std::string audience_;
     struct VerifyCacheEntry {
         std::string uid;
         long expSec{0};

@@ -363,7 +363,7 @@ class ShopViewModel @Inject constructor(
                         merchantId = dto.merchantId,
                         merchantName = dto.merchantName,
                         merchantAvatar = dto.merchantAvatar,
-                        isVisible = dto.isVisible,
+                        isVisible = dto.isVisible ?: true,
                         dateAdded = if (dto.dateAdded != 0L) dto.dateAdded else System.currentTimeMillis()
                     ).resolved()
                 )

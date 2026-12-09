@@ -8,6 +8,7 @@ object DeepLinkManager {
         data class Reel(val reelId: String) : Target()
         data class Product(val productId: String) : Target()
         data class Chat(val conversationId: String) : Target()
+        object Orders : Target()
     }
     private val _pending = MutableStateFlow<Target?>(null)
     val pending: StateFlow<Target?> = _pending.asStateFlow()

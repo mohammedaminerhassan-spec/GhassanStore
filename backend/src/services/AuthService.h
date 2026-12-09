@@ -26,7 +26,7 @@ public:
     static bool hasRefreshFamilyColumn();
     static std::string jtiOf(const std::string& token);
     bool revokeRefreshToken(const std::string& token);
-    struct RefreshResult { std::string accessToken; std::string refreshToken; bool ok=false; };
+    struct RefreshResult { std::string accessToken; std::string refreshToken; std::string userId; bool ok=false; };
     RefreshResult refreshAccessRotating(const std::string& refreshToken);
     bool verifyGoogleIdToken(const std::string& idToken, std::string& outEmail);
     bool verifyGoogleIdToken(const std::string& idToken, std::string& outEmail, std::string& outSubject);

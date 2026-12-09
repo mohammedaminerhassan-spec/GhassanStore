@@ -24,30 +24,42 @@ class AgoraCallManager(
     private val appContext = context.applicationContext
     private var engine: RtcEngine? = null
     var listener: Listener? = null
+
+    companion object {
+        // RtcEngine.create() is a process-wide singleton: the FIRST config's
+        // event handler wins and later handlers are ignored. Register ONE
+        // stable handler that always dispatches to the currently active
+        // call's listener instead of a fresh handler per manager that the
+        // engine silently discards (later calls' callbacks used to go to the
+        // first, already-disposed screen).
+        @Volatile private var active: AgoraCallManager? = null
+        private val sharedHandler = object : IRtcEngineEventHandler() {
+            override fun onJoinChannelSuccess(channel: String, uid: Int, elapsed: Int) {
+                active?.listener?.onJoined()
+            }
+            override fun onUserJoined(uid: Int, elapsed: Int) {
+                active?.listener?.onRemoteUserJoined(uid)
+            }
+            override fun onUserOffline(uid: Int, reason: Int) {
+                active?.listener?.onRemoteUserOffline(uid)
+            }
+            override fun onError(err: Int) {
+                active?.listener?.onError(err)
+            }
+        }
+    }
+
     fun join() {
         if (appId.isBlank()) {
             listener?.onError(Constants.ERR_INVALID_APP_ID)
             return
         }
-        val handler = object : IRtcEngineEventHandler() {
-            override fun onJoinChannelSuccess(channel: String, uid: Int, elapsed: Int) {
-                listener?.onJoined()
-            }
-            override fun onUserJoined(uid: Int, elapsed: Int) {
-                listener?.onRemoteUserJoined(uid)
-            }
-            override fun onUserOffline(uid: Int, reason: Int) {
-                listener?.onRemoteUserOffline(uid)
-            }
-            override fun onError(err: Int) {
-                listener?.onError(err)
-            }
-        }
+        active = this
         engine = try {
             val config = RtcEngineConfig().apply {
                 mContext = appContext
                 mAppId = appId
-                mEventHandler = handler
+                mEventHandler = sharedHandler
             }
             RtcEngine.create(config)
         } catch (e: Exception) {
@@ -98,6 +110,7 @@ class AgoraCallManager(
         engine?.switchCamera()
     }
     fun leave() {
+        if (active === this) active = null
         val eng = engine
         engine = null
         if (eng == null) return

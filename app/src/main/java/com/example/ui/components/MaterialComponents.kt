@@ -11,7 +11,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.focus.onFocusEvent
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -119,6 +125,7 @@ fun gsTextFieldColors(isError: Boolean = false): TextFieldColors =
         focusedTrailingIconColor = LocalAppColors.current.onSurfaceMuted,
         unfocusedTrailingIconColor = LocalAppColors.current.onSurfaceMuted
     )
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GsTextField(
     value: String,
@@ -141,10 +148,16 @@ fun GsTextField(
     maxLines: Int = 1,
     keyboardOptions: androidx.compose.foundation.text.KeyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default
 ) {
+    // Scroll the focused field above the keyboard (WhatsApp-style): without
+    // bringIntoView, imePadding alone leaves the field hidden under the IME.
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth().heightIn(min = minHeight),
+        modifier = modifier.fillMaxWidth().heightIn(min = minHeight)
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
         label = label?.let { { Text(text = it, color = LocalAppColors.current.onSurfaceMuted, fontSize = 13.sp) } },
         placeholder = placeholder?.let { { Text(text = it, color = LocalAppColors.current.onSurfaceMuted.copy(alpha = 0.6f)) } },
         leadingIcon = leadingIcon?.let { { Icon(imageVector = it, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted) } },

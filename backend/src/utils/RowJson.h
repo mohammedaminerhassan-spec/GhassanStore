@@ -276,6 +276,35 @@ class RowJson
         }
     }
 
+    // Insert a database jsonb text value verbatim (it is already JSON).
+    // Only for columns declared jsonb in the schema — never for free-text
+    // input. Falls back when absent or not object/array shaped.
+    void rawJsonField(const char *k, const drogon::orm::Row &r, const char *col, const char *fallbackJson)
+    {
+        const auto &f = r[col];
+        key(k);
+        if (f.isNull())
+        {
+            out_.append(fallbackJson);
+            return;
+        }
+        try
+        {
+            const std::string &v = f.as<std::string>();
+            const auto first = v.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos || (v[first] != '[' && v[first] != '{'))
+            {
+                out_.append(fallbackJson);
+                return;
+            }
+            out_.append(v);
+        }
+        catch (...)
+        {
+            out_.append(fallbackJson);
+        }
+    }
+
     // The old code emitted the key only when the column was present, so a
     // missing date_added produced an object without that key at all.
     void boolField(const char *k, bool v)

@@ -16,6 +16,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,7 +54,7 @@ import com.example.ui.theme.BrandLight
 import com.example.ui.viewmodel.AuthViewModel
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ProfessionalModeScreen(
     authViewModel: AuthViewModel = hiltViewModel(),
@@ -61,10 +66,14 @@ fun ProfessionalModeScreen(
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
 
-    var showSetupCard by remember { mutableStateOf(false) }
+    var showSetupCard by remember(user?.id) { mutableStateOf(user?.isProfessional == true) }
     var showWelcomeDialog by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
+    var nameError by remember { mutableStateOf<String?>(null) }
+    val scrollState = rememberScrollState()
+    val nameFocusRequester = androidx.compose.ui.focus.FocusRequester()
 
     var storeName by remember(user?.id) { mutableStateOf(user?.name.orEmpty()) }
     var storeDescription by remember(user?.id) { mutableStateOf(user?.storeDescription.orEmpty()) }
@@ -152,6 +161,39 @@ fun ProfessionalModeScreen(
         }
     }
 
+    fun submitForm() {
+        if (storeName.trim().length < 2) {
+            nameError = Localization.getString("pro_store_name_required", lang)
+            scope.launch {
+                scrollState.animateScrollTo(0)
+                try { nameFocusRequester.requestFocus() } catch (_: Exception) {}
+            }
+            return
+        }
+        nameError = null
+        isSubmitting = true
+        scope.launch {
+            val result = authViewModel.activateProfessionalMode(
+                storeName = storeName,
+                storeDescription = storeDescription,
+                storeAddress = storeAddress,
+                avatarUri = avatarUri,
+                coverUri = coverUri
+            )
+            isSubmitting = false
+            result.fold(
+                onSuccess = { showWelcomeDialog = true },
+                onFailure = {
+                    Toast.makeText(
+                        context,
+                        Localization.getString("error_network", lang),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            )
+        }
+    }
+
     Scaffold(
         containerColor = Color.Black,
         topBar = {
@@ -177,20 +219,22 @@ fun ProfessionalModeScreen(
             )
         },
         bottomBar = {
-            if (!showSetupCard) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.Black)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 14.dp)
-                ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+            ) {
+                if (!showSetupCard) {
                     Button(
                         onClick = {
-                            if (alreadyPro) {
-                                showSetupCard = true
-                            } else {
-                                showSetupCard = true
+                            showSetupCard = true
+                            scope.launch {
+                                scrollState.animateScrollTo(0)
+                                kotlinx.coroutines.delay(350)
+                                try { nameFocusRequester.requestFocus() } catch (_: Exception) {}
                             }
                         },
                         modifier = Modifier
@@ -212,6 +256,31 @@ fun ProfessionalModeScreen(
                             fontSize = 16.sp
                         )
                     }
+                } else {
+                    Button(
+                        enabled = !isSubmitting,
+                        onClick = { submitForm() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Brand)
+                    ) {
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Text(
+                                text = Localization.getString("pro_mode_switch_btn", lang),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -221,18 +290,21 @@ fun ProfessionalModeScreen(
                 .fillMaxSize()
                 .background(Color.Black)
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState()),
+                .imePadding()
+                .verticalScroll(scrollState),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.professional_mode_banner),
-                contentDescription = Localization.getString("pro_mode_title", lang),
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(210.dp)
-                    .padding(horizontal = 12.dp)
-            )
+            AnimatedVisibility(visible = !showSetupCard, enter = fadeIn(), exit = fadeOut()) {
+                Image(
+                    painter = painterResource(id = R.drawable.professional_mode_banner),
+                    contentDescription = Localization.getString("pro_mode_title", lang),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(210.dp)
+                        .padding(horizontal = 12.dp)
+                )
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -279,20 +351,12 @@ fun ProfessionalModeScreen(
                 ) + fadeIn(),
                 exit = slideOutVertically() + fadeOut()
             ) {
-                Surface(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    color = Color(0xFF111116),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF27273A))
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
                         Text(
                             text = Localization.getString("pro_setup_card_title", lang),
                             color = Color.White,
@@ -355,10 +419,15 @@ fun ProfessionalModeScreen(
 
                         OutlinedTextField(
                             value = storeName,
-                            onValueChange = { storeName = it },
+                            onValueChange = { storeName = it; nameError = null },
                             label = { Text(Localization.getString("pro_store_name_label", lang)) },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            isError = nameError != null,
+                            supportingText = nameError?.let { { Text(it, color = MaterialTheme.colorScheme.error) } },
+                            modifier = Modifier.fillMaxWidth()
+                                .bringIntoViewRequester(bringIntoViewRequester)
+                                .focusRequester(nameFocusRequester)
+                                .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
@@ -376,7 +445,9 @@ fun ProfessionalModeScreen(
                             label = { Text(Localization.getString("pro_store_desc_label", lang)) },
                             minLines = 2,
                             maxLines = 4,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth()
+                                .bringIntoViewRequester(bringIntoViewRequester)
+                                .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
@@ -394,7 +465,9 @@ fun ProfessionalModeScreen(
                             label = { Text(Localization.getString("pro_store_location_label", lang)) },
                             leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null, tint = BrandLight) },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth()
+                                .bringIntoViewRequester(bringIntoViewRequester)
+                                .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
@@ -405,63 +478,7 @@ fun ProfessionalModeScreen(
                                 unfocusedLabelColor = Color(0xFF9CA3AF)
                             )
                         )
-
-                        Button(
-                            enabled = !isSubmitting,
-                            onClick = {
-                                if (storeName.trim().length < 2) {
-                                    Toast.makeText(
-                                        context,
-                                        Localization.getString("pro_store_name_required", lang),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    return@Button
-                                }
-                                isSubmitting = true
-                                scope.launch {
-                                    val result = authViewModel.activateProfessionalMode(
-                                        storeName = storeName,
-                                        storeDescription = storeDescription,
-                                        storeAddress = storeAddress,
-                                        avatarUri = avatarUri,
-                                        coverUri = coverUri
-                                    )
-                                    isSubmitting = false
-                                    result.fold(
-                                        onSuccess = { showWelcomeDialog = true },
-                                        onFailure = {
-                                            Toast.makeText(
-                                                context,
-                                                Localization.getString("error_network", lang),
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Brand)
-                        ) {
-                            if (isSubmitting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = Color.White,
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Text(
-                                    text = Localization.getString("pro_mode_switch_btn", lang),
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
-                                )
-                            }
-                        }
                     }
-                }
             }
             Spacer(modifier = Modifier.height(24.dp))
         }

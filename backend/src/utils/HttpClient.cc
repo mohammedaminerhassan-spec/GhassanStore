@@ -2,6 +2,7 @@
 #include <mutex>
 namespace utils {
 std::once_flag HttpClient::initFlag_;
+thread_local char g_curlErrBuf[CURL_ERROR_SIZE];
 size_t HttpClient::writeCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
     auto* str = static_cast<std::string*>(userdata);
     size_t chunk = size * nmemb;
@@ -29,7 +30,15 @@ void HttpClient::applyCommon(CURL* curl, long timeoutSec) {
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(timeoutSec));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 5L);
+    // 15s, not 5s: LLM providers legitimately take 5-10s before the first
+    // body byte (time-to-first-token). A 5s low-speed window aborted those
+    // requests with CURLE_OPERATION_TIMEDOUT (HTTP 0) even though the
+    // provider was healthy — Gemini moderation failed exactly this way.
+    // Scale with the caller's budget: a 60s video-moderation POST must not
+    // be aborted by a 15s low-speed window while the provider thinks.
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, timeoutSec > 15L ? timeoutSec : 15L);
+    g_curlErrBuf[0] = '\0';
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, g_curlErrBuf);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
@@ -64,7 +73,11 @@ HttpClient::Response HttpClient::perform(CURL* curl, Response&& res) {
 #endif
     } else {
         res.code = 0;
-        res.error = curl_easy_strerror(code);
+        // Prefer libcurl's detailed error buffer (e.g. "Operation timed out
+        // after 5000 milliseconds with 0 bytes received") over the generic
+        // strerror text — callers log this, and the detail is what makes
+        // transport failures diagnosable from logs alone.
+        res.error = g_curlErrBuf[0] ? std::string(g_curlErrBuf) : curl_easy_strerror(code);
         res.body.clear();
     }
     return std::move(res);

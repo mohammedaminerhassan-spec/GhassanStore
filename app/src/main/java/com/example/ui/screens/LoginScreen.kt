@@ -86,12 +86,13 @@ fun LoginScreen(
     val error by authViewModel.error.collectAsStateWithLifecycle()
     // rememberSaveable so a rotation/process recreation does not wipe the form.
     var email by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    // Passwords use plain remember: saved-state bundles are persisted to disk.
+    var password by remember { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var isSignupMode by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
     var phone by rememberSaveable { mutableStateOf("") }
-    var confirmPassword by rememberSaveable { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var showConfirmPassword by rememberSaveable { mutableStateOf(false) }
     var agreedToPolicy by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current

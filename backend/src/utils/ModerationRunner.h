@@ -1,7 +1,7 @@
 #pragma once
 #include "Globals.h"
 #include "WorkerPools.h"
-#include "../services/GroqService.h"
+#include "../services/AiService.h"
 #include <trantor/utils/Logger.h>
 #include <chrono>
 #include <functional>
@@ -41,7 +41,7 @@ inline services::ModerationResult moderateOnPool(const std::string& title,
                                                  const std::string& language,
                                                  long providerTimeoutSeconds,
                                                  int waitSeconds) {
-    if (!g_groq) {
+    if (!g_ai) {
         services::ModerationResult out;
         out.providerFailed = true;
         out.reason = "moderation provider unavailable";
@@ -50,7 +50,7 @@ inline services::ModerationResult moderateOnPool(const std::string& title,
     auto slot = std::make_shared<services::ModerationResult>();
     const bool done = runOnModerationPool(
         [title, category, description, language, providerTimeoutSeconds, slot]() {
-            *slot = g_groq->moderate(title, category, description, language, providerTimeoutSeconds);
+            *slot = g_ai->moderate(title, category, description, language, providerTimeoutSeconds);
         },
         waitSeconds);
     if (done) return *slot;
@@ -68,7 +68,7 @@ inline services::ModerationResult moderateOnPool(const std::string& title,
 //
 // With this helper the pattern becomes:
 //   chatPool lambda -> moderateOnPoolAsync(cb) -> returns immediately
-//   moderationPool  -> does Groq call -> cb(result)  [on moderationPool thread]
+//   moderationPool  -> does AI call -> cb(result)  [on moderationPool thread]
 //   cb enqueues next step back to chatPool (or criticalPool) as needed
 //
 // Usage: call from a chatPool lambda. In your callback, avoid calling back
@@ -82,11 +82,11 @@ inline bool moderateOnPoolAsync(
     std::function<void(services::ModerationResult)> callback)
 {
     if (!callback) return false;
-    if (!g_groq) {
+    if (!g_ai) {
         services::ModerationResult out;
         out.providerFailed = true;
         out.reason = "moderation provider unavailable";
-        // g_groq == nullptr is a startup misconfiguration, not a runtime
+        // g_ai == nullptr is a startup misconfiguration, not a runtime
         // latency concern -- deliver the result inline.
         try { callback(std::move(out)); } catch (...) {}
         return true;
@@ -96,7 +96,7 @@ inline bool moderateOnPoolAsync(
         [title, category, description, language, providerTimeoutSeconds, cbPtr]() mutable {
             services::ModerationResult result;
             try {
-                result = g_groq->moderate(title, category, description, language,
+                result = g_ai->moderate(title, category, description, language,
                                           providerTimeoutSeconds);
             } catch (const std::exception& e) {
                 LOG_WARN << "moderateOnPoolAsync task failed: " << e.what();

@@ -129,7 +129,20 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
                 defaultValue
             }
         }
-        return try { uiPrefs.getString(key, defaultValue) } catch (_: Exception) { defaultValue }
+        // Non-critical PII (email/phone/name): migrate any legacy plaintext
+        // copy into the secure store on first read so it does not sit in
+        // uiPrefs forever. On migration failure keep serving the legacy value
+        // (availability) and retry on the next launch.
+        return try {
+            val legacy = uiPrefs.getString(key, null) ?: return defaultValue
+            try {
+                val secure = securePrefsOrThrow(key)
+                if (secure.edit().putString(key, legacy).commit()) {
+                    uiPrefs.edit().remove(key).commit()
+                }
+            } catch (_: Exception) { /* retry migration next launch */ }
+            legacy
+        } catch (_: Exception) { defaultValue }
     }
     fun putBoolean(key: String, value: Boolean) {
         if (isUiOnlyKey(key)) {

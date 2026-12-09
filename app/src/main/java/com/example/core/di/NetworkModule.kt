@@ -15,7 +15,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.runBlocking
-import kotlin.concurrent.withLock
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Authenticator
 import okhttp3.CertificatePinner
 import okhttp3.ConnectionPool
@@ -30,11 +30,11 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.locks.ReentrantLock
+import kotlinx.coroutines.sync.Mutex
 import javax.inject.Named
 import javax.inject.Singleton
 internal object TokenRefreshLock {
-    val lock = ReentrantLock()
+    val lock = Mutex()
 }
 
 internal object RefreshFailFast {

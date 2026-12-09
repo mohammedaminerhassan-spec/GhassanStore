@@ -165,14 +165,20 @@ object FFmpegEngine {
                     var progressJob: kotlinx.coroutines.Job? = null
                     val listener = object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                            progressJob?.cancel()
-                            pollScope.cancel()
-                            if (outputFile.exists() && outputFile.length() > 0L) {
-                                if (onProgress != null) onProgress(1f)
-                                if (cont.isActive) cont.resume(Result.success(Unit))
-                            } else {
-                                if (outputFile.exists()) outputFile.delete()
-                                if (cont.isActive) cont.resume(Result.failure(Exception("Transform produced empty output")))
+                            // Listener callbacks run on the Transformer thread:
+                            // nothing may escape them, or the process dies at
+                            // 100% with no completion handling at all.
+                            try {
+                                progressJob?.cancel()
+                                pollScope.cancel()
+                                if (outputFile.exists() && outputFile.length() > 0L) {
+                                    if (onProgress != null) onProgress(1f)
+                                    if (cont.isActive) cont.resume(Result.success(Unit))
+                                } else {
+                                    if (outputFile.exists()) outputFile.delete()
+                                    if (cont.isActive) cont.resume(Result.failure(Exception("Transform produced empty output")))
+                                }
+                            } catch (_: Throwable) {
                             }
                         }
                         override fun onError(
@@ -180,12 +186,15 @@ object FFmpegEngine {
                             exportResult: ExportResult,
                             exportException: ExportException
                         ) {
-                            progressJob?.cancel()
-                            pollScope.cancel()
-                            if (outputFile.exists()) outputFile.delete()
-                            if (cont.isActive) cont.resume(
-                                Result.failure(Exception("Transform failed: ${exportException.message ?: "unknown"}"))
-                            )
+                            try {
+                                progressJob?.cancel()
+                                pollScope.cancel()
+                                if (outputFile.exists()) outputFile.delete()
+                                if (cont.isActive) cont.resume(
+                                    Result.failure(Exception("Transform failed: ${exportException.message ?: "unknown"}"))
+                                )
+                            } catch (_: Throwable) {
+                            }
                         }
                     }
                     val built: Transformer = try {

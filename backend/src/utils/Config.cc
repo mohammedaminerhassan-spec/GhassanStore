@@ -70,19 +70,6 @@ void Config::loadFromEnv() {
     c.agora.appCertificate = getEnv("AGORA_APP_CERTIFICATE", "");
     c.neonRealtime.apiUrl = getEnv("NEON_REALTIME_API_URL", "");
     c.neonRealtime.secret = getEnv("NEON_REALTIME_SECRET", "");
-    c.groq.assistantApiKey = getEnv("GROQ_ASSISTANT_API_KEY", "");
-    c.groq.moderationApiKey = getEnv("GROQ_MODERATION_API_KEY", "");
-    // Legacy deployments only define GROQ_API_KEY. Use it for whichever
-    // specific key is missing; the two dedicated keys are always preferred.
-    // No value is logged here (main.cc owns the startup warning).
-    const std::string legacyGroqKey = getEnv("GROQ_API_KEY", "");
-    if (!legacyGroqKey.empty()) {
-        if (c.groq.assistantApiKey.empty()) c.groq.assistantApiKey = legacyGroqKey;
-        if (c.groq.moderationApiKey.empty()) c.groq.moderationApiKey = legacyGroqKey;
-    }
-    c.groq.chatModel = getEnv("GROQ_CHAT_MODEL", "qwen/qwen3.8-27b");
-    c.groq.visionModel = getEnv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b");
-    c.groq.moderationModel = getEnv("GROQ_MODERATION_MODEL", "openai/gpt-oss-safeguard-20b");
     c.paypal.clientId = getEnv("PAYPAL_CLIENT_ID", "");
     c.paypal.secret = getEnv("PAYPAL_SECRET", "");
     c.paypal.mode = getEnv("PAYPAL_MODE", "sandbox");
@@ -160,20 +147,21 @@ void Config::validate() const {
         throw std::runtime_error("Database configuration incomplete");
     }
     if (c.database.password.empty() && c.isProd()) {
-        throw std::runtime_error("Database password required in production");
+        // DATABASE_URL carries its own credentials (e.g. Neon pooled URLs):
+        // the split POSTGRES_PASSWORD field is only required without it.
+        const char* dbUrl = std::getenv("DATABASE_URL");
+        if (!dbUrl || !*dbUrl) {
+            throw std::runtime_error("Database password required in production");
+        }
     }
     if (c.redis.password.empty() && c.isProd()) {
         throw std::runtime_error("Redis password required in production");
     }
-    if (c.fcm.projectId.empty() && c.isProd()) {
-        throw std::runtime_error("FCM_PROJECT_ID required in production");
-    }
-    if (c.groq.moderationApiKey.empty() && getEnv("GEMINI_API_KEY", "").empty() && c.isProd()) {
-        throw std::runtime_error("GEMINI_API_KEY or GROQ_MODERATION_API_KEY required in production");
-    }
-    if (c.paypal.clientId.empty() || c.paypal.secret.empty()) {
-        throw std::runtime_error("PayPal credentials incomplete");
-    }
+    // FCM / Gemini / PayPal are integrations, not core startup requirements:
+    // main.cc already warns loudly when they are unconfigured and the
+    // affected features degrade (push off, moderation fail-closed, payments
+    // disabled). Throwing here would turn an optional integration into a
+    // startup crash, so validate() stays fatal only for core config above.
     if (c.workerPools.cpuThreads < 1 || c.workerPools.cpuThreads > 32) {
         throw std::runtime_error("CPU_THREADS out of range");
     }

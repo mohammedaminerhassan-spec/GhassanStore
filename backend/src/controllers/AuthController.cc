@@ -459,11 +459,13 @@ void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const
             out["access_token"] = res.accessToken;
             out["refresh_token"] = res.refreshToken;
             try {
-                if (g_jwt) {
-                    const std::string uid = g_jwt->verifyAccessToken(res.accessToken);
+                // uid comes straight from the refresh result — no need to
+                // re-verify the token we just minted. Throttle the write:
+                // push-token liveness only needs day-level freshness.
+                if (!res.userId.empty()) {
                     auto db = g_db ? g_db : drogon::app().getDbClient();
-                    if (!uid.empty() && db) {
-                        db->execSqlSync("UPDATE push_tokens SET last_seen_at=NOW() WHERE user_id=$1", uid);
+                    if (db) {
+                        db->execSqlSync("UPDATE push_tokens SET last_seen_at=NOW() WHERE user_id=$1 AND last_seen_at < NOW() - INTERVAL '1 day'", res.userId);
                     }
                 }
             } catch (...) {}
@@ -549,11 +551,40 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
         Json::Value out; out["error"] = "unauthorized";
         auto r = ::utils::jsonResponse(out); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId, ip]() {
+    std::string providedPassword;
+    if (auto j = ::utils::JsonIn::parseBody(req)) {
+        providedPassword = (*j).get("password", "").asString();
+    }
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId, ip, providedPassword]() {
         // Blocking Redis round-trip - must stay off the Drogon I/O thread.
         if (rateLimitedIp(ip, accountLimiter)) return tooManyRequests();
+        if (rateLimitedIp("user:" + userId, accountLimiter)) return tooManyRequests();
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
+            Json::Value e; e["error"] = "database_unavailable";
+            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); return r;
+        }
+        // Step-up authentication for password accounts: a leaked 15-minute
+        // bearer token alone must not irreversibly delete the account.
+        // Social-only accounts have no password_hash and skip this check.
+        try {
+            auto pw = db->execSqlSync("SELECT COALESCE(password_hash,'') AS password_hash FROM merchants WHERE id=$1", userId);
+            if (pw.empty()) {
+                Json::Value e; e["error"] = "not_found";
+                auto r = ::utils::jsonResponse(e); r->setStatusCode(k404NotFound); return r;
+            }
+            const std::string storedHash = pw[0]["password_hash"].as<std::string>();
+            if (!storedHash.empty()) {
+                if (providedPassword.empty()) {
+                    Json::Value e; e["error"] = "password_required";
+                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); return r;
+                }
+                if (!services::PasswordService::verify(providedPassword, storedHash)) {
+                    Json::Value e; e["error"] = "invalid_password";
+                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); return r;
+                }
+            }
+        } catch (const std::exception&) {
             Json::Value e; e["error"] = "database_unavailable";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); return r;
         }
@@ -927,21 +958,19 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
     if (channel.empty()) channel = req->getParameter("channel_name");
     if (channel.empty()) channel = req->getParameter("channelName");
     if (channel.empty() || channel.size() > 64) { Json::Value e; e["error"]="invalid_channel"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
+    // The RTC uid is derived server-side from the authenticated user: a
+    // client-chosen uid let a participant mint tokens as the peer (or any
+    // third uid) in the channel. Deterministic per user also keeps re-joins
+    // (voice<->video handoff) on the same RTC identity. The client already
+    // joins with the uid returned in this response, so ignoring the
+    // request's uid field is contract-compatible.
     int uid = 0;
-    if (json && (*json).isMember("uid") && (*json)["uid"].isNumeric()) {
-        uid = (*json)["uid"].asInt();
-    }
-    if (uid <= 0 && !req->getParameter("uid").empty()) {
-        try { uid = std::stoi(req->getParameter("uid")); } catch (...) {}
-    }
-    if (uid <= 0) {
-        unsigned char uidBytes[4] = {0, 0, 0, 0};
-        if (RAND_bytes(uidBytes, sizeof(uidBytes)) != 1) {
-            Json::Value e; e["error"]="agora_token_unavailable";
-            auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
-        }
-        uint32_t raw = (static_cast<uint32_t>(uidBytes[0]) << 24) | (static_cast<uint32_t>(uidBytes[1]) << 16) |
-                       (static_cast<uint32_t>(uidBytes[2]) << 8) | static_cast<uint32_t>(uidBytes[3]);
+    {
+        const std::string digest = ::utils::JwtUtil::hmacSha256("agora-uid", uidStr);
+        uint32_t raw = (static_cast<uint32_t>(static_cast<unsigned char>(digest[0])) << 24) |
+                       (static_cast<uint32_t>(static_cast<unsigned char>(digest[1])) << 16) |
+                       (static_cast<uint32_t>(static_cast<unsigned char>(digest[2])) << 8) |
+                       static_cast<uint32_t>(static_cast<unsigned char>(digest[3]));
         uid = static_cast<int>((raw % 2000000000u) + 1u);
     }
     ::utils::offloadResponse(::utils::WorkerPools::callPool(), [ip, uidStr, channel, uid]() {
@@ -971,14 +1000,14 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
 void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string auth = req->getHeader("Authorization");
     std::string userId;
-    if (auth.rfind("Bearer ", 0) == 0 && auth.size() > 7) {
-        if (auto p = services::JwtUtil::instance().verifyAccessToken(auth.substr(7))) userId = p->userId;
+    if (auth.rfind("Bearer ", 0) == 0 && auth.size() > 7 && g_jwt) {
+        userId = g_jwt->verifyAccessToken(auth.substr(7));
     }
     if (userId.empty()) {
         Json::Value out; out["error"] = "unauthorized";
         auto r = ::utils::jsonResponse(out); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-    auto json = ::utils::parseJsonIn(req->getBody());
+    auto json = ::utils::JsonIn::parseBody(req);
     if (!json || !json->isObject()) {
         Json::Value e; e["error"] = "invalid_json";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -1047,6 +1076,9 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
             }
             try {
                 db->execSqlSync("UPDATE products SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", storeName, userId);
+                db->execSqlSync("UPDATE reels SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", storeName, userId);
+                ::utils::LruCache::incrementProductVersion();
+                ::utils::LruCache::incrementReelVersion();
             } catch (...) {}
             const auto& row = res[0];
             Json::Value u;

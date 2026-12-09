@@ -3,6 +3,7 @@
 #include <drogon/utils/Utilities.h>
 #include "../utils/RequestOffload.h"
 #include "../utils/WorkerPools.h"
+#include "../utils/Cache.h"
 #include "../utils/Globals.h"
 #include "../utils/AuthGuard.h"
 #include "../utils/JwtUtil.h"
@@ -218,6 +219,13 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             if (stock < qty) { try { trx->rollback(); } catch (...) {} return err(k409Conflict, "insufficient_stock"); }
             const std::string merchantId = prow[0]["merchant_id"].as<std::string>();
             if (merchantId == uid) { try { trx->rollback(); } catch (...) {} return err(k400BadRequest, "cannot_order_own_product"); }
+            // A banned merchant's products are not purchasable (fail closed).
+            bool merchantBanned = false;
+            try {
+                auto mrows = trx->execSqlSync("SELECT COALESCE(is_banned,false) AS is_banned FROM merchants WHERE id=$1", merchantId);
+                if (!mrows.empty() && !mrows[0]["is_banned"].isNull()) merchantBanned = mrows[0]["is_banned"].as<bool>();
+            } catch (...) { merchantBanned = true; }
+            if (merchantBanned) { try { trx->rollback(); } catch (...) {} return err(k404NotFound, "product_not_found"); }
             std::string unitStr;
             try {
                 if (!prow[0]["price"].isNull()) unitStr = prow[0]["price"].as<std::string>();
@@ -280,6 +288,11 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             created->setStatusCode(k201Created);
             trx.reset();
             if (!duplicate) {
+                // Stock changed in this transaction: drop cached product
+                // detail/feed pages instead of serving stale quantity.
+                ::utils::LruCache::instance().del("product:" + productId);
+                ::utils::RedisCache::instance().del("product:" + productId);
+                ::utils::LruCache::incrementProductVersion();
                 notifyStatusChange(db, merchantId, finalId, "pending");
             }
             return created;
@@ -452,6 +465,11 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
             if (to == "cancelled" && qty > 0 && !productId.empty()) {
                 trx->execSqlSync("SELECT id FROM products WHERE id=$1 FOR UPDATE", productId);
                 trx->execSqlSync("UPDATE products SET quantity = quantity + $1 WHERE id=$2", qty, productId);
+                // Restocked: invalidate cached quantity (pre-commit delete is
+                // harmless — worst case a reader repopulates within the TTL).
+                ::utils::LruCache::instance().del("product:" + productId);
+                ::utils::RedisCache::instance().del("product:" + productId);
+                ::utils::LruCache::incrementProductVersion();
             }
         } catch (...) {
             try { trx->rollback(); } catch (...) {}

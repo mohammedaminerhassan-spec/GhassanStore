@@ -70,12 +70,18 @@ class MainActivity : ComponentActivity() {
             val authViewModel: AuthViewModel = hiltViewModel()
             val shopViewModel: ShopViewModel = hiltViewModel()
             val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
-            LaunchedEffect(currentUser) {
-                if (currentUser != null) {
+            // Keyed on the user ID, not the whole entity: a profile update
+            // produces a new MerchantEntity and must not re-prompt for the
+            // notification permission or re-register the FCM token.
+            LaunchedEffect(currentUser?.id) {
+                val user = currentUser
+                if (user != null) {
                     CallSignaling.start()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                        !notifPermissionPrompted()
                     ) {
+                        markNotifPermissionPrompted()
                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                     FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
@@ -87,7 +93,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    shopViewModel.onSessionChanged(currentUser?.id)
+                    shopViewModel.onSessionChanged(user.id)
                 } else {
                     shopViewModel.onSessionEnded()
                     CallSignaling.stop()
@@ -153,7 +159,11 @@ class MainActivity : ComponentActivity() {
                 peerName = peerName,
                 peerAvatar = peerAvatar,
                 peerInitial = peerName.firstOrNull()?.toString() ?: "?",
-                autoAccept = intent.getBooleanExtra(MyFirebaseMessagingService.EXTRA_AUTO_ACCEPT, false)
+                // Intent extras are untrusted (exported activity): any on-device
+                // app could forge them, so never auto-accept a call from here.
+                // Auto-accept is only honored on the server-originated FCM/WS
+                // paths, where the payload arrives over authenticated channels.
+                autoAccept = false
             )
         )
         // Only send the user to Android settings when a call is actually
@@ -167,6 +177,13 @@ class MainActivity : ComponentActivity() {
      * notification instead of the ringing call screen. Ask only when a call is
      * really incoming, and only once — never on a normal app launch.
      */
+    private fun notifPermissionPrompted(): Boolean =
+        try { secureStorage.uiPrefs.getBoolean(KEY_NOTIFICATION_PERMISSION_PROMPTED, false) } catch (_: Exception) { false }
+
+    private fun markNotifPermissionPrompted() {
+        try { secureStorage.uiPrefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_PROMPTED, true).apply() } catch (_: Exception) {}
+    }
+
     private fun promptForFullScreenIntentIfNeeded() {
         if (Build.VERSION.SDK_INT < 34) return
         val prefs = try { secureStorage.uiPrefs } catch (_: Exception) { return }
@@ -191,16 +208,22 @@ class MainActivity : ComponentActivity() {
 
     private fun handleNotificationDeepLink(intent: Intent) {
         val action = intent.action ?: ""
-        val notifType = intent.getStringExtra("notif_type") ?: ""
+        // Background FCM taps deliver the server data payload directly as
+        // extras (key "type"); notifications posted locally by
+        // MyFirebaseMessagingService use "notif_type".
+        val notifType = intent.getStringExtra("notif_type")
+            ?: intent.getStringExtra("type") ?: ""
         try {
             when {
                 action == "OPEN_FOLLOW" || notifType == "follow" -> {
-                    val uid = intent.getStringExtra(com.example.data.push.MyFirebaseMessagingService.EXTRA_PEER_ID) ?: ""
+                    val uid = intent.getStringExtra(com.example.data.push.MyFirebaseMessagingService.EXTRA_PEER_ID)
+                        ?: intent.getStringExtra("actor_id") ?: ""
                     if (uid.isNotBlank()) com.example.data.push.DeepLinkManager.post(
                         com.example.data.push.DeepLinkManager.Target.Follow(uid)
                     )
                 }
-                action == "OPEN_REEL" || notifType == "reel" -> {
+                action == "OPEN_REEL" || notifType == "reel" ||
+                    notifType == "comment" || notifType == "like" -> {
                     val rid = intent.getStringExtra("reel_id") ?: ""
                     if (rid.isNotBlank()) com.example.data.push.DeepLinkManager.post(
                         com.example.data.push.DeepLinkManager.Target.Reel(rid)
@@ -212,10 +235,16 @@ class MainActivity : ComponentActivity() {
                         com.example.data.push.DeepLinkManager.Target.Product(pid)
                     )
                 }
-                action == "OPEN_CHAT" || notifType == "chat" || notifType == "message" -> {
+                action == "OPEN_CHAT" || notifType == "chat" || notifType == "message" ||
+                    notifType == "new_message" -> {
                     val cid = intent.getStringExtra("conversation_id") ?: ""
                     if (cid.isNotBlank()) com.example.data.push.DeepLinkManager.post(
                         com.example.data.push.DeepLinkManager.Target.Chat(cid)
+                    )
+                }
+                action == "OPEN_ORDERS" || notifType == "order" -> {
+                    com.example.data.push.DeepLinkManager.post(
+                        com.example.data.push.DeepLinkManager.Target.Orders
                     )
                 }
             }
@@ -285,5 +314,6 @@ class MainActivity : ComponentActivity() {
     }
     companion object {
         private const val KEY_FULL_SCREEN_INTENT_PROMPTED = "full_screen_intent_prompted"
+        private const val KEY_NOTIFICATION_PERMISSION_PROMPTED = "notif_permission_prompted"
     }
 }

@@ -259,7 +259,9 @@ class ProductViewModel @Inject constructor(
                 onResult?.invoke(result)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Throwable: an OOM during multi-image copy/upload must become
+                // an error state, not a process kill on publish.
                 _error.value = e.message
                 onResult?.invoke(ProductAddResult(false, false, "error", false))
             } finally {

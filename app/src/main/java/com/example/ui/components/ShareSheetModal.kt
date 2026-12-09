@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-import com.example.core.util.UrlUtils
+import com.example.core.util.MediaUtils
 import com.example.data.websocket.ProductShareDto
 import com.example.ui.theme.Brand
 import com.example.ui.theme.LocalAppColors
@@ -108,7 +108,7 @@ fun ShareSheetModal(
                     userId = uid,
                     conversationId = conv.id,
                     name = conv.name.ifBlank { "مستخدم" },
-                    avatar = UrlUtils.resolveMediaUrl(conv.otherUserAvatar)
+                    avatar = MediaUtils.resolveMediaUrl(conv.otherUserAvatar)
                 )
             }
         }
@@ -118,7 +118,7 @@ fun ShareSheetModal(
                     userId = m.id,
                     conversationId = null,
                     name = m.name.ifBlank { "تاجر" },
-                    avatar = UrlUtils.resolveMediaUrl(m.avatarUri)
+                    avatar = MediaUtils.resolveMediaUrl(m.avatarUri)
                 )
             }
         }

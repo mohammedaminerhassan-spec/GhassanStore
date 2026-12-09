@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -40,6 +41,7 @@ fun AccountSettingsScreen(
     val context = LocalContext.current
     var accountInfo by remember { mutableStateOf<UserDto?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var deletePassword by remember { mutableStateOf("") }
     var isDeleting by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         accountInfo = shopViewModel.fetchCurrentAccount()
@@ -195,11 +197,24 @@ fun AccountSettingsScreen(
                 )
             },
             text = {
-                Text(
-                    text = Localization.getString("delete_account_confirm_desc", lang),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalAppColors.current.onSurfaceMuted
-                )
+                Column {
+                    Text(
+                        text = Localization.getString("delete_account_confirm_desc", lang),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LocalAppColors.current.onSurfaceMuted
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    // Step-up: password accounts must re-enter their password.
+                    // Social-only accounts leave this empty (backend skips it).
+                    OutlinedTextField(
+                        value = deletePassword,
+                        onValueChange = { deletePassword = it },
+                        label = { Text("كلمة المرور") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -228,7 +243,7 @@ fun AccountSettingsScreen(
     val accountDeleted by authViewModel.accountDeleted.collectAsStateWithLifecycle()
     LaunchedEffect(isDeleting) {
         if (isDeleting) {
-            authViewModel.deleteAccount()
+            authViewModel.deleteAccount(deletePassword.ifBlank { null })
         }
     }
     LaunchedEffect(accountDeleted) {
@@ -236,6 +251,7 @@ fun AccountSettingsScreen(
             Toast.makeText(context, Localization.getString("account_deleted", lang), Toast.LENGTH_LONG).show()
         } else if (accountDeleted == false && isDeleting) {
             isDeleting = false
+            deletePassword = ""
             Toast.makeText(context, Localization.getString("delete_account_failed", lang), Toast.LENGTH_LONG).show()
         }
     }

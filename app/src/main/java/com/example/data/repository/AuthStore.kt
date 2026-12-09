@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 class AuthStore(
     private val context: Context,
     private val shopDao: ShopDao,
@@ -242,7 +243,7 @@ class AuthStore(
         session.setCurrentUser(merchant)
     }
     suspend fun tryRefreshTokenSilently(): Boolean = withContext(Dispatchers.IO) {
-        return@withContext kotlin.concurrent.withLock(com.example.core.di.TokenRefreshLock.lock) {
+        return@withContext com.example.core.di.TokenRefreshLock.lock.withLock {
             val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
             if (refreshToken.isNullOrBlank()) return@withLock false
             try {
@@ -276,9 +277,11 @@ class AuthStore(
             null
         }
     }
-    suspend fun deleteAccount(): Boolean {
+    suspend fun deleteAccount(password: String? = null): Boolean {
         return try {
-            val response = authApiService.deleteAccount()
+            val response = authApiService.deleteAccount(
+                com.example.data.ai.remote.DeleteAccountRequestDto(password?.takeIf { it.isNotBlank() })
+            )
             if (response.isSuccessful) {
                 session.wipeLocalData()
                 true

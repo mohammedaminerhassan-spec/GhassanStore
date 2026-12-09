@@ -31,6 +31,13 @@ std::string env(const char* k, const std::string& fallback = {}) {
     const char* v = std::getenv(k);
     return (v && *v) ? std::string(v) : fallback;
 }
+// Dev/test only: simulates PayPal create+capture with no charge so the
+// subscription/AI unlock flow can be exercised end-to-end. Every fake call
+// is logged at WARN. NEVER set this in a real production deployment.
+bool paypalFakeMode() {
+    const std::string v = env("PAYPAL_FAKE_MODE", "");
+    return v == "1" || v == "true" || v == "TRUE";
+}
 drogon::orm::DbClientPtr dbClient() {
     if (g_db) return g_db;
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
@@ -292,8 +299,9 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
     if (amount.empty()) { cb(errorResponse(drogon::k400BadRequest, "invalid_plan")); return; }
     ::utils::offloadResponse(::utils::WorkerPools::webhookPool(), [uid, plan, amount]() {
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
+        const bool fakeMode = paypalFakeMode();
         ::utils::HttpClient http;
-        const auto token = paypalAccessToken(http);
+        const auto token = fakeMode ? std::string("fake") : paypalAccessToken(http);
         if (token.empty()) return errorResponse(drogon::k503ServiceUnavailable, "paypal_unavailable");
         Json::Value payload;
         payload["intent"] = "CAPTURE";
@@ -313,15 +321,31 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
         appCtx["return_url"] = env("PAYPAL_RETURN_URL", joinUrl(env("BASE_URL", ""), "payment/success"));
         appCtx["cancel_url"] = env("PAYPAL_CANCEL_URL", joinUrl(env("BASE_URL", ""), "payment/cancel"));
         payload["application_context"] = appCtx;
-        auto r = http.postJson(paypalBase() + "/v2/checkout/orders", ::utils::jsonString(payload), token, true);
-        if (r.code < 200 || r.code >= 300) {
-            try { LOG_ERROR << "PayPal create-order failed: HTTP " << r.code; } catch (...) {}
-            return errorResponse(drogon::k502BadGateway, "paypal_create_order_failed");
-        }
         Json::Value body;
-        if (!::utils::parseFast(r.body, body)) return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
-        const std::string createdOrderId = body.get("id", "").asString();
-        if (!validPaypalOrderId(createdOrderId)) return errorResponse(drogon::k502BadGateway, "paypal_order_id_missing");
+        std::string createdOrderId;
+        if (fakeMode) {
+            std::string uuidHex;
+            for (char ch : drogon::utils::getUuid()) {
+                if (ch != '-') uuidHex.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+            }
+            createdOrderId = "FAKE" + uuidHex;
+            body["id"] = createdOrderId;
+            body["status"] = "CREATED";
+            Json::Value link; link["rel"] = "approve";
+            link["href"] = "ghassanstore://payment/success?orderId=" + createdOrderId;
+            Json::Value links(Json::arrayValue); links.append(link);
+            body["links"] = links;
+            LOG_WARN << "PAYPAL_FAKE_MODE: simulated PayPal order created (no charge)";
+        } else {
+            auto r = http.postJson(paypalBase() + "/v2/checkout/orders", ::utils::jsonString(payload), token, true);
+            if (r.code < 200 || r.code >= 300) {
+                try { LOG_ERROR << "PayPal create-order failed: HTTP " << r.code; } catch (...) {}
+                return errorResponse(drogon::k502BadGateway, "paypal_create_order_failed");
+            }
+            if (!::utils::parseFast(r.body, body)) return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
+            createdOrderId = body.get("id", "").asString();
+            if (!validPaypalOrderId(createdOrderId)) return errorResponse(drogon::k502BadGateway, "paypal_order_id_missing");
+        }
         auto db = dbClient();
         if (!db) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         std::shared_ptr<drogon::orm::Transaction> trx;
@@ -391,15 +415,48 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                 return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             }
         }
+        // Retry idempotency: a client retry after a successful capture must
+        // not call PayPal again (a second capture fails at PayPal and would
+        // surface as paypal_capture_failed instead of already_completed).
+        try {
+            auto done = db->execSqlSync(
+                "SELECT 1 FROM payments WHERE paypal_order_id=$1 AND user_id=$2 AND status='completed' LIMIT 1",
+                orderId, uid);
+            if (!done.empty()) {
+                Json::Value out;
+                out["success"] = true;
+                out["status"] = "COMPLETED";
+                out["authoritative"] = true;
+                out["message"] = "already_completed";
+                out["plan_id"] = planId;
+                return ::utils::jsonResponse(out);
+            }
+        } catch (...) {}
+        const bool fakeMode = paypalFakeMode();
+        Json::Value body;
+        std::string status;
+        long long capturedCents = -1;
+        std::string capturedCurrency;
+        bool shapeOk = false;
+        if (fakeMode) {
+            // Dev/test only: no PayPal call, no charge. Amounts come from
+            // the plan quote, so the verification comparison below still
+            // runs end-to-end against the persisted quote.
+            LOG_WARN << "PAYPAL_FAKE_MODE: simulated capture (no charge)";
+            status = "COMPLETED";
+            capturedCents = parseCents(planAmount(planId));
+            capturedCurrency = env("PAYPAL_CURRENCY", "USD");
+            shapeOk = true;
+        } else {
         ::utils::HttpClient http;
         const auto token = paypalAccessToken(http);
         if (token.empty()) return errorResponse(drogon::k503ServiceUnavailable, "paypal_unavailable");
         auto r = http.postJson(paypalBase() + "/v2/checkout/orders/" + orderId + "/capture", "{}", token, true);
         if (r.code < 200 || r.code >= 300) return errorResponse(drogon::k502BadGateway, "paypal_capture_failed");
-        Json::Value body;
         if (!::utils::parseFast(r.body, body))
             return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
-        const std::string status = body.get("status", "").asString();
+        status = body.get("status", "").asString();
+        }
         Json::Value out;
         out["success"] = (status == "COMPLETED");
         out["status"] = status;
@@ -413,10 +470,7 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             r->setStatusCode(k402PaymentRequired);
             return r;
         }
-        long long capturedCents = -1;
-        std::string capturedCurrency;
-        bool shapeOk = false;
-        try {
+        if (!fakeMode) try {
             const auto& units = body["purchase_units"];
             if (units.isArray() && !units.empty()) {
                 const auto& pu = units[0];

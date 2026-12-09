@@ -459,7 +459,7 @@ fun ReelFullScreenItem(
     val observedProduct by associatedProductFlow.collectAsStateWithLifecycle(initialValue = null)
     // A stable local snapshot permits Kotlin's smart-cast inside click lambdas.
     val associatedProduct = observedProduct
-    val rawPhone = associatedProduct?.merchantPhone ?: "212785726415"
+    val rawPhone = associatedProduct?.merchantPhone ?: com.example.core.common.SupportContact.WHATSAPP_NUMBER
     val merchantPhone = remember(rawPhone) {
         rawPhone.replace("\\s|-|\\+".toRegex(), "").let {
             if (it.startsWith("0")) "212" + it.substring(1)
@@ -477,6 +477,11 @@ fun ReelFullScreenItem(
     var videoError by remember(reel.id, reel.videoUri) { mutableStateOf(false) }
     var budgetRetry by remember(reel.id) { mutableIntStateOf(0) }
     var waitingForBudget by remember(reel.id) { mutableStateOf(false) }
+    // A transient player error must not disable the reel forever: when the
+    // reel becomes active again, clear the error so the player is recreated.
+    LaunchedEffect(isActive, reel.id) {
+        if (isActive) videoError = false
+    }
     LaunchedEffect(isActive, reel.id) {
         if (!isActive) return@LaunchedEffect
         kotlinx.coroutines.delay(3000)
@@ -973,7 +978,7 @@ fun ReelFullScreenItem(
                                 title = p.title,
                                 price = p.price,
                                 currency = p.currency,
-                                image = com.example.core.util.UrlUtils.resolveMediaUrl(p.logoUri)
+                                image = com.example.core.util.MediaUtils.resolveMediaUrl(p.logoUri)
                             )
                         }
                     )

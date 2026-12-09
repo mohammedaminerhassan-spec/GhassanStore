@@ -64,7 +64,7 @@ fun AddProductScreen(
     var category by rememberSaveable { mutableStateOf("إلكترونيات") }
     var currency by rememberSaveable { mutableStateOf("MAD") }
     var description by rememberSaveable { mutableStateOf("") }
-    var whatsappNumber by rememberSaveable { mutableStateOf("+212") }
+    var whatsappNumber by rememberSaveable { mutableStateOf("") }
     var categoryExpanded by rememberSaveable { mutableStateOf(false) }
     var currencyExpanded by rememberSaveable { mutableStateOf(false) }
     var productImages by rememberSaveable(stateSaver = listSaver<List<String>, String>(save = { it }, restore = { it })) { mutableStateOf(listOf<String>()) }
@@ -114,14 +114,8 @@ fun AddProductScreen(
         }
     }
     fun ensureAddProductMediaPermission(onGranted: () -> Unit) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            val hasImages = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-            if (!hasImages) {
-                pendingImagePickerAction = onGranted
-                addProductMediaPermissionLauncher.launch(arrayOf(Manifest.permission.READ_MEDIA_IMAGES))
-                return
-            }
-        }
+        // The image picker is SAF (GetMultipleContents): per-file grants, no
+        // READ_MEDIA_IMAGES needed.
         onGranted()
     }
     fun locateProduct() {
@@ -161,6 +155,13 @@ fun AddProductScreen(
     val priceError = remember { mutableStateOf<String?>(null) }
     val stockError = remember { mutableStateOf<String?>(null) }
     val publishAttempted = remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+    val missingLabel = buildList {
+        if (productImages.isEmpty()) add("الصور")
+        if (title.isBlank()) add("الاسم")
+        val p = price.toDoubleOrNull()
+        if (p == null || !p.isFinite() || p <= 0.0) add("السعر")
+    }.takeIf { it.isNotEmpty() }?.joinToString("، ", prefix = "ناقص: ")
     fun tryPublish() {
         publishAttempted.value = true
         val p = price.toDoubleOrNull()
@@ -171,7 +172,8 @@ fun AddProductScreen(
             else -> null
         }
         priceError.value = when {
-            p == null -> "أدخل سعراً صحيحاً"
+            // "NaN" parses successfully but fails both range comparisons.
+            p == null || !p.isFinite() -> "أدخل سعراً صحيحاً"
             p <= 0.0 -> "أدخل سعراً صحيحاً"
             p > 1_000_000.0 -> "السعر خارج النطاق المسموح"
             else -> null
@@ -181,6 +183,9 @@ fun AddProductScreen(
             parsedStock < 0 -> "الكمية لا يمكن أن تكون سالبة"
             parsedStock > 100_000 -> "الكمية خارج النطاق المسموح"
             else -> null
+        }
+        if (titleError.value != null || priceError.value != null || stockError.value != null) {
+            coroutineScope.launch { scrollState.animateScrollTo(0) }
         }
         when {
             titleError.value != null -> Toast.makeText(context, titleError.value!!, Toast.LENGTH_SHORT).show()
@@ -229,14 +234,15 @@ fun AddProductScreen(
             AddProductTopBar(onBack = onBack, filledSteps = filledSteps)
         },
         bottomBar = {
-            AddProductPublishBar(isLoading = isLoading, onPublish = ::tryPublish)
+            AddProductPublishBar(isLoading = isLoading, onPublish = ::tryPublish, readinessLabel = missingLabel)
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -248,7 +254,7 @@ fun AddProductScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(170.dp)
+                            .height(120.dp)
                             .clip(RoundedCornerShape(18.dp))
                             .background(
                                 Brush.linearGradient(
@@ -274,78 +280,77 @@ fun AddProductScreen(
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                        ) {
-                            AsyncImage(
-                                model = coverImage,
-                                contentDescription = "غلاف المنتج",
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))))
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(10.dp)
-                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                        Text(
+                            "${productImages.size}/$kMaxProductImages صور — أول صورة هي الغلاف، اضغط على صورة لجعلها الغلاف",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalAppColors.current.onSurfaceMuted
+                        )
+                        val cells: List<String?> = productImages +
+                            if (productImages.size < kMaxProductImages) listOf(null) else emptyList()
+                        cells.chunked(3).forEachIndexed { rowIdx, rowCells ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("الغلاف", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                            IconButton(
-                                onClick = { productImages = productImages.drop(1) },
-                                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(30.dp)
-                                    .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                            ) {
-                                Icon(Icons.Default.Close, "حذف", tint = Color.White, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            itemsIndexed(productImages, key = { _, uri -> uri }) { index, uri ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .border(
-                                            2.dp,
-                                            if (index == 0) MaterialTheme.colorScheme.primary else LocalAppColors.current.border,
-                                            RoundedCornerShape(14.dp)
-                                        )
-                                        .clickable {
-                                            productImages = listOf(uri) + productImages.filterIndexed { i, _ -> i != index }
-                                        }
-                                ) {
-                                    AsyncImage(model = uri, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                    if (index != 0) {
-                                        IconButton(
-                                            onClick = { productImages = productImages.filterIndexed { i, _ -> i != index } },
-                                            modifier = Modifier.align(Alignment.TopEnd).size(22.dp)
-                                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                                rowCells.forEachIndexed { colIdx, uri ->
+                                    val index = rowIdx * 3 + colIdx
+                                    if (uri == null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                                                .clickable { ensureAddProductMediaPermission { multiplePhotoPickerLauncher.launch("image/*") } },
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(Icons.Default.Close, "حذف", tint = Color.White, modifier = Modifier.size(12.dp))
+                                            Icon(Icons.Default.Add, contentDescription = "إضافة صورة", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .border(
+                                                    2.dp,
+                                                    if (index == 0) MaterialTheme.colorScheme.primary else LocalAppColors.current.border,
+                                                    RoundedCornerShape(14.dp)
+                                                )
+                                                .clickable {
+                                                    productImages = listOf(uri) + productImages.filterIndexed { i, _ -> i != index }
+                                                }
+                                        ) {
+                                            AsyncImage(
+                                                model = uri,
+                                                contentDescription = if (index == 0) "غلاف المنتج" else "صورة المنتج ${index + 1}",
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                            if (index == 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(6.dp)
+                                                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
+                                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                ) {
+                                                    Text("الغلاف", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { productImages = productImages.filterIndexed { i, _ -> i != index } },
+                                                modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
+                                                    .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                                            ) {
+                                                Icon(Icons.Default.Close, "حذف الصورة", tint = Color.White, modifier = Modifier.size(20.dp))
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            item {
-                                Box(
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                                        .clickable { ensureAddProductMediaPermission { multiplePhotoPickerLauncher.launch("image/*") } },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Default.Add, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                                repeat(3 - rowCells.size) {
+                                    Spacer(Modifier.weight(1f))
                                 }
                             }
                         }
@@ -552,21 +557,6 @@ fun AddProductScreen(
                             }
                         }
                     }
-                    if (geoLat != 0.0 || geoLng != 0.0) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(150.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(14.dp))
-                        ) {
-                            com.example.ui.components.OsmMapView(
-                                center = org.osmdroid.util.GeoPoint(geoLat, geoLng),
-                                markers = listOf(org.osmdroid.util.GeoPoint(geoLat, geoLng)),
-                                enabled = false
-                            )
-                        }
-                    }
                     GsTextField(
                         value = geoAddress,
                         onValueChange = { geoAddress = it },
@@ -597,7 +587,7 @@ fun AddProductScreen(
                     )
                 }
             }
-            Spacer(Modifier.height(96.dp))
+
         }
     }
 }
@@ -663,16 +653,26 @@ private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
     }
 }
 @Composable
-private fun AddProductPublishBar(isLoading: Boolean, onPublish: () -> Unit) {
+private fun AddProductPublishBar(isLoading: Boolean, onPublish: () -> Unit, readinessLabel: String? = null) {
     Surface(
         color = LocalAppColors.current.surface,
         shadowElevation = 8.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
+        Column {
+        if (readinessLabel != null) {
+            Text(
+                text = readinessLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+        }
         Button(
             onClick = onPublish,
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
                 .height(52.dp),
@@ -702,6 +702,7 @@ private fun AddProductPublishBar(isLoading: Boolean, onPublish: () -> Unit) {
                     )
                 }
             }
+        }
         }
     }
 }

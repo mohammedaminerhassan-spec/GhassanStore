@@ -102,9 +102,11 @@ fun ForgotPasswordFlow(
     val passwordResetResult by authViewModel.passwordResetResult.collectAsStateWithLifecycle()
     val passwordResetVerified by authViewModel.passwordResetVerified.collectAsStateWithLifecycle()
     val passwordUpdateResult by authViewModel.passwordUpdateResult.collectAsStateWithLifecycle()
-    var code by rememberSaveable { mutableStateOf("") }
-    var newPassword by rememberSaveable { mutableStateOf("") }
-    var confirmPassword by rememberSaveable { mutableStateOf("") }
+    // Secrets (reset code + passwords) use plain remember: saved-state
+    // bundles are persisted to disk by the system.
+    var code by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var verificationId by remember { mutableStateOf<String?>(null) }
     var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
     var firebaseLoading by remember { mutableStateOf(false) }
@@ -216,13 +218,16 @@ fun ForgotPasswordFlow(
                         FirebaseAuth.getInstance().signInWithCredential(credential)
                             .addOnCompleteListener { task ->
                                 firebaseLoading = false
+                                // Never leave a FirebaseAuth session behind and
+                                // never advance unverified: the backend verdict
+                                // (passwordResetVerified effect above) decides
+                                // whether the flow moves to step 3.
+                                FirebaseAuth.getInstance().signOut()
                                 if (task.isSuccessful) {
-                                    toast("تم التحقق من رقم الهاتف تلقائياً")
                                     scope.launch {
                                         try {
                                             authViewModel.verifyPasswordReset(normalizedPhone, code)
                                         } catch (_: Exception) {}
-                                        onStepChange(3)
                                     }
                                 } else {
                                     toast("فشل التحقق التلقائي. أدخل الرمز يدوياً.", true)

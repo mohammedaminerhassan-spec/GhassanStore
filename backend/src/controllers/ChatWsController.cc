@@ -8,7 +8,7 @@
 #include "../utils/TextUtil.h"
 #include "../utils/Config.h"
 #include "../services/FcmService.h"
-#include "../services/GroqService.h"
+#include "../services/AiService.h"
 #include <json/json.h>
 #include <drogon/utils/Utilities.h>
 #include "../utils/JwtUtil.h"
@@ -68,6 +68,7 @@ struct WsSnapshot {
     drogon::WebSocketConnectionPtr conn;
     std::string userId;
     bool idle{false};
+    trantor::EventLoop* loop{nullptr};
 };
 class HeartbeatExecutor {
 public:
@@ -114,11 +115,24 @@ private:
                 pending_ = Task{};
                 hasPending_ = false;
             }
+            auto pingShared = std::make_shared<std::string>(t.pingStr);
             for (auto& s : t.toPing) {
-                try { if (s.conn && s.conn->connected()) s.conn->send(t.pingStr); } catch (...) {}
+                if (s.loop) {
+                    s.loop->queueInLoop([conn = s.conn, pingShared]() {
+                        try { if (conn && conn->connected()) conn->send(*pingShared); } catch (...) {}
+                    });
+                } else {
+                    try { if (s.conn && s.conn->connected()) s.conn->send(t.pingStr); } catch (...) {}
+                }
             }
             for (auto& s : t.toClose) {
-                try { if (s.conn && s.conn->connected()) s.conn->forceClose(); } catch (...) {}
+                if (s.loop) {
+                    s.loop->queueInLoop([conn = s.conn]() {
+                        try { if (conn && conn->connected()) conn->forceClose(); } catch (...) {}
+                    });
+                } else {
+                    try { if (s.conn && s.conn->connected()) s.conn->forceClose(); } catch (...) {}
+                }
             }
         }
     }
@@ -154,9 +168,13 @@ constexpr std::size_t kMaxWsBanWaitersPerUser = 4;
 // arrive while the database is slow. Count callbacks until the event-loop
 // dispatcher releases their captured frames, with a hard global heap bound.
 constexpr std::size_t kMaxWsBanWaitersGlobal = 256;
+struct WsBanWaiter {
+    std::function<void(bool)> fn;
+    trantor::EventLoop* loop{nullptr};
+};
 struct WsBanInFlightState {
     std::mutex mutex;
-    std::unordered_map<std::string, std::vector<std::function<void(bool)>>> waiters;
+    std::unordered_map<std::string, std::vector<WsBanWaiter>> waiters;
     std::size_t pendingCount{0};
 };
 WsBanInFlightState& wsBanInFlightState() {
@@ -169,22 +187,28 @@ void releaseWsBanWaiters(std::size_t count) {
     std::lock_guard<std::mutex> lk(state.mutex);
     state.pendingCount = count >= state.pendingCount ? 0 : state.pendingCount - count;
 }
-void dispatchWsBanWaiters(std::vector<std::function<void(bool)>> waiters, bool banned) {
-    const std::size_t count = waiters.size();
-    if (auto* loop = drogon::app().getLoop()) {
-        loop->queueInLoop([waiters = std::move(waiters), banned, count]() mutable {
-            for (auto& waiter : waiters) {
-                try { if (waiter) waiter(banned); } catch (...) {}
-            }
-            releaseWsBanWaiters(count);
-        });
-    } else {
-        // Without an event loop, fail closed and do not re-enter message
-        // processing from a worker thread.
-        for (auto& waiter : waiters) {
-            try { if (waiter) waiter(true); } catch (...) {}
+void dispatchWsBanWaiters(std::vector<WsBanWaiter> waiters, bool banned) {
+    if (waiters.empty()) return;
+    // Resume each waiter on ITS connection's loop (captured at enqueue
+    // time): resumed frames call wsConn->send/shutdown, which must run on
+    // the owning loop, not the main loop.
+    for (auto& w : waiters) {
+        bool released = false;
+        if (w.loop) {
+            try {
+                w.loop->queueInLoop([fn = std::move(w.fn), banned]() mutable {
+                    try { if (fn) fn(banned); } catch (...) {}
+                    releaseWsBanWaiters(1);
+                });
+                released = true;
+            } catch (...) {}
         }
-        releaseWsBanWaiters(count);
+        if (!released) {
+            // No loop available: fail closed inline, never re-enter message
+            // processing from a worker thread with a known-good result.
+            try { if (w.fn) w.fn(true); } catch (...) {}
+            releaseWsBanWaiters(1);
+        }
     }
 }
 void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> completion) {
@@ -194,6 +218,7 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
     }
     bool waiterOverflow = false;
     bool startLookup = false;
+    auto* myLoop = trantor::EventLoop::getEventLoopOfCurrentThread();
     {
         auto& state = wsBanInFlightState();
         std::lock_guard<std::mutex> lk(state.mutex);
@@ -204,12 +229,12 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
             if (it->second.size() >= kMaxWsBanWaitersPerUser) {
                 waiterOverflow = true;
             } else {
-                it->second.push_back(std::move(completion));
+                it->second.push_back(WsBanWaiter{std::move(completion), myLoop});
                 ++state.pendingCount;
             }
         } else {
             auto inserted = state.waiters.try_emplace(userId);
-            inserted.first->second.push_back(std::move(completion));
+            inserted.first->second.push_back(WsBanWaiter{std::move(completion), myLoop});
             ++state.pendingCount;
             startLookup = inserted.second;
         }
@@ -281,7 +306,7 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
             }
         }
 
-        std::vector<std::function<void(bool)>> waiters;
+        std::vector<WsBanWaiter> waiters;
         {
             auto& state = wsBanInFlightState();
             std::lock_guard<std::mutex> lk(state.mutex);
@@ -295,7 +320,7 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
         dispatchWsBanWaiters(std::move(waiters), banned);
     });
     if (!accepted) {
-        std::vector<std::function<void(bool)>> waiters;
+        std::vector<WsBanWaiter> waiters;
         {
             auto& state = wsBanInFlightState();
             std::lock_guard<std::mutex> lk(state.mutex);
@@ -364,8 +389,10 @@ void ChatWsController::startHeartbeatOnce() {
                                  std::chrono::duration_cast<std::chrono::seconds>(now - ud.lastSeen).count() > kIdleTimeoutSec);
                     for (auto& c : ud.conns) {
                         if (!c) continue;
-                        if (idle) toClose.push_back({c, uid, true});
-                        else toPing.push_back({c, uid, false});
+                        trantor::EventLoop* connLoop = nullptr;
+                        try { if (auto ctx = c->getContext<WsCtx>()) connLoop = ctx->loop; } catch (...) {}
+                        if (idle) toClose.push_back({c, uid, true, connLoop});
+                        else toPing.push_back({c, uid, false, connLoop});
                     }
                 }
             }
@@ -375,7 +402,7 @@ void ChatWsController::startHeartbeatOnce() {
         });
     });
 }
-void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, const std::string& userId, bool isAnalytics) {
+void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, const std::string& userId, bool isAnalytics, trantor::EventLoop* connLoop) {
     if (!wsConn || !wsConn->connected()) return;
     const std::size_t wsMaxConns = maxConnections();
     if (g_liveConns.load(std::memory_order_relaxed) >= wsMaxConns) {
@@ -383,17 +410,23 @@ void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, 
         try { wsConn->shutdown(); } catch (...) {}
         return;
     }
-    wsConn->setContext(std::make_shared<WsCtx>(WsCtx{userId, isAnalytics}));
+    wsConn->setContext(std::make_shared<WsCtx>(WsCtx{userId, isAnalytics, connLoop}));
     bool overCapacity = false;
+    bool userOverCap = false;
     {
         auto& s = shards_[shardIdx(userId)];
         std::lock_guard<std::mutex> lk(s.mtx);
         s.users[userId].conns.insert(wsConn);
         const auto now = std::chrono::steady_clock::now();
         s.users[userId].lastSeen = now;
+        // Per-user cap: without it one authenticated account could occupy
+        // every global slot (wsMaxConns) and starve all other users.
+        static constexpr std::size_t kMaxConnsPerUser = 5;
+        userOverCap = s.users[userId].conns.size() > kMaxConnsPerUser;
     }
     g_liveConns.fetch_add(1, std::memory_order_relaxed);
     startHeartbeatOnce();
+    if (userOverCap) overCapacity = true;
     if (g_liveConns.load(std::memory_order_relaxed) > wsMaxConns) overCapacity = true;
     // The connection may have closed while the ban lookup was in flight; the
     // close callback already ran, so nobody would ever remove this entry.
@@ -444,7 +477,7 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
             try { wsConn->shutdown(); } catch (...) {}
             return;
         }
-        completeConnection(wsConn, userId, isAnalytics);
+        completeConnection(wsConn, userId, isAnalytics, connLoop);
         return;
     }
     // GSA-004 FIX: Ban status is not yet in cache.
@@ -490,11 +523,11 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
             return;
         }
         if (connLoop) {
-            connLoop->queueInLoop([wsConn, userId, isAnalytics]() {
-                completeConnection(wsConn, userId, isAnalytics);
+            connLoop->queueInLoop([wsConn, userId, isAnalytics, connLoop]() {
+                completeConnection(wsConn, userId, isAnalytics, connLoop);
             });
         } else {
-            completeConnection(wsConn, userId, isAnalytics);
+            completeConnection(wsConn, userId, isAnalytics, connLoop);
         }
     });
     if (!accepted) {
@@ -562,14 +595,14 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             return;
         }
     }
-    auto queueSafe = [](auto&& fn) {
+    // Post follow-up sends to THIS connection's loop (handleNewMessageImpl
+    // runs on it), not the main loop: acks for this socket must execute on
+    // its owning loop. Fan-out to other users goes through sendToUser,
+    // which queues per-connection itself.
+    auto* connLoop = trantor::EventLoop::getEventLoopOfCurrentThread();
+    auto queueSafe = [connLoop](auto&& fn) {
         try {
-            if (drogon::app().isRunning()) {
-                try {
-                    auto* loop = drogon::app().getLoop();
-                    if (loop) { loop->queueInLoop(std::forward<decltype(fn)>(fn)); return; }
-                } catch (...) {}
-            }
+            if (connLoop) { connLoop->queueInLoop(std::forward<decltype(fn)>(fn)); return; }
         } catch (...) {}
         fn();
     };
@@ -1029,7 +1062,7 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
     // FIX #1: Non-blocking asynchronous moderation.
     // Moderation runs on moderationPool without blocking chatPool's 2 threads.
     // Once verified safe, ONLY the fast DB transaction is enqueued to chatPool.
-    if (g_groq && !text.empty()) {
+    if (g_ai && !text.empty()) {
         const bool modQueued = ::utils::moderateOnPoolAsync(
             "رسالة", "", text, "ar", 4,
             [senderId, persistTask = std::move(persistTask)](services::ModerationResult mod) {
@@ -1141,23 +1174,22 @@ bool ChatWsController::sendToUser(const std::string& userId, const std::string& 
     bool queued = false;
     if (!targets.empty()) {
         auto shared = std::make_shared<std::string>(rawJson);
-        try {
-            auto loop = drogon::app().getLoop();
-            if (loop != nullptr) {
-                for (auto& c : targets) {
+        for (auto& c : targets) {
+            // Post to the connection's OWN loop (stored in WsCtx at
+            // registration), never to the main loop: sending from another
+            // thread races the connection's internal state.
+            trantor::EventLoop* loop = nullptr;
+            try {
+                if (auto ctx = c->getContext<WsCtx>()) loop = ctx->loop;
+            } catch (...) {}
+            if (loop) {
+                loop->queueInLoop([c, shared]() {
                     try {
-                        loop->queueInLoop([c, shared]() {
-                            try {
-                                if (c && c->connected()) c->send(*shared);
-                            } catch (...) {}
-                        });
-                        queued = true;
+                        if (c && c->connected()) c->send(*shared);
                     } catch (...) {}
-                }
-            }
-        } catch (...) {}
-        if (!queued) {
-            for (auto& c : targets) {
+                });
+                queued = true;
+            } else {
                 try { c->send(*shared); queued = true; } catch (...) {}
             }
         }
@@ -1191,15 +1223,9 @@ void deliverRemoteFanout(const std::string& payload) {
     auto json = std::make_shared<std::string>(std::move(jsonStr));
     if (uid.empty() || uid.size() > 128 || json->empty()) return;
     try {
-        auto* loop = drogon::app().getLoop();
-        if (loop != nullptr) {
-            loop->queueInLoop([uid = std::move(uid), json]() {
-                try {
-                    ChatWsController::sendToUserOnLoop(uid, *json);
-                } catch (...) {}
-            });
-            return;
-        }
+        // sendToUser posts to each connection's own loop, so it is safe to
+        // call directly from this fan-out thread.
+        ChatWsController::sendToUser(uid, *json);
     } catch (...) {}
 }
 void startWsFanoutOnce() {
@@ -1220,23 +1246,10 @@ void startWsFanoutOnce() {
     });
 }
 }
+// Kept for API compatibility: despite the name it delegates to the
+// per-connection-loop-safe sendToUser, so it is safe from any thread.
 bool ChatWsController::sendToUserOnLoop(const std::string& userId, const std::string& rawJson) {
-    std::vector<WebSocketConnectionPtr> targets;
-    {
-        auto& s = shards_[shardIdx(userId)];
-        std::lock_guard<std::mutex> lk(s.mtx);
-        auto it = s.users.find(userId);
-        if (it == s.users.end() || it->second.conns.empty()) return false;
-        for (auto& c : it->second.conns) {
-            try { if (c && c->connected()) targets.push_back(c); } catch (...) {}
-        }
-        if (targets.empty()) return false;
-    }
-    bool anySent = false;
-    for (auto& c : targets) {
-        try { c->send(rawJson); anySent = true; } catch (...) {}
-    }
-    return anySent;
+    return sendToUser(userId, rawJson);
 }
 bool ChatWsController::sendToUser(const std::string& userId, const Json::Value& message) {
     return sendToUser(userId, jsonCompact(message));

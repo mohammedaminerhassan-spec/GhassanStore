@@ -48,11 +48,11 @@ class DtoParsingTest {
         assertEquals("p1", dto.productId)
     }
     @Test
-    fun `missing reel visibility defaults hidden and server response carries moderation state`() {
+    fun `missing reel visibility is null so callers keep existing state`() {
         val sync = parse<ReelSyncDto>(
             """{"id":"r1","product_id":"p1","video_uri":"https://cdn/v.mp4","merchant_id":"m1"}"""
         )
-        assertFalse(sync.isVisible)
+        assertEquals(null, sync.isVisible)
 
         val created = parse<CreateReelResponseDto>(
             """{"id":"r1","moderation_status":"pending","is_visible":false,"video_uri":"https://cdn/v.mp4"}"""

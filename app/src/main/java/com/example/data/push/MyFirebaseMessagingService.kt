@@ -147,6 +147,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             "comment", "like" -> handleSocial(data)
             "message", "new_message", "chat" -> handleChatMessage(data)
             "product", "new_product", "reel", "new_reel" -> handleContent(data)
+            "order" -> handleOrder(data)
             else -> android.util.Log.w("FCM", "Dropped unknown push type=${data["type"]}")
         }
     }
@@ -317,6 +318,36 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setAutoCancel(true)
             .setContentIntent(pending)
         manager.notify((targetId + System.currentTimeMillis()).hashCode() and 0x7FFFFFFF, builder.build())
+    }
+    private fun handleOrder(data: Map<String, String>) {
+        val title = data["title"] ?: "تحديث الطلب"
+        val body = data["body"] ?: data["text"] ?: ""
+        val orderId = data["order_id"] ?: data["orderId"] ?: ""
+        val status = data["status"] ?: ""
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("notif_type", "order")
+            putExtra("order_id", orderId)
+            putExtra("status", status)
+            action = "OPEN_ORDERS"
+        }
+        val notifKey = "order" + orderId + status
+        val pending = PendingIntent.getActivity(
+            this, notifKey.hashCode() and 0x7FFFFFFF, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_SOCIAL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setGroup("orders")
+        manager.notify(notifKey.hashCode() and 0x7FFFFFFF, builder.build())
     }
     private fun handleCall(data: Map<String, String>) {
         val callId = data["call_id"]?.toLongOrNull() ?: 0L

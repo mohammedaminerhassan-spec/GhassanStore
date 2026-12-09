@@ -11,7 +11,6 @@ interface IVisionAiRepository {
 }
 enum class VisionAiProvider {
     GEMINI_VISION,
-    GROQ_VISION,
     OPENAI_VISION,
     OPENROUTER_VISION,
     LOCAL_VISION

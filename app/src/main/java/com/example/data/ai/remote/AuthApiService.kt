@@ -4,6 +4,7 @@ import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.HTTP
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
@@ -151,6 +152,11 @@ data class LogoutRequestDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class DeleteAccountRequestDto(
+    @Json(name = "password") val password: String? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class RefreshTokenResponseDto(
     @Json(name = "token") val token: String = "",
     @Json(name = "refresh_token") val refresh_token: String = ""
@@ -221,8 +227,10 @@ interface AuthApiService {
         @Header("Authorization") auth: String,
         @Body request: LogoutRequestDto = LogoutRequestDto()
     ): Response<Unit>
-    @DELETE("api/v1/auth/account")
-    suspend fun deleteAccount(): Response<Unit>
+    // DELETE with a body: password step-up for password accounts (the
+    // backend ignores it for social-only accounts without a password hash).
+    @HTTP(method = "DELETE", path = "api/v1/auth/account", hasBody = true)
+    suspend fun deleteAccount(@Body request: DeleteAccountRequestDto): Response<Unit>
     @GET("api/v1/auth/check-email")
     suspend fun checkEmailExists(@Query("email") email: String): Response<EmailExistsResponseDto>
     @POST("api/v1/auth/push/register")

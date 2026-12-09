@@ -114,7 +114,9 @@ fun DashboardScreen(
     liveAnalyticsViewModel: LiveAnalyticsViewModel = hiltViewModel(),
     modifier: Modifier = Modifier,
     onNavigateToContentManagement: () -> Unit = {},
-    onNavigateToSubscription: () -> Unit = {}
+    onNavigateToSubscription: () -> Unit = {},
+    onOpenProduct: (String) -> Unit = {},
+    onOpenReel: (String) -> Unit = {}
 ) {
     val scrollState = rememberLazyListState()
     val dashboardState by dashboardViewModel.state.collectAsStateWithLifecycle()
@@ -207,15 +209,7 @@ fun DashboardScreen(
                 )
             }
             item {
-                LiveStatsSection(
-                    liveViews = liveViews,
-                    liveLikes = liveLikes,
-                    isConnected = isConnected,
-                    followersCount = currentUser?.followersCount ?: 0,
-                    totalViews = totalViews,
-                    periodViews = periodViews ?: 0L,
-                    periodFavorites = periodFavorites ?: 0L
-                )
+                LiveStatusLine(isConnected = isConnected, liveViews = liveViews, liveLikes = liveLikes)
             }
             // Every section is its own lazy item now. They used to be nested
             // inside ONE item, so the chart and both carousels were composed
@@ -230,24 +224,18 @@ fun DashboardScreen(
                 SingleChartWithRatio(data = chartData)
             }
             item {
-                OverviewSection(
-                    productsCount = merchantProductsCount,
-                    reelsCount = merchantReelsCount,
-                    totalLikes = combinedLikes,
-                    totalRevenue = dashboardOverview?.totals?.revenue ?: 0.0,
-                    currency = dashboardOverview?.totals?.currency ?: (allProducts.firstOrNull()?.currency ?: "MAD")
-                )
+                KpiRow(overview = dashboardOverview)
             }
             dashboardOverview?.let { ov ->
-                item { PeriodInsightsSection(ov) }
                 if (ov.topProducts.isNotEmpty()) {
-                    item { TopProductsSection(ov.topProducts) }
+                    item { TopProductsSection(ov.topProducts, onOpenProduct) }
                 }
             }
             if (allReels.isNotEmpty()) {
                 item {
                     TopPerformingReelsSection(
-                        allReels.sortedByDescending { it.viewsCount + it.likesCount * 2 }.take(5)
+                        allReels.sortedByDescending { it.viewsCount + it.likesCount * 2 }.take(5),
+                        onOpenReel
                     )
                 }
             }
@@ -330,49 +318,14 @@ private fun DashboardHeader(
                     color = LocalAppColors.current.onSurfaceMuted
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = "تحديث البيانات")
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_statistik),
-                            contentDescription = "إحصائيات",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        // Two cards per row. Four across left ~78 dp per card on a 360 dp
-        // screen, which truncated both the title and the value.
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                MiniStatCard("المشاهدات", viewsValue, MaterialTheme.colorScheme.tertiary, Icons.Default.Visibility, Modifier.weight(1f), growth = growth?.views)
-                MiniStatCard("النقرات", clicksValue, MaterialTheme.colorScheme.primary, Icons.Default.TouchApp, Modifier.weight(1f), growth = growth?.clicks)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                MiniStatCard("الطلبات", ordersValue, LocalAppColors.current.warning, Icons.Default.ShoppingCart, Modifier.weight(1f), growth = growth?.orders)
-                MiniStatCard("الإيراد", revenueValue, LocalAppColors.current.success, Icons.Default.Payments, Modifier.weight(1f), growth = growth?.revenue)
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Default.Refresh, contentDescription = "تحديث البيانات")
             }
         }
         if (overview == null) {
             Spacer(Modifier.height(8.dp))
             Text("جاري تحميل بيانات الفترة…", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted)
         }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "منتجاتك: $productsCount · ريلزك: $reelsCount",
-            style = MaterialTheme.typography.labelSmall,
-            color = LocalAppColors.current.onSurfaceMuted
-        )
     }
 }
 @Composable
@@ -398,7 +351,7 @@ private fun MiniStatCard(
             Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
             Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(title, style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted)
-            if (growth != null) {
+            if (growth != null && growth != 0.0) {
                 val positive = growth >= 0.0
                 Text(
                     text = (if (positive) "+" else "") + String.format(java.util.Locale.US, "%.1f%%", growth),
@@ -411,76 +364,45 @@ private fun MiniStatCard(
     }
 }
 @Composable
-private fun LiveStatsSection(
-    liveViews: Int,
-    liveLikes: Int,
-    isConnected: Boolean,
-    followersCount: Int,
-    totalViews: Int,
-    periodViews: Long,
-    periodFavorites: Long
-) {
-    // The pulse used to run forever, even while the WebSocket was down, and
-    // it forced a recomposition of the section on every frame.
-    val pulseAlpha = remember { Animatable(0.3f) }
-    LaunchedEffect(isConnected) {
-        if (!isConnected) {
-            pulseAlpha.snapTo(0.3f)
-            return@LaunchedEffect
-        }
-        while (true) {
-            pulseAlpha.animateTo(1f, tween(1000))
-            pulseAlpha.animateTo(0.3f, tween(1000))
-        }
-    }
-    val dotColor = if (isConnected) LocalAppColors.current.success else MaterialTheme.colorScheme.error
-    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .graphicsLayer { alpha = pulseAlpha.value }
-                    .background(dotColor, CircleShape)
-            )
-            Text(if (isConnected) "مباشر (WebSocket)" else "جاري الاتصال...", color = dotColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            LiveStatCard(title = "مشاهدات الآن", value = "$liveViews", icon = Icons.Rounded.Visibility, color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.weight(1f))
-            LiveStatCard(title = "إعجابات الآن", value = "$liveLikes", icon = Icons.Rounded.Favorite, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            LiveStatCard(title = "المتابعون", value = "$followersCount", icon = Icons.Rounded.Person, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-            LiveStatCard(title = "مجموع المشاهدات", value = formatAnalyticsCount(totalViews.toLong()), icon = Icons.Rounded.BarChart, color = LocalAppColors.current.warning, modifier = Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            LiveStatCard(title = "مشاهدات الفترة", value = formatAnalyticsCount(periodViews), icon = Icons.Rounded.Visibility, color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.weight(1f))
-            LiveStatCard(title = "مفضلة الفترة", value = formatAnalyticsCount(periodFavorites), icon = Icons.Rounded.Favorite, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-        }
+private fun LiveStatusLine(isConnected: Boolean, liveViews: Int, liveLikes: Int) {
+    Row(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(8.dp)
+                .background(
+                    if (isConnected) LocalAppColors.current.success
+                    else LocalAppColors.current.onSurfaceMuted.copy(alpha = 0.5f),
+                    CircleShape
+                )
+        )
+        Text(
+            if (isConnected) "مباشر الآن · $liveViews مشاهدة · $liveLikes إعجاب"
+            else "غير متصل — ستتحدث البيانات دوريًا",
+            style = MaterialTheme.typography.labelSmall,
+            color = LocalAppColors.current.onSurfaceMuted
+        )
     }
 }
+
+/** The only KPI cards on the dashboard: period totals with deltas. */
 @Composable
-private fun LiveStatCard(title: String, value: String, icon: ImageVector, color: Color, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(AppRadius.md),
-        color = LocalAppColors.current.surfaceVariant,
-        tonalElevation = 0.dp
+private fun KpiRow(overview: DashboardOverview?) {
+    val totals = overview?.totals
+    val growth = overview?.growth
+    Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(modifier = Modifier.size(36.dp).background(color.copy(alpha = 0.15f), CircleShape), contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
-            }
-            Column {
-                Text(title, style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted)
-                Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground)
-            }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            MiniStatCard("المشاهدات", totals?.views?.let { formatAnalyticsCount(it) } ?: "—", MaterialTheme.colorScheme.tertiary, Icons.Default.Visibility, Modifier.weight(1f), growth = growth?.views)
+            MiniStatCard("النقرات", totals?.let { formatAnalyticsCount(it.clicks) } ?: "—", MaterialTheme.colorScheme.primary, Icons.Default.TouchApp, Modifier.weight(1f), growth = growth?.clicks)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            MiniStatCard("الطلبات", totals?.let { formatAnalyticsCount(it.orders) } ?: "—", LocalAppColors.current.warning, Icons.Default.ShoppingCart, Modifier.weight(1f), growth = growth?.orders)
+            MiniStatCard("الإيراد", totals?.let { String.format(java.util.Locale.US, "%.0f %s", it.revenue, it.currency) } ?: "—", LocalAppColors.current.success, Icons.Default.Payments, Modifier.weight(1f), growth = growth?.revenue)
         }
     }
 }
@@ -570,7 +492,9 @@ private fun SingleChartWithRatio(
         MetricSwitcher(selected = metric, onSelect = { metric = it })
         Spacer(Modifier.height(12.dp))
 
-        if (values.isEmpty()) {
+        if (values.isEmpty() || values.all { it == 0.0 }) {
+            // Zero-data is an empty state, not a flatline chart: never draw a
+            // fake axis/grid for a merchant with no activity yet.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -579,11 +503,30 @@ private fun SingleChartWithRatio(
                     .background(LocalAppColors.current.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "لا توجد بيانات لهذه الفترة",
-                    color = LocalAppColors.current.onSurfaceMuted,
-                    fontSize = 13.sp
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.BarChart,
+                        contentDescription = null,
+                        tint = LocalAppColors.current.onSurfaceMuted,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Text(
+                        "لا بيانات بعد",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.onBackground
+                    )
+                    Text(
+                        "انشر أول منتج أو ريلز وستظهر إحصائياته هنا",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LocalAppColors.current.onSurfaceMuted,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         } else {
             val readout = if (selectedIndex in values.indices) {
@@ -628,7 +571,9 @@ private fun SingleChartWithRatio(
                     val h = size.height
                     val labelWidth = 42.dp.toPx()
                     val plotWidth = (w - labelWidth).coerceAtLeast(1f)
-                    val plotHeight = h
+                    // Reserve bottom room for x labels so they render INSIDE
+                    // the canvas instead of clipping at its edge.
+                    val plotHeight = (h - 20.dp.toPx()).coerceAtLeast(1f)
                     val stepX = if (values.size > 1) plotWidth / (values.size - 1) else 0f
 
                     // Horizontal grid lines + a labelled y-axis.
@@ -774,58 +719,7 @@ private fun formatAxisValue(value: Double, metric: ChartMetric): String = when (
 }
 
 @Composable
-private fun ChartLegendItem(title: String, color: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(modifier = Modifier.size(10.dp).background(color, CircleShape))
-        Text(title, color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-    }
-}
-@Composable
-private fun OverviewSection(productsCount: Int, reelsCount: Int, totalLikes: Int, totalRevenue: Double, currency: String) {
-    Column(modifier = Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        DashboardSectionTitle("نظرة عامة", Icons.Rounded.Insights)
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OverviewCard("المنتجات", "$productsCount", MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
-                OverviewCard("الريلز", "$reelsCount", MaterialTheme.colorScheme.primary, Modifier.weight(1f))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OverviewCard("الإعجابات", "$totalLikes", MaterialTheme.colorScheme.error, Modifier.weight(1f))
-                OverviewCard("الإيرادات", String.format(java.util.Locale.US, "%.0f %s", totalRevenue, currency), LocalAppColors.current.success, Modifier.weight(1f))
-            }
-        }
-    }
-}
-@Composable
-private fun OverviewCard(title: String, value: String, color: Color, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier.clip(RoundedCornerShape(10.dp)).background(LocalAppColors.current.surfaceVariant)
-            .border(0.5.dp, LocalAppColors.current.border.copy(alpha = 0.7f), RoundedCornerShape(10.dp)).padding(10.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, fontSize = 10.sp, color = LocalAppColors.current.onSurfaceMuted)
-            Text(value, fontSize = 16.sp, fontWeight = FontWeight.Black, color = LocalAppColors.current.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-@Composable
-private fun PeriodInsightsSection(overview: DashboardOverview) {
-    Column(modifier = Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        DashboardSectionTitle("مؤشرات الفترة", Icons.Rounded.Analytics)
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OverviewCard("معدل النقر", String.format(java.util.Locale.US, "%.1f%%", overview.rates.ctr * 100), MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
-                OverviewCard("التحويل", String.format(java.util.Locale.US, "%.1f%%", overview.rates.conversion * 100), LocalAppColors.current.success, Modifier.weight(1f))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OverviewCard("منتجات نشطة", "${overview.totals.activeProducts}", MaterialTheme.colorScheme.primary, Modifier.weight(1f))
-                OverviewCard("جديدة", "${overview.totals.newProducts}", LocalAppColors.current.warning, Modifier.weight(1f))
-            }
-        }
-    }
-}
-@Composable
-private fun TopProductsSection(products: List<DashboardTopProduct>) {
+private fun TopProductsSection(products: List<DashboardTopProduct>, onProductClick: (String) -> Unit = {}) {
     Column(modifier = Modifier.padding(vertical = 4.dp)) {
         DashboardSectionTitle("أفضل المنتجات", Icons.Rounded.Inventory2)
         Spacer(Modifier.height(10.dp))
@@ -843,6 +737,7 @@ private fun TopProductsSection(products: List<DashboardTopProduct>) {
                         .width(150.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(LocalAppColors.current.surfaceVariant)
+                        .clickable { onProductClick(product.productId) }
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -891,13 +786,13 @@ private fun formatAnalyticsCount(value: Long): String = when {
     else -> value.toString()
 }
 @Composable
-private fun TopPerformingReelsSection(reels: List<ReelEntity>) {
+private fun TopPerformingReelsSection(reels: List<ReelEntity>, onReelClick: (String) -> Unit = {}) {
     Column(modifier = Modifier.padding(vertical = 12.dp)) {
         DashboardSectionTitle("الريلزات البارزة", Icons.Rounded.Movie)
         Spacer(Modifier.height(10.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(reels, key = { it.id }) { reel ->
-                Box(modifier = Modifier.width(130.dp).height(180.dp).clip(RoundedCornerShape(10.dp)).background(LocalAppColors.current.surfaceVariant)) {
+                Box(modifier = Modifier.width(130.dp).height(180.dp).clip(RoundedCornerShape(10.dp)).background(LocalAppColors.current.surfaceVariant).clickable { onReelClick(reel.id) }) {
                     if (reel.thumbnailUri.isNotBlank()) {
                         coil3.compose.AsyncImage(
                             model = coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(480, 480).build(),

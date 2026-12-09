@@ -239,8 +239,8 @@ private fun MerchantCard(
     onClick: () -> Unit
 ) {
     val colors = LocalAppColors.current
-    val avatarUrl = remember(merchant.avatarUri) { com.example.core.util.UrlUtils.resolveMediaUrl(merchant.avatarUri) }
-    val coverUrl = remember(merchant.coverUri) { com.example.core.util.UrlUtils.resolveMediaUrl(merchant.coverUri) }
+    val avatarUrl = remember(merchant.avatarUri) { com.example.core.util.MediaUtils.resolveMediaUrl(merchant.avatarUri) }
+    val coverUrl = remember(merchant.coverUri) { com.example.core.util.MediaUtils.resolveMediaUrl(merchant.coverUri) }
     Card(
         modifier = Modifier
             .fillMaxWidth()

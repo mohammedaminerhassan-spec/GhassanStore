@@ -935,7 +935,7 @@ private fun SecurityCard(
     }
 }
 fun launchWhatsAppOwner(context: Context) {
-    val phone = "+212785726415"
+    val phone = "+" + com.example.core.common.SupportContact.WHATSAPP_NUMBER
     val msg = "مرحباً، أود الاستفسار عن الدعم الفني لتطبيق Ghassanstore."
     try {
         val intent = Intent(Intent.ACTION_VIEW).apply {

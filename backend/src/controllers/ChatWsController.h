@@ -21,6 +21,9 @@ public:
     struct WsCtx {
         std::string userId;
         bool analytics = false;
+        // The connection's own I/O loop: every send/close must be posted
+        // here, never executed on arbitrary worker/main threads.
+        trantor::EventLoop* loop{nullptr};
     };
     void handleNewMessage(const WebSocketConnectionPtr& wsConn, std::string&& message, const WebSocketMessageType& type) override;
     void handleConnectionClosed(const WebSocketConnectionPtr& wsConn) override;
@@ -74,7 +77,7 @@ private:
     static constexpr int kPingIntervalSec = 30;
     static constexpr int kIdleTimeoutSec = 300;
     static void startHeartbeatOnce();
-    static void completeConnection(const WebSocketConnectionPtr& wsConn, const std::string& userId, bool isAnalytics);
+    static void completeConnection(const WebSocketConnectionPtr& wsConn, const std::string& userId, bool isAnalytics, trantor::EventLoop* connLoop);
     bool checkRateLimit(const std::string& userId);
     void handleNewMessageImpl(const WebSocketConnectionPtr& wsConn,
                               std::string&& message,

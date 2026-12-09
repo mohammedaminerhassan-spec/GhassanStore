@@ -294,7 +294,7 @@ class ReelStore(
                             merchantId = dto.merchantId,
                             merchantName = dto.merchantName,
                             merchantAvatar = dto.merchantAvatar,
-                            isVisible = dto.isVisible,
+                            isVisible = dto.isVisible ?: true,
                             dateAdded = if (dto.dateAdded != 0L) dto.dateAdded else System.currentTimeMillis()
                         ).resolved()
                     )
@@ -302,7 +302,7 @@ class ReelStore(
                     shopDao.insertReel(ex.copy(
                         videoUri = dto.videoUri, thumbnailUri = dto.thumbnailUri, audioUri = dto.audioUri,
                         description = dto.description, viewsCount = dto.viewsCount, likesCount = dto.likesCount,
-                        isVisible = dto.isVisible
+                        isVisible = dto.isVisible ?: ex.isVisible
                     ).resolved())
                 }
             }

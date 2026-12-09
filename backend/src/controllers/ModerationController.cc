@@ -1,6 +1,6 @@
 #include "ModerationController.h"
 #include <drogon/drogon.h>
-#include "../services/GroqService.h"
+#include "../services/AiService.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/RequestOffload.h"
 #include "../utils/Globals.h"
@@ -126,13 +126,13 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     if (title.size() > 500) title = ::utils::truncateUtf8(title, 500);
     if (cat.size() > 200) cat = ::utils::truncateUtf8(cat, 200);
     if (desc.size() > 4000) desc = ::utils::truncateUtf8(desc, 4000);
-    if (!g_groq) {
+    if (!g_ai) {
         Json::Value e; e["error"] = "moderation_unavailable";
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
         cb(r); return;
     }
     services::ModerationResult r;
-    if (g_groq) r = g_groq->moderate(title, cat, desc, lang);
+    if (g_ai) r = g_ai->moderate(title, cat, desc, lang);
     Json::Value out;
     out["evaluated"] = !r.providerFailed;
     if (r.providerFailed) {
@@ -144,6 +144,10 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     }
     out["reason"]=r.reason;
     out["generated_description"]=r.generatedDescription;
+    Json::Value violations(Json::arrayValue);
+    for (const auto& v : r.violations) violations.append(v);
+    out["violations"] = violations;
+    out["confidence_score"] = r.confidenceScore;
     cb(::utils::jsonResponse(out));
 }
 void ModerationController::salesCoach(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -169,7 +173,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     if (merchant.size() > 200) merchant = ::utils::truncateUtf8(merchant, 200);
     if (msg.size() > 4000) msg = ::utils::truncateUtf8(msg, 4000);
     if (language.size() > 60) language = ::utils::truncateUtf8(language, 60);
-    Json::Value groqHist(Json::arrayValue);
+    Json::Value aiHist(Json::arrayValue);
     if (j && (*j).isMember("history") && (*j)["history"].isArray()) {
         const auto& h = (*j)["history"];
         const size_t start = h.size() > 12 ? h.size() - 12 : 0;
@@ -182,10 +186,10 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
             Json::Value m;
             m["role"] = (sender == "assistant" || sender == "ai") ? "assistant" : "user";
             m["content"] = content;
-            groqHist.append(std::move(m));
+            aiHist.append(std::move(m));
         }
     }
-    std::string histStr = ::utils::jsonString(groqHist);
+    std::string histStr = ::utils::jsonString(aiHist);
     std::string storeCtx = "Merchant: " + merchant +
         " | products:" + std::to_string(products) +
         " reels:" + std::to_string(reels) +
@@ -281,7 +285,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
                 } else {
                     auto topProds = db->execSqlSync(
                         "SELECT title, price, currency, category, merchant_name "
-                        "FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' "
+                        "FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) "
                         "ORDER BY likes DESC, date_added DESC LIMIT 12");
                     if (!topProds.empty()) {
                         dbCtx += " | MarketplaceProducts:";
@@ -314,8 +318,8 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
                   lower.find("خارطة") != std::string::npos ||
                   lower.find("plan") != std::string::npos;
     }
-    if (reply.empty() && g_groq) {
-        try { reply = g_groq->chat(msg, histStr, storeCtx); }
+    if (reply.empty() && g_ai) {
+        try { reply = g_ai->chat(msg, histStr, storeCtx); }
         catch (...) { reply.clear(); }
     }
     if (reply.empty()) {
@@ -324,42 +328,6 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     }
     Json::Value out; out["reply"]=reply;
     out["is_business_plan"]=is_plan;
-    cb(::utils::jsonResponse(out));
-}
-void ModerationController::groqChat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    if (!requireAuth(req)) {
-        Json::Value e; e["error"]="unauthorized";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return;
-    }
-    ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
-        [req](auto&& workerCb){ groqChatBlocking(req, std::move(workerCb)); },
-        std::move(cb), ::utils::Governor::Class::Heavy);
-}
-void ModerationController::groqChatBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    if (!aiQuotaAllow(req, cb, 200, "chat")) return;
-    if (!g_groq) {
-        Json::Value e; e["error"]="ai_unavailable";
-        auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
-    }
-    auto j = ::utils::JsonIn::parseBody(req);
-    std::string msg = j?(*j)["message"].asString():"";
-    if (msg.size() > 4000) msg.resize(::utils::utf8SafeCut(msg, 4000));
-    std::string storeCtx = j?(*j)["store_context"].asString():"";
-    if (storeCtx.size() > 2000) storeCtx.resize(::utils::utf8SafeCut(storeCtx, 2000));
-    std::string history = "[]";
-    if (j && (*j).isMember("history")) {
-        const auto& h = (*j)["history"];
-        if (h.isArray()) {
-            history = ::utils::jsonString(h.toValue());
-            if (history.size() > 16000) history = ::utils::truncateUtf8(history, 16000);
-        } else if (h.isString()) {
-            history = h.asString();
-            if (history.empty()) history = "[]";
-            if (history.size() > 16000) history = ::utils::truncateUtf8(history, 16000);
-        }
-    }
-    std::string reply = g_groq->chat(msg, history, storeCtx);
-    Json::Value out; out["reply"]=reply;
     cb(::utils::jsonResponse(out));
 }
 void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -429,7 +397,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
             }
         }
 
-        if (!g_groq) {
+        if (!g_ai) {
             Json::Value e; e["error"] = "moderation_unavailable";
             auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
             r->addHeader("Retry-After", "30"); done(r); return;
@@ -439,7 +407,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         // moderation. The client distinguishes this from a completed image scan
         // using image_count=0 and images_analyzed=false.
         if (imageUrls.empty()) {
-            const auto result = g_groq->moderate(title, category, description, "ar", 8L);
+            const auto result = g_ai->moderate(title, category, description, "ar", 8L);
             if (result.providerFailed) {
                 Json::Value e; e["error"] = "moderation_unavailable";
                 auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);
@@ -475,7 +443,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
             const std::size_t end = std::min(imageUrls.size(), start + 3);
             const std::vector<std::string> batch(imageUrls.begin() + static_cast<std::ptrdiff_t>(start),
                                                   imageUrls.begin() + static_cast<std::ptrdiff_t>(end));
-            const auto result = g_groq->moderateImages(batch, title, category, description, "ar", 8L);
+            const auto result = g_ai->moderateImages(batch, title, category, description, "ar", 8L);
             if (result.providerFailed) {
                 Json::Value e; e["error"] = "moderation_unavailable";
                 auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable);

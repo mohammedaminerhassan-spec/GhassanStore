@@ -187,7 +187,9 @@ apply "47/50" "47_index_and_integrity_safety.sql" "SELECT count(*) FROM pg_index
 apply "48/50" "48_fts_and_unread_index.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_messages_unread'" "1"
 apply "49/50" "49_professional_mode.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='merchants' AND column_name='account_type'" "1"
 apply "50/50" "50_final_index_cleanup.sql" "SELECT count(*) FROM pg_indexes WHERE indexname='idx_products_merchant'" "1"
-echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 50, including professional-mode account separation and final index cleanup."
+apply "51/51" "51_product_moderation_claim_lease.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='products' AND column_name='moderation_claimed_at' AND data_type='timestamp with time zone'" "1"
+apply "52/52" "52_rating_default_zero.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='products' AND column_name='rating' AND column_default LIKE '%4.8%'" "0"
+echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 52, including professional-mode account separation, final index cleanup, the product moderation claim lease and the rating default fix."
 
 
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"

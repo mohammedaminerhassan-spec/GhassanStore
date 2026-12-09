@@ -210,6 +210,8 @@ LaunchedEffect(user, currentRoute) {
                                 navController.navigate(Screen.ProductDetails.createRoute(target.productId)) { launchSingleTop = true }
                             is com.example.data.push.DeepLinkManager.Target.Chat ->
                                 navController.navigate(Screen.Chat.createRoute(target.conversationId)) { launchSingleTop = true }
+                            is com.example.data.push.DeepLinkManager.Target.Orders ->
+                                navController.navigate(Screen.Orders.route) { launchSingleTop = true }
                         }
                         true
                     } catch (e: Exception) {
@@ -261,9 +263,6 @@ LaunchedEffect(user, currentRoute) {
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
                             },
                             onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onOpenQrScanner = {
-                                navController.navigate(Screen.QrScanner.route) { launchSingleTop = true }
-                            },
                             onOrdersClick = {
                                 navController.navigate(Screen.Orders.route) { launchSingleTop = true }
                             },
@@ -343,7 +342,9 @@ LaunchedEffect(user, currentRoute) {
                             productViewModel = productViewModel,
                             reelViewModel = reelViewModel,
                             onNavigateToContentManagement = { navController.navigate(Screen.ContentManagement.route) },
-                            onNavigateToSubscription = { navController.navigate(Screen.Subscription.route) }
+                            onNavigateToSubscription = { navController.navigate(Screen.Subscription.route) },
+                            onOpenProduct = { navController.navigate(Screen.ProductDetails.createRoute(it)) },
+                            onOpenReel = { navController.navigate(Screen.ReelView.createRoute(it)) }
                         )
                     }
                     composable(Screen.ContentManagement.route) {
@@ -476,7 +477,9 @@ LaunchedEffect(user, currentRoute) {
                             },
                             onReelClick = { reelId ->
                                 navController.navigate(Screen.ReelView.createRoute(reelId))
-                            }
+                            },
+                            onNavigateToAddProduct = { navController.navigate(Screen.AddProduct.route) },
+                            onNavigateToReelEditor = { navController.navigate(Screen.ReelEditor.route) }
                         )
                     }
                     composable(Screen.ReelView.route) { backStackEntry ->
@@ -710,31 +713,6 @@ LaunchedEffect(user, currentRoute) {
                             onBack = { navController.popBackStack() }
                         )
                     }
-                    composable(Screen.QrScanner.route) { backStackEntry ->
-                        val allProducts by productViewModel.products.collectAsStateWithLifecycle()
-                        val allMerchants by shopViewModel.allMerchants.collectAsStateWithLifecycle()
-                        val currentUser by shopViewModel.currentUser.collectAsStateWithLifecycle()
-                        val followingIds by shopViewModel.followingIds.collectAsStateWithLifecycle()
-                        QrScannerScreen(
-                            products = allProducts,
-                            merchants = allMerchants,
-                            currentUserId = currentUser?.id ?: "",
-                            followingIds = followingIds,
-                            onFollowToggle = { shopViewModel.toggleFollow(it) },
-                            onBack = { navController.popBackStack() },
-                            onOpenProduct = { scannedId ->
-                                navController.popBackStack()
-                                navController.navigate(Screen.ProductDetails.createRoute(scannedId))
-                            },
-                            onOpenMerchant = { merchantId ->
-                                navController.popBackStack()
-                                navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
-                            },
-                            // No screen ever set "qr_pending", so the previous
-                            // result-passing branch was unreachable dead code.
-                            onQrCaptured = null
-                        )
-                    }
                     composable(Screen.PrivacyPolicy.route) {
                         PrivacyPolicyScreen(onBack = { navController.popBackStack() })
                     }
@@ -958,7 +936,7 @@ fun AppBottomNavigation(
     }
 }
 fun launchWhatsAppSupport(context: Context) {
-    val phone = "212785726415"
+    val phone = com.example.core.common.SupportContact.WHATSAPP_NUMBER
     val msg = "مرحباً، أود الاستفسار عن الدعم الفني لتطبيق Ghassanstore."
     try {
         val intent = Intent(Intent.ACTION_VIEW).apply {

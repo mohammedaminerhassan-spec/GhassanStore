@@ -59,7 +59,6 @@ fun HomeScreen(
     onNavigateToChat: () -> Unit,
     onProductClick: (String) -> Unit,
     onOpenDrawer: () -> Unit,
-    onOpenQrScanner: () -> Unit = {},
     onOrdersClick: () -> Unit = {},
     onOpenCategories: () -> Unit = {},
     ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
@@ -170,7 +169,6 @@ fun HomeScreen(
         HomeAppBar(
             onOpenDrawer = onOpenDrawer,
             onOrdersClick = onOrdersClick,
-            onOpenQrScanner = onOpenQrScanner,
             onNavigateToChat = onNavigateToChat,
             ordersCount = ordersCount,
             lang = lang
@@ -713,7 +711,6 @@ private fun BannerCard(banner: BannerData, onClick: () -> Unit) {
 fun HomeAppBar(
     onOpenDrawer: () -> Unit,
     onOrdersClick: () -> Unit,
-    onOpenQrScanner: () -> Unit,
     onNavigateToChat: () -> Unit,
     ordersCount: Int,
     lang: AppLanguage
@@ -780,17 +777,6 @@ fun HomeAppBar(
                         )
                     }
                 }
-            }
-            IconButton(
-                onClick = onOpenQrScanner,
-                modifier = Modifier.size(38.dp)
-            ) {
-                Icon(
-                    Icons.Default.QrCodeScanner,
-                    contentDescription = "مسح QR أو باركود",
-                    tint = LocalAppColors.current.onBackground,
-                    modifier = Modifier.size(22.dp)
-                )
             }
             IconButton(
                 onClick = onNavigateToChat,

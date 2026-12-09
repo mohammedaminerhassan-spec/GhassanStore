@@ -107,8 +107,10 @@ class ChatViewModel @Inject constructor(
             wsClient.events.collect { event ->
                 when (event) {
                     is ChatWsEvent.NewMessage -> {
+                        var inserted = false
                         try {
                             messageRepository.saveIncomingMessage(event.conversationId, event.message)
+                                .onSuccess { inserted = it }
                                 .onError { err ->
                                     android.util.Log.e(
                                         "ChatVM",
@@ -126,6 +128,10 @@ class ChatViewModel @Inject constructor(
                             )
                             _error.value = "تعذر حفظ الرسالة الواردة"
                         }
+                        // Duplicate WS delivery (already stored atomically by
+                        // ChatInboxPersister): Room state is correct, so skip
+                        // the in-memory prepend/unread bump entirely.
+                        if (!inserted) return@collect
                         val nowTime = formatTime(System.currentTimeMillis())
                         val previewText = event.message.text.ifBlank { "📎 مرفق" }
                         val currentActiveId = _activeConversationId.value

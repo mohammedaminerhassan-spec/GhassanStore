@@ -84,6 +84,21 @@ inline void queueToLoopSafe(std::shared_ptr<std::function<void(const drogon::Htt
         response = ::utils::jsonResponse(err);
         response->setStatusCode(drogon::k500InternalServerError);
     }
+    // Offloaded workers call this from pool threads: hop back onto the
+    // reactor loop before invoking the Drogon callback instead of running
+    // it on the worker thread.
+    if (auto* loop = reactorLoop()) {
+        loop->queueInLoop([responseCb, response]() {
+            try {
+                if (responseCb && *responseCb) {
+                    (*responseCb)(response);
+                }
+            } catch (...) {}
+        });
+        return;
+    }
+    // No loop available (pre-start/shutdown): fall back to a direct invoke
+    // so the request is never dropped silently.
     try {
         if (responseCb && *responseCb) {
             (*responseCb)(response);

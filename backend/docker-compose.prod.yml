@@ -55,7 +55,7 @@ services:
       # the queue moving while leaving CPU for the Drogon I/O loops.
       - READ_THREADS=4
       - CHAT_THREADS=1
-      - NOTIF_THREADS=1
+      - NOTIF_THREADS=2
       - MEDIA_THREADS=2
       - WEBHOOK_THREADS=1
       - AI_THREADS=1

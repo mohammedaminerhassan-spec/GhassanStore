@@ -5,7 +5,7 @@
 #include "services/AuthService.h"
 #include "services/PasswordService.h"
 #include "services/FcmService.h"
-#include "services/GroqService.h"
+#include "services/AiService.h"
 #include "services/AgoraService.h"
 #include "utils/JwtUtil.h"
 #include "utils/Globals.h"
@@ -24,6 +24,7 @@
 #include "controllers/MediaController.h"
 #include "controllers/CallController.h"
 #include "controllers/ReelController.h"
+#include "controllers/ProductController.h"
 #include <memory>
 #include <cstdlib>
 #include <chrono>
@@ -71,7 +72,7 @@ static void sweepStaleUploadTmp() {
 std::shared_ptr<::utils::JwtUtil> g_jwt;
 std::shared_ptr<services::AuthService> g_authService;
 std::shared_ptr<services::FcmService> g_fcm;
-std::shared_ptr<services::GroqService> g_groq;
+std::shared_ptr<services::AiService> g_ai;
 std::shared_ptr<services::AgoraService> g_agora;
 std::shared_ptr<drogon::orm::DbClient> g_db;
 static std::string escapeConnArg(const std::string& v) {
@@ -236,17 +237,24 @@ int main() {
             []() { logSink().flush(); });
     }
     // Config is the single source of truth for startup settings. loadFromEnv()
-    // only reads environment variables and never throws. validate() is
-    // advisory here: the inline checks below remain authoritative, and
-    // dev/staging deployments may legitimately omit optional integrations
-    // (PayPal, FCM, Redis password, Groq). A validation note must therefore
-    // never abort an otherwise valid startup — only the explicit checks below
-    // are fatal. validate() itself already scopes most requirements to prod.
+    // only reads environment variables and never throws. validate() failures
+    // are FATAL in prod-like environments (a silently degraded prod — no
+    // moderation key, no DB/Redis password — is worse than a refused start
+    // with a clear log line), and advisory in dev/staging where optional
+    // integrations may legitimately be omitted. The inline JWT checks below
+    // remain authoritative regardless.
     ::utils::Config::instance().loadFromEnv();
     try {
         ::utils::Config::instance().validate();
     } catch (const std::exception& e) {
         // Exception text names variables and rules only, never secret values.
+        const char* envValV = std::getenv("ENV");
+        const std::string envStrV = envValV ? envValV : "prod";
+        const bool prodLike = (envStrV != "dev" && envStrV != "staging") || envFlag("RENDER") || envFlag("ORACLE_CLOUD");
+        if (prodLike) {
+            LOG_FATAL << "Config validation failed in prod: " << e.what() << " — aborting";
+            return 1;
+        }
         LOG_WARN << "Config validation note: " << e.what();
     }
     // MODERATION_PERMISSIVE_WITHOUT_KEY is a safety escape hatch, not a free
@@ -297,24 +305,15 @@ int main() {
         LOG_FATAL << "JWT_SECRET missing or <32 chars — aborting (set 64 hex: openssl rand -hex 32)";
         return 1;
     }
-    const char* eGroqAssistant = std::getenv("GROQ_ASSISTANT_API_KEY");
-    const char* eGroqModeration = std::getenv("GROQ_MODERATION_API_KEY");
-    std::string groqAssistantKey = eGroqAssistant ? eGroqAssistant : "";
-    std::string groqModerationKey = eGroqModeration ? eGroqModeration : "";
-    // Older deployments were provisioned with only GROQ_API_KEY. Keep them
-    // working by using it for whichever dedicated key is absent; the two
-    // dedicated keys are always preferred. Only variable names are logged.
-    const char* eGroqLegacy = std::getenv("GROQ_API_KEY");
-    const std::string groqLegacyKey = eGroqLegacy ? eGroqLegacy : "";
-    if (!groqLegacyKey.empty() && (groqAssistantKey.empty() || groqModerationKey.empty())) {
-        LOG_WARN << "GROQ_ASSISTANT_API_KEY and/or GROQ_MODERATION_API_KEY are unset; "
-                    "using the legacy GROQ_API_KEY variable as a fallback for the missing key(s). "
-                    "Set the two dedicated variables explicitly to remove this fallback.";
-        if (groqAssistantKey.empty()) groqAssistantKey = groqLegacyKey;
-        if (groqModerationKey.empty()) groqModerationKey = groqLegacyKey;
-    }
-    if (groqAssistantKey.empty()) LOG_WARN << "GROQ_ASSISTANT_API_KEY not set — assistant is disabled";
-    if (groqModerationKey.empty()) LOG_WARN << "GROQ_MODERATION_API_KEY not set — content remains pending until moderation is configured";
+    // AI providers: NVIDIA for assistant chat, Gemini for all moderation.
+    // (Groq was removed: its models failed too often in production.)
+    // Only variable names are logged, never values.
+    if (const char* e = std::getenv("NVIDIA_API_KEY"); !e || !*e)
+        LOG_WARN << "NVIDIA_API_KEY not set — AI assistant chat is disabled";
+    if (const char* e = std::getenv("GEMINI_API_KEY"); !e || !*e)
+        LOG_WARN << "GEMINI_API_KEY not set — content moderation unavailable (fail-closed unless MODERATION_PERMISSIVE_WITHOUT_KEY=1)";
+    if (const char* e = std::getenv("FCM_PROJECT_ID"); !e || !*e)
+        LOG_WARN << "FCM_PROJECT_ID not set — push notifications disabled";
     // STORAGE_MODE is accepted as local/object/s3 for compatibility, but this
     // build always writes media bytes locally. Direct-to-object uploads are a
     // separate, optional path that is enabled only by the STORAGE_UPLOAD_*
@@ -418,8 +417,10 @@ int main() {
     } else {
         LOG_INFO << "PayPal configured (" << paypalMode << ", webhook " << (paypalWebhookId.empty()?"none":"set") << ")";
     }
-    g_jwt = std::make_shared<::utils::JwtUtil>(jwtSecret);
-    g_groq = std::make_shared<services::GroqService>(groqAssistantKey, groqModerationKey);
+    g_jwt = std::make_shared<::utils::JwtUtil>(jwtSecret,
+        ::utils::Config::instance().get().jwt.issuer,
+        ::utils::Config::instance().get().jwt.audience);
+    g_ai = std::make_shared<services::AiService>();
     g_agora = std::make_shared<services::AgoraService>(agoraId, agoraCert);
     g_fcm = std::make_shared<services::FcmService>(fcmProject, fcmJson);
     try {
@@ -590,7 +591,10 @@ int main() {
             drogon::app().getLoop()->runEvery(30, [] {
                 if (!::utils::WorkerPools::callPool().enqueue([] { CallController::expireStaleRingingCalls(); }))
                     LOG_WARN << "main: call expiry sweep skipped (call queue full)";
-                ::utils::MemoryManager::trim(false);
+                // malloc_trim scans arenas: keep it off the main loop like
+                // every sibling job in these timers.
+                if (!::utils::WorkerPools::analyticsPool().enqueue([] { ::utils::MemoryManager::trim(false); }))
+                    LOG_WARN << "main: memory trim skipped (analytics queue full)";
             });
             // Durable Redis view counter -> PostgreSQL. Redis keeps both pending
             // and in-flight deltas; each SQL update is guarded by a globally
@@ -733,13 +737,31 @@ int main() {
             // Resume a bounded batch of pending moderation jobs left by a restart.
             drogon::app().getLoop()->runAfter(2.0, [] {
                 ReelController::recoverPendingModeration();
+                ProductController::recoverPendingModeration();
             });
             // Re-scan periodically so a large backlog and transient provider/pool
             // failures recover without requiring another process restart. Database
             // leases prevent duplicate provider work across overlapping scans.
             drogon::app().getLoop()->runEvery(60.0, [] {
                 ReelController::recoverPendingModeration();
+                ProductController::recoverPendingModeration();
             });
+            // DB maintenance jobs (refresh-token cleanup, subscription expiry,
+            // counter reconciliation) were seeded in migration 26 but nothing
+            // ever invoked the dispatcher — merchants.has_subscription never
+            // expired. Tick hourly; per-job intervals are enforced in SQL.
+            auto runMaintenanceJobs = [] {
+                if (!::utils::WorkerPools::analyticsPool().enqueue([] {
+                        try {
+                            if (g_db) g_db->execSqlSync("SELECT job,rows_affected,outcome FROM run_due_maintenance_jobs()");
+                        } catch (const std::exception& e) {
+                            LOG_WARN << "main: run_due_maintenance_jobs failed: " << e.what();
+                        } catch (...) {}
+                    }))
+                    LOG_WARN << "main: maintenance jobs skipped (analytics queue full)";
+            };
+            drogon::app().getLoop()->runAfter(30.0, runMaintenanceJobs);
+            drogon::app().getLoop()->runEvery(3600, runMaintenanceJobs);
         } catch (...) {}
     });
     LOG_INFO << "WorkerPools effective capacity cpu=" << ::utils::WorkerPools::cpuPool().capacity()
@@ -777,7 +799,7 @@ int main() {
         ::utils::WorkerPools::stopAll();
         // Do not run static destructors: AsyncWorker detaches tasks that
         // exceeded the drain deadline, and those still reference g_db,
-        // g_groq, the logger etc. Exiting here avoids a use-after-free at
+        // g_ai, the logger etc. Exiting here avoids a use-after-free at
         // shutdown (the DB rolls back any in-flight transaction).
         std::_Exit(0);
     });
@@ -873,7 +895,7 @@ int main() {
             if (allowed && methodOk) resp->setStatusCode(drogon::k204NoContent);
         }
     });
-    LOG_INFO << "GhassanStore Backend starting — JWT, FCM(libcurl), Groq, Agora only";
+    LOG_INFO << "GhassanStore Backend starting — JWT, FCM(libcurl), NVIDIA+Gemini AI, Agora only";
     drogon::app().run();
     return 0;
 }

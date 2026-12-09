@@ -35,8 +35,10 @@ const char* channelIdFor(const std::string& type) {
 const char* clickActionFor(const std::string& type) {
     if (type == "message" || type == "new_message" || type == "chat") return "OPEN_CHAT";
     if (type == "follow") return "OPEN_FOLLOW";
-    if (type == "reel") return "OPEN_REEL";
+    // Comment/like pushes carry reel_id in their extra data.
+    if (type == "reel" || type == "comment" || type == "like") return "OPEN_REEL";
     if (type == "product") return "OPEN_PRODUCT";
+    if (type == "order") return "OPEN_ORDERS";
     return "";
 }
 void flattenExtraData(const std::string& extraJson, Json::Value& data) {
@@ -68,6 +70,10 @@ Json::Value buildMessage(const std::string& token, const std::string& title,
     msg["message"]["notification"]["body"] = ::utils::truncateUtf8(body, 500);
     msg["message"]["data"]["type"] = ::utils::truncateUtf8(type, 64);
     flattenExtraData(extraJson, msg["message"]["data"]);
+    // Foreground deliveries never render the notification payload, so the
+    // service only sees the data map; mirror title/body there as well.
+    msg["message"]["data"]["title"] = ::utils::truncateUtf8(title, 200);
+    msg["message"]["data"]["body"] = ::utils::truncateUtf8(body, 500);
     msg["message"]["android"]["priority"] = "HIGH";
     msg["message"]["android"]["notification"]["channel_id"] = channelIdFor(type);
     const char* clickAction = clickActionFor(type);
@@ -236,12 +242,13 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
     std::string access = getAccessToken();
     if (access.empty()) return false;
     const std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
-    size_t delivered = 0;
-    bool anyOk = false;
-    std::vector<std::string> hdrs = {"Content-Type: application/json",
-                                      "Authorization: Bearer " + access};
-    const std::string authPrefix = "Authorization: Bearer ";
-    bool didRefresh = false;
+    std::atomic<size_t> delivered{0};
+    std::atomic<bool> anyOk{false};
+    std::atomic<bool> didRefresh{false};
+    // Shared access token for concurrent senders; refreshed at most once
+    // per batch under accessMtx (getAccessToken has its own locking).
+    std::mutex accessMtx;
+    std::string accessToken = access;
 
     std::vector<std::string> validTokens;
     validTokens.reserve(tokens.size());
@@ -259,6 +266,8 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
     baseMsg["message"]["notification"]["body"] = ::utils::truncateUtf8(body, 500);
     baseMsg["message"]["data"]["type"] = ::utils::truncateUtf8(type, 64);
     flattenExtraData(extraJson, baseMsg["message"]["data"]);
+    baseMsg["message"]["data"]["title"] = ::utils::truncateUtf8(title, 200);
+    baseMsg["message"]["data"]["body"] = ::utils::truncateUtf8(body, 500);
     baseMsg["message"]["android"]["priority"] = "HIGH";
     baseMsg["message"]["android"]["notification"]["channel_id"] = channelIdFor(type);
     const char* clickAction = clickActionFor(type);
@@ -266,36 +275,63 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
         baseMsg["message"]["android"]["notification"]["click_action"] = clickAction;
     }
 
-    for (const auto& t : validTokens) {
+    // FCM targets are per-device, so a batch is N independent sends. Run
+    // them concurrently with a bounded fan-out: sequentially, one slow
+    // Google outage (8s x 2 attempts x tokens) starved the notification
+    // pool. HttpClient handles are thread-local and
+    // getAccessToken/pruneStaleToken are already thread-safe.
+    auto sendOne = [&](const std::string& t) {
         Json::Value msg = baseMsg;
         msg["message"]["token"] = t;
         const std::string bodyStr = ::utils::jsonString(msg);
-
         for (int attempt = 0; attempt < 2; ++attempt) {
+            std::string curAccess;
+            { std::lock_guard<std::mutex> lk(accessMtx); curAccess = accessToken; }
+            std::vector<std::string> hdrs = {"Content-Type: application/json",
+                                              "Authorization: Bearer " + curAccess};
             auto resp = http_->postJsonWithHeaders(url, bodyStr, hdrs, 8L);
             if (resp.code == 200) {
-                ++delivered;
-                anyOk = true;
+                delivered.fetch_add(1, std::memory_order_relaxed);
+                anyOk.store(true, std::memory_order_relaxed);
                 break;
             }
             if (resp.code == 404 || resp.code == 410) {
                 pruneStaleToken(t);
                 break;
             }
-            if (resp.code == 401 && !didRefresh) {
-                didRefresh = true;
-                { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
-                access = getAccessToken();
-                if (access.empty()) return anyOk;
-                hdrs[1] = authPrefix + access;
+            if (resp.code == 401) {
+                if (!didRefresh.exchange(true)) {
+                    { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
+                    std::string fresh = getAccessToken();
+                    if (fresh.empty()) return;
+                    { std::lock_guard<std::mutex> lk(accessMtx); accessToken = std::move(fresh); }
+                }
+                // Every sender retries once with the (possibly just-refreshed)
+                // token instead of dropping its message on a 401 race.
                 continue;
             }
             if (resp.code == 0 || resp.code >= 500) continue;
             break;
         }
+    };
+    {
+        const size_t workers = std::min<size_t>(8, validTokens.size());
+        std::atomic<size_t> next{0};
+        std::vector<std::thread> threads;
+        threads.reserve(workers);
+        for (size_t w = 0; w < workers; ++w) {
+            threads.emplace_back([&] {
+                for (;;) {
+                    const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                    if (i >= validTokens.size()) break;
+                    sendOne(validTokens[i]);
+                }
+            });
+        }
+        for (auto& th : threads) th.join();
     }
-    if (delivered) LOG_DEBUG << "FCM batch delivered " << delivered << "/" << tokens.size();
-    return anyOk;
+    if (delivered.load(std::memory_order_relaxed)) LOG_DEBUG << "FCM batch delivered " << delivered.load(std::memory_order_relaxed) << "/" << tokens.size();
+    return anyOk.load(std::memory_order_relaxed);
 }
 bool FcmService::sendCallIncoming(const std::string& token, long callId, const std::string& channel,
                                   const std::string& callType, const std::string& peerId,

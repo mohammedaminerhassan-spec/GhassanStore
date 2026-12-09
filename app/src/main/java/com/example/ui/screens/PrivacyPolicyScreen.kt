@@ -106,6 +106,10 @@ fun PrivacyPolicyScreen(
                         WebView(ctx).apply {
                             webView = this
                             webViewClient = object : WebViewClient() {
+                                // Only https navigations allowed (block intent:/file:/tel: redirects).
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
+                                    return request?.url?.scheme != "https"
+                                }
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     isLoading = true
                                     loadFailed = false
@@ -123,8 +127,9 @@ fun PrivacyPolicyScreen(
                                     super.onReceivedError(view, request, error)
                                 }
                             }
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
+                            // Static legal pages: no script execution in WebView.
+                            settings.javaScriptEnabled = false
+                            settings.domStorageEnabled = false
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false

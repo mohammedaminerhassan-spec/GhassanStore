@@ -16,7 +16,7 @@ namespace utils {
 // Unset, empty and whitespace-only values are treated as "not set" (false)
 // without being reported. Any other non-empty value is rejected (false) and
 // flagged through `ignored` so the caller can log a single warning that names
-// the variable but never echoes the value. This fails closed: a Groq key pasted
+// the variable but never echoes the value. This fails closed: a stray API key pasted
 // into a boolean variable can never enable a permissive mode.
 inline bool strictEnvBool(const char* name, bool* ignored = nullptr) {
     if (ignored) *ignored = false;
@@ -103,13 +103,6 @@ struct NeonRealtimeConfig {
     std::string apiUrl;
     std::string secret;
 };
-struct GroqConfig {
-    std::string assistantApiKey;
-    std::string moderationApiKey;
-    std::string chatModel = "qwen/qwen3.8-27b";
-    std::string visionModel = "qwen/qwen3.8-27b";
-    std::string moderationModel = "openai/gpt-oss-safeguard-20b";
-};
 struct PayPalConfig {
     std::string clientId;
     std::string secret;
@@ -194,7 +187,6 @@ struct AppConfig {
     FcmConfig fcm;
     AgoraConfig agora;
     NeonRealtimeConfig neonRealtime;
-    GroqConfig groq;
     PayPalConfig paypal;
     MediaConfig media;
     WorkerPoolConfig workerPools;

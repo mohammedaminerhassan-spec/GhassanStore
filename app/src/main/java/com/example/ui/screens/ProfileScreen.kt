@@ -24,6 +24,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -58,6 +60,8 @@ fun ProfileScreen(
     onNavigateToSettings: () -> Unit = {},
     onProductClick: (String) -> Unit = {},
     onReelClick: (String) -> Unit = {},
+    onNavigateToAddProduct: () -> Unit = {},
+    onNavigateToReelEditor: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
@@ -182,6 +186,26 @@ fun ProfileScreen(
                 .padding(top = 20.dp, bottom = 16.dp)
         ) {
             Column {
+                // Cover band: gives the profile a storefront identity header
+                // instead of starting straight from the avatar on black.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp)
+                        .clip(RoundedCornerShape(AppRadius.lg))
+                        .background(Brush.linearGradient(listOf(Brand.copy(alpha = 0.55f), LocalAppColors.current.surfaceVariant)))
+                ) {
+                    val coverUrl = user?.coverUri ?: ""
+                    if (coverUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(LocalContext.current).data(coverUrl).crossfade(true).size(1024, 512).build(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val avatarUrl = user?.avatarUri ?: ""
                     val avatarLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -238,7 +262,7 @@ fun ProfileScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         verifiedMerchantName,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = LocalAppColors.current.onSurface
                     )
@@ -301,7 +325,7 @@ fun ProfileScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(AppRadius.md))
                 .background(LocalAppColors.current.surfaceVariant)
                 .padding(4.dp)
         ) {
@@ -318,7 +342,12 @@ fun ProfileScreen(
                 when (tab) {
                     0 -> {
                         if (activeProducts.isEmpty()) {
-                            EmptyTabPlaceholder(text = if (lang == AppLanguage.ENGLISH) "No products yet" else "لا توجد منتجات بعد", icon = Icons.Default.Inventory2)
+                            EmptyTabPlaceholder(
+                                text = if (lang == AppLanguage.ENGLISH) "No products yet" else "لا توجد منتجات بعد",
+                                icon = Icons.Default.Inventory2,
+                                actionText = if (lang == AppLanguage.ENGLISH) "Add your first product" else "أضف أول منتج",
+                                onAction = onNavigateToAddProduct
+                            )
                         } else {
                             LazyVerticalGrid(
                                 state = productGridState,
@@ -338,7 +367,12 @@ fun ProfileScreen(
                     }
                     1 -> {
                         if (activeReels.isEmpty()) {
-                            EmptyTabPlaceholder(text = if (lang == AppLanguage.ENGLISH) "No reels yet" else "لا توجد ريلز بعد", icon = Icons.Default.PlayCircle)
+                            EmptyTabPlaceholder(
+                                text = if (lang == AppLanguage.ENGLISH) "No reels yet" else "لا توجد ريلز بعد",
+                                icon = Icons.Default.PlayCircle,
+                                actionText = if (lang == AppLanguage.ENGLISH) "Create your first reel" else "أنشئ أول ريلز",
+                                onAction = onNavigateToReelEditor
+                            )
                         } else {
                             LazyVerticalGrid(
                                 state = reelGridState,
@@ -372,7 +406,15 @@ fun ProfileScreen(
                                 icon = Icons.Default.Phone,
                                 label = "رقم الهاتف (واتساب)",
                                 value = displayPhone,
-                                tint = Color(0xFF25D366)
+                                tint = Color(0xFF25D366),
+                                onClick = {
+                                    val digits = displayPhone.filter { it.isDigit() || it == '+' }
+                                    if (digits.length >= 6) {
+                                        try {
+                                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_DIAL, android.net.Uri.parse("tel:$digits")))
+                                        } catch (_: Exception) {}
+                                    }
+                                }
                             )
                             val displayResponse = storeData.value.second ?: "يرد خلال ساعات"
                             StoreInfoCard(
@@ -448,7 +490,7 @@ private fun RowScope.ProfileSegmentTab(
         onClick = onClick,
         shape = RoundedCornerShape(AppRadius.sm),
         color = bgColor,
-        modifier = modifier
+        modifier = modifier.semantics { selected = isSelected }
     ) {
         Row(
             modifier = Modifier.padding(vertical = 9.dp),
@@ -469,7 +511,7 @@ private fun RowScope.ProfileSegmentTab(
     }
 }
 @Composable
-private fun EmptyTabPlaceholder(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
+private fun EmptyTabPlaceholder(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, actionText: String? = null, onAction: (() -> Unit)? = null) {
     Column(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -484,10 +526,21 @@ private fun EmptyTabPlaceholder(text: String, icon: androidx.compose.ui.graphics
         }
         Spacer(Modifier.height(12.dp))
         Text(text, color = LocalAppColors.current.onSurfaceMuted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        if (actionText != null && onAction != null) {
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = onAction,
+                shape = RoundedCornerShape(AppRadius.md),
+                colors = ButtonDefaults.buttonColors(containerColor = Brand),
+                modifier = Modifier.height(48.dp)
+            ) {
+                Text(actionText, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 @Composable
-private fun StoreInfoCard(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, tint: Color) {
+private fun StoreInfoCard(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, tint: Color, onClick: (() -> Unit)? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -495,6 +548,7 @@ private fun StoreInfoCard(icon: androidx.compose.ui.graphics.vector.ImageVector,
             .clip(RoundedCornerShape(16.dp))
             .background(LocalAppColors.current.surface)
             .border(1.dp, LocalAppColors.current.border.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -536,10 +590,10 @@ private fun EditProfileSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 8.dp)
+                .imePadding()
                 .navigationBarsPadding()
-                .imePadding(),
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
@@ -682,8 +736,8 @@ private fun ReelProfileThumbnail(
     }
     Box(
         modifier = Modifier
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(14.dp))
+            .aspectRatio(9f / 16f)
+            .clip(RoundedCornerShape(AppRadius.sm))
             .background(LocalAppColors.current.surfaceVariant)
             .clickable { onClick() }
     ) {
@@ -705,18 +759,8 @@ private fun ReelProfileThumbnail(
                 Text("${reel.viewsCount}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
         }
-        IconButton(onClick = { onToggleLike(reel.id) }, modifier = Modifier.align(Alignment.TopEnd).size(32.dp)) {
-            Icon(
-                if (isLiked) Icons.Filled.Favorite else Icons.Default.FavoriteBorder,
-                "Like", tint = if (isLiked) Color.Red else Color.White
-            )
-        }
-        Box(
-            modifier = Modifier.size(32.dp).align(Alignment.Center).background(Color.Black.copy(alpha = 0.4f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(17.dp))
-        }
+        // No heart/play overlays on the owner's own grid: tap opens the reel,
+        // the views chip is the only metadata that matters here.
     }
 }
 @Composable

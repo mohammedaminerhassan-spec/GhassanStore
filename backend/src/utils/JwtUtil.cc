@@ -61,7 +61,8 @@ void closeJwtObject(std::string& out) {
 } // namespace
 const std::string JwtUtil::kIssuer = "ghassanstore";
 const std::string JwtUtil::kAudience = "ghassanstore-api";
-JwtUtil::JwtUtil(std::string secret) : secret_(std::move(secret)) {}
+JwtUtil::JwtUtil(std::string secret, std::string issuer, std::string audience)
+    : secret_(std::move(secret)), issuer_(std::move(issuer)), audience_(std::move(audience)) {}
 JwtUtil::~JwtUtil() {
     try { OPENSSL_cleanse(secret_.data(), secret_.size()); } catch (...) {}
 }
@@ -122,8 +123,8 @@ std::string JwtUtil::generateAccessToken(const std::string& userId, const std::s
     appendJwtInt(payload, first, "iat", iatSec);
     appendJwtInt(payload, first, "exp", expSec);
     appendJwtString(payload, first, "type", "access");
-    appendJwtString(payload, first, "iss", kIssuer);
-    appendJwtString(payload, first, "aud", kAudience);
+    appendJwtString(payload, first, "iss", issuer_);
+    appendJwtString(payload, first, "aud", audience_);
     closeJwtObject(payload);
     const std::string encP = base64UrlEncode(payload);
     const std::string signing = kEncHeader + "." + encP;
@@ -154,8 +155,8 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
     appendJwtInt(payload, first, "iat", iatSec);
     appendJwtInt(payload, first, "exp", expSec);
     appendJwtString(payload, first, "type", "refresh");
-    appendJwtString(payload, first, "iss", kIssuer);
-    appendJwtString(payload, first, "aud", kAudience);
+    appendJwtString(payload, first, "iss", issuer_);
+    appendJwtString(payload, first, "aud", audience_);
     closeJwtObject(payload);
     const std::string encP = base64UrlEncode(payload);
     const std::string signing = kEncHeader + "." + encP;
@@ -226,8 +227,8 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     // iss and aud are mandatory - reject tokens missing them (security hardening)
     const std::string iss = payload->get("iss","").asString();
     const std::string aud = payload->get("aud","").asString();
-    if (iss.empty() || iss != kIssuer) return "";
-    if (aud.empty() || aud != kAudience) return "";
+    if (iss.empty() || iss != issuer_) return "";
+    if (aud.empty() || aud != audience_) return "";
     std::string sub = payload->get("sub","").asString();
     if (sub.empty()) return "";
     {

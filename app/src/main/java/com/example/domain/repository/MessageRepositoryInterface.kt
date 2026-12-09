@@ -18,7 +18,8 @@ interface MessageRepositoryInterface {
 suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String, idempotencyKey: String? = null): Result<Unit>
     suspend fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String, idempotencyKey: String? = null): Result<Unit>
     suspend fun markAsRead(conversationId: String): Result<Unit>
-    suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto): Result<Unit>
+    /** Success(true) = newly inserted; Success(false) = duplicate delivery already stored. */
+    suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto): Result<Boolean>
     fun getConversation(conversationId: String): Flow<MessageConversationDto?>
     fun getMessages(conversationId: String): Flow<List<com.example.data.database.MessageEntity>>
     suspend fun syncMessagesFromServer(conversationId: String, limit: Int = 100): Boolean

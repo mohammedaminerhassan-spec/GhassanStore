@@ -6,7 +6,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <optional>
-#include "../services/GroqService.h"
+#include "../services/AiService.h"
 #include "../utils/Globals.h"
 #include "../utils/AuthGuard.h"
 #include "../utils/Cache.h"
@@ -306,7 +306,7 @@ void scheduleReelModeration(const std::string& id,
             };
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
-                const auto moderator = g_groq;
+                const auto moderator = g_ai;
                 if (!db || !moderator) {
                     // With no moderation provider, content used to stay hidden
                     // forever. Honour the same permissive flag chat already uses.
@@ -467,7 +467,7 @@ void scheduleReelModeration(const std::string& id,
                         "AND moderation_frame_urls=$5::jsonb AND moderation_claim_token=$6::uuid RETURNING id",
                         id, expectedTitle, expectedCategory, expectedDescription, frameJson, claimToken);
                 }
-                if (changed.empty()) return; // content changed while Groq was processing
+                if (changed.empty()) return; // content changed while the moderator was processing
                 ::utils::LruCache::instance().del("reel:" + id);
                 ::utils::RedisCache::instance().del("reel:" + id);
                 ::utils::LruCache::incrementReelVersion();
@@ -617,7 +617,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return; }
         drogon::orm::Result res{nullptr};
         if (hasCursor) {
-            const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND r.moderation_status='approved' AND (r.date_added < $1 OR (r.date_added = $1 AND r.id < $2))";
+            const std::string boundary = " WHERE r.is_deleted=false AND r.is_visible=true AND r.moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=r.merchant_id AND m.is_banned) AND (r.date_added < $1 OR (r.date_added = $1 AND r.id < $2))";
             if (!merchantId.empty()) {
                 res = db->execSqlSync(
                     std::string(kReelSelect) + boundary + " AND r.merchant_id=$3" +
@@ -630,7 +630,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
                     cursorDate, cursorId);
             }
         } else {
-            const std::string baseWhere = " WHERE r.is_deleted=false AND r.is_visible=true AND r.moderation_status='approved'";
+            const std::string baseWhere = " WHERE r.is_deleted=false AND r.is_visible=true AND r.moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=r.merchant_id AND m.is_banned)";
             if (!merchantId.empty()) {
                 res = db->execSqlSync(
                     std::string(kReelSelect) + baseWhere + " AND r.merchant_id=$1" +
@@ -705,11 +705,20 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
+    // Per-user creation budget: each create schedules text+video moderation
+    // provider calls, so unbounded loops burn provider quota.
+    {
+        long long hits = 0;
+        if (::utils::RedisCache::instance().incrWithTtl("reel:create:" + uid, 3600, hits) && hits > 20) {
+            Json::Value e; e["error"]="rate_limited"; auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+        }
+    }
     auto j = ::utils::JsonIn::parseBody(req);
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     // Declared outside the try so the catch can roll it back: Drogon COMMITS a
     // transaction whose destructor runs without an explicit commit/rollback.
     std::shared_ptr<drogon::orm::Transaction> trx;
+    auto commitResponded = std::make_shared<std::atomic<bool>>(false);
     try {
         std::string id = (*j).get("id","").asString();
         if (id.empty()) id = drogon::utils::getUuid();
@@ -908,43 +917,55 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             for (const auto& frameUrl : moderationFrameUrls) mediaUrls.push_back(frameUrl);
             ::utils::MediaCleanup::attachUrls(trx, ::utils::AssetKind::Reel, uid, kindRef, id, mediaUrls);
         }
-        trx->setCommitCallback([id, title, cat, finalDesc](bool ok) {
+        // Defer the response until PostgreSQL confirms the commit (same
+        // exactly-once guard pattern as product create).
+        trx->setCommitCallback([id, title, cat, finalDesc, cb, commitResponded, publishMessage, publishStatus,
+                                moderationStatus, isVisible, video_uri, thumb, audio, product_id, merchant_id,
+                                merchant_name, merchant_avatar, fileSize, mimeType, mediaType, duration,
+                                width, height](bool ok) mutable {
             if (!ok) {
                 LOG_ERROR << "reel create commit FAILED, reel " << id << " was NOT saved";
+                if (!commitResponded->exchange(true)) {
+                    Json::Value e; e["error"] = "commit_failed";
+                    auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r);
+                }
                 return;
             }
             // Queue moderation only after PostgreSQL confirms that the row committed.
             scheduleReelModeration(id, title, cat, finalDesc, true);
+            // No version bump on create: reel stays hidden until moderation
+            // approval bumps the version.
+            Json::Value out;
+            out["id"] = id;
+            out["message"] = publishMessage;
+            out["status"] = publishStatus;
+            out["moderation_status"] = moderationStatus;
+            out["is_visible"] = isVisible;
+            out["video_uri"] = video_uri;
+            out["thumbnail_uri"] = thumb;
+            out["audio_uri"] = audio;
+            out["product_id"] = product_id;
+            out["merchant_id"] = merchant_id;
+            out["merchant_name"] = merchant_name;
+            out["merchant_avatar"] = merchant_avatar;
+            out["file_size"] = Json::Int64(fileSize);
+            out["mime_type"] = mimeType;
+            out["media_type"] = mediaType;
+            out["duration_seconds"] = duration;
+            out["width"] = width;
+            out["height"] = height;
+            if (!commitResponded->exchange(true)) cb(::utils::jsonResponse(out));
+            ::utils::LruCache::instance().del("reel:" + id);
+            ::utils::RedisCache::instance().del("reel:" + id);
         });
         trx.reset();
-        ::utils::LruCache::incrementReelVersion();
-        Json::Value out;
-        out["id"] = id;
-        out["message"] = publishMessage;
-        out["status"] = publishStatus;
-        out["moderation_status"] = moderationStatus;
-        out["is_visible"] = isVisible;
-        out["video_uri"] = video_uri;
-        out["thumbnail_uri"] = thumb;
-        out["audio_uri"] = audio;
-        out["product_id"] = product_id;
-        out["merchant_id"] = merchant_id;
-        out["merchant_name"] = merchant_name;
-        out["merchant_avatar"] = merchant_avatar;
-        out["file_size"] = Json::Int64(fileSize);
-        out["mime_type"] = mimeType;
-        out["media_type"] = mediaType;
-        out["duration_seconds"] = duration;
-        out["width"] = width;
-        out["height"] = height;
-        cb(::utils::jsonResponse(out));
-        ::utils::LruCache::instance().del("reel:" + id);
-        ::utils::RedisCache::instance().del("reel:" + id);
         return;
     } catch (const std::exception& e) {
         if (trx) { try { trx->rollback(); } catch (...) {} }
-        Json::Value err; err["error"] = "internal";
-        auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        if (!commitResponded->exchange(true)) {
+            Json::Value err; err["error"] = "internal";
+            auto r=::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        }
     }
 }
 void ReelController::getOne(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
@@ -954,10 +975,15 @@ void ReelController::getOne(const HttpRequestPtr& req, std::function<void(const 
         },
         std::move(cb));
 }
-void ReelController::getOneBlocking(const HttpRequestPtr&, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     if (id.empty() || id.size() > 128) {
         Json::Value e; e["error"]="invalid_id";
         auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    std::string viewerUid;
+    {
+        const std::string auth = req->getHeader("Authorization");
+        if (auth.rfind("Bearer ", 0) == 0 && g_jwt) viewerUid = g_jwt->verifyAccessToken(auth.substr(7));
     }
     try {
         const std::string cacheKey = "reel:" + id;
@@ -986,8 +1012,24 @@ void ReelController::getOneBlocking(const HttpRequestPtr&, std::function<void(co
         }
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        if (!viewerUid.empty()) {
+            // Owner preview: pending/rejected own reels are visible to their
+            // owner (mirrors product detail). Served uncached so a pending
+            // body can never leak into the public "reel:<id>" cache key.
+            auto ores = db->execSqlSync(
+                std::string(kReelDetailCols) + "WHERE id=$1 AND is_deleted=false", id);
+            if (!ores.empty() && !ores[0]["merchant_id"].isNull() &&
+                ores[0]["merchant_id"].as<std::string>() == viewerUid) {
+                Json::Value j;
+                buildReelJson(ores[0], j);
+                auto r = HttpResponse::newHttpResponse();
+                r->setBody(::utils::jsonString(j));
+                ::utils::markJson(r);
+                cb(r); return;
+            }
+        }
         auto res = db->execSqlSync(
-            std::string(kReelDetailCols) + "WHERE id=$1 AND is_deleted=false AND is_visible=true AND COALESCE(moderation_status,'approved')='approved'", id);
+            std::string(kReelDetailCols) + "WHERE id=$1 AND is_deleted=false AND is_visible=true AND COALESCE(moderation_status,'approved')='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=reels.merchant_id AND m.is_banned)", id);
         if (res.empty()) {
             ::utils::LruCache::instance().put(cacheKey, "__404__", 5);
             ::utils::RedisCache::instance().set(cacheKey, "__404__", 5);
@@ -1043,8 +1085,18 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
             Json::Value e; e["error"]="forbidden";
             auto r=::utils::jsonResponse(e); r->setStatusCode(k403Forbidden); cb(r); return;
         }
-        db->execSqlSync("UPDATE reels SET is_deleted=true WHERE id=$1", id);
-        ::utils::MediaCleanup::markDeletedByRef(db, "reels", id);
+        // Row + media bookkeeping succeed or fail together (mirrors product
+        // delete): two auto-commit statements could desync on failure.
+        auto trx = db->newTransaction();
+        if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        try {
+            trx->execSqlSync("UPDATE reels SET is_deleted=true WHERE id=$1", id);
+            ::utils::MediaCleanup::markDeletedByRef(trx, "reels", id);
+        } catch (...) {
+            try { trx->rollback(); } catch (...) {}
+            throw;
+        }
+        trx.reset();  // commit
         ::utils::LruCache::instance().del("reel:" + id);
         ::utils::RedisCache::instance().del("reel:" + id);
         ::utils::LruCache::incrementReelVersion();
@@ -1255,7 +1307,7 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
                 auto r = ::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
             auto exists = dbCheck->execSqlSync(
-                "SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true AND COALESCE(moderation_status,'approved')='approved' LIMIT 1",
+                "SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true AND COALESCE(moderation_status,'approved')='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=reels.merchant_id AND m.is_banned) LIMIT 1",
                 id);
             const std::string val = exists.empty() ? "0" : "1";
             ::utils::LruCache::instance().put(pubKey, val, 30);
@@ -1327,7 +1379,7 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             res = db->execSqlSync(
                 "UPDATE reels SET views_count=LEAST(2147483647::bigint,"
                 "COALESCE(views_count,0)::bigint+1)::integer "
-                "WHERE id=$1 AND is_deleted=false AND is_visible=true AND COALESCE(moderation_status,'approved')='approved' RETURNING views_count", id);
+                "WHERE id=$1 AND is_deleted=false AND is_visible=true AND COALESCE(moderation_status,'approved')='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=reels.merchant_id AND m.is_banned) RETURNING views_count", id);
         } catch (...) {
             // Release the reservation if the direct durable write fails, so the
             // client can retry rather than being stuck behind a stale marker.

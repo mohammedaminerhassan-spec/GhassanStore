@@ -20,7 +20,7 @@
 #include "../utils/JwtUtil.h"
 #include "../utils/Config.h"
 #include "../utils/TextUtil.h"
-#include "../services/GroqService.h"
+#include "../services/AiService.h"
 #include <fmt/format.h>
 #include "../utils/JsonWrite.h"
 #include "../utils/RowJson.h"
@@ -318,7 +318,7 @@ void scheduleProductVisualModeration(const std::string& id,
                 };
     try {
                     auto db = g_db ? g_db : drogon::app().getDbClient();
-                    const auto vision = g_groq;
+                    const auto vision = g_ai;
                     if (!db || !vision) {
                         // Strictly parsed once at startup by main.cc; parse again
                         // here so a direct call can never enable the permissive
@@ -464,6 +464,9 @@ void scheduleProductVisualModeration(const std::string& id,
                         allSafe = allSafe && result.isSafe;
                         if (!result.isSafe && unsafeReason.empty())
                             unsafeReason = result.reason.empty() ? "visual_content_policy_violation" : result.reason;
+                        // First unsafe batch decides the verdict: remaining
+                        // batches would only burn provider quota and latency.
+                        if (!allSafe) break;
                     }
 
                     const char* updateSql = allSafe
@@ -512,6 +515,50 @@ void scheduleProductVisualModeration(const std::string& id,
 }
 
 }
+// Recover a bounded batch of interrupted product moderation jobs. Products
+// have no claim lease until migration 51; the 2-minute age guard keeps the
+// sweep from duplicating the initial in-memory schedule (which finishes its
+// retries within ~2 minutes), and the lease check prevents duplicate
+// provider work across overlapping scans.
+void ProductController::recoverPendingModeration() {
+    if (!::utils::WorkerPools::analyticsPool().enqueue([] {
+        try {
+            auto db = g_db ? g_db : drogon::app().getDbClient();
+            if (!db) {
+                LOG_WARN << "product-moderation recovery skipped: database unavailable";
+                return;
+            }
+            const auto rows = db->execSqlSync(
+                "WITH claimable AS ("
+                "  SELECT id FROM products"
+                "  WHERE is_deleted=false AND is_visible=false AND moderation_status='pending'"
+                "  AND created_at < NOW() - INTERVAL '2 minutes'"
+                "  AND (moderation_claimed_at IS NULL OR moderation_claimed_at < NOW() - INTERVAL '10 minutes')"
+                "  ORDER BY created_at ASC LIMIT 200 FOR UPDATE SKIP LOCKED"
+                "), claimed AS ("
+                "  UPDATE products p SET moderation_claimed_at=NOW()"
+                "  FROM claimable c WHERE p.id=c.id"
+                "  RETURNING p.id, COALESCE(p.title,'') AS title,"
+                "            COALESCE(p.description,'') AS description,"
+                "            COALESCE(p.category,'') AS category)"
+                "SELECT id,title,description,category FROM claimed");
+            for (const auto& row : rows) {
+                scheduleProductVisualModeration(row["id"].as<std::string>(),
+                    row["title"].as<std::string>(), row["description"].as<std::string>(),
+                    row["category"].as<std::string>());
+            }
+            if (!rows.empty()) LOG_INFO << "product-moderation recovery queued " << rows.size()
+                                        << " pending products (batch limit 200)";
+        } catch (const std::exception& e) {
+            LOG_WARN << "product-moderation recovery failed: " << e.what();
+        } catch (...) {
+            LOG_WARN << "product-moderation recovery failed: unknown error";
+        }
+    })) {
+        LOG_WARN << "product-moderation recovery skipped: analytics pool saturated";
+    }
+}
+
 void ProductController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     // Fast path first: a feed page that is already in the in-process L1 map is
     // answered straight from the I/O thread. Only a genuine cache miss pays
@@ -535,7 +582,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     }
     const int limit = q.limit;
     const bool ownView = q.ownView;
-    const std::string visibilityCond = ownView ? std::string() : " AND is_visible=true AND moderation_status='approved'";
+    const std::string visibilityCond = ownView ? std::string() : " AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned)";
     const std::string& merchantId = q.merchantId;
     const std::string& category = q.category;
     const std::string& search = q.search;
@@ -701,16 +748,13 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 j.strField("images_uris", row, "images_uris");
                 // The detail endpoint already exposes this array; the feed used
                 // to omit it, so JSON-based clients rendered items without images.
-                if (!row["images_uris_json"].isNull()) {
-                    j.key("images_uris_json");
-                    j.value(row["images_uris_json"].as<std::string>());
-                }
+                j.rawJsonField("images_uris_json", row, "images_uris_json", "[]");
                 j.strField("reels_uri", row, "reels_uri");
                 j.strField("merchant_id", row, "merchant_id");
                 j.strField("merchant_name", row, "merchant_name");
                 j.strField("merchant_phone", row, "merchant_phone");
                 j.intField("likes", row, "likes", 0);
-                j.numField("rating", row, "rating", 4.8);
+                j.numField("rating", row, "rating", 0.0);
                 j.numField("latitude", row, "latitude", 0.0);
                 j.numField("longitude", row, "longitude", 0.0);
                 j.strField("address", row, "address");
@@ -783,6 +827,14 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (auth.rfind("Bearer ",0)==0) uid = g_jwt->verifyAccessToken(auth.substr(7));
     if (uid.empty()) { Json::Value e; e["error"]="unauthorized"; auto r=::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
+    // Per-user creation budget: each create schedules provider moderation
+    // (text + image calls), so unbounded loops burn provider quota.
+    {
+        long long hits = 0;
+        if (::utils::RedisCache::instance().incrWithTtl("product:create:" + uid, 3600, hits) && hits > 20) {
+            Json::Value e; e["error"]="rate_limited"; auto r=::utils::jsonResponse(e); r->setStatusCode(k429TooManyRequests); cb(r); return;
+        }
+    }
     auto j = ::utils::JsonIn::parseBody(req);
     if (!j) { Json::Value e; e["error"]="invalid json"; auto r=::utils::jsonResponse(e); r->setStatusCode(k400BadRequest); cb(r); return; }
     std::string id = (*j).get("id","").asString();
@@ -847,6 +899,10 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if (merchant_name.size() > 200) merchant_name = ::utils::truncateUtf8(merchant_name, 200);
     if (!std::isfinite(latitude) || latitude < -90.0 || latitude > 90.0) latitude = 0.0;
     if (!std::isfinite(longitude) || longitude < -180.0 || longitude > 180.0) longitude = 0.0;
+    // Declared outside the try so the catch can roll back and so the commit
+    // callback (which now owns the response) shares one exactly-once guard.
+    std::shared_ptr<drogon::orm::Transaction> trx;
+    auto commitResponded = std::make_shared<std::atomic<bool>>(false);
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -863,7 +919,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         const bool isVisible = false;
         const std::string moderationStatus = "pending";
         const bool scheduleVisionScan = true;
-        std::shared_ptr<drogon::orm::Transaction> trx;
         trx = db->newTransaction();
         if (!trx) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         const std::string visibleStr = isVisible ? "true" : "false";
@@ -883,33 +938,45 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
             for (const auto& u : imageList) mediaUrls.push_back(u);
             ::utils::MediaCleanup::attachUrls(trx, ::utils::AssetKind::Product, uid, "products", id, mediaUrls);
         }
-        trx->setCommitCallback([id](bool ok) {
+        // Defer the response until PostgreSQL confirms the commit: answering
+        // success before the async commit lands told clients a product was
+        // created even when the insert was lost.
+        trx->setCommitCallback([id, cb, commitResponded, moderationStatus, isVisible, imageList, scheduleVisionScan, title, description, category](bool ok) mutable {
             if (!ok) {
                 LOG_ERROR << "product create commit FAILED, product " << id << " was NOT saved";
+                if (!commitResponded->exchange(true)) {
+                    Json::Value e; e["error"]="commit_failed";
+                    auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r);
+                }
+                return;
             }
+            ::utils::LruCache::instance().del("product:" + id);
+            ::utils::RedisCache::instance().del("product:" + id);
+            ::utils::LruCache::instance().del("product_own:" + id);
+            ::utils::RedisCache::instance().del("product_own:" + id);
+            // No version bump on create: the product is invisible until
+            // moderation approval bumps the version (see approve path).
+            Json::Value out;
+            out["id"]=id;
+            out["message"]="created";
+            out["moderation_status"]=moderationStatus;
+            out["is_visible"]=isVisible;
+            Json::Value imgs(Json::arrayValue);
+            for (const auto& u : imageList) imgs.append(u);
+            out["images_uris_list"]=imgs;
+            if (scheduleVisionScan)
+                scheduleProductVisualModeration(id, title, description, category);
+            if (!commitResponded->exchange(true)) cb(::utils::jsonResponse(out));
         });
         trx.reset();
-        ::utils::LruCache::instance().del("product:" + id);
-        ::utils::RedisCache::instance().del("product:" + id);
-        ::utils::LruCache::instance().del("product_own:" + id);
-        ::utils::RedisCache::instance().del("product_own:" + id);
-        ::utils::LruCache::incrementProductVersion();
-        Json::Value out;
-        out["id"]=id;
-        out["message"]="created";
-        out["moderation_status"]=moderationStatus;
-        out["is_visible"]=isVisible;
-        Json::Value imgs(Json::arrayValue);
-        for (const auto& u : imageList) imgs.append(u);
-        out["images_uris_list"]=imgs;
-        if (scheduleVisionScan)
-            scheduleProductVisualModeration(id, title, description, category);
-        cb(::utils::jsonResponse(out));
+        return;
     } catch (const std::exception& e) {
         if (trx) { try { trx->rollback(); } catch (...) {} }
         LOG_ERROR << "Product create error: " << e.what();
-        Json::Value err; err["error"]="internal";
-        auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        if (!commitResponded->exchange(true)) {
+            Json::Value err; err["error"]="internal";
+            auto r = ::utils::jsonResponse(err); r->setStatusCode(k500InternalServerError); cb(r);
+        }
     }
 }
 void ProductController::getOne(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
@@ -974,7 +1041,7 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
         if (serveCacheKey(publicKey, "HIT", hasAuth)) return;
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { Json::Value e; e["error"]="service_unavailable"; auto r=::utils::jsonResponse(e); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        auto res = db->execSqlSync("SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,COALESCE(images_uris_json,'[]'::jsonb) AS images_uris_json,reels_uri,merchant_id,merchant_name,COALESCE(merchant_phone,'') AS merchant_phone,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,likes,rating,date_added,created_at,COALESCE(is_visible,true) AS is_visible,COALESCE(moderation_status,'approved') AS moderation_status FROM products WHERE id=$1 AND is_deleted=false", id);
+        auto res = db->execSqlSync("SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,COALESCE(images_uris_json,'[]'::jsonb) AS images_uris_json,reels_uri,merchant_id,merchant_name,COALESCE(merchant_phone,'') AS merchant_phone,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,likes,rating,date_added,created_at,COALESCE(is_visible,true) AS is_visible,COALESCE(moderation_status,'approved') AS moderation_status,COALESCE((SELECT m.is_banned FROM merchants m WHERE m.id=products.merchant_id),false) AS merchant_banned FROM products WHERE id=$1 AND is_deleted=false", id);
         if (res.empty()) {
             ::utils::LruCache::instance().put(publicKey, "__404__", 5);
             ::utils::RedisCache::instance().set(publicKey, "__404__", 5);
@@ -986,8 +1053,10 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
         std::string rowStatus = "approved";
     try { rowVisible = row["is_visible"].as<bool>(); } catch (...) { try { rowVisible = row["is_visible"].as<std::string>()=="t"; } catch (...) {} }
     try { rowStatus = row["moderation_status"].as<std::string>(); } catch (...) {}
+        bool merchantBanned = false;
+    try { merchantBanned = row["merchant_banned"].as<bool>(); } catch (...) { try { merchantBanned = row["merchant_banned"].as<std::string>()=="t"; } catch (...) {} }
         const bool ownerView = hasAuth && !row["merchant_id"].isNull() && row["merchant_id"].as<std::string>() == viewerUid;
-        if (!ownerView && !(rowVisible && rowStatus == "approved")) {
+        if (!ownerView && !(rowVisible && rowStatus == "approved" && !merchantBanned)) {
             ::utils::LruCache::instance().put(publicKey, "__404__", 5);
             ::utils::RedisCache::instance().set(publicKey, "__404__", 5);
             Json::Value e; e["error"]="not found";
@@ -1049,7 +1118,7 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
     try { if (!row["barcode_image_uri"].isNull()) p["barcode_image_uri"]=row["barcode_image_uri"].as<std::string>(); else p["barcode_image_uri"]=""; } catch (...) { p["barcode_image_uri"]=""; }
     try { if (!row["barcode_type"].isNull()) p["barcode_type"]=row["barcode_type"].as<std::string>(); else p["barcode_type"]=""; } catch (...) { p["barcode_type"]=""; }
     try { if (!row["likes"].isNull()) p["likes"]=row["likes"].as<int>(); else p["likes"]=0; } catch (...) { p["likes"]=0; }
-    try { if (!row["rating"].isNull()) p["rating"]=row["rating"].as<double>(); else p["rating"]=4.8; } catch (...) { p["rating"]=4.8; }
+    try { if (!row["rating"].isNull()) p["rating"]=row["rating"].as<double>(); else p["rating"]=0.0; } catch (...) { p["rating"]=0.0; }
     try { if (!row["date_added"].isNull()) p["date_added"]=Json::Int64(row["date_added"].as<long long>()); } catch (...) {}
     try { if (!row["created_at"].isNull()) p["created_at"]=row["created_at"].as<std::string>(); } catch (...) {}
         // Hidden products have already been rejected above for non-owners.

@@ -152,14 +152,15 @@ data class VisionAnalysisResponseDto(
 )
 @JsonClass(generateAdapter = true)
 data class ContentModerationResponseDto(
-    val is_safe: Boolean = true,
+    // Fail closed: an empty/malformed payload must not read as "safe".
+    val is_safe: Boolean = false,
     val reason: String = "",
     val violations: List<String> = emptyList(),
     val generated_description: String = "",
     val confidence_score: Float = 0.5f,
     // evaluated=false + verdict="unavailable" is how the backend signals that the
     // moderation provider itself failed (not that the content was rejected).
-    val evaluated: Boolean = true,
+    val evaluated: Boolean = false,
     val verdict: String = ""
 ) {
     /** True when the provider was unreachable, i.e. a retry may succeed. */
@@ -167,14 +168,14 @@ data class ContentModerationResponseDto(
 }
 @JsonClass(generateAdapter = true)
 data class ImageAnalysisResponseDto(
-    val is_safe: Boolean = true,
+    val is_safe: Boolean = false,
     val reason: String = "",
     val violations: List<String> = emptyList(),
     val generated_description: String = "",
     val confidence_score: Float = 0.5f,
     // Reported by POST /api/v1/ai/analyze-images. Without them the repository
     // could not tell "the provider analysed nothing" apart from "safe".
-    @Json(name = "images_analyzed") val imagesAnalyzed: Boolean = true,
+    @Json(name = "images_analyzed") val imagesAnalyzed: Boolean = false,
     @Json(name = "image_count") val imageCount: Int = 0
 )
 @JsonClass(generateAdapter = true)
@@ -358,7 +359,8 @@ data class ProductSyncDto(
     @Json(name = "whatsapp_number") val whatsappNumber: String = "",
     @Json(name = "merchant_phone") val merchantPhone: String = "",
     @Json(name = "likes") val likes: Int = 0,
-    @Json(name = "rating") val rating: Float = 4.8f,
+    // 0 = unrated (never fabricate a rating the server did not send).
+    @Json(name = "rating") val rating: Float = 0f,
     @Json(name = "date_added") val dateAdded: Long = 0,
     @Json(name = "barcode_value") val barcodeValue: String = "",
     @Json(name = "barcode_image_uri") val barcodeImageUri: String = "",
@@ -385,7 +387,9 @@ data class ReelSyncDto(
     @Json(name = "merchant_id") val merchantId: String = "",
     @Json(name = "merchant_name") val merchantName: String = "",
     @Json(name = "merchant_avatar") val merchantAvatar: String = "",
-    @Json(name = "is_visible") val isVisible: Boolean = false,
+    // Nullable like ProductSyncDto: a missing field must not overwrite a
+    // locally known visibility with a hardcoded default (false hid reels).
+    @Json(name = "is_visible") val isVisible: Boolean? = null,
     @Json(name = "date_added") val dateAdded: Long = 0,
     @Json(name = "created_at") val createdAt: String = ""
 )

@@ -142,7 +142,6 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
                 }
             }
         } catch (...) { banned = true; }
-        if (banned) return {false,"","","","Account suspended",{}};
         std::string stored = row["password_hash"].as<std::string>();
         std::string uid = row["id"].as<std::string>();
         if (stored.empty()) {
@@ -151,6 +150,9 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
         }
         const bool ok = services::PasswordService::verify(password, stored);
         if (!ok) return {false,"","","","Invalid credentials",{}};
+        // Suspension is revealed only after a correct password: answering
+        // before verification let anyone enumerate banned accounts.
+        if (banned) return {false,"","","","Account suspended",{}};
         // Upgrade a hash that was created with fewer iterations than the
         // current policy. This is what makes it safe to lower
         // PBKDF2_ITERATIONS on a small instance and raise it again later:
@@ -966,8 +968,8 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
         long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         if (exp < now) return out;
         if (j.get("type","").asString()!="refresh") return out;
-        if (j.isMember("iss") && j.get("iss","").asString()!=::utils::JwtUtil::kIssuer) return out;
-        if (j.isMember("aud") && j.get("aud","").asString()!=::utils::JwtUtil::kAudience) return out;
+        if (j.isMember("iss") && j.get("iss","").asString()!=jwt_->getIssuer()) return out;
+        if (j.isMember("aud") && j.get("aud","").asString()!=jwt_->getAudience()) return out;
         std::string userId = j.get("sub","").asString();
         if (userId.empty()) return out;
         std::string hash = sha256Hex(refreshToken);
@@ -1130,6 +1132,7 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             trx.reset();
             out.accessToken = newAccess;
             out.refreshToken = newRefresh;
+            out.userId = userId;
             out.ok = true;
             return out;
         } catch (...) {

@@ -121,15 +121,27 @@ void WorkerPools::startAll() {
         envThreads("ANALYTICS_THREADS", 1, poolCeiling),
         envThreads("METRICS_THREADS", 1, poolCeiling),
     };
+    // I/O-wait pools (notif/media/webhook/moderation/ai: indices 7,8,9,10,11)
+    // spend their threads blocked on provider/DB HTTP, not burning CPU, so
+    // they are EXEMPT from the aggregate budget and keep configured sizes
+    // (with floors below). Counting them forced every such pool to 1 thread
+    // on the 2-OCPU VM, serializing all Gemini/NVIDIA/FCM calls process-wide.
+    t[7] = std::max(t[7], 2);   // notif
+    t[8] = std::max(t[8], 2);   // media
+    t[10] = std::max(t[10], 3); // moderation
+    t[11] = std::max(t[11], 2); // ai
     // Keep one worker per logical queue and bound aggregate threads. Forcing
     // two in every pool created 30+ workers even on the 2-vCPU free VM.
     int total = 0;
-    for (const int v : t) total += v;
+    for (int i = 0; i < 15; ++i) {
+        if (i == 7 || i == 8 || i == 9 || i == 10 || i == 11) continue;
+        total += t[i];
+    }
     if (total > totalBudget) {
         LOG_WARN << "[WorkerPools] worker thread total " << total
                  << " exceeds budget " << totalBudget << " for " << hw
                  << " cores; scaling low-priority pools first";
-        constexpr int kReductionOrder[] = {14, 13, 4, 3, 12, 7, 9, 2, 8, 10, 11, 6, 0, 1, 5};
+        constexpr int kReductionOrder[] = {14, 13, 4, 3, 12, 2, 6, 0, 1, 5};
         while (total > totalBudget) {
             bool reduced = false;
             for (const int idx : kReductionOrder) {
@@ -138,6 +150,11 @@ void WorkerPools::startAll() {
             if (!reduced) break;
         }
         LOG_INFO << "[WorkerPools] bounded worker total = " << total;
+    }
+    {
+        int grand = 0;
+        for (const int v : t) grand += v;
+        total = grand;
     }
     LOG_INFO << "[WorkerPools] total worker threads = " << total << " (hw_cores=" << hw
              << ", cgroup_quota=" << quota << ", effective_cores=" << effCores

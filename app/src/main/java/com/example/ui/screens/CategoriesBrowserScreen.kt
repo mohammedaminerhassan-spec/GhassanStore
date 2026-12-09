@@ -33,7 +33,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.example.core.localization.Localization
-import com.example.core.util.UrlUtils
+import com.example.core.util.MediaUtils
 import com.example.data.database.ProductEntity
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.viewmodel.AuthViewModel
@@ -422,7 +422,7 @@ private fun CatalogProductCard(
         } else {
             firstExtra.orEmpty()
         }
-        UrlUtils.resolveMediaUrl(chosen)
+        MediaUtils.resolveMediaUrl(chosen)
     }
 
     Card(

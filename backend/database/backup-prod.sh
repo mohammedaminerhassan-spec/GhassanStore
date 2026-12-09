@@ -40,7 +40,7 @@ mkdir -p "$BACKUP_DIR"
 DB_SHAPE=$(printf '%s' "$DATABASE_URL" | sed -e 's#://[^@]*@#://***@#' -e 's#?.*$##')
 echo "[backup] source: $DB_SHAPE"
 echo "[backup] 1/3 pg_dump → $BACKUP_DIR/db-$STAMP.dump"
-pg_dump "$DATABASE_URL" -F c -f "$BACKUP_DIR/db-$STAMP.dump"
+PGOPTIONS="-c statement_timeout=0" pg_dump "$DATABASE_URL" -F c -f "$BACKUP_DIR/db-$STAMP.dump"
 echo "[backup] db OK ($(wc -c < "$BACKUP_DIR/db-$STAMP.dump") bytes)"
 if [ -d "$MEDIA_DIR" ]; then
   echo "[backup] 2/3 media tar → $BACKUP_DIR/media-$STAMP.tar.gz"

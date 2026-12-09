@@ -650,6 +650,22 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
                     db->execSqlSync(
                         "SELECT release_upload_bytes($1,$2::bigint)",
                         uid, std::to_string(reservedSize));
+                    // Rejected bytes must leave the bucket now, not at the
+                    // 7-day sweep: quota was already refunded above, so
+                    // presign/upload cycles could otherwise fill storage.
+                    try {
+                        std::string deleteUrl;
+                        std::string signError;
+                        if (presigner.presignDelete(objectKey, deleteUrl, signError)) {
+                            ::utils::HttpClient http;
+                            const auto del = http.deleteObject(deleteUrl, 3);
+                            if (del.code != 404 && (del.code < 200 || del.code >= 300)) {
+                                LOG_WARN << "media complete: object delete failed key=" << objectKey << " HTTP=" << del.code;
+                            }
+                        } else {
+                            LOG_WARN << "media complete: object delete unavailable key=" << objectKey << " err=" << signError;
+                        }
+                    } catch (...) {}
                 }
             } catch (const std::exception& e) {
                 LOG_WARN << "media complete: could not release failed upload reservation: " << e.what();
@@ -797,7 +813,6 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
         auto r = ::utils::jsonResponse(e); r->setStatusCode(k401Unauthorized);
         cb(r); return;
     }
-    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     const std::string relative = ::utils::MediaCleanup::localRelativePath(::utils::MediaCleanup::privateUrlFor(filename));
     if (relative.empty()) {
         Json::Value e; e["error"] = "invalid filename";
@@ -807,6 +822,9 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
     const std::string mediaUrl = ::utils::MediaCleanup::privateUrlFor(filename);
     const std::string filePath = ::utils::MediaCleanup::uploadBase() + "/private/" + relative;
     ::utils::offloadResponse(::utils::WorkerPools::mediaPool(), [uid, mediaUrl, filePath, filename]() {
+        // Ban check does Redis/DB work: keep it off the I/O loop (like every
+        // other controller) instead of blocking the event loop here.
+        if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) {
             Json::Value e; e["error"] = "service_unavailable";

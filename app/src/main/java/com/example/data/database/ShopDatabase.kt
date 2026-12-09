@@ -35,7 +35,8 @@ data class ProductEntity(
     val merchantName: String,
     val merchantPhone: String,
     val likes: Int = 0,
-    val rating: Float = 4.8f,
+    // 0 = unrated (matches domain Product; never fabricate 4.8 for new rows).
+    val rating: Float = 0f,
     val dateAdded: Long = System.currentTimeMillis(),
     val latitude: Double = 0.0,
     val longitude: Double = 0.0,

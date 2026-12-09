@@ -298,11 +298,11 @@ class AuthViewModel @Inject constructor(
     }
     private val _accountDeleted = MutableStateFlow<Boolean?>(null)
     val accountDeleted: StateFlow<Boolean?> = _accountDeleted.asStateFlow()
-    fun deleteAccount() {
+    fun deleteAccount(password: String? = null) {
         viewModelScope.launch {
             _isLoading.value = true
             try {
-                val deleted = shopRepository.deleteAccount()
+                val deleted = shopRepository.deleteAccount(password)
                 _accountDeleted.value = deleted
                 if (deleted) {
                     com.example.data.calls.CallSignaling.stop()

@@ -194,7 +194,7 @@ class ProfileViewModel @Inject constructor(
                             audioUri = dto.audioUri, viewsCount = dto.viewsCount,
                             likesCount = dto.likesCount, merchantId = dto.merchantId,
                             merchantName = dto.merchantName, merchantAvatar = dto.merchantAvatar,
-                            isVisible = dto.isVisible,
+                            isVisible = dto.isVisible ?: true,
                             dateAdded = dto.dateAdded.takeIf { it > 0L } ?: System.currentTimeMillis()
                         ).resolved()
                     }
@@ -282,7 +282,7 @@ class ProfileViewModel @Inject constructor(
                         audioUri = dto.audioUri, viewsCount = dto.viewsCount,
                         likesCount = dto.likesCount, merchantId = dto.merchantId,
                         merchantName = dto.merchantName, merchantAvatar = dto.merchantAvatar,
-                        isVisible = dto.isVisible,
+                        isVisible = dto.isVisible ?: true,
                         dateAdded = dto.dateAdded.takeIf { it > 0L } ?: System.currentTimeMillis()
                     ).resolved()
                 }

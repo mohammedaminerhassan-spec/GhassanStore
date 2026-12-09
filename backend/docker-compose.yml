@@ -93,6 +93,9 @@ services:
       - ./database/47_index_and_integrity_safety.sql:/docker-entrypoint-initdb.d/47-index-and-integrity-safety.sql:ro
       - ./database/48_fts_and_unread_index.sql:/docker-entrypoint-initdb.d/48-fts-and-unread-index.sql:ro
       - ./database/49_professional_mode.sql:/docker-entrypoint-initdb.d/49-professional-mode.sql:ro
+      - ./database/50_final_index_cleanup.sql:/docker-entrypoint-initdb.d/50-final-index-cleanup.sql:ro
+      - ./database/51_product_moderation_claim_lease.sql:/docker-entrypoint-initdb.d/51-product-moderation-claim-lease.sql:ro
+      - ./database/52_rating_default_zero.sql:/docker-entrypoint-initdb.d/52-rating-default-zero.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
@@ -220,8 +223,6 @@ services:
       JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET (64 hex chars) in backend/.env}"
       NEON_REALTIME_API_URL: "${NEON_REALTIME_API_URL:-}"
       NEON_REALTIME_SECRET: "${NEON_REALTIME_SECRET:-}"
-      GROQ_ASSISTANT_API_KEY: "${GROQ_ASSISTANT_API_KEY:-}"
-      GROQ_MODERATION_API_KEY: "${GROQ_MODERATION_API_KEY:-}"
       NVIDIA_API_KEY: "${NVIDIA_API_KEY:-}"
       NVIDIA_BASE_URL: "${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1/chat/completions}"
       NVIDIA_CHAT_MODEL: "${NVIDIA_CHAT_MODEL:-nvidia/nemotron-3.5-lightning-30b-a3b}"
@@ -240,7 +241,34 @@ services:
       PAYPAL_MODE: "${PAYPAL_MODE:-sandbox}"
       PAYPAL_WEBHOOK_ID: "${PAYPAL_WEBHOOK_ID:-}"
       PAYPAL_BASE_URL: "${PAYPAL_BASE_URL:-}"
+      # Dev/test only: simulate PayPal create+capture with no charge (every
+      # fake call is WARN-logged). NEVER enable in a real production deploy.
+      PAYPAL_FAKE_MODE: "${PAYPAL_FAKE_MODE:-}"
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      # Facebook login fails closed without these (AuthService debug_token check).
+      FACEBOOK_APP_ID: "${FACEBOOK_APP_ID:-}"
+      FACEBOOK_APP_SECRET: "${FACEBOOK_APP_SECRET:-}"
+      # JWT issuer/audience/TTL: without passthrough, .env values were silently
+      # ignored and Config/JwtUtil code defaults always won.
+      JWT_ISSUER: "${JWT_ISSUER:-ghassanstore}"
+      JWT_AUDIENCE: "${JWT_AUDIENCE:-ghassanstore-api}"
+      JWT_ACCESS_TTL_MIN: "${JWT_ACCESS_TTL_MIN:-15}"
+      JWT_REFRESH_TTL_DAYS: "${JWT_REFRESH_TTL_DAYS:-7}"
+      # PayPal plan pricing/currency (Config defaults were silently winning).
+      PAYPAL_CURRENCY: "${PAYPAL_CURRENCY:-USD}"
+      PAYPAL_MONTHLY_AMOUNT: "${PAYPAL_MONTHLY_AMOUNT:-49.00}"
+      PAYPAL_YEARLY_AMOUNT: "${PAYPAL_YEARLY_AMOUNT:-499.00}"
+      # Postgres/Redis split fields (Config.cc).
+      POSTGRES_HOST: "${POSTGRES_HOST:-db}"
+      POSTGRES_PORT: "${POSTGRES_PORT:-5432}"
+      POSTGRES_DB: "${POSTGRES_DB:-ghassanstore}"
+      POSTGRES_USER: "${POSTGRES_USER:-ghassan}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
+      POSTGRES_SSLMODE: "${POSTGRES_SSLMODE:-require}"
+      DB_POOLED: "${DB_POOLED:-false}"
+      REDIS_HOST: "${REDIS_HOST:-redis}"
+      REDIS_PORT: "${REDIS_PORT:-6379}"
+      REDIS_USERNAME: "${REDIS_USERNAME:-}"
       RESEND_API_KEY: "${RESEND_API_KEY:-}"
       RESEND_FROM_EMAIL: "${RESEND_FROM_EMAIL:-}"
       RESET_FROM_EMAIL: "${RESET_FROM_EMAIL:-}"
@@ -267,7 +295,7 @@ services:
       WS_MULTI_INSTANCE: "${WS_MULTI_INSTANCE:-0}"
       SHUTDOWN_DRAIN_SECONDS: "${SHUTDOWN_DRAIN_SECONDS:-5}"
       REDIS_POOL_SIZE: "${REDIS_POOL_SIZE:-16}"
-      LRU_CACHE_MB: "${LRU_CACHE_MB:-40}"
+      LRU_CACHE_MB: "${LRU_CACHE_MB:-96}"
       DROGON_THREADS: "${DROGON_THREADS:-2}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
       # PBKDF2-HMAC-SHA256 iterations for password hashing. The default aligns
@@ -278,9 +306,9 @@ services:
       CALL_THREADS: "${CALL_THREADS:-1}"
       ADMIN_THREADS: "${ADMIN_THREADS:-1}"
       HEALTH_THREADS: "${HEALTH_THREADS:-1}"
-      READ_THREADS: "${READ_THREADS:-8}"
+      READ_THREADS: "${READ_THREADS:-4}"
       CHAT_THREADS: "${CHAT_THREADS:-1}"
-      NOTIF_THREADS: "${NOTIF_THREADS:-1}"
+      NOTIF_THREADS: "${NOTIF_THREADS:-2}"
       MEDIA_THREADS: "${MEDIA_THREADS:-1}"
       WEBHOOK_THREADS: "${WEBHOOK_THREADS:-1}"
       AI_THREADS: "${AI_THREADS:-1}"
@@ -291,9 +319,6 @@ services:
       UPLOAD_DAILY_QUOTA_MB: "${UPLOAD_DAILY_QUOTA_MB:-512}"
       MEDIA_PURGE_RETAIN_DAYS: "${MEDIA_PURGE_RETAIN_DAYS:-7}"
       MEDIA_ORPHAN_GRACE_DAYS: "${MEDIA_ORPHAN_GRACE_DAYS:-1}"
-      GROQ_CHAT_MODEL: "${GROQ_CHAT_MODEL:-qwen/qwen3.8-27b}"
-      GROQ_VISION_MODEL: "${GROQ_VISION_MODEL:-qwen/qwen3.8-27b}"
-      GROQ_MODERATION_MODEL: "${GROQ_MODERATION_MODEL:-openai/gpt-oss-safeguard-20b}"
       MODERATION_PERMISSIVE_WITHOUT_KEY: "${MODERATION_PERMISSIVE_WITHOUT_KEY:-}"
       # Queue bounds protect RAM: reject excess work rather than retaining thousands of captured requests.
       CPU_QUEUE_CAPACITY: "${CPU_QUEUE_CAPACITY:-128}"

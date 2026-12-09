@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Cancel superseded runs on the same ref.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-provider: gradle
+
+      # The google-services and secrets plugins need real files at
+      # configuration time. Store them as repository secrets:
+      #   GOOGLE_SERVICES_JSON_B64  (base64 of app/google-services.json)
+      #   SECRETS_PROPERTIES_B64    (base64 of secrets.properties)
+      - name: Prepare config files from secrets
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+          SECRETS_PROPERTIES_B64: ${{ secrets.SECRET_PROPERTIES_B64 }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON_B64" ]; then
+            echo "::error::Missing GOOGLE_SERVICES_JSON_B64 secret (base64 of app/google-services.json)."
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
+          if [ -n "$SECRETS_PROPERTIES_B64" ]; then
+            printf '%s' "$SECRETS_PROPERTIES_B64" | base64 -d > secrets.properties
+          else
+            echo "::warning::SECRETS_PROPERTIES_B64 not set; using empty secrets.properties (API keys absent in CI)."
+            : > secrets.properties
+          fi
+
+      - name: Unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Lint (release config)
+        run: ./gradlew :app:lintDebug
+
+  backend:
+    name: Backend Docker build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell syntax check (scripts)
+        run: |
+          sh -n backend/database/migrate-prod.sh
+          sh -n backend/database/backup-prod.sh
+          sh -n backend/docker-entrypoint.sh
+          bash -n backend/load-test.sh || true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          file: backend/Dockerfile
+          push: false
+          load: true
+          tags: ghassanstore-backend:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke check binary presence
+        run: docker run --rm --entrypoint /bin/sh ghassanstore-backend:ci -c "test -x /app/ghassanstore_backend && echo binary-present"

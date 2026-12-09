@@ -11,12 +11,16 @@ class EmailVerificationViewModel @Inject constructor(
         return try {
             val resp = aiApiService.verifyEmail(email, code)
             resp.isSuccessful
-        } catch (_: Exception) { false }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { false }
     }
     suspend fun resendCode(email: String): Boolean {
+        // By design: the backend treats an empty code on /verify-email as a
+        // resend request (AuthController::verifyEmail queues a fresh code).
         return try {
             val resp = aiApiService.verifyEmail(email, "")
             resp.isSuccessful
-        } catch (_: Exception) { false }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { false }
     }
 }

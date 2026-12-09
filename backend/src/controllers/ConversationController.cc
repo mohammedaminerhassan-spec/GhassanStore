@@ -1,7 +1,7 @@
 #include "ConversationController.h"
 #include "ChatWsController.h"
 #include "../services/FcmService.h"
-#include "../services/GroqService.h"
+#include "../services/AiService.h"
 #include "../utils/Globals.h"
 #include "../utils/AuthGuard.h"
 #include "../utils/JwtUtil.h"
@@ -440,6 +440,16 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
             [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
              thumbnailUrl, blobJson, replyLoop](auto&& done) {
                 if (!::utils::callerActive(uid)) { done(::utils::accountSuspendedResponse()); return; }
+                // Per-user REST send budget (WS has its own path): every REST
+                // text triggers a provider moderation call, so an unbounded
+                // loop would burn quota. 30/min is far above human use.
+                {
+                    long long hits = 0;
+                    if (::utils::RedisCache::instance().incrWithTtl("chat:rest:" + uid, 60, hits) && hits > 30) {
+                        done(errorResp(k429TooManyRequests, "rate_limited"));
+                        return;
+                    }
+                }
                 // The transaction handle is declared outside the try block so that
                 // the catch clauses can roll it back explicitly. Drogon COMMITS a
                 // transaction whose destructor runs without an explicit commit or
@@ -615,10 +625,15 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
             }
         }, std::move(workerCb), ::utils::Governor::Class::Heavy);
     };
-    if (g_groq && !text.empty()) {
+    // Attachment-only messages (voice/image/file with no caption) used to
+    // skip moderation entirely. Moderate whatever user-controlled text is
+    // available (caption, else file name); media ownership is re-checked in
+    // the persistence transaction below.
+    const std::string modText = !text.empty() ? text : fileName;
+    if (g_ai && !modText.empty()) {
         auto cbHolder = std::make_shared<std::function<void(const HttpResponsePtr&)>>(std::move(cb));
         const bool queued = ::utils::moderateOnPoolAsync(
-            "رسالة", "", text, "ar", 4,
+            "رسالة", "", modText, "ar", 4,
             [continuePersistence, cbHolder](services::ModerationResult mod) mutable {
                 if (mod.providerFailed) {
                     if (!::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {

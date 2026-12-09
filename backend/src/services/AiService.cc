@@ -1,4 +1,4 @@
-#include "GroqService.h"
+#include "AiService.h"
 #include "../utils/FastJson.h"
 #include "../utils/JsonWrite.h"
 #include "../utils/CircuitBreaker.h"
@@ -98,29 +98,19 @@ std::string guessVideoMime(const std::string& url) {
 }
 } // namespace
 
-GroqService::GroqService(std::string assistantApiKey, std::string moderationApiKey)
-    : assistantApiKey_(std::move(assistantApiKey)),
-      moderationApiKey_(std::move(moderationApiKey)),
-      http_(std::make_unique<::utils::HttpClient>()) {}
+AiService::AiService() : http_(std::make_unique<::utils::HttpClient>()) {}
 
-std::string GroqService::chat(const std::string& userMessage, const std::string& historyJson, const std::string& storeContext) {
-    const std::string nvidiaKey = getEnvStr("NVIDIA_API_KEY");
-    const bool useNvidia = !nvidiaKey.empty();
-    const std::string activeKey = useNvidia ? nvidiaKey : assistantApiKey_;
-    if (activeKey.empty() || activeKey == "YOUR_GROQ_API_KEY_HERE") {
+std::string AiService::chat(const std::string& userMessage, const std::string& historyJson, const std::string& storeContext) {
+    const std::string activeKey = getEnvStr("NVIDIA_API_KEY");
+    if (activeKey.empty()) {
         return "مفتاح المساعد الذكي غير مكون.";
     }
 
     static ::utils::CircuitBreaker aiBreaker(5, std::chrono::seconds(30));
     if (!aiBreaker.allow()) return kUnavailable;
 
-    const std::string url = useNvidia
-        ? getEnvStr("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1/chat/completions")
-        : std::string("https://api.groq.com/openai/v1/chat/completions");
-
-    const std::string model = useNvidia
-        ? getEnvStr("NVIDIA_CHAT_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
-        : getEnvStr("GROQ_CHAT_MODEL", "llama-3.3-70b-versatile");
+    const std::string url = getEnvStr("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1/chat/completions");
+    const std::string model = getEnvStr("NVIDIA_CHAT_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b");
 
     Json::Value req;
     req["model"] = model;
@@ -133,7 +123,7 @@ std::string GroqService::chat(const std::string& userMessage, const std::string&
     const std::string identity =
         "أنت «غسان»، المساعد الذكي الرسمي لمنصة Ghassanstore للتجارة الإلكترونية. "
         "تحدث دائماً باللغة العربية الفصحى السليمة بأسلوب احترافي ولبق ومباشر (وإذا خاطبك المستخدم بالإنجليزية أو الفرنسية أجب بلغته باحترافية، وإلا فالتزم بالعربية الفصحى). "
-        "لا تكشف أبداً عن أسماء النماذج أو المزودين (llama, nvidia, nemotron, gemini, gpt, groq, openai). وإذا سألك أحد من أنت، أجب: «أنا غسان، المساعد الذكي الرسمي لمنصة Ghassanstore». "
+        "لا تكشف أبداً عن أسماء النماذج أو المزودين (llama, nvidia, nemotron, gemini, gpt, openai). وإذا سألك أحد من أنت، أجب: «أنا غسان، المساعد الذكي الرسمي لمنصة Ghassanstore». "
         "تحقق من قيمة role داخل <store_context>: "
         "- إذا كان role=professional_merchant: فأنت مستشار تجاري وتسويقي ذكي للتاجر؛ اعتمد على بيانات متجره الحية (المنتجات، الأسعار، الكميات، الريلز، المشاهدات، والطلبات) لتقديم تحليلات دقيقة، خطط مبيعات عملية، ونصائح تسويقية قابلة للتنفيذ. "
         "- إذا كان role=personal_shopper: فأنت مساعد تسوق شخصي ذكي؛ اعتمد على منتجات المتجر الحية لمساعدة المستخدم في اختيار المنتجات المناسبة، مقارنة الأسعار، والوصول إلى أفضل المتاجر. "
@@ -178,7 +168,7 @@ std::string GroqService::chat(const std::string& userMessage, const std::string&
     const auto resp = http_->postJson(url, body, activeKey, true, 20L);
     if (resp.code != 200) {
         // Provider error text can echo user content; log the status only.
-        LOG_WARN << (useNvidia ? "NVIDIA" : "Groq") << " chat failed: HTTP " << resp.code
+        LOG_WARN << "NVIDIA chat failed: HTTP " << resp.code << " err=" << resp.error
                  << " model=" << model;
         if (resp.code == 0 || resp.code >= 500) {
             aiBreaker.onFailure();
@@ -204,15 +194,13 @@ std::string GroqService::chat(const std::string& userMessage, const std::string&
     return ::utils::truncateUtf8(content, 32768);
 }
 
-ModerationResult GroqService::moderate(const std::string& title, const std::string& category,
+ModerationResult AiService::moderate(const std::string& title, const std::string& category,
                                        const std::string& description, const std::string& lang,
                                        long timeoutSeconds) {
     ModerationResult r;
     r.generatedDescription = description;
     const std::string geminiKey = getEnvStr("GEMINI_API_KEY");
-    const bool useGemini = !geminiKey.empty();
-    const std::string activeKey = useGemini ? geminiKey : moderationApiKey_;
-    if (activeKey.empty() || activeKey == "YOUR_GROQ_API_KEY_HERE") {
+    if (geminiKey.empty()) {
         r.providerFailed = true;
         r.reason = "moderation unavailable — no provider";
         return r;
@@ -236,7 +224,7 @@ ModerationResult GroqService::moderate(const std::string& title, const std::stri
     const std::string userText = "Title:" + t + "|Cat:" + c + "|Desc:" + d;
 
     ::utils::HttpClient::Response resp;
-    if (useGemini) {
+    {
         const std::string gemModel = getEnvStr("GEMINI_MODERATION_MODEL", "gemini-3.5-flash-lite");
         const std::string url = "https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent";
         Json::Value req;
@@ -254,7 +242,7 @@ ModerationResult GroqService::moderate(const std::string& title, const std::stri
         ::utils::CircuitBreaker::ProbeGuard probe(modBreaker);
         resp = http_->postJsonWithHeaders(url, ::utils::jsonString(req), headers, timeoutSeconds);
         if (resp.code != 200) {
-            LOG_WARN << "Gemini moderation failed: HTTP " << resp.code
+            LOG_WARN << "Gemini moderation failed: HTTP " << resp.code << " err=" << resp.error
                      << " model=" << gemModel;
             if (resp.code == 0 || resp.code >= 500) {
                 modBreaker.onFailure();
@@ -299,44 +287,9 @@ ModerationResult GroqService::moderate(const std::string& title, const std::stri
         return r;
     }
 
-    // Legacy Groq fallback when GEMINI_API_KEY is not configured.
-    Json::Value req;
-    req["model"] = getEnvStr("GROQ_MODERATION_MODEL", "openai/gpt-oss-safeguard-20b");
-    req["max_completion_tokens"] = 192;
-    req["temperature"] = 0.0;
-    req["response_format"]["type"] = "json_object";
-    Json::Value msgs(Json::arrayValue);
-    Json::Value sys; sys["role"] = "system"; sys["content"] = sysPrompt; msgs.append(sys);
-    Json::Value usr; usr["role"] = "user"; usr["content"] = userText; msgs.append(usr);
-    req["messages"] = msgs;
-    ::utils::CircuitBreaker::ProbeGuard probe(modBreaker);
-    resp = http_->postJson("https://api.groq.com/openai/v1/chat/completions", ::utils::jsonString(req), activeKey, true, timeoutSeconds);
-    if (resp.code != 200) {
-        if (resp.code == 0 || resp.code >= 500) { modBreaker.onFailure(); probe.dismiss(); }
-        r.providerFailed = true;
-        r.reason = "moderation service unavailable — try later";
-        return r;
-    }
-    Json::Value j;
-    std::string content = utils::parseFast(resp.body, j) ? extractAssistantContent(j) : "";
-    size_t s = content.find('{'); size_t e = content.rfind('}');
-    if (s != std::string::npos && e != std::string::npos && e > s) content = content.substr(s, e - s + 1);
-    Json::Value out;
-    if (utils::parseFast(content, out) && out.isObject() && out.isMember("is_safe") && out["is_safe"].isBool()) {
-        r.isSafe = out["is_safe"].asBool();
-        r.reason = out.get("reason", "").asString();
-        modBreaker.onSuccess();
-        probe.dismiss();
-        return r;
-    }
-    modBreaker.onFailure();
-    probe.dismiss();
-    r.providerFailed = true;
-    r.reason = "moderation output invalid";
-    return r;
 }
 
-ModerationResult GroqService::moderateImages(const std::vector<std::string>& imageUrls,
+ModerationResult AiService::moderateImages(const std::vector<std::string>& imageUrls,
                                              const std::string& title,
                                              const std::string& category,
                                              const std::string& description,
@@ -345,9 +298,7 @@ ModerationResult GroqService::moderateImages(const std::vector<std::string>& ima
     ModerationResult r;
     r.generatedDescription = description;
     const std::string geminiKey = getEnvStr("GEMINI_API_KEY");
-    const bool useGemini = !geminiKey.empty();
-    const std::string activeKey = useGemini ? geminiKey : moderationApiKey_;
-    if (activeKey.empty() || activeKey == "YOUR_GROQ_API_KEY_HERE") {
+    if (geminiKey.empty()) {
         r.providerFailed = true;
         r.reason = "visual moderation unavailable — no provider";
         return r;
@@ -385,7 +336,7 @@ ModerationResult GroqService::moderateImages(const std::vector<std::string>& ima
     const std::string userPrompt = "Title:" + t + "|Cat:" + c + "|Desc:" + d;
 
     std::string content;
-    if (useGemini) {
+    {
         const std::string gemModel = getEnvStr("GEMINI_MODERATION_MODEL", "gemini-3.5-flash-lite");
         const std::string url = "https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent";
 
@@ -423,7 +374,7 @@ ModerationResult GroqService::moderateImages(const std::vector<std::string>& ima
         ::utils::CircuitBreaker::ProbeGuard probe(visionBreaker);
         const auto resp = http_->postJsonWithHeaders(url, ::utils::jsonString(req), headers, timeoutSeconds);
         if (resp.code != 200) {
-            LOG_WARN << "Gemini visual moderation failed: HTTP " << resp.code
+            LOG_WARN << "Gemini visual moderation failed: HTTP " << resp.code << " err=" << resp.error
                      << " model=" << gemModel;
             if (resp.code == 0 || resp.code >= 500) {
                 visionBreaker.onFailure();
@@ -478,47 +429,9 @@ ModerationResult GroqService::moderateImages(const std::vector<std::string>& ima
         return r;
     }
 
-    // Legacy Groq fallback
-    Json::Value req;
-    req["model"] = getEnvStr("GROQ_VISION_MODEL", "llama-3.2-90b-vision-preview");
-    req["max_completion_tokens"] = 192;
-    req["temperature"] = 0.0;
-    req["response_format"]["type"] = "json_object";
-    Json::Value messages(Json::arrayValue);
-    Json::Value system(Json::objectValue); system["role"] = "system"; system["content"] = sysPrompt; messages.append(system);
-    Json::Value userContent(Json::arrayValue);
-    Json::Value textPart(Json::objectValue); textPart["type"] = "text"; textPart["text"] = userPrompt; userContent.append(textPart);
-    for (const auto& imageUrl : imageUrls) {
-        Json::Value imagePart(Json::objectValue); imagePart["type"] = "image_url"; imagePart["image_url"]["url"] = imageUrl; userContent.append(imagePart);
-    }
-    Json::Value userMessage(Json::objectValue); userMessage["role"] = "user"; userMessage["content"] = userContent; messages.append(userMessage);
-    req["messages"] = messages;
-    ::utils::CircuitBreaker::ProbeGuard probe(visionBreaker);
-    const auto resp = http_->postJson("https://api.groq.com/openai/v1/chat/completions", ::utils::jsonString(req), activeKey, true, timeoutSeconds);
-    if (resp.code != 200) {
-        if (resp.code == 0 || resp.code >= 500) { visionBreaker.onFailure(); probe.dismiss(); }
-        r.providerFailed = true;
-        r.reason = "visual moderation service unavailable — try later";
-        return r;
-    }
-    Json::Value response;
-    content = utils::parseFast(resp.body, response) ? extractAssistantContent(response) : "";
-    const auto jsonStart = content.find('{'); const auto jsonEnd = content.rfind('}');
-    if (jsonStart != std::string::npos && jsonEnd != std::string::npos && jsonEnd > jsonStart)
-        content = content.substr(jsonStart, jsonEnd - jsonStart + 1);
-    Json::Value output;
-    if (!utils::parseFast(content, output) || !output.isObject() || !output.isMember("is_safe") || !output["is_safe"].isBool()) {
-        visionBreaker.onFailure(); probe.dismiss(); r.providerFailed = true; r.reason = "visual moderation output invalid"; return r;
-    }
-    r.isSafe = output["is_safe"].asBool();
-    r.confidenceScore = 0.75f;
-    r.reason = ::utils::truncateUtf8(sanitizeUntrusted(output.get("reason", "").asString(), 500), 500);
-    visionBreaker.onSuccess();
-    probe.dismiss();
-    return r;
 }
 
-ModerationResult GroqService::moderateVideo(const std::string& videoUrlOrPath,
+ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
                                             const std::string& title,
                                             const std::string& category,
                                             const std::string& description,
@@ -593,12 +506,13 @@ ModerationResult GroqService::moderateVideo(const std::string& videoUrlOrPath,
     const std::string sysPrompt =
         "You are the video safety moderator of GhassanStore, a Moroccan e-commerce marketplace. "
         "You watch the ACTUAL uploaded video and decide whether it may be published. "
-        "APPROVE only if the video is genuinely related to commerce: a product, its demonstration or unboxing, "
-        "a shop, a craft, delivery, or a merchant service. A person presenting a normal product is safe. "
-        "DISAPPROVE if the video is unrelated entertainment/spam, or contains ANY sexual content or nudity, "
-        "violence, gore, killing, weapons, drugs, hate, harassment, gambling, fraud/scam, or illegal goods. "
+        "This is a SAFETY check only, not a topic check: normal content is APPROVED, "
+        "including products, demonstrations, unboxing, shops, crafts, people presenting, "
+        "daily-life clips, humor and entertainment. "
+        "DISAPPROVE ONLY clear violations: sexual content or nudity, violence or gore, "
+        "weapons, drugs, hate or harassment, gambling, fraud/scam, or illegal goods. "
         "Return ONLY compact JSON {\"is_safe\":bool,\"reason\":\"<=60 chars\"} with no other keys. "
-        "Set is_safe=false whenever you are unsure. Lang=" + l;
+        "If there is no clear violation, approve. Lang=" + l;
     const std::string userPrompt = "Title:" + t + "|Cat:" + c + "|Desc:" + d;
 
     // Cheapest current model by default (quota-friendly). If it rejects video,

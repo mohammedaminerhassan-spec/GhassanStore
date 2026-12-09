@@ -17,9 +17,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -52,7 +57,7 @@ import com.example.data.media.FFmpegEngine
 import com.example.data.media.MediaStorage
 import com.example.core.util.ConnectivityUtil
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ReelEditorScreen(
     viewModel: ShopViewModel,
@@ -61,6 +66,7 @@ fun ReelEditorScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val savedVideoUriString by viewModel.draftVideoUri.collectAsStateWithLifecycle()
     var selectedVideoUri by remember(savedVideoUriString) {
         mutableStateOf(savedVideoUriString?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
@@ -90,6 +96,7 @@ fun ReelEditorScreen(
     var isCompressing by remember { mutableStateOf(false) }
     var thumbnailUri by remember { mutableStateOf<String?>(null) }
     var selectedThumbnailIndex by remember { mutableIntStateOf(0) }
+    var coverFrames by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
     var customThumbnailUri by remember { mutableStateOf<Uri?>(null) }
     var customAudioUri by remember { mutableStateOf<Uri?>(null) }
     var linkedProductId by rememberSaveable { mutableStateOf("") }
@@ -132,30 +139,60 @@ fun ReelEditorScreen(
         }
     }
     fun ensureMediaPermission(onGranted: () -> Unit) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            val hasVideo = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
-            val hasImages = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-            val hasAudio = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
-            if (hasVideo && hasImages && hasAudio) {
-                hasMediaPermission = true
-                onGranted()
-            } else {
-                // Remember the action and continue it from the launcher
-                // callback once the user has answered the dialog.
-                pendingMediaAction = onGranted
-                mediaPermissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.READ_MEDIA_IMAGES,
-                        Manifest.permission.READ_MEDIA_VIDEO,
-                        Manifest.permission.READ_MEDIA_AUDIO
-                    )
-                )
-            }
-        } else {
-            onGranted()
-        }
+        // All pickers here are SAF (ActivityResultContracts.GetContent): they
+        // grant per-file access and need no broad media permission. Gating
+        // them behind READ_MEDIA_* forced users to grant images+audio+video
+        // just to pick one video.
+        hasMediaPermission = true
+        onGranted()
     }
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
+
+    fun runPublishInspection(onAccepted: (() -> Unit)? = null) {
+        viewModel.inspectContentForPublish(
+            title = reelTitle.ifEmpty { "منتوج مميز" },
+            category = "ترفيه",
+            desc = reelDescription
+        ) { decision ->
+            when (decision) {
+                is ShopViewModel.PublishModerationDecision.Accepted -> {
+                    if (decision.generatedDescription.isNotBlank()) {
+                        reelDescription = decision.generatedDescription
+                    }
+                    reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
+                    moderationRejected = false
+                    processingStep = 3
+                    processingMessage = "المحتوى مقبول — سيتم الضغط عند النشر"
+                    onAccepted?.invoke()
+                }
+                is ShopViewModel.PublishModerationDecision.Rejected -> {
+                    moderationRejected = true
+                    processingStep = 4
+                    aiRejectionReason = decision.reason
+                    showRejectionDialog = true
+                    processingMessage = "المحتوى مرفوض"
+                }
+                ShopViewModel.PublishModerationDecision.OfflineSkipped -> {
+                    reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
+                    processingStep = 3
+                    processingMessage = "وضع محلي — سيُحفظ الريلز على جهازك"
+                    onAccepted?.invoke()
+                }
+            }
+        }
+    }
+
+    // Editing title/description after a verdict was issued invalidates it:
+    // the publish gate re-inspects before publishing.
+    fun invalidateModerationVerdict() {
+        if (processingStep == 3 || processingStep == 4) {
+            processingStep = 0
+            moderationRejected = false
+            aiRejectionReason = ""
+            processingMessage = "تم تعديل المحتوى — سيتم إعادة الفحص عند النشر"
+        }
+    }
+
     fun launchReelPublish() {
         if (reelTitle.isBlank()) {
             Toast.makeText(context, "الرجاء إدخال عنوان للريلز", Toast.LENGTH_SHORT).show()
@@ -328,11 +365,12 @@ fun ReelEditorScreen(
                                 reelId,
                                 rv,
                                 rt.ifBlank { rv },
-                                ra
+                                ra,
+                                // Must carry the server verdict: defaulting to
+                                // false left approved reels invisible in the
+                                // local feed until some later sync.
+                                serverVisible
                             )
-                            if (!serverVisible) {
-                                viewModel.repository.markReelVisible(reelId, false)
-                            }
                         }
                         kotlinx.coroutines.delay(50)
                         viewModel.updateReelUploadProgress(reelId, 0.95f)
@@ -363,7 +401,10 @@ fun ReelEditorScreen(
                 // reporting a publish failure, so cancellation stays
                 // cancellation (the reel row may already be inserted).
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Throwable, not Exception: an OutOfMemoryError during
+                // frame extraction/compression must surface as a publish
+                // failure toast, never kill the process at 100%.
                 Log.e("ReelEditorScreen", "Reel publish failed", e)
                 viewModel.failReelUpload()
                 isPublishing = false
@@ -406,37 +447,27 @@ fun ReelEditorScreen(
                 } else {
                     it.toString()
                 }
+                // Cover strip: sample frames across the reel so the merchant
+                // can pick the cover instead of the fixed 1s frame.
+                val durationSec = probedInfo?.durationMs?.let { ms -> ms / 1000f } ?: 0f
+                if (durationSec > 0.5f) {
+                    val strip = mutableListOf<java.io.File>()
+                    for (fraction in listOf(0.05f, 0.3f, 0.5f, 0.7f, 0.92f)) {
+                        val r = FFmpegEngine.generateThumbnailSmall(
+                            context, it, (durationSec * fraction).coerceAtLeast(0.1f)
+                        )
+                        if (r.isSuccess) strip += r.getOrThrow()
+                    }
+                    coverFrames = strip
+                    if (strip.isNotEmpty()) {
+                        selectedThumbnailIndex = (strip.size / 2).coerceAtMost(strip.lastIndex)
+                    }
+                } else {
+                    coverFrames = emptyList()
+                }
                 processingStep = 2
                 processingMessage = "جارٍ فحص المحتوى..."
-                viewModel.inspectContentForPublish(
-                    title = reelTitle.ifEmpty { "منتوج مميز" },
-                    category = "ترفيه",
-                    desc = reelDescription
-                ) { decision ->
-                    when (decision) {
-                        is ShopViewModel.PublishModerationDecision.Accepted -> {
-                            if (decision.generatedDescription.isNotBlank()) {
-                                reelDescription = decision.generatedDescription
-                            }
-                            reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
-                            moderationRejected = false
-                            processingStep = 3
-                            processingMessage = "المحتوى مقبول — سيتم الضغط عند النشر"
-                        }
-                        is ShopViewModel.PublishModerationDecision.Rejected -> {
-                            moderationRejected = true
-                            processingStep = 4
-                            aiRejectionReason = decision.reason
-                            showRejectionDialog = true
-                            processingMessage = "المحتوى مرفوض"
-                        }
-                        ShopViewModel.PublishModerationDecision.OfflineSkipped -> {
-                            reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
-                            processingStep = 3
-                            processingMessage = "وضع محلي — سيُحفظ الريلز على جهازك"
-                        }
-                    }
-                }
+                runPublishInspection()
             }
         }
     }
@@ -472,10 +503,20 @@ fun ReelEditorScreen(
                         Toast.makeText(context, "المحتوى مرفوض — يرجى تعديل العنوان أو الوصف", Toast.LENGTH_SHORT).show()
                         return@ReelPublishBar
                     }
-                    if (processingStep in 1..2) {
-                        Toast.makeText(context, "الفحص لا يزال جارياً — سيُنشر الريلز ويُراجع تلقائياً", Toast.LENGTH_SHORT).show()
-                    }
                     if (isPublishing) return@ReelPublishBar
+                    if (processingStep in 1..2) {
+                        // Never publish while the verdict is still in flight.
+                        Toast.makeText(context, "الفحص لا يزال جارياً — انتظر انتهاءه", Toast.LENGTH_SHORT).show()
+                        return@ReelPublishBar
+                    }
+                    if (processingStep == 0) {
+                        // Never inspected (or edited after inspection): inspect
+                        // first, then publish automatically on acceptance.
+                        processingStep = 2
+                        processingMessage = "جارٍ فحص المحتوى..."
+                        runPublishInspection(onAccepted = { launchReelPublish() })
+                        return@ReelPublishBar
+                    }
                     launchReelPublish()
                 }
             )
@@ -485,6 +526,7 @@ fun ReelEditorScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .imePadding()
                 .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding(),
@@ -524,7 +566,11 @@ fun ReelEditorScreen(
                     savedPercent = savedPercent,
                     probedInfo = probedInfo,
                     selectedThumbnailIndex = selectedThumbnailIndex,
-                    onThumbnailSelected = { selectedThumbnailIndex = it },
+                    coverFrames = coverFrames,
+                    onThumbnailSelected = { idx ->
+                        selectedThumbnailIndex = idx
+                        coverFrames.getOrNull(idx)?.let { f -> thumbnailUri = Uri.fromFile(f).toString() }
+                    },
                     onChangeVideo = {
                         selectedVideoUri = null
                         viewModel.setDraftVideoUri(null)
@@ -549,7 +595,7 @@ fun ReelEditorScreen(
                     ) {
                     GsTextField(
                         value = reelTitle,
-                        onValueChange = { reelTitle = it },
+                        onValueChange = { reelTitle = it; invalidateModerationVerdict() },
                         label = "عنوان الريلز",
                         placeholder = "مثال: أجمل قفطان مغربي لموسم 2026",
                         leadingIcon = Icons.Default.Title
@@ -620,11 +666,13 @@ fun ReelEditorScreen(
                         }
                         OutlinedTextField(
                             value = reelDescription,
-                            onValueChange = { reelDescription = it },
+                            onValueChange = { reelDescription = it; invalidateModerationVerdict() },
                             placeholder = { Text("اكتب وصفاً جذاباً للريلز...", color = LocalAppColors.current.onSurfaceMuted) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(130.dp),
+                                .height(130.dp)
+                                .bringIntoViewRequester(bringIntoViewRequester)
+                                .onFocusEvent { if (it.isFocused) coroutineScope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
                             shape = RoundedCornerShape(AppRadius.md),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -983,6 +1031,7 @@ private fun ReelPublishBar(visible: Boolean, isLoading: Boolean, onPublish: () -
                 onClick = onPublish,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     .height(56.dp),
@@ -1125,7 +1174,8 @@ private fun VideoPreviewCard(
     probedInfo: FFmpegEngine.VideoProbe?,
     selectedThumbnailIndex: Int,
     onThumbnailSelected: (Int) -> Unit,
-    onChangeVideo: () -> Unit
+    onChangeVideo: () -> Unit,
+    coverFrames: List<java.io.File> = emptyList()
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1136,7 +1186,7 @@ private fun VideoPreviewCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(200.dp)
+                    .height(280.dp)
                     .clip(RoundedCornerShape(topStart = AppRadius.xl, topEnd = AppRadius.xl))
             ) {
                 androidx.compose.ui.viewinterop.AndroidView(
@@ -1144,17 +1194,12 @@ private fun VideoPreviewCard(
                         android.widget.VideoView(context).apply {
                             setVideoURI(videoUri)
                             setOnPreparedListener { mp ->
+                                // No manual scale stretch: the old scaleX/scaleY
+                                // math center-cropped 9:16 reels into the wide
+                                // box, cutting off the subject. VideoView's
+                                // default FIT_CENTER keeps the full frame.
                                 mp.isLooping = true
                                 mp.setVolume(0f, 0f)
-                                val videoRatio = if (mp.videoHeight > 0) mp.videoWidth.toFloat() / mp.videoHeight else 1f
-                                val viewRatio = if (height > 0) width.toFloat() / height else 1f
-                                if (videoRatio > viewRatio) {
-                                    scaleX = videoRatio / viewRatio
-                                    scaleY = 1f
-                                } else {
-                                    scaleX = 1f
-                                    scaleY = viewRatio / videoRatio
-                                }
                                 start()
                             }
                         }
@@ -1178,9 +1223,11 @@ private fun VideoPreviewCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(AppSpacing.sm)
+                        .heightIn(min = 48.dp)
                         .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(AppRadius.sm))
                         .clickable { onChangeVideo() }
-                        .padding(horizontal = AppSpacing.sm, vertical = 4.dp)
+                        .padding(horizontal = AppSpacing.sm, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "تغيير",
@@ -1292,6 +1339,47 @@ private fun VideoPreviewCard(
                         )
                     }
                     Spacer(modifier = Modifier.height(AppSpacing.sm))
+                }
+            }
+            if (coverFrames.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+                ) {
+                    Text(
+                        text = "غلاف الريلز",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.onBackground
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        coverFrames.forEachIndexed { idx, file ->
+                            Box(
+                                modifier = Modifier
+                                    .padding(2.dp)
+                                    .background(
+                                        if (idx == selectedThumbnailIndex) MaterialTheme.colorScheme.primary
+                                        else Color.Transparent,
+                                        RoundedCornerShape(AppRadius.sm)
+                                    )
+                                    .padding(2.dp)
+                                    .clip(RoundedCornerShape(AppRadius.sm))
+                                    .clickable { onThumbnailSelected(idx) }
+                            ) {
+                                AsyncImage(
+                                    model = file,
+                                    contentDescription = "غلاف الريلز رقم ${idx + 1}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.width(54.dp).height(96.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

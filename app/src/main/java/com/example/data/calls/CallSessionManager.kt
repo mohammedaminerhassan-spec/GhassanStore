@@ -51,6 +51,19 @@ object CallSessionManager {
             postEvent(CallSignalEvent.CallFailed(session.callId, "busy"))
             return false
         }
+        if (current != null && current.callId == session.callId &&
+            (_state.value == State.RINGING || _state.value == State.CONNECTED)
+        ) {
+            // Same call delivered twice (FCM + WS): keep the existing session
+            // instead of overwriting it (a WS copy with autoAccept=false must
+            // not clobber an FCM accept-action session). Only upgrade when the
+            // duplicate carries autoAccept (the user's accept tap).
+            if (!current.autoAccept && session.autoAccept && _state.value == State.RINGING) {
+                _session.value = session.copy(isOutgoing = false)
+                postEvent(CallSignalEvent.IncomingCall(session.copy(isOutgoing = false)))
+            }
+            return true
+        }
         _session.value = session.copy(isOutgoing = false)
         _state.value = State.RINGING
         armRingingTimeout(session.callId)

@@ -30,12 +30,10 @@
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -74,6 +72,19 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- FCM notification taps are delivered with the server-side
+                 click_action as the intent action; without a matching
+                 filter the tap cannot resolve to this activity. -->
+            <intent-filter>
+                <action android:name="OPEN_CHAT" />
+                <action android:name="OPEN_FOLLOW" />
+                <action android:name="OPEN_REEL" />
+                <action android:name="OPEN_PRODUCT" />
+                <action android:name="OPEN_ORDERS" />
+                <action android:name="OPEN_CALL" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
             <intent-filter android:autoVerify="true">

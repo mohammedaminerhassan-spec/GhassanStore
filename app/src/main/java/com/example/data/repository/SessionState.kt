@@ -46,7 +46,8 @@ class SessionState(
             val displayName = loggedInName?.takeIf { it.isNotBlank() }
                 ?: loggedInEmail?.takeIf { it.isNotBlank() }
                 ?: canonicalId
-            _currentUser.value = MerchantEntity(
+            // Never overwrite a user a racing login already restored.
+            if (_currentUser.value == null) _currentUser.value = MerchantEntity(
                 id = canonicalId,
                 name = displayName,
                 phone = phone,
@@ -63,10 +64,16 @@ class SessionState(
                 // merchant created above stays valid until the DB row is read.
                 runCatching { shopDao.getMerchantById(canonicalId) }
                     .getOrNull()
-                    ?.let { _currentUser.value = it }
+                    ?.let { if (_currentUser.value?.id == canonicalId) _currentUser.value = it }
             }
             try { com.example.data.sync.SyncBroadcastReceiver.registerNetworkCallback(context.applicationContext) } catch (_: Exception) {}
         } else {
+            // A login may have completed while the keys above were being read
+            // sequentially (slow keystore init). Re-read the token immediately
+            // before clearing anything: if it no longer matches the snapshot,
+            // a fresh login owns the session now — leave it untouched.
+            val nowToken = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null)
+            if (nowToken != token) return
             _currentUser.value = null
             if (!token.isNullOrBlank() && canonicalId.isNullOrBlank()) {
                 secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)

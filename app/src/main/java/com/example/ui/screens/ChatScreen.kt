@@ -900,7 +900,12 @@ private fun ChatVoiceBubble(
                 if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
                     mp.setDataSource(context.applicationContext, uri)
                 } else if (msg.mediaUrl.startsWith("http")) {
-                    val token = try { com.example.data.ai.remote.TokenStore.getToken() } catch (_: Exception) { null }
+                    // Never leak the bearer token to a peer-controlled host: only
+                    // attach it when the URL points at our own API origin (public
+                    // presigned storage URLs do not need it).
+                    val apiHost = runCatching { java.net.URI(com.example.BuildConfig.BASE_URL).host }.getOrNull()
+                    val isApiHost = apiHost != null && uri.host.equals(apiHost, ignoreCase = true)
+                    val token = if (isApiHost) try { com.example.data.ai.remote.TokenStore.getToken() } catch (_: Exception) { null } else null
                     if (!token.isNullOrBlank()) {
                         mp.setDataSource(context.applicationContext, uri, mapOf("Authorization" to "Bearer $token"))
                     } else {
@@ -1112,9 +1117,16 @@ private fun ChatFileBubble(
                     if (msg.mediaUrl.isNotBlank()) {
                         IconButton(onClick = {
                             try {
-                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(msg.mediaUrl))
-                                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(intent)
+                                // Peer-controlled URL: only ever open https/content,
+                                // never intent:/file:/tel: style schemes.
+                                val parsed = Uri.parse(msg.mediaUrl)
+                                if (parsed.scheme != "https" && parsed.scheme != "content") {
+                                    android.widget.Toast.makeText(context, "رابط غير صالح", android.widget.Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, parsed)
+                                    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(intent)
+                                }
                             } catch (_: Exception) {
                                 android.widget.Toast.makeText(context, "تعذر فتح الملف", android.widget.Toast.LENGTH_SHORT).show()
                             }

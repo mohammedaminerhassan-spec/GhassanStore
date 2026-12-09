@@ -155,7 +155,7 @@ fun ProductDetailsScreen(
             if (product.logoUri.isNotBlank() && product.logoUri != "default_logo") add(product.logoUri)
             if (product.imagesUris.isNotBlank()) addAll(product.imagesUris.split(","))
         }
-            .map { com.example.core.util.UrlUtils.resolveMediaUrl(it.trim()) }
+            .map { com.example.core.util.MediaUtils.resolveMediaUrl(it.trim()) }
             .filter { it.isNotBlank() }
             .distinct()
     }
@@ -834,7 +834,12 @@ fun ProductDetailsScreen(
                                 color = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     try {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?phone=$whatsappNumber")))
+                                        // Merchant-controlled value: digits only, so it
+                                        // cannot inject extra query params (&text=…).
+                                        val digits = whatsappNumber.filter { it.isDigit() }
+                                        if (digits.isNotBlank()) {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?phone=$digits")))
+                                        }
                                     } catch (_: Exception) {}
                                 }
                             )
@@ -848,7 +853,14 @@ fun ProductDetailsScreen(
                                 color = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     try {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(product.facebookLink)))
+                                        // Merchant-controlled link: https + facebook host only.
+                                        val uri = Uri.parse(product.facebookLink)
+                                        val host = uri.host?.lowercase()
+                                        if (uri.scheme == "https" && host != null &&
+                                            (host == "facebook.com" || host.endsWith(".facebook.com"))
+                                        ) {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                        }
                                     } catch (_: Exception) {}
                                 }
                             )
@@ -862,7 +874,14 @@ fun ProductDetailsScreen(
                                 color = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     try {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(product.instagramLink)))
+                                        // Merchant-controlled link: https + instagram host only.
+                                        val uri = Uri.parse(product.instagramLink)
+                                        val host = uri.host?.lowercase()
+                                        if (uri.scheme == "https" && host != null &&
+                                            (host == "instagram.com" || host.endsWith(".instagram.com"))
+                                        ) {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                        }
                                     } catch (_: Exception) {}
                                 }
                             )
