@@ -428,7 +428,9 @@ data class MerchantSyncDto(
     @Json(name = "products_count") val productsCount: Int = 0,
     @Json(name = "reels_count") val reelsCount: Int = 0,
     @Json(name = "is_verified") val isVerified: Boolean = false,
-    @Json(name = "has_subscription") val hasSubscription: Boolean = false
+    @Json(name = "has_subscription") val hasSubscription: Boolean = false,
+    @Json(name = "store_response_time") val storeResponseTime: String = "",
+    @Json(name = "store_payment_info") val storePaymentInfo: String = ""
 )
 @JsonClass(generateAdapter = true)
 data class MerchantsListResponseDto(

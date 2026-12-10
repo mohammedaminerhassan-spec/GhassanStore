@@ -85,8 +85,8 @@ class ProductViewModel @Inject constructor(
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
     fun setSearchQuery(q: String) { _searchQuery.value = q }
     @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun pagedLocalProducts(category: String): Flow<PagingData<ProductEntity>> =
-        repository.getPagedLocalProducts(category).cachedIn(viewModelScope)
+    fun pagedLocalProducts(category: String, query: String = ""): Flow<PagingData<ProductEntity>> =
+        repository.getPagedLocalProducts(category, query).cachedIn(viewModelScope)
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
     val pagedProducts: Flow<PagingData<ProductEntity>> = _searchQuery
         .debounce(300)

@@ -34,7 +34,9 @@ data class UserDto(
     @Json(name = "is_banned") val isBanned: Boolean = false,
     @Json(name = "account_type") val accountType: String = "personal",
     @Json(name = "store_description") val storeDescription: String = "",
-    @Json(name = "store_address") val storeAddress: String = ""
+    @Json(name = "store_address") val storeAddress: String = "",
+    @Json(name = "store_response_time") val storeResponseTime: String = "",
+    @Json(name = "store_payment_info") val storePaymentInfo: String = ""
 ) {
     val resolvedAvatar: String get() = avatarUri.ifBlank { avatarUrl }
 }
@@ -206,7 +208,11 @@ data class UpdateProfileRequestDto(
     @Json(name = "name") val name: String,
     @Json(name = "phone") val phone: String = "",
     @Json(name = "avatar_uri") val avatarUri: String = "",
-    @Json(name = "cover_uri") val coverUri: String = ""
+    @Json(name = "cover_uri") val coverUri: String = "",
+    // Nullable: null = leave unchanged on the server (backend null-guards
+    // store info), non-null (including "") = set/clear explicitly.
+    @Json(name = "store_response_time") val storeResponseTime: String? = null,
+    @Json(name = "store_payment_info") val storePaymentInfo: String? = null
 )
 
 @JsonClass(generateAdapter = true)

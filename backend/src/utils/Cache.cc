@@ -160,6 +160,29 @@ std::shared_ptr<const std::string> LruCache::getShared(const std::string& key) {
     hits_.fetch_add(1, std::memory_order_relaxed);
     return it->second.value;
 }
+std::shared_ptr<const std::string> LruCache::getSharedAllowExpired(const std::string& key, int graceSec) {
+    if (graceSec <= 0) return getShared(key);
+    size_t idx = shardFor(key);
+    auto &s = shards_[idx];
+    std::lock_guard<std::mutex> lk(s.mtx);
+    auto it = s.map.find(key);
+    if (it == s.map.end()) return nullptr;
+    auto lruIt = it->second.lruIt;
+    if (s.isExpired(*lruIt)) {
+        const auto graceEnd = lruIt->expiry + std::chrono::seconds(graceSec);
+        if (std::chrono::steady_clock::now() > graceEnd) {
+            s.bytes -= it->second.value->size() + lruIt->key.size();
+            s.lru.erase(lruIt);
+            s.map.erase(it);
+            return nullptr;
+        }
+        // Within grace: serve stale without splicing or extending TTL.
+        return it->second.value;
+    }
+    s.lru.splice(s.lru.begin(), s.lru, lruIt);
+    hits_.fetch_add(1, std::memory_order_relaxed);
+    return it->second.value;
+}
 LruCache::Stats LruCache::stats() {
     Stats st;
     st.hits = hits_.load(std::memory_order_relaxed);

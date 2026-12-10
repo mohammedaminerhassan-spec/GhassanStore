@@ -1,4 +1,4 @@
-#include "ProductController.h"
+﻿#include "ProductController.h"
 #include <drogon/drogon.h>
 #include "../utils/RequestOffload.h"
 #include <algorithm>
@@ -139,9 +139,7 @@ struct ListQuery {
 };
 
 std::string viewerUidOf(const HttpRequestPtr& req) {
-    const std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ", 0) != 0 || !g_jwt) return {};
-    return g_jwt->verifyAccessToken(auth.substr(7));
+    return ::utils::bearerUid(req);
 }
 
 bool parseListQuery(const HttpRequestPtr& req, ListQuery& q, bool verifyViewer = true) {
@@ -261,14 +259,29 @@ HttpResponsePtr listResponseFromCache(const std::string& cached, const char* hit
 // Event-loop fast path: answer from the in-process L1 map without touching a
 // worker thread. Returns nullopt when the entry is not cached locally.
 std::optional<HttpResponsePtr> fastListResponse(const HttpRequestPtr& req) {
-    // Credential-bearing requests defer token verification (and the ownView
-    // decision) to the worker slow path; anonymous requests never pay it.
-    if (!req->getHeader("Authorization").empty()) return std::nullopt;
     ListQuery q;
     if (!parseListQuery(req, q, false)) return std::nullopt;
+    // Credential-bearing requests verify here (bearerUid; JwtUtil's verify
+    // cache makes repeats cheap). Owner-scoped views (merchant_id == uid,
+    // may include pending products) defer to the worker slow path; every
+    // other credentialed request gets the same public payload the worker
+    // would serve, and an invalid token degrades to anonymous-public,
+    // exactly as the slow path treats it.
+    if (!req->getHeader("Authorization").empty()) {
+        const std::string uid = ::utils::bearerUid(req);
+        if (!uid.empty() && !q.merchantId.empty() && q.merchantId == uid) return std::nullopt;
+    }
     const std::string cacheKey = listCacheKey(q);
     auto cached = ::utils::LruCache::instance().getShared(cacheKey);
-    if (!cached) return std::nullopt;
+    if (!cached) {
+        // Stale-while-revalidate: a just-expired entry is served instantly
+        // (bounded grace); the first request past grace takes the slow
+        // path and refreshes the entry for everyone.
+        if (auto stale = ::utils::LruCache::instance().getSharedAllowExpired(cacheKey, 30)) {
+            return listResponseFromCache(*stale, "STALE", q.ownView);
+        }
+        return std::nullopt;
+    }
     return listResponseFromCache(*cached, "HIT", q.ownView);
 }
 // Event-loop fast path for a single product: the public body of a product is
@@ -327,7 +340,7 @@ void scheduleProductVisualModeration(const std::string& id,
                 // Claim lease with fencing token (mirrors reels/migration 44,
                 // products gained the token column in migration 53): only
                 // the claim holder may publish/reject, and only while its
-                // token still matches — a 10-minute lease expiry lets a
+                // token still matches â€” a 10-minute lease expiry lets a
                 // recovery worker take over a stuck job safely.
                 bool claimed = false;
                 std::string claimToken;
@@ -400,7 +413,7 @@ void scheduleProductVisualModeration(const std::string& id,
 
                     // Claim this job before spending provider quota: if the
                     // claim fails, another attempt/worker owns it (or the
-                    // content changed) — never moderate the same product twice.
+                    // content changed) â€” never moderate the same product twice.
                     {
                         const auto claimRows = db->execSqlSync(
                             "UPDATE products SET moderation_claimed_at=NOW(), moderation_claim_token=gen_random_uuid() "
@@ -601,7 +614,7 @@ void scheduleProductVisualModeration(const std::string& id,
 // 2-minute age guard keeps the sweep from duplicating the initial in-memory
 // schedule (which finishes its retries within ~2 minutes); the scheduler
 // itself claims each job with a fencing token (migration 53), so recovery
-// only SELECTs candidates — the same shape as reel recovery.
+// only SELECTs candidates â€” the same shape as reel recovery.
 void ProductController::recoverPendingModeration() {
     if (!::utils::WorkerPools::analyticsPool().enqueue([] {
         try {
@@ -903,9 +916,7 @@ void ProductController::create(const HttpRequestPtr& req, std::function<void(con
 }
 void ProductController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!g_jwt) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-    std::string auth = req->getHeader("Authorization");
-    std::string uid;
-    if (auth.rfind("Bearer ",0)==0) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     // Per-user creation budget: each create schedules provider moderation
@@ -1087,11 +1098,7 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
         auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     try {
-        std::string viewerUid;
-        {
-            std::string auth = req->getHeader("Authorization");
-            if (auth.rfind("Bearer ",0)==0 && g_jwt) viewerUid = g_jwt->verifyAccessToken(auth.substr(7));
-        }
+        std::string viewerUid = ::utils::bearerUid(req);
         const std::string publicKey = "product:" + id;
         const bool hasAuth = !viewerUid.empty();
         auto serveCacheKey = [&](const std::string& key, const char* hit, bool skip404) -> bool {
@@ -1257,9 +1264,7 @@ void ProductController::update(const HttpRequestPtr& req, std::function<void(con
 void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     if (id.empty() || id.size() > 128) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
     if (!g_jwt) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-    std::string auth = req->getHeader("Authorization");
-    std::string uid;
-    if (auth.rfind("Bearer ",0)==0) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     {
@@ -1615,9 +1620,7 @@ void ProductController::remove(const HttpRequestPtr& req, std::function<void(con
         std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    std::string auth = req->getHeader("Authorization");
-    std::string uid;
-    if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (id.empty() || id.size() > 128) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }

@@ -1,6 +1,7 @@
-#include "AiController.h"
+﻿#include "AiController.h"
 #include "../utils/Cache.h"
 #include "../utils/Globals.h"
+#include "../utils/AiQuota.h"
 #include "../utils/AuthGuard.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/RequestOffload.h"
@@ -21,11 +22,7 @@
 namespace {
 using namespace drogon;
 std::string userId(const HttpRequestPtr& req) {
-    const auto a=req->getHeader("Authorization");
-    if(!g_jwt || a.rfind("Bearer ",0)!=0) return {};
-    const std::string t=a.substr(7);
-    if(t.empty()||t.size()>8192) return {};
-    return g_jwt->verifyAccessToken(t);
+    return ::utils::bearerUid(req);
 }
 HttpResponsePtr err(HttpStatusCode code,const char* msg){ auto r=::utils::jsonError(msg); r->setStatusCode(code); return r; }
 // Pre-admission at handler entry (before token verify / body parse on the
@@ -52,54 +49,11 @@ drogon::orm::DbClientPtr dbClient(){
     if(g_db) return g_db;
     try{ return drogon::app().getDbClient(); }catch(...){ return nullptr; }
 }
-class AiQuota {
-public:
-    bool allow(const std::string& userId, int cap) {
-        if (userId.empty()) return false;
-        const long day = std::chrono::duration_cast<std::chrono::hours>(
-            std::chrono::system_clock::now().time_since_epoch()).count() / 24;
-        std::lock_guard<std::mutex> lk(mtx_);
-        if (counts_.size() >= 50000) {
-            for (auto it = counts_.begin(); it != counts_.end();) {
-                if (it->second.day != day) it = counts_.erase(it);
-                else ++it;
-            }
-            // Fail closed when still full: erasing live counters (previous
-            // behaviour) let a flood of distinct users reset everyone's
-            // quota. Redis is primary; this local map is outage fallback.
-            if (counts_.size() >= 50000) return false;
-        }
-        auto& e = counts_[userId];
-        if (e.day != day) { e.day = day; e.n = 0; }
-        if (e.n >= cap) return false;
-        ++e.n;
-        return true;
-    }
-private:
-    std::mutex mtx_;
-    struct Entry { long day{-1}; int n{0}; };
-    std::unordered_map<std::string, Entry> counts_;
-};
-// Result of a quota probe. The check itself performs a blocking Redis
-// round-trip, so it must never run on a Drogon I/O thread.
-enum class QuotaResult { Allowed, Exceeded, NoUser, Suspended };
+// Unified quota service lives in utils/AiQuota.h (shared with
+// ModerationController); alias + wrapper keep call sites unchanged.
+using QuotaResult = ::utils::AiQuotaResult;
 QuotaResult aiQuotaCheck(const std::string& uid, int cap, const char* quotaClass) {
-    if (uid.empty()) return QuotaResult::NoUser;
-    if (!::utils::callerActive(uid)) return QuotaResult::Suspended;
-    // Per-class buckets: endpoints run at different caps (60/600/2000), so a
-    // single shared counter let cheap calls burn the heavy-endpoint budget
-    // (and vice versa). quotaClass is one of "ai"/"track"/"cheap".
-    if (::utils::RedisCache::instance().isAvailable()) {
-        const long day = std::chrono::duration_cast<std::chrono::hours>(
-            std::chrono::system_clock::now().time_since_epoch()).count() / 24;
-        const std::string rkey = "ai:quota:" + std::string(quotaClass) + ":" + std::to_string(day) + ":" + uid;
-        long long current = 0;
-        if (::utils::RedisCache::instance().incrWithTtl(rkey, 86400, current)) {
-            return current > cap ? QuotaResult::Exceeded : QuotaResult::Allowed;
-        }
-    }
-    static AiQuota quota;
-    return quota.allow(std::string(quotaClass) + ":" + uid, cap) ? QuotaResult::Allowed : QuotaResult::Exceeded;
+    return ::utils::aiQuotaCheck(uid, cap, quotaClass, 1);
 }
 bool validToken(const std::string& s, size_t maxLen) {
     if (s.empty() || s.size() > maxLen) return false;
@@ -148,11 +102,11 @@ void AiController::productAnalyze(const HttpRequestPtr& req, std::function<void(
             const float imgScore=hasImages?0.8f:0.0f;
             const float completeness=(titleScore+descScore+imgScore)/3.0f;
             std::vector<std::string> suggestions;
-            if(title.size()<10) suggestions.emplace_back("حسّن عنوان المنتج وأضف معلومات واضحة");
-            if(desc.size()<80) suggestions.emplace_back("أضف وصفاً أكثر تفصيلاً");
-            if(!hasImages) suggestions.emplace_back("أضف صورة واضحة للمنتج");
+            if(title.size()<10) suggestions.emplace_back("Ø­Ø³Ù‘Ù† Ø¹Ù†ÙˆØ§Ù† Ø§Ù„Ù…Ù†ØªØ¬ ÙˆØ£Ø¶Ù Ù…Ø¹Ù„ÙˆÙ…Ø§Øª ÙˆØ§Ø¶Ø­Ø©");
+            if(desc.size()<80) suggestions.emplace_back("Ø£Ø¶Ù ÙˆØµÙØ§Ù‹ Ø£ÙƒØ«Ø± ØªÙØµÙŠÙ„Ø§Ù‹");
+            if(!hasImages) suggestions.emplace_back("Ø£Ø¶Ù ØµÙˆØ±Ø© ÙˆØ§Ø¶Ø­Ø© Ù„Ù„Ù…Ù†ØªØ¬");
             std::vector<std::string> warnings;
-            if(price<=0) warnings.emplace_back("السعر غير صالح");
+            if(price<=0) warnings.emplace_back("Ø§Ù„Ø³Ø¹Ø± ØºÙŠØ± ØµØ§Ù„Ø­");
             ::utils::JsonBuilder out;
             out.beginObj().strField("product_id", productId).numField("overall_score", completeness*100.f).numField("confidence_score", completeness)
                .numField("completeness_score", completeness).numField("image_score", imgScore).numField("title_score", titleScore).numField("description_score", descScore).numField("category_accuracy", category.empty()?0.0:0.8)
@@ -231,14 +185,14 @@ void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const
         if (cand.empty()) {
             rows=db->execSqlSync(
                 "SELECT id,COALESCE(likes,0) AS likes,COALESCE(rating,0) AS rating,COALESCE(date_added,0) AS date_added FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) "
-                "ORDER BY likes DESC,rating DESC,date_added DESC LIMIT $1 OFFSET $2",
+                "ORDER BY date_added DESC,id DESC LIMIT $1 OFFSET $2",
                 static_cast<long long>(size + 1), static_cast<long long>(page) * size);
         } else {
             std::string joined; for(size_t i=0;i<cand.size();++i){ if(i) joined.push_back(','); joined+=cand[i]; }
             rows=db->execSqlSync(
                 "SELECT id,COALESCE(likes,0) AS likes,COALESCE(rating,0) AS rating,COALESCE(date_added,0) AS date_added FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) "
                 "AND id = ANY(string_to_array($1, ',')) "
-                "ORDER BY likes DESC,rating DESC,date_added DESC LIMIT $2 OFFSET $3", joined,
+                "ORDER BY date_added DESC,id DESC LIMIT $2 OFFSET $3", joined,
                 static_cast<long long>(size + 1), static_cast<long long>(page) * size);
         }
         const bool hasMore = rows.size() > static_cast<size_t>(size);
@@ -318,7 +272,7 @@ if(!interests.empty()){
       std::string catsJoined;
       for (auto &c : interests) { if (!catsJoined.empty()) catsJoined.push_back(','); catsJoined += c; }
       try {
-          auto r = db->execSqlSync("SELECT id,COALESCE(title,'') AS title,COALESCE(price,0) AS price,COALESCE(currency,'MAD') AS currency,COALESCE(logo_uri,'') AS logo_uri,COALESCE(merchant_name,'') AS merchant_name,COALESCE(category,'') AS category,likes,date_added FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) AND category = ANY(string_to_array($1, ',')) ORDER BY likes DESC,date_added DESC LIMIT $2", catsJoined, static_cast<long long>(limit));
+          auto r = db->execSqlSync("SELECT id,COALESCE(title,'') AS title,COALESCE(price,0) AS price,COALESCE(currency,'MAD') AS currency,COALESCE(logo_uri,'') AS logo_uri,COALESCE(merchant_name,'') AS merchant_name,COALESCE(category,'') AS category,likes,date_added FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) AND category = ANY(string_to_array($1, ',')) ORDER BY date_added DESC,id DESC LIMIT $2", catsJoined, static_cast<long long>(limit));
           for (auto &row : r) {
               collected.push_back(RecRow{row["id"].as<std::string>(), row["title"].as<std::string>(),
                   row["currency"].as<std::string>(), row["logo_uri"].as<std::string>(),
@@ -327,9 +281,9 @@ if(!interests.empty()){
           }
       } catch (const std::exception& e) { LOG_WARN << "recommendations interests query failed: " << e.what(); }
   }
-  out.beginObj().strField("type","RECOMMENDED_FOR_YOU").strField("title","مقترح لك").strField("subtitle","حسب اهتماماتك وتفاعلك الأخير").key("items").beginArr();
+  out.beginObj().strField("type","RECOMMENDED_FOR_YOU").strField("title","Ù…Ù‚ØªØ±Ø­ Ù„Ùƒ").strField("subtitle","Ø­Ø³Ø¨ Ø§Ù‡ØªÙ…Ø§Ù…Ø§ØªÙƒ ÙˆØªÙØ§Ø¹Ù„Ùƒ Ø§Ù„Ø£Ø®ÙŠØ±").key("items").beginArr();
   int added=0;
-  for (auto &r : collected) { if (added>=limit) break; out.beginObj().strField("product_id",r.id).strField("title",r.title).numField("price",r.price).strField("currency",r.currency).strField("logo_uri",r.logo).strField("merchant_name",r.merchant).strField("category",r.category).numField("confidence_score",0.65f).strField("reason_code","SAME_CATEGORY").strField("reason_label","من فئات تهتم بها").endObj(); ++added; }
+  for (auto &r : collected) { if (added>=limit) break; out.beginObj().strField("product_id",r.id).strField("title",r.title).numField("price",r.price).strField("currency",r.currency).strField("logo_uri",r.logo).strField("merchant_name",r.merchant).strField("category",r.category).numField("confidence_score",0.65f).strField("reason_code","SAME_CATEGORY").strField("reason_label","Ù…Ù† ÙØ¦Ø§Øª ØªÙ‡ØªÙ… Ø¨Ù‡Ø§").endObj(); ++added; }
   out.endArr().endObj();
 }
 const std::string trendingKey=::utils::LruCache::versionedKey("ai","rec_trending:"+std::to_string(limit));
@@ -339,11 +293,11 @@ if(auto cached=::utils::LruCache::instance().getShared(trendingKey)){
     if(const auto parsed=::utils::JsonIn::parse(*cached); parsed && parsed->isArray()){trendingItemsJson=*cached;trendingCached=true;}
 }
 if(!trendingCached){
-    auto rows=db->execSqlSync("SELECT id,COALESCE(title,'') AS title,COALESCE(price,0) AS price,COALESCE(currency,'MAD') AS currency,COALESCE(logo_uri,'') AS logo_uri,COALESCE(merchant_name,'') AS merchant_name,COALESCE(category,'') AS category,likes FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) ORDER BY likes DESC,date_added DESC LIMIT $1",static_cast<long long>(limit));
-    trendingItemsJson=fillItems(rows,limit,"TRENDING","منتج رائج");
+    auto rows=db->execSqlSync("SELECT id,COALESCE(title,'') AS title,COALESCE(price,0) AS price,COALESCE(currency,'MAD') AS currency,COALESCE(logo_uri,'') AS logo_uri,COALESCE(merchant_name,'') AS merchant_name,COALESCE(category,'') AS category,likes FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) ORDER BY date_added DESC,id DESC LIMIT $1",static_cast<long long>(limit));
+    trendingItemsJson=fillItems(rows,limit,"TRENDING","Ù…Ù†ØªØ¬ Ø±Ø§Ø¦Ø¬");
     ::utils::LruCache::instance().put(trendingKey,trendingItemsJson,120);
 }
-out.beginObj().strField("type","TRENDING").strField("title","الأكثر رواجاً").strField("subtitle","اختيارات حسب التفاعل").strField("algorithm","POPULARITY").key("items").valueless(trendingItemsJson).endObj();
+out.beginObj().strField("type","TRENDING").strField("title","Ø§Ù„Ø£ÙƒØ«Ø± Ø±ÙˆØ§Ø¬Ø§Ù‹").strField("subtitle","Ø§Ø®ØªÙŠØ§Ø±Ø§Øª Ø­Ø³Ø¨ Ø§Ù„ØªÙØ§Ø¹Ù„").strField("algorithm","POPULARITY").key("items").valueless(trendingItemsJson).endObj();
 out.endArr().strField("model","heuristic-v1").boolField("authoritative",false).endObj();
 return ::utils::jsonResponse(std::move(out));}catch(...){return err(k503ServiceUnavailable,"recommendations_failed");}},std::move(cb), std::move(admission));}
 void AiController::analyticsReport(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} std::string type=req->getParameter("type");std::string window="30 days";std::string reportType="WEEKLY";if(type=="DAILY"||type=="daily"){window="1 day";reportType="DAILY";}else if(type=="WEEKLY"||type=="weekly"){window="7 days";reportType="WEEKLY";}else if(type=="MONTHLY"||type=="monthly"){window="30 days";reportType="MONTHLY";}::utils::offloadResponse(::utils::WorkerPools::analyticsPool(),[uid,reportType,window](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{
@@ -365,9 +319,9 @@ for(auto&r:cats){const bool isBest = r["v"].as<long>()>0; auto& dst = isBest?bes
 bestB.endArr(); weakB.endArr();
 ::utils::JsonBuilder insB;
 insB.beginArr();
-if(total==0){insB.beginObj().strField("type","EMPTY_CATALOG").strField("title","ابدأ بإضافة منتجات").strField("description","لا توجد منتجات بعد — أضف منتجك الأول لبدء البيع").strField("impact","high").boolField("action_required",true).endObj();}
-else if(views==0){insB.beginObj().strField("type","NO_TRAFFIC").strField("title","منتجات بلا مشاهدات").strField("description","شارك منتجاتك لجلب أول المشاهدات").strField("impact","medium").boolField("action_required",true).endObj();}
-else if(hasBest){insB.beginObj().strField("type","TOP_CATEGORY").strField("title","أفضل فئة: "+firstBestName).strField("description","ركز على هذه الفئة لزيادة المبيعات").strField("impact","medium").boolField("action_required",false).endObj();}
+if(total==0){insB.beginObj().strField("type","EMPTY_CATALOG").strField("title","Ø§Ø¨Ø¯Ø£ Ø¨Ø¥Ø¶Ø§ÙØ© Ù…Ù†ØªØ¬Ø§Øª").strField("description","Ù„Ø§ ØªÙˆØ¬Ø¯ Ù…Ù†ØªØ¬Ø§Øª Ø¨Ø¹Ø¯ â€” Ø£Ø¶Ù Ù…Ù†ØªØ¬Ùƒ Ø§Ù„Ø£ÙˆÙ„ Ù„Ø¨Ø¯Ø¡ Ø§Ù„Ø¨ÙŠØ¹").strField("impact","high").boolField("action_required",true).endObj();}
+else if(views==0){insB.beginObj().strField("type","NO_TRAFFIC").strField("title","Ù…Ù†ØªØ¬Ø§Øª Ø¨Ù„Ø§ Ù…Ø´Ø§Ù‡Ø¯Ø§Øª").strField("description","Ø´Ø§Ø±Ùƒ Ù…Ù†ØªØ¬Ø§ØªÙƒ Ù„Ø¬Ù„Ø¨ Ø£ÙˆÙ„ Ø§Ù„Ù…Ø´Ø§Ù‡Ø¯Ø§Øª").strField("impact","medium").boolField("action_required",true).endObj();}
+else if(hasBest){insB.beginObj().strField("type","TOP_CATEGORY").strField("title","Ø£ÙØ¶Ù„ ÙØ¦Ø©: "+firstBestName).strField("description","Ø±ÙƒØ² Ø¹Ù„Ù‰ Ù‡Ø°Ù‡ Ø§Ù„ÙØ¦Ø© Ù„Ø²ÙŠØ§Ø¯Ø© Ø§Ù„Ù…Ø¨ÙŠØ¹Ø§Øª").strField("impact","medium").boolField("action_required",false).endObj();}
 insB.endArr();
 double health=0.0;
 if(total>0){ health+=30.0*static_cast<double>(active)/static_cast<double>(total); health+=std::min(40.0,static_cast<double>(views)); if(clicks>0) health+=15.0; if(favs>0) health+=15.0; }
@@ -402,4 +356,4 @@ if(e.get("event_type","").asStringSafe().size()>64||e.get("product_id","").asStr
 void AiController::priceRange(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=::utils::JsonIn::parseBody(req);if(!j){cb(err(k400BadRequest,"invalid_json"));return;}std::string cat=(*j).get("category","").asStringSafe(); if(cat.size()>100){cb(err(k400BadRequest,"invalid_category"));return;} const std::string cacheKey="ai:price_range:"+cat; ::utils::offloadResponse(::utils::WorkerPools::readPool(),[uid,cat,cacheKey](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{const auto quota = aiQuotaCheck(uid, kTrackDailyCap, "track");
         if (quota == QuotaResult::Suspended) return ::utils::accountSuspendedResponse();
         if (quota == QuotaResult::Exceeded) return err(k429TooManyRequests,"ai_quota_exceeded");
-        if(auto c=::utils::LruCache::instance().getShared(cacheKey)){auto hr=HttpResponse::newHttpResponse();hr->setBody(*c);::utils::markJson(hr);hr->addHeader("X-Cache","HIT");return hr;}auto r=db->execSqlSync("SELECT MIN(price) AS min_price,MAX(price) AS max_price,AVG(price) AS avg_price FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) AND category=$1 AND price>0",cat);double mn=0,mx=0,av=0;if(!r.empty()){if(!r[0]["min_price"].isNull())mn=r[0]["min_price"].as<double>();if(!r[0]["max_price"].isNull())mx=r[0]["max_price"].as<double>();if(!r[0]["avg_price"].isNull())av=r[0]["avg_price"].as<double>();}if(av<=0){mn=0;mx=0;av=0;}::utils::JsonBuilder ob;ob.beginObj().strField("price_range",mn>0?(std::to_string(static_cast<int>(mn))+" - "+std::to_string(static_cast<int>(mx))+" MAD"):"غير متوفر").strField("advice",av>0?("متوسط السوق حوالي "+std::to_string(static_cast<int>(av))+" MAD"):"أدخل منتجات مشابهة أولاً للحصول على تقدير أدق").strField("model","heuristic-v1").boolField("authoritative",false).endObj();auto resp=::utils::jsonResponse(std::move(ob)); if(av>0){::utils::LruCache::instance().put(cacheKey,std::string(resp->body()),300);} return resp;}catch(...){return err(k503ServiceUnavailable,"price_range_failed");}},std::move(cb), std::move(admission));}
+        if(auto c=::utils::LruCache::instance().getShared(cacheKey)){auto hr=HttpResponse::newHttpResponse();hr->setBody(*c);::utils::markJson(hr);hr->addHeader("X-Cache","HIT");return hr;}auto r=db->execSqlSync("SELECT MIN(price) AS min_price,MAX(price) AS max_price,AVG(price) AS avg_price FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) AND category=$1 AND price>0",cat);double mn=0,mx=0,av=0;if(!r.empty()){if(!r[0]["min_price"].isNull())mn=r[0]["min_price"].as<double>();if(!r[0]["max_price"].isNull())mx=r[0]["max_price"].as<double>();if(!r[0]["avg_price"].isNull())av=r[0]["avg_price"].as<double>();}if(av<=0){mn=0;mx=0;av=0;}::utils::JsonBuilder ob;ob.beginObj().strField("price_range",mn>0?(std::to_string(static_cast<int>(mn))+" - "+std::to_string(static_cast<int>(mx))+" MAD"):"ØºÙŠØ± Ù…ØªÙˆÙØ±").strField("advice",av>0?("Ù…ØªÙˆØ³Ø· Ø§Ù„Ø³ÙˆÙ‚ Ø­ÙˆØ§Ù„ÙŠ "+std::to_string(static_cast<int>(av))+" MAD"):"Ø£Ø¯Ø®Ù„ Ù…Ù†ØªØ¬Ø§Øª Ù…Ø´Ø§Ø¨Ù‡Ø© Ø£ÙˆÙ„Ø§Ù‹ Ù„Ù„Ø­ØµÙˆÙ„ Ø¹Ù„Ù‰ ØªÙ‚Ø¯ÙŠØ± Ø£Ø¯Ù‚").strField("model","heuristic-v1").boolField("authoritative",false).endObj();auto resp=::utils::jsonResponse(std::move(ob)); if(av>0){::utils::LruCache::instance().put(cacheKey,std::string(resp->body()),300);} return resp;}catch(...){return err(k503ServiceUnavailable,"price_range_failed");}},std::move(cb), std::move(admission));}

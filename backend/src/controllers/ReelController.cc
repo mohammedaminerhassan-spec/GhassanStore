@@ -1,4 +1,4 @@
-#include "ReelController.h"
+﻿#include "ReelController.h"
 #include <drogon/drogon.h>
 #include "../utils/RequestOffload.h"
 #include <algorithm>
@@ -208,7 +208,13 @@ std::optional<HttpResponsePtr> fastReelListResponse(const drogon::HttpRequestPtr
     if (!parseReelListQuery(req, q)) return std::nullopt;
     const std::string cacheKey = reelListCacheKey(q);
     auto cached = ::utils::LruCache::instance().getShared(cacheKey);
-    if (!cached) return std::nullopt;
+    if (!cached) {
+        // Stale-while-revalidate (see ProductController::fastListResponse).
+        if (auto stale = ::utils::LruCache::instance().getSharedAllowExpired(cacheKey, 30)) {
+            return reelListResponseFromCache(*stale, "STALE");
+        }
+        return std::nullopt;
+    }
     return reelListResponseFromCache(*cached, "HIT");
 }
 
@@ -700,9 +706,7 @@ void ReelController::create(const HttpRequestPtr& req, std::function<void(const 
         std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ReelController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    std::string auth = req->getHeader("Authorization");
-    std::string uid;
-    if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     // Per-user creation budget: each create schedules text+video moderation
@@ -710,7 +714,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     {
         long long hits = 0;
         // Fail closed on a Redis outage (local fallback counter; see
-        // ProductController) — each create schedules paid moderation calls.
+        // ProductController) â€” each create schedules paid moderation calls.
         const bool counted = ::utils::RedisCache::instance().incrWithTtl("reel:create:" + uid, 3600, hits)
                           || ::utils::RedisCache::instance().incrLocalWithTtl("reel:create:" + uid, 3600, hits);
         if (!counted || hits > 20) {
@@ -969,11 +973,7 @@ void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<voi
     if (id.empty() || id.size() > 128) {
         auto r = ::utils::jsonError("invalid_id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    std::string viewerUid;
-    {
-        const std::string auth = req->getHeader("Authorization");
-        if (auth.rfind("Bearer ", 0) == 0 && g_jwt) viewerUid = g_jwt->verifyAccessToken(auth.substr(7));
-    }
+    std::string viewerUid = ::utils::bearerUid(req);
     try {
         const std::string cacheKey = "reel:" + id;
         auto serveDetail = [&](const std::string& body, const char* hitVal) {
@@ -1059,9 +1059,7 @@ void ReelController::remove(const HttpRequestPtr& req, std::function<void(const 
         std::move(cb));
 }
 void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    std::string auth = req->getHeader("Authorization");
-    std::string uid;
-    if (auth.rfind("Bearer ",0)==0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
@@ -1123,9 +1121,7 @@ void ReelController::update(const HttpRequestPtr& req, std::function<void(const 
         std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    std::string auth = req->getHeader("Authorization");
-    std::string uid;
-    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
@@ -1316,9 +1312,7 @@ void ReelController::addView(const HttpRequestPtr& req, std::function<void(const
         std::move(cb), ::utils::Governor::Class::Light);
 }
 void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    std::string auth = req->getHeader("Authorization");
-    std::string uid;
-    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }

@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.Flow
 interface MerchantRepositoryInterface {
     fun getCurrentUser(): Flow<MerchantEntity?>
     suspend fun getMerchantProfile(id: String): Result<MerchantEntity>
-    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String): Result<MerchantEntity>
+    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String, responseTime: String? = null, paymentInfo: String? = null): Result<MerchantEntity>
     suspend fun logout()
     fun isLoggedIn(): Boolean
     suspend fun checkEmailExists(email: String): Boolean

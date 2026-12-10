@@ -123,7 +123,9 @@ data class MerchantEntity(
     val hasSubscription: Boolean = false,
     val accountType: String = "personal",
     val storeDescription: String = "",
-    val storeAddress: String = ""
+    val storeAddress: String = "",
+    val storeResponseTime: String = "",
+    val storePaymentInfo: String = ""
 ) {
     val isProfessional: Boolean get() = accountType.equals("professional", ignoreCase = true)
     fun resolved() = copy(
@@ -329,6 +331,8 @@ interface ShopDao {
     fun getPagedAllProducts(): PagingSource<Int, ProductEntity>
     @Query("SELECT * FROM products WHERE category = :category AND isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC")
     fun getPagedProductsByCategory(category: String): PagingSource<Int, ProductEntity>
+    @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' AND (:category = '' OR category = :category) AND (title LIKE '%' || :query || '%' OR description LIKE '%' || :query || '%') ORDER BY dateAdded DESC, id DESC")
+    fun getPagedProductsByQuery(query: String, category: String): PagingSource<Int, ProductEntity>
     @Query("SELECT * FROM products ORDER BY dateAdded DESC LIMIT :limit OFFSET :offset")
     suspend fun getProductsSync(limit: Int, offset: Int): List<ProductEntity>
     @Query("SELECT * FROM products WHERE substr(id, 1, 6) = 'local_' ORDER BY dateAdded ASC, id ASC LIMIT :limit")
@@ -358,6 +362,11 @@ interface ShopDao {
     // and non-approved rows (pending/rejected moderation) are exempt.
     @Query("DELETE FROM products WHERE id NOT IN (:ids) AND dateAdded <= :maxDateAdded AND substr(id, 1, 6) <> 'local_' AND moderationStatus IN ('approved', 'unknown')")
     suspend fun deleteGhostProducts(ids: List<String>, maxDateAdded: Long)
+    // H3 ghost sweep for reels (mirrors deleteGhostProducts): rows inside
+    // the fetched window that the server no longer returns are deleted;
+    // pending local uploads (reel_outbox rows) are exempt.
+    @Query("DELETE FROM reels WHERE id NOT IN (:ids) AND dateAdded <= :maxDateAdded AND substr(id, 1, 6) <> 'local_' AND isVisible = 1 AND NOT EXISTS (SELECT 1 FROM reel_outbox WHERE reel_outbox.id = reels.id)")
+    suspend fun deleteGhostReels(ids: List<String>, maxDateAdded: Long)
     @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC")
     fun getAllReels(): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels WHERE id = :id")
@@ -547,7 +556,7 @@ interface ShopDao {
         FollowerEntity::class,
         NotificationEntity::class
     ],
-    version = 22,
+    version = 23,
     exportSchema = true
 )
 @androidx.room.TypeConverters(Converters::class)
@@ -566,7 +575,7 @@ abstract class ShopDatabase : RoomDatabase() {
                     "ghassanstore_db"
                 )
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23)
                 .addCallback(object : androidx.room.RoomDatabase.Callback() {
                     override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                         super.onOpen(db)
@@ -827,5 +836,12 @@ val MIGRATION_21_22 = object : Migration(21, 22) {
         // properly handle: messages").
         db.execSQL("DROP INDEX IF EXISTS `idx_messages_idempotency`")
         db.execSQL("DROP INDEX IF EXISTS `idx_messages_conv_seq`")
+    }
+}
+
+val MIGRATION_22_23 = object : Migration(22, 23) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `merchants` ADD COLUMN `storeResponseTime` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `merchants` ADD COLUMN `storePaymentInfo` TEXT NOT NULL DEFAULT ''")
     }
 }

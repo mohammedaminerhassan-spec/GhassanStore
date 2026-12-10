@@ -67,10 +67,10 @@ fi
 command -v psql >/dev/null 2>&1 || { echo "[migrate] FATAL: psql not found on PATH." >&2; exit 1; }
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-# Total apply() steps below: schema.sql + 02..54 (53 files) + 55 + 56 = 56.
+# Total apply() steps below: schema.sql + 02..54 (53 files) + 55..60 = 60.
 # Keep in sync when registering a migration (F-27: labels are generated from
 # STEP/TOTAL_FILES in apply(), never hardcoded per-file denominators).
-TOTAL_FILES=56
+TOTAL_FILES=60
 if [ "$DO_BACKUP" = "1" ]; then
   command -v pg_dump >/dev/null 2>&1 || { echo "[migrate] FATAL: pg_dump not found (needed for pre-migration backup)." >&2; exit 1; }
   BACKUP_FILE="$SCRIPT_DIR/backup-pre-migrate-$STAMP.sql"
@@ -152,7 +152,9 @@ if [ "$(psql "$DATABASE_URL" -tAX -c "SELECT to_regclass('public.schema_migratio
        ('42_reel_moderation_frames.sql',42),('43_reel_moderation_publish_intent.sql',43),('44_reel_moderation_claim_lease.sql',44),
        ('45_durable_reel_view_batches.sql',45),('46_product_images_and_seq_hardening.sql',46),('47_index_and_integrity_safety.sql',47),
        ('48_fts_and_unread_index.sql',48),('49_professional_mode.sql',49),('50_final_index_cleanup.sql',50),
-       ('51_product_moderation_claim_lease.sql',51),('52_rating_default_zero.sql',52),('53_audit_hardening.sql',53)
+       ('51_product_moderation_claim_lease.sql',51),('52_rating_default_zero.sql',52),('53_audit_hardening.sql',53),
+       ('57_platform_drop_likes_indexes.sql',57),('58_catalog_sync_denormalized_merchant_fields.sql',58),
+       ('59_chat_drop_conversation_presence_columns.sql',59),('60_identity_add_store_info_fields.sql',60)
      ) AS m(filename, version)
      JOIN schema_migrations s ON s.version = m.version
      ON CONFLICT (filename) DO NOTHING"
@@ -275,7 +277,11 @@ apply "53" "53_audit_hardening.sql" "SELECT count(*) FROM information_schema.col
 apply "54" "54_perf_indexes_cleanup.sql" "$(idx_valid idx_products_category_feed_cursor)" "1"
 apply "55" "55_platform_drop_duplicate_indexes.sql" "$(idx_valid idx_products_likes_feed)" "0"
 apply "56" "56_platform_drop_dead_columns.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='refresh_tokens' AND column_name IN ('used_at','replaced_by')" "0"
-echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 56, including professional-mode account separation, final index cleanup, the product moderation claim lease, the rating default fix, the audit hardening migration, the perf index cleanup, duplicate-index drops (55) and dead-column drops (56)."
+apply "57" "57_platform_drop_likes_indexes.sql" "$(idx_valid idx_products_popular)" "0"
+apply "58" "58_catalog_sync_denormalized_merchant_fields.sql" "SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_sync_product_merchant_phone','trg_sync_reel_comment_merchant')" "2"
+apply "59" "59_chat_drop_conversation_presence_columns.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='conversations' AND column_name IN ('is_online','other_user_name','other_user_avatar')" "0"
+apply "60" "60_identity_add_store_info_fields.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='merchants' AND column_name IN ('store_response_time','store_payment_info')" "2"
+echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 60, including professional-mode account separation, final index cleanup, the product moderation claim lease, the rating default fix, the audit hardening migration, the perf index cleanup, duplicate-index drops (55), dead-column drops (56), likes-index drops (57), denormalized-sync triggers (58), conversation presence-column drops (59) and merchant store-info fields (60)."
 
 
 echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"

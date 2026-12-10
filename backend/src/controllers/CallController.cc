@@ -1,4 +1,4 @@
-#include "CallController.h"
+﻿#include "CallController.h"
 #include <drogon/drogon.h>
 #include "../utils/RequestOffload.h"
 #include "ChatWsController.h"
@@ -144,11 +144,7 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
     if (callType!="voice" && callType!="video") {
         auto r = ::utils::jsonError("invalid call_type"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    std::string auth = req->getHeader("Authorization");
-    std::string callerId;
-    if (auth.rfind("Bearer ",0)==0 && g_jwt) {
-        callerId = g_jwt->verifyAccessToken(auth.substr(7));
-    }
+    const std::string callerId = ::utils::bearerUid(req);
     if (callerId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
@@ -256,9 +252,7 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
     if (action != "accept" && action != "decline") {
         auto r = ::utils::jsonError("invalid action (must be 'accept' or 'decline')"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    std::string auth = req->getHeader("Authorization");
-    std::string userId;
-    if (auth.rfind("Bearer ",0)==0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string userId = ::utils::bearerUid(req);
     if (userId.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(userId)) { cb(::utils::accountSuspendedResponse()); return; }
     long long callId = 0;
@@ -303,9 +297,7 @@ void CallController::end(const HttpRequestPtr& req, std::function<void(const Htt
         std::move(cb));
 }
 void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    std::string auth = req->getHeader("Authorization");
-    std::string userId;
-    if (auth.rfind("Bearer ",0)==0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string userId = ::utils::bearerUid(req);
     if (userId.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(userId)) { cb(::utils::accountSuspendedResponse()); return; }
     try {
@@ -337,7 +329,7 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
     }
 }
 void CallController::history(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // FIX #5: history is a read-only UNION ALL query — run it on readPool(),
+    // FIX #5: history is a read-only UNION ALL query â€” run it on readPool(),
     // NOT callPool(). callPool has only 1 thread reserved for real-time
     // call signaling (initiate / respond / end). Blocking it on a DB read
     // caused call-setup latency for every concurrent history request.
@@ -348,9 +340,7 @@ void CallController::history(const HttpRequestPtr& req, std::function<void(const
         std::move(cb), ::utils::Governor::Class::Light);
 }
 void CallController::historyBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    std::string auth = req->getHeader("Authorization");
-    std::string userId;
-    if (auth.rfind("Bearer ",0)==0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string userId = ::utils::bearerUid(req);
     if (userId.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(userId)) { cb(::utils::accountSuspendedResponse()); return; }
     try {

@@ -97,7 +97,7 @@ fun CategoriesBrowserScreen(
             CatalogCategoryDef("صحة ولياقة", Icons.Default.HealthAndSafety, Color(0xFF16A34A)),
             CatalogCategoryDef("رياضة", Icons.Default.FitnessCenter, Color(0xFF22C55E)),
             CatalogCategoryDef("ألعاب فيديو", Icons.Default.SportsEsports, Color(0xFFA855F7)),
-            CatalogCategoryDef("كتب وقرطاسية", Icons.Default.MenuBook, Color(0xFF0369A1)),
+            CatalogCategoryDef("كتب وقرطاسية", Icons.Default.Book, Color(0xFF0369A1)),
             CatalogCategoryDef("أدوات منزلية", Icons.Default.CleaningServices, Color(0xFFEA580C)),
             CatalogCategoryDef("مطبخ", Icons.Default.Kitchen, Color(0xFFDC2626)),
             CatalogCategoryDef("أجهزة كهرومنزلية", Icons.Default.LocalLaundryService, Color(0xFF2563EB)),
@@ -119,7 +119,7 @@ fun CategoriesBrowserScreen(
             .distinct()
             .mapIndexed { idx, name ->
                 val palette = listOf(Color(0xFF0D9488), Color(0xFF2563EB), Color(0xFF9333EA), Color(0xFFCA8A04))
-                CatalogCategoryDef(name, Icons.Default.Label, palette[idx % palette.size])
+                CatalogCategoryDef(name, Icons.Default.LocalOffer, palette[idx % palette.size])
             }
         baseCategories + extra
     }

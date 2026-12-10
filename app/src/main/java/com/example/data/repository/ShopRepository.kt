@@ -29,14 +29,15 @@ class ShopRepository @Inject constructor(
     private val chatWsClient: com.example.data.websocket.ChatWebSocketClient? = null,
     private val draftRepository: DraftRepository,
     private val engagementRepository: EngagementRepository,
-    private val ordersRepository: OrdersRepository
+    private val ordersRepository: OrdersRepository,
+    @javax.inject.Named("refresh_client") private val refreshClient: okhttp3.OkHttpClient
 ) {
     private val session = SessionState(
         context, shopDao, secureStorage, appScope,
         draftRepository, engagementRepository, ordersRepository, chatWsClient
     )
     private val media = MediaStore(context, aiApiService, session, storageClient)
-    private val auth = AuthStore(context, shopDao, secureStorage, appScope, authApiService, session)
+    private val auth = AuthStore(context, shopDao, secureStorage, appScope, authApiService, session, refreshClient)
     private val products = ProductStore(shopDao, context, secureStorage, appScope, aiApiService, session, media, ordersRepository)
     private val merchants = MerchantStore(shopDao, context, aiApiService)
     private val reels = ReelStore(shopDao, context, secureStorage, aiApiService, session, media)
@@ -66,7 +67,7 @@ class ShopRepository @Inject constructor(
     suspend fun deleteAccount(password: String? = null): Boolean = auth.deleteAccount(password)
     fun logout() = auth.logout()
     suspend fun tryRefreshTokenSilently(): Boolean = auth.tryRefreshTokenSilently()
-    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) {
+    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String, responseTime: String? = null, paymentInfo: String? = null) {
         // Upload picked local images first (mirrors activateProfessionalMode)
         // so the server sync in AuthStore receives durable URLs.
         val uploadedAvatar = if (avatar.isNotBlank()) media.uploadToCdn(avatar, "avatar") else ""
@@ -74,7 +75,8 @@ class ShopRepository @Inject constructor(
         auth.updateProfile(
             name, phone,
             uploadedAvatar.ifBlank { avatar },
-            uploadedCover.ifBlank { cover }
+            uploadedCover.ifBlank { cover },
+            responseTime, paymentInfo
         )
     }
     suspend fun activateProfessionalMode(
@@ -103,8 +105,8 @@ class ShopRepository @Inject constructor(
         auth.verifyPasswordResetCode(email, code)
     fun getAllProducts(): Flow<List<ProductEntity>> = products.getAllProducts()
     fun getRecentProducts(limit: Int = 300): Flow<List<ProductEntity>> = products.getRecentProducts(limit)
-    fun getPagedLocalProducts(category: String): Flow<androidx.paging.PagingData<ProductEntity>> =
-        products.getPagedProducts(category)
+    fun getPagedLocalProducts(category: String, query: String = ""): Flow<androidx.paging.PagingData<ProductEntity>> =
+        products.getPagedProducts(category, query)
     fun observeProductById(id: String): Flow<ProductEntity?> = shopDao.observeProductById(id)
     fun observeProductsByIds(ids: List<String>): Flow<List<ProductEntity>> = shopDao.observeProductsByIds(ids)
     fun observeReelsByIds(ids: List<String>): Flow<List<ReelEntity>> = shopDao.observeReelsByIds(ids)

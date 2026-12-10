@@ -9,6 +9,8 @@ object StorageKeys {
     const val LOGGED_IN_PHONE = "logged_in_phone"
     const val LOGGED_IN_AVATAR = "logged_in_avatar"
     const val LOGGED_IN_COVER = "logged_in_cover"
+    const val LOGGED_IN_RESPONSE_TIME = "logged_in_response_time"
+    const val LOGGED_IN_PAYMENT_INFO = "logged_in_payment_info"
     const val BIOMETRIC_ENABLED = "biometric_enabled"
     const val PIN_HASH = "pin_hash"
     const val ENCRYPTION_KEY = "encryption_key"

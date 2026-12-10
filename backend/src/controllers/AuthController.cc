@@ -1,4 +1,4 @@
-#include "AuthController.h"
+﻿#include "AuthController.h"
 #include <drogon/drogon.h>
 #include "../utils/JwtUtil.h"
 #include "../utils/Globals.h"
@@ -89,6 +89,8 @@ static void appendUserJson(::utils::JsonBuilder& u, const drogon::orm::Row& row,
     try { u.strField("account_type", row["account_type"].isNull() ? acctFallback : row["account_type"].as<std::string>()); } catch (...) { u.strField("account_type", acctFallback); }
     try { u.strField("store_description", row["store_description"].isNull() ? "" : row["store_description"].as<std::string>()); } catch (...) { u.strField("store_description", ""); }
     try { u.strField("store_address", row["store_address"].isNull() ? "" : row["store_address"].as<std::string>()); } catch (...) { u.strField("store_address", ""); }
+    try { u.strField("store_response_time", row["store_response_time"].isNull() ? "" : row["store_response_time"].as<std::string>()); } catch (...) { u.strField("store_response_time", ""); }
+    try { u.strField("store_payment_info", row["store_payment_info"].isNull() ? "" : row["store_payment_info"].as<std::string>()); } catch (...) { u.strField("store_payment_info", ""); }
     u.strField("auth_provider", isGoogle ? "google" : "local");
     u.endObj();
 }
@@ -307,8 +309,8 @@ void queueVerificationEmail(const std::string& userId, const std::string& email)
             if (ins.empty()) return;
             const std::string newTokenId = ins[0]["id"].as<std::string>();
             const bool sent = services::EmailService::send(
-                email, "Ghassanstore — تأكيد البريد الإلكتروني",
-                "رمز تأكيد البريد الإلكتروني هو: " + code + "\n\nينتهي الرمز خلال 15 دقيقة.");
+                email, "Ghassanstore â€” ØªØ£ÙƒÙŠØ¯ Ø§Ù„Ø¨Ø±ÙŠØ¯ Ø§Ù„Ø¥Ù„ÙƒØªØ±ÙˆÙ†ÙŠ",
+                "Ø±Ù…Ø² ØªØ£ÙƒÙŠØ¯ Ø§Ù„Ø¨Ø±ÙŠØ¯ Ø§Ù„Ø¥Ù„ÙƒØªØ±ÙˆÙ†ÙŠ Ù‡Ùˆ: " + code + "\n\nÙŠÙ†ØªÙ‡ÙŠ Ø§Ù„Ø±Ù…Ø² Ø®Ù„Ø§Ù„ 15 Ø¯Ù‚ÙŠÙ‚Ø©.");
             if (sent) {
                 db->execSqlSync(
                     "DELETE FROM email_verification_tokens WHERE user_id=$1 AND used_at IS NULL AND id<>$2",
@@ -479,11 +481,7 @@ void AuthController::logout(const HttpRequestPtr& req, std::function<void(const 
     // push_tokens.token is UNIQUE across all users, so deleting by token
     // alone let an unauthenticated request remove another user's device
     // registration and silently stop their notifications (including calls).
-    std::string callerId;
-    {
-        const std::string auth = req->getHeader("Authorization");
-        if (auth.rfind("Bearer ", 0) == 0 && g_jwt) callerId = g_jwt->verifyAccessToken(auth.substr(7));
-    }
+    std::string callerId = ::utils::bearerUid(req);
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [refresh, pushToken, callerId]() {
         if (!refresh.empty() && g_authService) g_authService->revokeRefreshToken(refresh);
         if (!pushToken.empty() && !callerId.empty()) {
@@ -515,7 +513,7 @@ void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const
             ::utils::JsonBuilder out;
             out.beginObj().strField("token", res.accessToken).strField("access_token", res.accessToken).strField("refresh_token", res.refreshToken);
             try {
-                // uid comes straight from the refresh result — no need to
+                // uid comes straight from the refresh result â€” no need to
                 // re-verify the token we just minted. Throttle the write:
                 // push-token liveness only needs day-level freshness.
                 if (!res.userId.empty()) {
@@ -538,9 +536,7 @@ void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const
 void AuthController::me(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
     if (!tryAdmit(cb, admission)) return;
-    std::string auth = req->getHeader("Authorization");
-    std::string userId;
-    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string userId = ::utils::bearerUid(req);
     if (userId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
@@ -556,7 +552,7 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
                 " COALESCE(is_google_account,false) AS is_google_account,"
                 " COALESCE(account_type,'personal') AS account_type,"
                 " COALESCE(store_description,'') AS store_description,"
-                " COALESCE(store_address,'') AS store_address"
+                " COALESCE(store_address,'') AS store_address,COALESCE(store_response_time,'') AS store_response_time,COALESCE(store_payment_info,'') AS store_payment_info"
                 " FROM merchants WHERE id=$1", userId);
             if (res.empty()) {
                 auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); return r;
@@ -579,7 +575,7 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
             // already holds it and only consumes `user` from this response;
             // returning the token would push a live credential into access
             // logs, APM traces and any telemetry that records bodies.
-            // Do NOT return refresh_token from /me either — the client should
+            // Do NOT return refresh_token from /me either â€” the client should
             // use /auth/refresh instead.
             out.beginObj().key("user");
             appendUserJson(out, row, "personal");
@@ -595,9 +591,7 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
     ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
     if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
-    std::string auth = req->getHeader("Authorization");
-    std::string userId;
-    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string userId = ::utils::bearerUid(req);
     if (userId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
@@ -734,7 +728,7 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
         // Declared outside the try: Drogon COMMITS a transaction destroyed
         // during stack unwinding, which used to burn the verification code
         // (used_at set, uncommitted on paper) when the merchant UPDATE below
-        // threw — the account stayed unverified with a consumed code.
+        // threw â€” the account stayed unverified with a consumed code.
         std::shared_ptr<drogon::orm::Transaction> trx;
         try {
             trx = db->newTransaction();
@@ -820,8 +814,8 @@ void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::functi
                     if (!ins.empty()) {
                         const std::string newTokenId = ins[0]["id"].as<std::string>();
                         const bool sent = services::EmailService::send(
-                            userEmail, "Ghassanstore — استعادة كلمة المرور",
-                            "رمز استعادة كلمة المرور هو: " + code + "\n\nينتهي الرمز خلال 10 دقائق.");
+                            userEmail, "Ghassanstore â€” Ø§Ø³ØªØ¹Ø§Ø¯Ø© ÙƒÙ„Ù…Ø© Ø§Ù„Ù…Ø±ÙˆØ±",
+                            "Ø±Ù…Ø² Ø§Ø³ØªØ¹Ø§Ø¯Ø© ÙƒÙ„Ù…Ø© Ø§Ù„Ù…Ø±ÙˆØ± Ù‡Ùˆ: " + code + "\n\nÙŠÙ†ØªÙ‡ÙŠ Ø§Ù„Ø±Ù…Ø² Ø®Ù„Ø§Ù„ 10 Ø¯Ù‚Ø§Ø¦Ù‚.");
                         if (sent) {
                             db->execSqlSync(
                                 "DELETE FROM password_reset_tokens WHERE user_id=$1 AND used_at IS NULL AND id<>$2",
@@ -995,9 +989,7 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
         const auto direct = (*json).get("token", "").asStringSafe();
         return direct.empty() ? (*json).get("fcm_token", "").asStringSafe() : direct;
     }();
-    const std::string auth = req->getHeader("Authorization");
-    std::string userId;
-    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string userId = ::utils::bearerUid(req);
     // Unauthenticated must be 401 (not 400) so the Android OkHttp
     // authenticator refreshes the token and retries; 400 is only for a
     // missing/oversized push token from an authenticated caller.
@@ -1038,9 +1030,7 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
     ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
     if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
-    std::string auth = req->getHeader("Authorization");
-    std::string uidStr;
-    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uidStr = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string uidStr = ::utils::bearerUid(req);
     if (uidStr.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     auto json = ::utils::JsonIn::parseBody(req);
     std::string channel;
@@ -1099,11 +1089,7 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
 void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
     if (!tryAdmit(cb, admission)) return;
-    std::string auth = req->getHeader("Authorization");
-    std::string userId;
-    if (auth.rfind("Bearer ", 0) == 0 && auth.size() > 7 && g_jwt) {
-        userId = g_jwt->verifyAccessToken(auth.substr(7));
-    }
+    const std::string userId = ::utils::bearerUid(req);
     if (userId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
@@ -1175,7 +1161,7 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
                 "COALESCE(is_google_account,false) AS is_google_account,"
                 "COALESCE(account_type,'professional') AS account_type,"
                 "COALESCE(store_description,'') AS store_description,"
-                "COALESCE(store_address,'') AS store_address",
+                "COALESCE(store_address,'') AS store_address,COALESCE(store_response_time,'') AS store_response_time,COALESCE(store_payment_info,'') AS store_payment_info",
                 userId, storeName, storeDesc, storeAddress, avatarUri, coverUri);
             if (res.empty()) {
                 try { trx->rollback(); } catch (...) {}
@@ -1213,11 +1199,7 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
 void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
     if (!tryAdmit(cb, admission)) return;
-    std::string auth = req->getHeader("Authorization");
-    std::string userId;
-    if (auth.rfind("Bearer ", 0) == 0 && auth.size() > 7 && g_jwt) {
-        userId = g_jwt->verifyAccessToken(auth.substr(7));
-    }
+    const std::string userId = ::utils::bearerUid(req);
     if (userId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
@@ -1239,6 +1221,10 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
     const bool hasPhone = (*json).isMember("phone");
     const bool hasAvatar = (*json).isMember("avatar_uri") || (*json).isMember("avatarUri");
     const bool hasCover = (*json).isMember("cover_uri") || (*json).isMember("coverUri");
+    const bool hasResponseTime = ((*json).isMember("store_response_time") && !(*json)["store_response_time"].isNull()) ||
+        ((*json).isMember("storeResponseTime") && !(*json)["storeResponseTime"].isNull());
+    const bool hasPaymentInfo = ((*json).isMember("store_payment_info") && !(*json)["store_payment_info"].isNull()) ||
+        ((*json).isMember("storePaymentInfo") && !(*json)["storePaymentInfo"].isNull());
     auto getStr = [&](const char* snake, const char* camel) {
         if ((*json).isMember(snake)) return trimCopy((*json).get(snake, "").asStringSafe());
         if (camel && (*json).isMember(camel)) return trimCopy((*json).get(camel, "").asStringSafe());
@@ -1248,6 +1234,11 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
     const std::string phone = getStr("phone", nullptr);
     const std::string avatarUri = getStr("avatar_uri", "avatarUri");
     const std::string coverUri = getStr("cover_uri", "coverUri");
+    const std::string responseTime = getStr("store_response_time", "storeResponseTime");
+    const std::string paymentInfo = getStr("store_payment_info", "storePaymentInfo");
+    if ((hasResponseTime && responseTime.size() > 500) || (hasPaymentInfo && paymentInfo.size() > 500)) {
+        auto r = ::utils::jsonError("invalid_store_info"); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
     if (hasName && (name.size() < 2 || name.size() > 120)) {
         auto r = ::utils::jsonError("invalid_name"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
@@ -1260,7 +1251,7 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
         auto r = ::utils::jsonError("invalid_media_uri"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
-        [userId, ip, hasName, name, hasPhone, phone, hasAvatar, avatarUri, hasCover, coverUri](auto&& done) {
+        [userId, ip, hasName, name, hasPhone, phone, hasAvatar, avatarUri, hasCover, coverUri, hasResponseTime, responseTime, hasPaymentInfo, paymentInfo](auto&& done) {
         if (rateLimitedIp(ip, accountLimiter) || rateLimitedIp("user:" + userId, accountLimiter)) { done(tooManyRequests()); return; }
         if (!::utils::callerActive(userId)) { done(::utils::accountSuspendedResponse()); return; }
         auto db = ::utils::resolveDb();
@@ -1273,7 +1264,8 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
             if (!trx) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); done(r); return; }
             auto chk = trx->execSqlSync(
                 "SELECT is_banned, COALESCE(name,'') AS name, COALESCE(phone,'') AS phone, "
-                "COALESCE(avatar_uri,'') AS avatar_uri, COALESCE(cover_uri,'') AS cover_uri "
+                "COALESCE(avatar_uri,'') AS avatar_uri, COALESCE(cover_uri,'') AS cover_uri, "
+                "COALESCE(store_response_time,'') AS store_response_time, COALESCE(store_payment_info,'') AS store_payment_info "
                 "FROM merchants WHERE id=$1 LIMIT 1", userId);
             if (chk.empty()) {
                 try { trx->rollback(); } catch (...) {}
@@ -1294,16 +1286,20 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
                 : (cur["avatar_uri"].isNull() ? "" : cur["avatar_uri"].as<std::string>());
             const std::string newCover = (hasCover && !coverUri.empty()) ? coverUri
                 : (cur["cover_uri"].isNull() ? "" : cur["cover_uri"].as<std::string>());
+            const std::string newResponseTime = hasResponseTime ? responseTime
+                : (cur["store_response_time"].isNull() ? "" : cur["store_response_time"].as<std::string>());
+            const std::string newPaymentInfo = hasPaymentInfo ? paymentInfo
+                : (cur["store_payment_info"].isNull() ? "" : cur["store_payment_info"].as<std::string>());
             auto res = trx->execSqlSync(
-                "UPDATE merchants SET name=$2, phone=$3, avatar_uri=$4, cover_uri=$5, "
+                "UPDATE merchants SET name=$2, phone=$3, avatar_uri=$4, cover_uri=$5, store_response_time=$6, store_payment_info=$7, "
                 "updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1 "
                 "RETURNING id,email,name,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
                 "COALESCE(cover_uri,'') AS cover_uri,is_verified,has_subscription,is_banned,"
                 "COALESCE(is_google_account,false) AS is_google_account,"
                 "COALESCE(account_type,'personal') AS account_type,"
                 "COALESCE(store_description,'') AS store_description,"
-                "COALESCE(store_address,'') AS store_address",
-                userId, newName, newPhone, newAvatar, newCover);
+                "COALESCE(store_address,'') AS store_address,COALESCE(store_response_time,'') AS store_response_time,COALESCE(store_payment_info,'') AS store_payment_info",
+                userId, newName, newPhone, newAvatar, newCover, newResponseTime, newPaymentInfo);
             if (res.empty()) {
                 try { trx->rollback(); } catch (...) {}
                 auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); done(r); return;

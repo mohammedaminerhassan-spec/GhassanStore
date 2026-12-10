@@ -57,8 +57,9 @@ object RepositoryModule {
         chatWsClient: com.example.data.websocket.ChatWebSocketClient,
         draftRepository: com.example.data.repository.DraftRepository,
         engagementRepository: com.example.data.repository.EngagementRepository,
-        ordersRepository: com.example.data.repository.OrdersRepository
-    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, appScope, aiApiService, storageClient, authApiService, moderationService, payPalService, chatWsClient, draftRepository, engagementRepository, ordersRepository)
+        ordersRepository: com.example.data.repository.OrdersRepository,
+        @javax.inject.Named("refresh_client") refreshClient: okhttp3.OkHttpClient
+    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, appScope, aiApiService, storageClient, authApiService, moderationService, payPalService, chatWsClient, draftRepository, engagementRepository, ordersRepository, refreshClient)
     @Provides
     @Singleton
     fun provideAuthRepository(

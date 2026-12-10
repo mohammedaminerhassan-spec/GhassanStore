@@ -1,9 +1,10 @@
-#include "ModerationController.h"
+﻿#include "ModerationController.h"
 #include <drogon/drogon.h>
 #include "../services/AiService.h"
 #include "../utils/WorkerPools.h"
 #include "../utils/RequestOffload.h"
 #include "../utils/Globals.h"
+#include "../utils/AiQuota.h"
 #include "../utils/AuthGuard.h"
 #include "../utils/MediaCleanup.h"
 #include "../utils/JwtUtil.h"
@@ -23,74 +24,34 @@
 using namespace drogon;
 namespace {
 std::string userIdOf(const HttpRequestPtr& req) {
-    std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ", 0) != 0 || !g_jwt) return {};
-    return g_jwt->verifyAccessToken(auth.substr(7));
+    return ::utils::bearerUid(req);
 }
-class AiQuota {
-public:
-    bool allow(const std::string& userId, int cap) {
-        if (userId.empty()) return false;
-        const long day = std::chrono::duration_cast<std::chrono::hours>(
-            std::chrono::system_clock::now().time_since_epoch()).count() / 24;
-        std::lock_guard<std::mutex> lk(mtx_);
-        if (counts_.size() >= 50000) {
-            purgeLocked(day);
-            // Fail closed when still full: erasing live counters let a flood
-            // of distinct users reset everyone's quota.
-            if (counts_.size() >= 50000) return false;
-        }
-        auto& e = counts_[userId];
-        if (e.day != day) { e.day = day; e.n = 0; }
-        if (e.n >= cap) return false;
-        ++e.n;
-        return true;
-    }
-private:
-    void purgeLocked(long day) {
-        for (auto it = counts_.begin(); it != counts_.end();) {
-            if (it->second.day != day) it = counts_.erase(it);
-            else ++it;
-        }
-    }
-    struct Entry { long day{-1}; int n{0}; };
-    std::mutex mtx_;
-    std::unordered_map<std::string, Entry> counts_;
-};
 // The callback is taken by value on purpose: the quota check is also called
 // from inside an offload callback, where the argument is a temporary built
 // from the worker's lambda. A non-const lvalue reference cannot bind to
-// that temporary, which is what broke the build.
+// that temporary. Delegates to the shared utils::aiQuotaCheck (one
+// budget per user across Ai + Moderation endpoints).
 bool aiQuotaAllow(const std::string& uid, std::function<void(const HttpResponsePtr&)> cb,
                   int cap = 200, const std::string& endpoint = "chat") {
-    static AiQuota quota;
-    long long n = 0;
-    if (uid.empty()) {
-        auto r = ::utils::jsonError("unauthorized");
-        r->setStatusCode(k401Unauthorized);
-        cb(r);
-        return false;
-    }
-    if (!::utils::callerActive(uid)) {
-        cb(::utils::accountSuspendedResponse());
-        return false;
-    }
-    if (!uid.empty()) {
-        const std::string key = "ai:quota:" + endpoint + ":" + uid;
-        if (::utils::RedisCache::instance().incrWithTtl(key, 86400, n) && n <= cap)
-            return true;
-        if (n > cap) {
+    switch (::utils::aiQuotaCheck(uid, cap, endpoint.c_str(), 1)) {
+        case ::utils::AiQuotaResult::Allowed: return true;
+        case ::utils::AiQuotaResult::NoUser: {
+            auto r = ::utils::jsonError("unauthorized");
+            r->setStatusCode(k401Unauthorized);
+            cb(r);
+            return false;
+        }
+        case ::utils::AiQuotaResult::Suspended:
+            cb(::utils::accountSuspendedResponse());
+            return false;
+        case ::utils::AiQuotaResult::Exceeded:
+        default: {
             auto r = ::utils::jsonError("ai_quota_exceeded");
             r->setStatusCode(k429TooManyRequests);
             cb(r);
             return false;
         }
     }
-    if (quota.allow(uid, cap)) return true;
-    auto r = ::utils::jsonError("ai_quota_exceeded");
-    r->setStatusCode(k429TooManyRequests);
-    cb(r);
-    return false;
 }
 }
 void ModerationController::check(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
@@ -284,7 +245,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
                     auto topProds = db->execSqlSync(
                         "SELECT title, price, currency, category, merchant_name "
                         "FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) "
-                        "ORDER BY likes DESC, date_added DESC LIMIT 12");
+                        "ORDER BY date_added DESC, id DESC LIMIT 12");
                     if (!topProds.empty()) {
                         dbCtx += " | MarketplaceProducts:";
                         for (const auto& pr : topProds) {
@@ -309,11 +270,11 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
         std::string lower;
         lower.reserve(msg.size());
         for (unsigned char c : msg) lower.push_back(static_cast<char>(std::tolower(c)));
-        is_plan = lower.find("خطة") != std::string::npos ||
-                  lower.find("خطه") != std::string::npos ||
-                  lower.find("استراتيجية") != std::string::npos ||
-                  lower.find("استراتيجة") != std::string::npos ||
-                  lower.find("خارطة") != std::string::npos ||
+        is_plan = lower.find("Ø®Ø·Ø©") != std::string::npos ||
+                  lower.find("Ø®Ø·Ù‡") != std::string::npos ||
+                  lower.find("Ø§Ø³ØªØ±Ø§ØªÙŠØ¬ÙŠØ©") != std::string::npos ||
+                  lower.find("Ø§Ø³ØªØ±Ø§ØªÙŠØ¬Ø©") != std::string::npos ||
+                  lower.find("Ø®Ø§Ø±Ø·Ø©") != std::string::npos ||
                   lower.find("plan") != std::string::npos;
     }
     if (reply.empty() && g_ai) {

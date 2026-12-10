@@ -16,14 +16,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.withLock
 class AuthStore(
     private val context: Context,
     private val shopDao: ShopDao,
     private val secureStorage: SecureStorage,
     private val appScope: CoroutineScope,
     private val authApiService: AuthApiService,
-    private val session: SessionState
+    private val session: SessionState,
+    private val refreshClient: okhttp3.OkHttpClient
 ) {
     fun isValidEmail(email: String): Boolean {
         val trimmed = email.trim()
@@ -231,7 +231,9 @@ class AuthStore(
                 isGoogleAccount = isGoogle,
                 accountType = acctType,
                 storeDescription = user?.storeDescription?.takeIf { it.isNotBlank() } ?: existing.storeDescription,
-                storeAddress = user?.storeAddress?.takeIf { it.isNotBlank() } ?: existing.storeAddress
+                storeAddress = user?.storeAddress?.takeIf { it.isNotBlank() } ?: existing.storeAddress,
+                storeResponseTime = user?.storeResponseTime?.takeIf { it.isNotBlank() } ?: existing.storeResponseTime,
+                storePaymentInfo = user?.storePaymentInfo?.takeIf { it.isNotBlank() } ?: existing.storePaymentInfo
             )
         } else {
             MerchantEntity(
@@ -247,7 +249,9 @@ class AuthStore(
                 isGoogleAccount = isGoogle,
                 accountType = acctType,
                 storeDescription = user?.storeDescription ?: "",
-                storeAddress = user?.storeAddress ?: ""
+                storeAddress = user?.storeAddress ?: "",
+                storeResponseTime = user?.storeResponseTime ?: "",
+                storePaymentInfo = user?.storePaymentInfo ?: ""
             )
         }
         shopDao.insertMerchant(merchant)
@@ -255,39 +259,20 @@ class AuthStore(
         session.setCurrentUser(merchant)
     }
     suspend fun tryRefreshTokenSilently(): Boolean = withContext(Dispatchers.IO) {
-        return@withContext com.example.core.di.TokenRefreshLock.lock.withLock {
-            val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
-            if (refreshToken.isNullOrBlank()) return@withLock false
-            try {
-                val resp = authApiService.refreshToken(
-                    com.example.data.ai.remote.RefreshTokenRequestDto(refresh_token = refreshToken)
-                )
-                val body = resp.body()
-                if (resp.isSuccessful && body != null && body.token.isNotBlank()) {
-                    // In-memory token FIRST: if the secure put then fails
-                    // (flaky Keystore), the live session still uses the new
-                    // token instead of the stale expired one.
-                    com.example.data.ai.remote.TokenStore.setToken(body.token)
-                    runCatching { secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, body.token) }
-                    if (body.refresh_token.isNotBlank()) {
-                        // A failed refresh-token put used to throw into the
-                        // outer catch and report refresh FAILURE even though
-                        // the in-memory session above already holds the new
-                        // access token — callers then wiped a live session.
-                        runCatching { secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, body.refresh_token) }
-                            .onFailure { android.util.Log.w("AuthStore", "could not persist rotated refresh token", it) }
-                    }
-                    com.example.core.di.RefreshFailFast.reset()
-                    true
-                } else {
-                    false
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                false
-            }
+        // Shared single-flight with the OkHttp Authenticator (blocking
+        // refresh on this IO thread): both paths serialize on the same
+        // monitor inside refreshBlocking, so a silent refresh can never
+        // race a 401-driven refresh with the same refresh token.
+        val current = com.example.data.ai.remote.TokenStore.getToken()
+            ?: secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+        val refreshed = try {
+            com.example.core.di.NetworkModule.refreshBlocking(refreshClient, secureStorage, current)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
+        refreshed != null && refreshed.isNotBlank()
     }
 
     suspend fun fetchMe(): UserDto? = withContext(Dispatchers.IO) {
@@ -356,14 +341,16 @@ class AuthStore(
             StorageKeys.LOGGED_IN_NAME to merchant.name,
             StorageKeys.LOGGED_IN_PHONE to merchant.phone,
             StorageKeys.LOGGED_IN_AVATAR to merchant.avatarUri,
-            StorageKeys.LOGGED_IN_COVER to merchant.coverUri
+            StorageKeys.LOGGED_IN_COVER to merchant.coverUri,
+            StorageKeys.LOGGED_IN_RESPONSE_TIME to merchant.storeResponseTime,
+            StorageKeys.LOGGED_IN_PAYMENT_INFO to merchant.storePaymentInfo
         )
         for ((key, value) in writes) {
             runCatching { secureStorage.putString(key, value) }
                 .onFailure { android.util.Log.w("AuthStore", "session persist failed key=$key user=${merchant.id}", it) }
         }
     }
-    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) = withContext(Dispatchers.IO) {
+    suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String, responseTime: String? = null, paymentInfo: String? = null) = withContext(Dispatchers.IO) {
         val current = session.currentUserValue() ?: return@withContext
         val persistentAvatar = if (avatar.startsWith("content://")) {
             MediaStorage.copyUriToPersistent(context, Uri.parse(avatar), "profile_avatar")
@@ -375,7 +362,9 @@ class AuthStore(
             name = name,
             phone = phone,
             avatarUri = persistentAvatar,
-            coverUri = persistentCover
+            coverUri = persistentCover,
+            storeResponseTime = responseTime?.trim() ?: current.storeResponseTime,
+            storePaymentInfo = paymentInfo?.trim() ?: current.storePaymentInfo
         )
         shopDao.insertMerchant(updated)
         persistUserSession(updated)
@@ -394,7 +383,9 @@ class AuthStore(
                     name = name.trim(),
                     phone = phone.trim(),
                     avatarUri = remoteAvatar,
-                    coverUri = remoteCover
+                    coverUri = remoteCover,
+                    storeResponseTime = responseTime?.trim(),
+                    storePaymentInfo = paymentInfo?.trim()
                 )
             )
             if (!resp.isSuccessful) throw IllegalStateException("profile sync failed: HTTP ${resp.code()}")

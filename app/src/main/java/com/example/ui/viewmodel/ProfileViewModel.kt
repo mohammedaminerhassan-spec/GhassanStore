@@ -343,13 +343,13 @@ class ProfileViewModel @Inject constructor(
         productMoreJob?.cancel()
         reelMoreJob?.cancel()
     }
-    fun updateProfile(name: String, phone: String, avatar: String, cover: String, onDone: ((Boolean) -> Unit)? = null) {
+    fun updateProfile(name: String, phone: String, avatar: String, cover: String, responseTime: String? = null, paymentInfo: String? = null, onDone: ((Boolean) -> Unit)? = null) {
         if (_isLoading.value) return // single-flight: double-taps double-saved + double-popped
         _isLoading.value = true
         viewModelScope.launch {
             var ok = false
             try {
-                when (val result = merchantRepository.updateProfile(name, phone, avatar, cover)) {
+                when (val result = merchantRepository.updateProfile(name, phone, avatar, cover, responseTime, paymentInfo)) {
                     is Result.Success -> { _currentProfile.value = result.data; ok = true }
                     is Result.Error -> _error.value = userErrorString(result.error)
                     else -> {}

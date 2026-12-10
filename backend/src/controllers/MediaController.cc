@@ -1,4 +1,4 @@
-#include "MediaController.h"
+﻿#include "MediaController.h"
 #include <drogon/drogon.h>
 #include <drogon/MultiPart.h>
 #include <filesystem>
@@ -154,12 +154,8 @@ void MediaController::upload(const HttpRequestPtr& req, std::function<void(const
         ::utils::Governor::Class::Heavy);
 }
 void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    std::string auth = req->getHeader("Authorization");
-    std::string uid;
-    if (auth.rfind("Bearer ",0)==0) {
-        if (!g_jwt) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        uid = g_jwt->verifyAccessToken(auth.substr(7));
-    }
+    if (!g_jwt) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+    const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     if (!redisUploadBurst(uid, kMaxBurst, kBurstWindowSec)) {
@@ -344,9 +340,7 @@ void MediaController::presign(const HttpRequestPtr& req, std::function<void(cons
         ::utils::Governor::Class::Normal);
 }
 void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    std::string auth = req->getHeader("Authorization");
-    std::string uid;
-    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) {
         auto r = ::utils::jsonError("unauthorized");
         r->setStatusCode(k401Unauthorized);
@@ -517,9 +511,7 @@ void MediaController::completeUpload(const HttpRequestPtr& req, std::function<vo
         ::utils::Governor::Class::Heavy);
 }
 void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    std::string auth = req->getHeader("Authorization");
-    std::string uid;
-    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) {
         auto r = ::utils::jsonError("unauthorized");
         r->setStatusCode(k401Unauthorized);
@@ -675,7 +667,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         // The presigned PUT is bound to the declared length + content type
         // (Presign.cc), and completion re-verifies the stored object's
         // Content-Type (from the HEAD above) against the mime type reserved
-        // for its extension — an HTML polyglot under a trusted media URL is
+        // for its extension â€” an HTML polyglot under a trusted media URL is
         // rejected here even if it somehow reached the bucket.
         {
             const std::string ext0 = ::utils::MediaCleanup::extensionOf(objectKey);
@@ -786,9 +778,7 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
         cb(r);
         return;
     }
-    std::string auth = req->getHeader("Authorization");
-    std::string uid;
-    if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
+    const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized);
         cb(r); return;

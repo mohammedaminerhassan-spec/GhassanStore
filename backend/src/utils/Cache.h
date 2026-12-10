@@ -26,6 +26,10 @@ public:
     static LruCache& viewInstance();
     std::optional<std::string> get(const std::string& key);
     std::shared_ptr<const std::string> getShared(const std::string& key);
+    // Stale-while-revalidate read: returns the value even when expired by
+    // less than graceSec (without refreshing its TTL or LRU position), so
+    // feed fast paths can serve stale instantly and refresh in background.
+    std::shared_ptr<const std::string> getSharedAllowExpired(const std::string& key, int graceSec);
     void put(const std::string& key, const std::string& value, int ttlSec = 10);
     void put(const std::string& key, std::string&& value, int ttlSec = 10);
     void del(const std::string& key);

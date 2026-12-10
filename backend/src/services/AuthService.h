@@ -13,7 +13,7 @@ struct AuthResult {
     // Serialized user object (JsonBuilder string built in buildSuccess);
     // controllers embed it verbatim with rawField("user", ...).
     std::string userJson;
-    std::string userEmail;
+    std::string userEmail{};
 };
 class AuthService {
 public:

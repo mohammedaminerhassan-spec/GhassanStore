@@ -18,10 +18,6 @@
 #include "../utils/JsonIn.h"
 using namespace drogon;
 namespace {
-std::string verifyBearer(const std::string& bearer) {
-    if (bearer.empty() || bearer.size() > 8192 || !g_jwt) return {};
-    return g_jwt->verifyAccessToken(bearer);
-}
 drogon::orm::DbClientPtr dbClient() {
     if (g_db) return g_db;
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
@@ -158,13 +154,9 @@ void notifyStatusChange(drogon::orm::DbClientPtr db, const std::string& recipien
 void OrderController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy};
     if (!tryAdmit(cb, admission)) return;
-    std::string bearer;
-    const std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ", 0) == 0) bearer = auth.substr(7);
-    if (bearer.empty() || bearer.size() > 8192) { cb(err(k401Unauthorized, "unauthorized")); return; }
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [req, bearer]() {
-        const std::string uid = verifyBearer(bearer);
-        if (uid.empty()) return err(k401Unauthorized, "unauthorized");
+    const std::string uid = ::utils::bearerUid(req);
+    if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [req, uid]() {
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         // Per-user creation budget: every order decrements stock inside its
         // transaction, so an unbounded loop can zero a victim product's
@@ -438,10 +430,8 @@ void OrderController::expireStalePendingOrders() {
 void OrderController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ::utils::Governor::Ticket admission{::utils::Governor::Class::Light};
     if (!tryAdmit(cb, admission)) return;
-    std::string bearer;
-    const std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ", 0) == 0) bearer = auth.substr(7);
-    if (bearer.empty() || bearer.size() > 8192) { cb(err(k401Unauthorized, "unauthorized")); return; }
+    const std::string uid = ::utils::bearerUid(req);
+    if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
     std::string role = req->getParameter("role");
     if (role != "merchant") role = "buyer";
     int limit = 50;
@@ -451,9 +441,7 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
     try { if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset")); } catch (...) {}
     offset = std::clamp(offset, 0, 2000);  // deep-OFFSET bound (cursor pagination is preferred)
     const std::string cursor = req->getParameter("cursor");
-    ::utils::offloadResponse(::utils::WorkerPools::readPool(), [bearer, role, limit, cursor, offset]() {
-        const std::string uid = verifyBearer(bearer);
-        if (uid.empty()) return err(k401Unauthorized, "unauthorized");
+    ::utils::offloadResponse(::utils::WorkerPools::readPool(), [uid, role, limit, cursor, offset]() {
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto db = dbClient();
         if (!db) return err(k503ServiceUnavailable, "database_unavailable");
@@ -527,14 +515,10 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
 void OrderController::getOne(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     ::utils::Governor::Ticket admission{::utils::Governor::Class::Light};
     if (!tryAdmit(cb, admission)) return;
-    std::string bearer;
-    const std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ", 0) == 0) bearer = auth.substr(7);
-    if (bearer.empty() || bearer.size() > 8192) { cb(err(k401Unauthorized, "unauthorized")); return; }
+    const std::string uid = ::utils::bearerUid(req);
+    if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
     if (!validOrderId(id)) { cb(err(k400BadRequest, "invalid_id")); return; }
-    ::utils::offloadResponse(::utils::WorkerPools::readPool(), [bearer, id]() {
-        const std::string uid = verifyBearer(bearer);
-        if (uid.empty()) return err(k401Unauthorized, "unauthorized");
+    ::utils::offloadResponse(::utils::WorkerPools::readPool(), [uid, id]() {
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto db = dbClient();
         if (!db) return err(k503ServiceUnavailable, "database_unavailable");
@@ -624,14 +608,10 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
 void OrderController::updateStatus(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy};
     if (!tryAdmit(cb, admission)) return;
-    std::string bearer;
-    const std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ", 0) == 0) bearer = auth.substr(7);
-    if (bearer.empty() || bearer.size() > 8192) { cb(err(k401Unauthorized, "unauthorized")); return; }
+    const std::string uid = ::utils::bearerUid(req);
+    if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
     if (!validOrderId(id)) { cb(err(k400BadRequest, "invalid_id")); return; }
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [req, bearer, id]() {
-        const std::string uid = verifyBearer(bearer);
-        if (uid.empty()) return err(k401Unauthorized, "unauthorized");
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [req, uid, id]() {
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto j = ::utils::JsonIn::parseBody(req);
         std::string to;

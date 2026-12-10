@@ -21,12 +21,7 @@
 #include "../utils/JsonIn.h"
 using namespace drogon;
 std::string SocialController::extractUserId(const HttpRequestPtr& req) {
-    if (!g_jwt) return "";
-    const std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ", 0) != 0) return "";
-    const std::string token = auth.substr(7);
-    if (token.empty() || token.size() > 8192) return "";
-    return g_jwt->verifyAccessToken(token);
+    return ::utils::bearerUid(req);
 }
 static long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -297,11 +292,7 @@ void SocialController::followingBlocking(const HttpRequestPtr& req, std::functio
     }
 }
 static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>& cb) {
-    std::string me;
-    if (g_jwt) {
-        std::string auth = req->getHeader("Authorization");
-        if (auth.rfind("Bearer ", 0) == 0) me = g_jwt->verifyAccessToken(auth.substr(7));
-    }
+    std::string me = ::utils::bearerUid(req);
     if (me.empty()) {
         auto r = ::utils::jsonError("unauthorized");
         r->setStatusCode(k401Unauthorized);
@@ -824,6 +815,8 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
             " COALESCE(account_type,'personal') AS account_type,"
             " COALESCE(store_description,'') AS store_description,"
             " COALESCE(store_address,'') AS store_address,"
+            " COALESCE(store_response_time,'') AS store_response_time,"
+            " COALESCE(store_payment_info,'') AS store_payment_info,"
             " followers_count,products_count,reels_count,"
             " is_verified,has_subscription,created_at"
              // account_type is NOT NULL (migration 49): matching the bare column
@@ -845,6 +838,8 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
             try { out.strField("account_type", row["account_type"].as<std::string>()); } catch (...) { out.strField("account_type", "professional"); }
             try { out.strField("store_description", row["store_description"].as<std::string>()); } catch (...) {}
             try { out.strField("store_address", row["store_address"].as<std::string>()); } catch (...) {}
+            try { out.strField("store_response_time", row["store_response_time"].as<std::string>()); } catch (...) {}
+            try { out.strField("store_payment_info", row["store_payment_info"].as<std::string>()); } catch (...) {}
             try { out.intField("followers_count", row["followers_count"].as<int>()); } catch (...) { out.intField("followers_count", 0); }
             try { out.intField("products_count", row["products_count"].as<int>()); } catch (...) { out.intField("products_count", 0); }
             try { out.intField("reels_count", row["reels_count"].as<int>()); } catch (...) { out.intField("reels_count", 0); }

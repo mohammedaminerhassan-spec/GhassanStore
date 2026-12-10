@@ -116,8 +116,8 @@ class MerchantRepositoryImpl(
         val merchant = shopRepository.getMerchantProfile(id)
         return if (merchant != null) Result.Success(merchant) else Result.Error(com.example.core.domain.AppError.Unknown(Exception("Merchant not found")))
     }
-    override suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String): Result<MerchantEntity> {
-        shopRepository.updateProfile(name, phone, avatar, cover)
+    override suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String, responseTime: String?, paymentInfo: String?): Result<MerchantEntity> {
+        shopRepository.updateProfile(name, phone, avatar, cover, responseTime, paymentInfo)
         val updated = shopRepository.currentUser.value
         return if (updated != null) Result.Success(updated) else Result.Error(com.example.core.domain.AppError.Unknown(Exception("Update failed")))
     }

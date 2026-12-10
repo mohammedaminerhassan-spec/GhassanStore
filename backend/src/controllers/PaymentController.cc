@@ -291,9 +291,7 @@ bool validPlanAmount(const std::string& price) {
     }
 }
 std::string authUser(const drogon::HttpRequestPtr& req) {
-    const auto h = req->getHeader("Authorization");
-    if (h.rfind("Bearer ", 0) != 0 || !g_jwt) return {};
-    return g_jwt->verifyAccessToken(h.substr(7));
+    return ::utils::bearerUid(req);
 }
 drogon::HttpResponsePtr errorResponse(int code, const std::string& msg) {
     auto r = ::utils::jsonError(msg);

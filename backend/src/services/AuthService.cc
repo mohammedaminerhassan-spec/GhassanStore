@@ -60,6 +60,8 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
     std::string accountType = "personal";
     std::string storeDesc;
     std::string storeAddr;
+    std::string storeRespTime;
+    std::string storePaymentInfo;
     bool isGoogle = user.isGoogle;
     bool isVerified = false, hasSub = false, isBanned = false;
     try {
@@ -70,7 +72,7 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
                 "COALESCE(is_banned,false) AS is_banned, COALESCE(is_google_account,false) AS is_google_account, "
                 "COALESCE(account_type,'personal') AS account_type, "
                 "COALESCE(store_description,'') AS store_description, "
-                "COALESCE(store_address,'') AS store_address "
+                "COALESCE(store_address,'') AS store_address, COALESCE(store_response_time,'') AS store_response_time, COALESCE(store_payment_info,'') AS store_payment_info "
                 "FROM merchants WHERE id=$1 LIMIT 1", userId);
             if (!meta.empty()) {
                 const auto& row = meta[0];
@@ -100,6 +102,8 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
                 accountType = acctType.empty() ? "personal" : acctType;
                 storeDesc = strOr(row["store_description"], "");
                 storeAddr = strOr(row["store_address"], "");
+                storeRespTime = strOr(row["store_response_time"], "");
+                storePaymentInfo = strOr(row["store_payment_info"], "");
                 isVerified = boolOr(row["is_verified"], false);
                 hasSub = boolOr(row["has_subscription"], false);
                 isBanned = boolOr(row["is_banned"], false);
@@ -115,7 +119,8 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
          .boolField("is_verified", isVerified).boolField("has_subscription", hasSub)
          .boolField("is_banned", isBanned).boolField("is_google_account", isGoogle)
          .strField("account_type", accountType).strField("store_description", storeDesc)
-         .strField("store_address", storeAddr).strField("auth_provider", provider ? provider : "local")
+         .strField("store_address", storeAddr).strField("store_response_time", storeRespTime)
+         .strField("store_payment_info", storePaymentInfo).strField("auth_provider", provider ? provider : "local")
          .endObj();
         r.userJson = u.take();
     }

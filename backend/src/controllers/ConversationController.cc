@@ -26,11 +26,7 @@
 namespace {
 using namespace drogon;
 std::string uidFrom(const HttpRequestPtr& req) {
-    const auto auth = req->getHeader("Authorization");
-    if (!g_jwt || auth.rfind("Bearer ", 0) != 0) return {};
-    const std::string token = auth.substr(7);
-    if (token.empty() || token.size() > 8192) return {};
-    return g_jwt->verifyAccessToken(token);
+    return ::utils::bearerUid(req);
 }
 drogon::orm::DbClientPtr dbClient() {
     if (g_db) return g_db;
@@ -181,7 +177,7 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                 const auto rows = hasCursor ? db->execSqlSync(
                     "SELECT c.id, c.user1_id, c.user2_id, "
                     "COALESCE(o.name,'' ) AS other_name, COALESCE(o.avatar_uri,'') AS other_avatar, "
-                    "COALESCE(c.last_message,'') AS last_message, COALESCE(c.last_message_at,0) AS last_message_at, COALESCE(c.is_online,false) AS is_online, "
+                    "COALESCE(c.last_message,'') AS last_message, COALESCE(c.last_message_at,0) AS last_message_at, "
                     "GREATEST(0, COALESCE(u.total,0)) AS unread_count "
                     "FROM conversations c "
                     "JOIN merchants o ON o.id = CASE WHEN c.user1_id=$1 THEN c.user2_id ELSE c.user1_id END "
@@ -201,7 +197,7 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                     : db->execSqlSync(
                     "SELECT c.id, c.user1_id, c.user2_id, "
                     "COALESCE(o.name,'' ) AS other_name, COALESCE(o.avatar_uri,'') AS other_avatar, "
-                    "COALESCE(c.last_message,'') AS last_message, COALESCE(c.last_message_at,0) AS last_message_at, COALESCE(c.is_online,false) AS is_online, "
+                    "COALESCE(c.last_message,'') AS last_message, COALESCE(c.last_message_at,0) AS last_message_at, "
                     "GREATEST(0, COALESCE(u.total,0)) AS unread_count "
                     "FROM conversations c "
                     "JOIN merchants o ON o.id = CASE WHEN c.user1_id=$1 THEN c.user2_id ELSE c.user1_id END "
@@ -229,7 +225,7 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                        .strField("name", r["other_name"].as<std::string>())
                        .strField("otherUserId", otherUserId)
                        .strField("otherUserAvatar", r["other_avatar"].as<std::string>())
-                       .boolField("otherUserOnline", ChatWsController::isUserConnected(otherUserId) || r["is_online"].as<bool>())
+                       .boolField("otherUserOnline", ChatWsController::isUserConnected(otherUserId))
                        .strField("lastMessage", r["last_message"].as<std::string>())
                        .strField("time", std::to_string(r["last_message_at"].as<long long>()))
                        .intField("unreadCount", unread < 0 ? 0 : unread).endObj();
@@ -726,11 +722,11 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                 try {
                     conv = drogon::utils::getUuid();
                     auto inserted = trx->execSqlSync(
-                        "INSERT INTO conversations(id,user1_id,user2_id,other_user_name,other_user_avatar) "
-                        "VALUES($1,$2,$3,$4,$5) "
+                        "INSERT INTO conversations(id,user1_id,user2_id) "
+                        "VALUES($1,$2,$3) "
                         "ON CONFLICT (LEAST(user1_id,user2_id), GREATEST(user1_id,user2_id)) DO NOTHING "
                         "RETURNING id",
-                        conv, a, b, target[0]["name"].as<std::string>(), target[0]["avatar_uri"].as<std::string>());
+                        conv, a, b);
                     if (!inserted.empty()) {
                         conv = inserted[0]["id"].as<std::string>();
                     } else {

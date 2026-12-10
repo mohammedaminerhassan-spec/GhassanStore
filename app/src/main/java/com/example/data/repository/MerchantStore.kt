@@ -71,7 +71,9 @@ class MerchantStore(
                                         productsCount = dto.productsCount,
                                         reelsCount = dto.reelsCount,
                                         isVerified = dto.isVerified,
-                                        hasSubscription = dto.hasSubscription
+                                        hasSubscription = dto.hasSubscription,
+                                        storeResponseTime = dto.storeResponseTime.takeIf { it.isNotBlank() } ?: existing.storeResponseTime,
+                                        storePaymentInfo = dto.storePaymentInfo.takeIf { it.isNotBlank() } ?: existing.storePaymentInfo
                                     ).resolved())
                                 } else {
                                     shopDao.insertMerchant(MerchantEntity(
@@ -85,7 +87,9 @@ class MerchantStore(
                                         productsCount = dto.productsCount,
                                         reelsCount = dto.reelsCount,
                                         isVerified = dto.isVerified,
-                                        hasSubscription = dto.hasSubscription
+                                        hasSubscription = dto.hasSubscription,
+                                        storeResponseTime = dto.storeResponseTime,
+                                        storePaymentInfo = dto.storePaymentInfo
                                     ).resolved())
                                 }
                             } catch (e: kotlinx.coroutines.CancellationException) {

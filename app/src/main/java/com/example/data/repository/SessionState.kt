@@ -76,6 +76,8 @@ class SessionState(
             val phone = secureStorage.getString(StorageKeys.LOGGED_IN_PHONE, "") ?: ""
             val avatar = secureStorage.getString(StorageKeys.LOGGED_IN_AVATAR, "") ?: ""
             val cover = secureStorage.getString(StorageKeys.LOGGED_IN_COVER, "") ?: ""
+            val respTime = secureStorage.getString(StorageKeys.LOGGED_IN_RESPONSE_TIME, "") ?: ""
+            val payInfo = secureStorage.getString(StorageKeys.LOGGED_IN_PAYMENT_INFO, "") ?: ""
             val displayName = loggedInName?.takeIf { it.isNotBlank() }
                 ?: loggedInEmail?.takeIf { it.isNotBlank() }
                 ?: canonicalId
@@ -88,6 +90,8 @@ class SessionState(
                 email = loggedInEmail ?: "",
                 avatarUri = avatar,
                 coverUri = cover,
+                storeResponseTime = respTime,
+                storePaymentInfo = payInfo,
                 followersCount = 0,
                 productsCount = 0,
                 reelsCount = 0
@@ -242,6 +246,8 @@ class SessionState(
             secureStorage.remove(StorageKeys.LOGGED_IN_PHONE)
             secureStorage.remove(StorageKeys.LOGGED_IN_AVATAR)
             secureStorage.remove(StorageKeys.LOGGED_IN_COVER)
+            secureStorage.remove(StorageKeys.LOGGED_IN_RESPONSE_TIME)
+            secureStorage.remove(StorageKeys.LOGGED_IN_PAYMENT_INFO)
             secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
             secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)
             secureStorage.remove(SecureStorage.KEY_USER_ID)

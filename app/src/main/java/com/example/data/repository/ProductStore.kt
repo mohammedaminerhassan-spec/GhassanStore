@@ -52,7 +52,7 @@ class ProductStore(
     private val loadMoreInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     fun getRecentProducts(limit: Int = 300): Flow<List<ProductEntity>> =
         shopDao.getRecentProducts(limit.coerceIn(1, 500))
-    fun getPagedProducts(category: String): Flow<PagingData<ProductEntity>> =
+    fun getPagedProducts(category: String, query: String = ""): Flow<PagingData<ProductEntity>> =
         Pager(
             config = PagingConfig(
                 pageSize = 20,
@@ -62,8 +62,11 @@ class ProductStore(
                 maxSize = 180
             ),
             pagingSourceFactory = {
-                if (category.isBlank()) shopDao.getPagedAllProducts()
-                else shopDao.getPagedProductsByCategory(category)
+                when {
+                    query.isNotBlank() -> shopDao.getPagedProductsByQuery(query.trim(), category)
+                    category.isBlank() -> shopDao.getPagedAllProducts()
+                    else -> shopDao.getPagedProductsByCategory(category)
+                }
             }
         ).flow
 

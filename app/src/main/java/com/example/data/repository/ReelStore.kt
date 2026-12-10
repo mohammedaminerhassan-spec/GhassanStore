@@ -209,6 +209,10 @@ class ReelStore(
             var cursor: String? = null
             var pageCount = 0
             var hasMore = true
+            // H3 ghost-sweep bookkeeping (mirror of products): ids the
+            // server returned + oldest fetched dateAdded bound.
+            val fetchedIds = mutableListOf<String>()
+            var minFetchedDateAdded = Long.MAX_VALUE
             while (hasMore && pageCount++ < maxPages) {
                 val response = try {
                     aiApiService.getReels(page = null, limit = REEL_PAGE_SIZE, cursor = cursor)
@@ -224,12 +228,26 @@ class ReelStore(
                     break
                 }
                 upsertReelPage(serverReels)
+                if (!preserveExistingCursor) {
+                    fetchedIds.addAll(serverReels.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } })
+                    serverReels.forEach { dto ->
+                        if (dto.dateAdded in 1 until minFetchedDateAdded) minFetchedDateAdded = dto.dateAdded
+                    }
+                }
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
                 cursor = nextCursor
                 hasMore = more && cursor != null && serverReels.isNotEmpty()
                 if (!preserveExistingCursor) session.storeCursor("reels", if (hasMore) cursor else null)
                 if (!hasMore) break
                 kotlinx.coroutines.delay(50)
+            }
+            // H3: reconcile server-side reel deletions (fresh path only,
+            // same window rule as products).
+            if (!preserveExistingCursor && fetchedIds.isNotEmpty() && minFetchedDateAdded != Long.MAX_VALUE) {
+                try {
+                    shopDao.deleteGhostReels(fetchedIds.distinct(), minFetchedDateAdded)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                  catch (_: Exception) { }
             }
             true
         } catch (e: java.io.IOException) { false }

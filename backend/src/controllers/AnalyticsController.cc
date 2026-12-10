@@ -13,9 +13,7 @@
 namespace {
 using namespace drogon;
 std::string userId(const HttpRequestPtr& req) {
-    const auto a = req->getHeader("Authorization");
-    if (!g_jwt || a.rfind("Bearer ", 0) != 0) return {};
-    return g_jwt->verifyAccessToken(a.substr(7));
+    return ::utils::bearerUid(req);
 }
 HttpResponsePtr err(HttpStatusCode code, const char* msg) {
     auto r = ::utils::jsonError(msg ? msg : "");

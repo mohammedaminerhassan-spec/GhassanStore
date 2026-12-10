@@ -23,10 +23,7 @@ bool parseIntParam(const HttpRequestPtr& req, const char* name, int fallback, in
 }
 }  // namespace
 std::string AdminController::checkAdmin(const HttpRequestPtr& req){
-    if (!g_jwt) return "";
-    std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ",0)!=0) return "";
-    std::string uid = g_jwt->verifyAccessToken(auth.substr(7));
+    std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) return "";
     // 60s verdict cache: checkAdmin otherwise costs a DB round-trip on every
     // admin request. Only definitive verdicts are cached (indeterminate

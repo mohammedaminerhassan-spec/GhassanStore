@@ -395,6 +395,12 @@ fun MerchantProfileScreen(
                                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.3f))
                                 val displayPhone = merchant?.phone?.takeIf { it.isNotBlank() } ?: "غير محدد"
                                 StoreInfoRow(Icons.Default.Phone, "رقم الهاتف (واتساب)", displayPhone, Color(0xFF25D366))
+                                merchant?.storeResponseTime?.takeIf { it.isNotBlank() }?.let { resp ->
+                                    StoreInfoRow(Icons.Default.Schedule, "وقت الاستجابة المعتاد", resp, Color(0xFFF59E0B))
+                                }
+                                merchant?.storePaymentInfo?.takeIf { it.isNotBlank() }?.let { pay ->
+                                    StoreInfoRow(Icons.Default.AccountBalanceWallet, "طرق الدفع", pay, Color(0xFF8B5CF6))
+                                }
                                 StoreInfoRow(Icons.Default.VerifiedUser, "حالة الحساب", merchantBadgeText, Color(0xFF3B82F6))
                             }
                         }

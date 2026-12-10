@@ -409,9 +409,22 @@ fun ProfileScreen(
                                     }
                                 }
                             )
-                            // Response-time / payment cards hidden until the
-                            // backend exposes merchant response_time/payment_info
-                            // (they were device-local prefs — see TODO above).
+                            user?.storeResponseTime?.takeIf { it.isNotBlank() }?.let { resp ->
+                                StoreInfoCard(
+                                    icon = Icons.Default.Schedule,
+                                    label = "وقت الاستجابة المعتاد",
+                                    value = resp,
+                                    tint = Color(0xFFF59E0B)
+                                )
+                            }
+                            user?.storePaymentInfo?.takeIf { it.isNotBlank() }?.let { pay ->
+                                StoreInfoCard(
+                                    icon = Icons.Default.AccountBalanceWallet,
+                                    label = "طرق الدفع",
+                                    value = pay,
+                                    tint = Color(0xFF8B5CF6)
+                                )
+                            }
                             StoreInfoCard(
                                 icon = Icons.Default.VerifiedUser,
                                 label = "حالة الحساب",
@@ -428,9 +441,11 @@ fun ProfileScreen(
         EditProfileSheet(
             currentName = user?.name ?: "",
             currentPhone = user?.phone ?: "",
+            currentResponseTime = user?.storeResponseTime ?: "",
+            currentPaymentInfo = user?.storePaymentInfo ?: "",
             onDismiss = { showEditSheet = false },
-            onSave = { name, phone ->
-                profileViewModel.updateProfile(name, phone, user?.avatarUri ?: "", user?.coverUri ?: "")
+            onSave = { name, phone, responseTime, paymentInfo ->
+                profileViewModel.updateProfile(name, phone, user?.avatarUri ?: "", user?.coverUri ?: "", responseTime, paymentInfo)
                 showEditSheet = false
                 Toast.makeText(context, "✓ تم حفظ التغييرات", Toast.LENGTH_SHORT).show()
             }
@@ -509,14 +524,15 @@ private fun StoreInfoCard(icon: androidx.compose.ui.graphics.vector.ImageVector,
 private fun EditProfileSheet(
     currentName: String,
     currentPhone: String,
+    currentResponseTime: String = "",
+    currentPaymentInfo: String = "",
     onDismiss: () -> Unit,
-    onSave: (name: String, phone: String) -> Unit
+    onSave: (name: String, phone: String, responseTime: String, paymentInfo: String) -> Unit
 ) {
-    // Bio/response-time/payment editing removed: those values were persisted
-    // only in device-local prefs (invisible to visitors). Re-add with the
-    // backend merchant response_time/payment_info/store_description fields.
     var name by remember { mutableStateOf(currentName) }
     var phone by remember { mutableStateOf(currentPhone) }
+    var responseTime by remember { mutableStateOf(currentResponseTime) }
+    var paymentInfo by remember { mutableStateOf(currentPaymentInfo) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = LocalAppColors.current.surface,
@@ -539,9 +555,11 @@ private fun EditProfileSheet(
             )
             GsTextField(value = name, onValueChange = { name = it }, label = "الاسم الكامل / اسم المتجر", modifier = Modifier.fillMaxWidth())
             GsTextField(value = phone, onValueChange = { phone = it }, label = "رقم الهاتف (واتساب)", modifier = Modifier.fillMaxWidth())
+            GsTextField(value = responseTime, onValueChange = { responseTime = it }, label = "وقت الاستجابة المعتاد (اختياري)", modifier = Modifier.fillMaxWidth())
+            GsTextField(value = paymentInfo, onValueChange = { paymentInfo = it }, label = "طرق الدفع (اختياري)", modifier = Modifier.fillMaxWidth())
             PrimaryButton(
                 text = "حفظ التغييرات",
-                onClick = { onSave(name, phone) },
+                onClick = { onSave(name, phone, responseTime, paymentInfo) },
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(16.dp))

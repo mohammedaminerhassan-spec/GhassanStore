@@ -74,20 +74,19 @@ fun HomeScreen(
     val ordersCount = orders.size
     val isOffline by rememberIsOffline()
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    // NOTE (H2 minimal step): the duplicate server-Paging row that used to
-    // sit above the grid was removed — Room paging (localPagedProducts) is
-    // the single grid source. Search/favorites still filter the bounded
-    // local snapshot (see filteredProducts). DEFERRED: a RemoteMediator
-    // server-paging source so search can page Room by query (needs a
-    // data-layer DAO query `getPagedProductsByQuery(query, category)` +
-    // ProductViewModel.pagedLocalProducts(category, query) overload,
-    // then drive the grid from it whenever searchQuery is non-blank).
+    // Room paging (localPagedProducts) is the single grid source, including
+    // search (server-synced Room rows queried by title/description via
+    // getPagedProductsByQuery). Only favorites mode still filters the
+    // bounded in-memory snapshot (see filteredProducts).
     var activeCategory by rememberSaveable { mutableStateOf("الكل") }
-    val localProductsFlow = remember(activeCategory) {
-        productViewModel.pagedLocalProducts(if (activeCategory == "الكل") "" else activeCategory)
+    val localProductsFlow = remember(activeCategory, searchQuery) {
+        productViewModel.pagedLocalProducts(
+            if (activeCategory == "الكل") "" else activeCategory,
+            searchQuery.trim()
+        )
     }
     val localPagedProducts = localProductsFlow.collectAsLazyPagingItems()
-    val usePagedFeed = searchQuery.isBlank() && !showOnlyFavorites
+    val usePagedFeed = !showOnlyFavorites
     val serverPageRevision by productViewModel.serverPageRevision.collectAsStateWithLifecycle()
     // When a server page contains no products in the selected category, allow
     // a small auto-fill burst, then expose a manual continuation instead of
