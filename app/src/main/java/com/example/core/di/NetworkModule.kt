@@ -14,8 +14,6 @@ import javax.inject.Qualifier
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.withLock
 import okhttp3.Authenticator
 import okhttp3.CertificatePinner
 import okhttp3.ConnectionPool
@@ -146,7 +144,14 @@ object NetworkModule {
         secureStorage: SecureStorage,
         @Named("refresh_client") refreshClient: OkHttpClient
     ): Authenticator {
-        val refreshLock = TokenRefreshLock.lock
+        // Plain monitor single-flight (H2): the Authenticator callback is
+        // synchronous on an OkHttp thread. The previous runBlocking +
+        // coroutine Mutex held a Mutex across the whole refresh network call
+        // while every other 401 blocked its OkHttp thread inside runBlocking,
+        // starving the dispatcher (24/host). TokenRefreshLock (coroutine
+        // Mutex) is kept for AuthStore.tryRefreshTokenSilently's suspend
+        // callers; this lock is separate and only ever taken here.
+        val refreshLock = Any()
         return Authenticator { _: Route?, response: Response ->
             if (responseCount(response) >= 2) return@Authenticator null
             val original = response.request
@@ -154,37 +159,55 @@ object NetworkModule {
             if (isPublicPath(path)) return@Authenticator null
             val sentToken = original.header("Authorization")?.removePrefix("Bearer ")?.trim()
             if (sentToken.isNullOrBlank()) return@Authenticator null
-            return@Authenticator runBlocking {
-                val tokenToUse = refreshLock.withLock {
-                    val current = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+            val tokenToUse = synchronized(refreshLock) {
+                val attempt: () -> String? = attempt@{
+                    val current = com.example.data.ai.remote.TokenStore.getToken()
+                        ?: secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                     if (!current.isNullOrBlank() && current != sentToken) {
-                        return@withLock current
+                        return@attempt current
                     }
                     val refreshToken = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
-                    if (refreshToken.isNullOrBlank()) return@withLock null
-                    if (RefreshFailFast.isBlocked(refreshToken)) return@withLock null
+                    if (refreshToken.isNullOrBlank()) return@attempt null
+                    if (RefreshFailFast.isBlocked(refreshToken)) return@attempt null
                     val (newToken, nextRefresh) = performRefresh(refreshClient, refreshToken)
-                        ?: return@withLock null
+                        ?: return@attempt null
                     val latest = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                     if (!latest.isNullOrBlank() && latest != sentToken && latest != newToken) {
-                        return@withLock latest
+                        return@attempt latest
                     }
-                    try {
+                    // Per-key persistence: one flaky Keystore put must not
+                    // discard a successful rotation. If the access-token put
+                    // fails but the (rotated) refresh token was stored, the
+                    // next 401 refreshes again from that new refresh token;
+                    // returning newToken lets this request proceed meanwhile.
+                    val accessStored = runCatching {
                         secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, newToken)
-                        if (!nextRefresh.isNullOrBlank()) {
+                    }.isSuccess
+                    val refreshStored = if (!nextRefresh.isNullOrBlank()) {
+                        runCatching {
                             secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, nextRefresh)
-                        }
-                    } catch (_: Exception) {
-                        return@withLock null
+                        }.isSuccess
+                    } else false
+                    if (!accessStored && !refreshStored && !nextRefresh.isNullOrBlank()) {
+                        return@attempt null
                     }
+                    if (!accessStored && nextRefresh.isNullOrBlank()) {
+                        // Nothing new persisted and no rotated refresh token:
+                        // the interceptor would keep sending the stale token.
+                        return@attempt null
+                    }
+                    // H6: populate the in-memory cache regardless of disk-put
+                    // outcome so subsequent requests use the fresh token.
+                    com.example.data.ai.remote.TokenStore.setToken(newToken)
                     RefreshFailFast.reset()
                     newToken
                 }
-                tokenToUse?.let {
-                    original.newBuilder()
-                        .header("Authorization", "Bearer $it")
-                        .build()
-                }
+                attempt()
+            }
+            tokenToUse?.let {
+                original.newBuilder()
+                    .header("Authorization", "Bearer $it")
+                    .build()
             }
         }
     }
@@ -307,6 +330,7 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideOkHttpClient(
+        @ApplicationContext context: Context,
         secureStorage: SecureStorage,
         authenticator: Authenticator
     ): OkHttpClient {
@@ -314,7 +338,13 @@ object NetworkModule {
             level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.HEADERS else HttpLoggingInterceptor.Level.NONE
             redactHeader("Authorization")
         }
+        val httpCache = okhttp3.Cache(
+            java.io.File(context.cacheDir, "http_cache"),
+            20L * 1024L * 1024L
+        )
         return OkHttpClient.Builder()
+            .cache(httpCache)
+            .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -333,7 +363,10 @@ object NetworkModule {
                 val method = original.method.uppercase()
                 val isPublic = isPublicPath(path)
                 val token = if (firstParty && !isPublic && !isViewerIndependentFeed(method, original.url)) {
-                    secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+                    // Memory cache first (H6): survives a flaky Keystore put
+                    // during rotation instead of re-sending the stale token.
+                    com.example.data.ai.remote.TokenStore.getToken()
+                        ?: secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                 } else null
                 val builder = original.newBuilder()
                     .header("X-App-Version", BuildConfig.VERSION_NAME)

@@ -8,8 +8,8 @@
 #include "../utils/MediaCleanup.h"
 #include "../utils/ModerationRunner.h"
 #include "../services/FcmService.h"
-#include <json/json.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <mutex>
 #include <unordered_map>
@@ -33,6 +33,8 @@ static long long nowMs() {
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 static drogon::orm::DbClientPtr resolveDb() {
+    // NOTE: unqualified resolveDb() here recursed into this very function
+    // (stack-overflow crash on any Social endpoint). The global is g_db.
     auto db = g_db;
     if (db) return db;
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
@@ -41,41 +43,39 @@ class ActionLimiter {
 public:
     using steady_time = std::chrono::steady_clock::time_point;
     bool allow(const std::string& key, int cap, std::chrono::seconds window) {
+        // Sharded by key hash: one global mutex + full-map sweep made every
+        // social action stall behind every other during the periodic sweep.
+        auto& shard = shards_[std::hash<std::string>{}(key) % kShards];
         const auto now = std::chrono::steady_clock::now();
-        std::lock_guard<std::mutex> lk(mtx_);
-        // Sweep every 32 calls (not 64) to bound memory under high concurrency.
-        if (++sweep_ >= 32) {
-            sweep_ = 0;
-            // Erase entries whose last activity is older than the window + 60s
-            // grace. This covers BOTH inactive users (old last_hit) AND active
-            // users whose sliding window has fully expired (all timestamps are
-            // old). Previously only entries idle for > 5 min were evicted, so
-            // an active user with an expired window was never cleaned up.
-            for (auto it = hits_.begin(); it != hits_.end();) {
+        std::lock_guard<std::mutex> lk(shard.mtx);
+        // Sweep every 32 calls to this shard to bound memory under concurrency.
+        if (++shard.sweep >= 32) {
+            shard.sweep = 0;
+            for (auto it = shard.hits.begin(); it != shard.hits.end();) {
                 const auto& v = it->second;
                 const bool allExpired = v.empty() ||
                     (now - v.back() > window + std::chrono::seconds(60));
                 if (allExpired)
-                    it = hits_.erase(it);
+                    it = shard.hits.erase(it);
                 else
                     ++it;
             }
-            // Hard cap: evict the 25% stalest entries when map is full.
-            if (hits_.size() >= kMaxKeys) {
+            // Hard cap per shard: evict the 25% stalest entries when full.
+            if (shard.hits.size() >= kMaxKeysPerShard) {
                 std::vector<std::pair<steady_time, std::string>> ages;
-                ages.reserve(hits_.size());
-                for (const auto& kv : hits_) {
+                ages.reserve(shard.hits.size());
+                for (const auto& kv : shard.hits) {
                     steady_time last{};
                     if (!kv.second.empty()) last = kv.second.back();
                     ages.emplace_back(last, kv.first);
                 }
                 std::sort(ages.begin(), ages.end());
-                const size_t drop = std::max<size_t>(1, hits_.size() / 4);
+                const size_t drop = std::max<size_t>(1, shard.hits.size() / 4);
                 for (size_t i = 0; i < drop && i < ages.size(); ++i)
-                    hits_.erase(ages[i].second);
+                    shard.hits.erase(ages[i].second);
             }
         }
-        auto& v = hits_[key];
+        auto& v = shard.hits[key];
         // Always prune expired timestamps on access — not only during sweep —
         // so per-entry vectors do not grow unbounded between sweep cycles.
         v.erase(std::remove_if(v.begin(), v.end(),
@@ -85,12 +85,16 @@ public:
         return true;
     }
 private:
-    // Lower than the old 20 000: each entry holds a vector<steady_time> plus
-    // an unordered_map node (~80 B + vector data). 5 000 active keys ≈ 2-4 MB.
-    static constexpr size_t kMaxKeys = 5000;
-    std::mutex mtx_;
-    unsigned sweep_ = 0;
-    std::unordered_map<std::string, std::vector<steady_time>> hits_;
+    // 5 000 active keys total ≈ 2-4 MB (each entry: vector<steady_time> plus
+    // an unordered_map node, ~80 B + vector data).
+    static constexpr size_t kShards = 16;
+    static constexpr size_t kMaxKeysPerShard = 5000 / kShards + 64;
+    struct Shard {
+        std::mutex mtx;
+        unsigned sweep = 0;
+        std::unordered_map<std::string, std::vector<steady_time>> hits;
+    };
+    std::array<Shard, kShards> shards_;
 };
 static bool socialActionAllowed(const std::string& uid, const char* action, int cap, int windowSec) {
     static ActionLimiter limiter;
@@ -112,10 +116,25 @@ static void pushNotification(const std::string& userId, const std::string& title
     std::string uid = userId, t=title, b=body, ty=type, ex=extraJson;
     const bool queued = ::utils::WorkerPools::notificationPool().enqueue([uid,t,b,ty,ex]{
         try {
-            auto db = g_db;
+            auto db = resolveDb();
             if (db) {
+                // Persist the flattened extra fields too (actor_id etc.):
+                // DB metadata previously held only {"type":...}, so the
+                // unfollow cleanup DELETE ... metadata_json @> actor_id could
+                // never match and follow notifications were never retracted.
                 ::utils::JsonBuilder metaB;
-                metaB.beginObj().strField("type", ty).endObj();
+                metaB.beginObj().strField("type", ty);
+                if (const auto extra = ::utils::JsonIn::parse(ex); extra && extra->isObject()) {
+                    for (auto& [k, v] : extra->members()) {
+                        if (k == "type") continue;
+                        if (v.isString()) metaB.strField(k, v.asString());
+                        else if (v.isBool()) metaB.boolField(k, v.asBool());
+                        else if (v.isIntegral()) metaB.intField(k, v.asInt64());
+                        else if (v.isDouble()) metaB.numField(k, v.asDouble());
+                        else if (!v.isNull()) metaB.rawField(k, v.toJsonString());
+                    }
+                }
+                metaB.endObj();
                 try {
                     db->execSqlSync(
                         "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
@@ -127,7 +146,7 @@ static void pushNotification(const std::string& userId, const std::string& title
             if (!g_fcm) return;
             std::vector<std::string> tokens;
             try {
-                auto db2 = g_db; if (!db2) return;
+                auto db2 = resolveDb(); if (!db2) return;
                 auto r1 = db2->execSqlSync("SELECT token FROM push_tokens WHERE user_id=$1 LIMIT 10", uid);
                 for (auto &row : r1) {
                     std::string tok = row["token"].as<std::string>();
@@ -155,7 +174,7 @@ void SocialController::follow(const HttpRequestPtr& req, std::function<void(cons
         [this, req](auto&& workerCb) {
             this->followBlocking(req, std::move(workerCb));
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void SocialController::followBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
@@ -208,7 +227,7 @@ void SocialController::unfollow(const HttpRequestPtr& req, std::function<void(co
         [this, req, id](auto&& workerCb) {
             this->unfollowBlocking(req, std::move(workerCb), id);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void SocialController::unfollowBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string me = extractUserId(req);
@@ -247,7 +266,7 @@ void SocialController::following(const HttpRequestPtr& req, std::function<void(c
         [this, req](auto&& workerCb) {
             this->followingBlocking(req, std::move(workerCb));
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Light);
 }
 void SocialController::followingBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
@@ -301,7 +320,7 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
         auto db = resolveDb();
         if (!requireDb(db, cb, "listNotificationsFor")) return;
         auto res = db->execSqlSync(
-            "SELECT id,title,body,type,is_read,created_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", me, static_cast<long long>(limit + 1), static_cast<long long>(offset));
+            "SELECT id,title,body,type,is_read,COALESCE((EXTRACT(EPOCH FROM created_at)*1000)::bigint,0) AS created_at_ms FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", me, static_cast<long long>(limit + 1), static_cast<long long>(offset));
         const bool hasMore = res.size() > static_cast<size_t>(limit);
         ::utils::JsonBuilder out;
         out.beginObj().key("notifications").beginArr();
@@ -322,7 +341,7 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
                .strField("body", row["body"].as<std::string>())
                .strField("type", row["type"].as<std::string>())
                .boolField("is_read", isRead);
-            try { out.intField("created_at", row["created_at"].as<long long>()); } catch (...) {}
+            try { out.intField("created_at", row["created_at_ms"].as<long long>()); } catch (...) {}
             out.endObj();
             ++notifCount;
         }
@@ -338,7 +357,7 @@ void SocialController::notificationsList(const HttpRequestPtr& req, std::functio
         [this, req](auto&& workerCb) {
             this->notificationsListBlocking(req, std::move(workerCb));
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Light);
 }
 void SocialController::notificationsListBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     listNotificationsFor(req, cb);
@@ -348,15 +367,16 @@ void SocialController::markRead(const HttpRequestPtr& req, std::function<void(co
         [this, req, id](auto&& workerCb) {
             this->markReadBlocking(req, std::move(workerCb), id);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void SocialController::markReadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     try {
-        auto db = g_db; if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        db->execSqlSync("UPDATE notifications SET is_read=TRUE WHERE id=$1 AND user_id=$2", id, me);
+        auto db = resolveDb(); if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        auto upd = db->execSqlSync("UPDATE notifications SET is_read=TRUE WHERE id=$1 AND user_id=$2 RETURNING id", id, me);
+        if (upd.empty()) { auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); cb(r); return; }
         ::utils::JsonBuilder out;
         out.beginObj().boolField("ok", true).endObj();
         cb(::utils::jsonResponse(std::move(out)));
@@ -369,14 +389,14 @@ void SocialController::markAllRead(const HttpRequestPtr& req, std::function<void
         [this, req](auto&& workerCb) {
             this->markAllReadBlocking(req, std::move(workerCb));
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
     try {
-        auto db = g_db; if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+        auto db = resolveDb(); if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         long long total = 0;
         // One set-based UPDATE instead of up to 40 batched round-trips of 5000
         // rows each (up to 200k row locks while holding a critical-pool thread).
@@ -397,7 +417,7 @@ void SocialController::listComments(const HttpRequestPtr& req, std::function<voi
         [this, req, reelId](auto&& workerCb) {
             this->listCommentsBlocking(req, std::move(workerCb), reelId);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Light);
 }
 void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     if (reelId.empty() || reelId.size() > 128) {
@@ -415,7 +435,7 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
         if (!requireDb(db, cb, "listCommentsBlocking")) return;
         auto res = db->execSqlSync(
             "SELECT c.id,c.reel_id,c.merchant_id,c.merchant_name,c.merchant_avatar,c.comment_text,c.image_url,c.timestamp FROM comments c "
-            "JOIN reels r ON r.id=c.reel_id WHERE c.reel_id=$1 AND r.is_visible=true AND r.is_deleted=false AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=r.merchant_id AND m.is_banned) "
+            "JOIN reels r ON r.id=c.reel_id WHERE c.reel_id=$1 AND r.is_visible=true AND r.is_deleted=false AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=r.merchant_id AND m.is_banned) AND NOT EXISTS (SELECT 1 FROM merchants am WHERE am.id=c.merchant_id AND am.is_banned) "
             "ORDER BY c.timestamp ASC LIMIT $2 OFFSET $3",
             reelId, static_cast<long long>(limit + 1), static_cast<long long>(offset));
         const bool hasMore = res.size() > static_cast<size_t>(limit);
@@ -473,6 +493,22 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     if ((text.empty() && imageUrl.empty()) || text.size() > 2000) {
         auto r = ::utils::jsonError("invalid: provide text or image"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
+    // Optional client-supplied idempotency id: a retry after an ambiguous
+    // timeout reuses the same id and the INSERT below conflicts harmlessly
+    // instead of duplicating the comment.
+    std::string clientCid;
+    if (j && j->isMember("id") && (*j)["id"].isString()) {
+        clientCid = (*j)["id"].asString();
+        bool cidOk = !clientCid.empty() && clientCid.size() <= 128;
+        for (char c : clientCid) {
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '-' || c == '_';
+            if (!ok) { cidOk = false; break; }
+        }
+        if (!cidOk) {
+            auto r = ::utils::jsonError("invalid: id"); r->setStatusCode(k400BadRequest); cb(r); return;
+        }
+    }
     if (!socialActionAllowed(me, "comment", 10, 60)) {
         auto r = ::utils::jsonError("rate_limited"); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
@@ -481,7 +517,7 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     // images run on the moderation pool, and the DB insert re-enqueues onto
     // criticalPool from the moderation callback.
     auto cbHolder = std::make_shared<std::function<void(const HttpResponsePtr&)>>(std::move(cb));
-    auto doInsert = [this, me, reelId, text, imageUrl, cbHolder]() {
+    auto doInsert = [this, me, reelId, text, imageUrl, cbHolder, clientCid]() {
         try {
             auto db = resolveDb();
             if (!db) {
@@ -493,18 +529,38 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
             std::string myName = me, avatar = "";
             auto mres = db->execSqlSync("SELECT name, COALESCE(avatar_uri,'') as avatar_uri FROM merchants WHERE id=$1", me);
             if (!mres.empty()) { myName = mres[0]["name"].as<std::string>(); avatar = mres[0]["avatar_uri"].as<std::string>(); }
-            std::string cid = drogon::utils::getUuid();
+            std::string cid = clientCid.empty() ? drogon::utils::getUuid() : clientCid;
             long long ts = nowMs();
-            db->execSqlSync(
-                "INSERT INTO comments (id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,image_url,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::bigint)",
+            auto inserted = db->execSqlSync(
+                "INSERT INTO comments (id,reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,image_url,timestamp) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::bigint) ON CONFLICT (id) DO NOTHING RETURNING id",
                 cid, reelId, me, myName, avatar, text, imageUrl, std::to_string(ts));
+            if (inserted.empty()) {
+                // Client-id retry of an already-stored comment: return the
+                // existing row instead of duplicating or erroring.
+                auto existing = db->execSqlSync(
+                    "SELECT reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,image_url,timestamp FROM comments WHERE id=$1", cid);
+                if (existing.empty() || existing[0]["reel_id"].as<std::string>() != reelId ||
+                    existing[0]["merchant_id"].as<std::string>() != me) {
+                    auto r = ::utils::jsonError("comment_conflict"); r->setStatusCode(k409Conflict); (*cbHolder)(r); return;
+                }
+                const auto& er = existing[0];
+                ::utils::JsonBuilder eout;
+                eout.beginObj().strField("id", cid).strField("reel_id", reelId).strField("merchant_id", me)
+                    .strField("merchant_name", er["merchant_name"].isNull() ? "" : er["merchant_name"].as<std::string>())
+                    .strField("merchant_avatar", er["merchant_avatar"].isNull() ? "" : er["merchant_avatar"].as<std::string>())
+                    .strField("text", er["comment_text"].isNull() ? "" : er["comment_text"].as<std::string>())
+                    .strField("image_url", er["image_url"].isNull() ? "" : er["image_url"].as<std::string>())
+                    .intField("timestamp", er["timestamp"].isNull() ? ts : er["timestamp"].as<long long>()).endObj();
+                (*cbHolder)(::utils::jsonResponse(std::move(eout)));
+                return;
+            }
             {
                 if (ownerId != me) {
                     std::string preview = text.empty() ? (myName + ": صورة") : (myName + ": " + text);
                     size_t count = 0, cut = preview.size();
                     for (size_t i = 0; i < preview.size();) {
                         unsigned char c = static_cast<unsigned char>(preview[i]);
-                        size_t len = (c < 0x80) ? 1 : ((c >> 5) == 0x6) ? 2 : ((c >> 4) == 0xE) ? 3 : 4;
+                        size_t len = (c < 0x80) ? 1 : ((c & 0xC0) == 0x80) ? 1 : ((c >> 5) == 0x6) ? 2 : ((c >> 4) == 0xE) ? 3 : 4;
                         if (count >= 60) { cut = i; break; }
                         i += len; ++count;
                     }
@@ -545,11 +601,13 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
             auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable); (*cbHolder)(r); return;
         }
         if (!imageUrl.empty()) {
+            auto ai = g_ai;
             const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
-                [imageUrl, text, finishMod]() mutable {
+                [imageUrl, text, finishMod, ai]() mutable {
                     services::ModerationResult mod;
                     try {
-                        mod = g_ai->moderateImages({imageUrl}, "تعليق", "", text, "ar", 7);
+                        mod = ai ? ai->moderateImages({imageUrl}, "تعليق", "", text, "ar", 7)
+                                 : services::ModerationResult{false, true, "moderation provider unavailable", {}, {}, 0.0f};
                     } catch (...) {
                         mod.providerFailed = true;
                     }
@@ -566,14 +624,17 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         }
         return;
     }
-    doInsert();
+    // Unreachable: text/image emptiness is rejected above, so the moderation
+    // branch always runs. Fail loudly instead of inserting unmoderated.
+    LOG_ERROR << "SocialController::addCommentBlocking unreachable unmoderated path";
+    auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); (*cbHolder)(r);
 }
 void SocialController::deleteComment(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId, std::string commentId) {
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, reelId, commentId](auto&& workerCb) {
             this->deleteCommentBlocking(req, std::move(workerCb), reelId, commentId);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void SocialController::deleteCommentBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId, std::string commentId) {
     std::string me = extractUserId(req);
@@ -602,13 +663,13 @@ void SocialController::deleteCommentBlocking(const HttpRequestPtr& req, std::fun
                 if (!ares.empty() && !ares[0]["is_admin"].isNull()) {
                     const auto& ac = ares[0]["is_admin"];
                     bool isAdmin = false;
-                    try {
-                        isAdmin = ac.as<bool>();
-                        if (!isAdmin) {
+                    try { isAdmin = ac.as<bool>(); } catch (...) {}
+                    if (!isAdmin) {
+                        try {
                             const std::string s = ac.as<std::string>();
                             isAdmin = (s == "t" || s == "true" || s == "1");
-                        }
-                    } catch (...) { isAdmin = false; }
+                        } catch (...) { isAdmin = false; }
+                    }
                     if (isAdmin) allowed = true;
                 }
             } catch (...) {}
@@ -632,12 +693,15 @@ void SocialController::likeReel(const HttpRequestPtr& req, std::function<void(co
         [this, req, reelId](auto&& workerCb) {
             this->likeReelBlocking(req, std::move(workerCb), reelId);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
     std::string me = extractUserId(req);
     if (me.empty()) { unauthorized(cb); return; }
     if (!::utils::callerActive(me)) { cb(::utils::accountSuspendedResponse()); return; }
+    if (reelId.empty() || reelId.size() > 128) {
+        auto r = ::utils::jsonError("invalid_id"); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
     if (!socialActionAllowed(me, "like", 30, 60)) {
         auto r = ::utils::jsonError("rate_limited"); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
@@ -646,7 +710,7 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "likeReelBlocking")) return;
-        auto rex = db->execSqlSync("SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=reels.merchant_id AND m.is_banned)", reelId);
+        auto rex = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=reels.merchant_id AND m.is_banned)", reelId);
         if (rex.empty()) { auto r = ::utils::jsonError("reel_not_found"); r->setStatusCode(k404NotFound); cb(r); return; }
         int count = 0;
         bool stateChanged = false;
@@ -692,9 +756,9 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
             }
         }
         if (stateChanged && liked) {
-            auto owner = db->execSqlSync("SELECT merchant_id FROM reels WHERE id=$1", reelId);
-            if (!owner.empty()) {
-                const std::string ownerId = owner[0]["merchant_id"].as<std::string>();
+            std::string ownerId;
+            try { if (!rex[0]["merchant_id"].isNull()) ownerId = rex[0]["merchant_id"].as<std::string>(); } catch (...) {}
+            if (!ownerId.empty()) {
                 if (ownerId != me) {
                     std::string likerName = me, likerAvatar;
                     try {
@@ -731,7 +795,7 @@ void SocialController::listMerchants(const HttpRequestPtr& req, std::function<vo
         [this, req](auto&& workerCb) {
             this->listMerchantsBlocking(req, std::move(workerCb));
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Light);
 }
 void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string me = extractUserId(req);
@@ -761,7 +825,7 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
             " COALESCE(store_description,'') AS store_description,"
             " COALESCE(store_address,'') AS store_address,"
             " followers_count,products_count,reels_count,"
-            " is_verified,is_banned,has_subscription,created_at"
+            " is_verified,has_subscription,created_at"
              // account_type is NOT NULL (migration 49): matching the bare column
              // lets the partial index idx_merchants_professional_created apply.
              " FROM merchants WHERE is_banned=FALSE AND account_type='professional' ORDER BY created_at DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit), offset);
@@ -801,7 +865,7 @@ void SocialController::deleteNotification(const HttpRequestPtr& req, std::functi
         [this, req, id](auto&& workerCb) {
             this->deleteNotificationBlocking(req, std::move(workerCb), id);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void SocialController::deleteNotificationBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     const std::string me = extractUserId(req);

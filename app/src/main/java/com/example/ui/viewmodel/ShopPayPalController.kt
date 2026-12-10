@@ -31,6 +31,16 @@ class ShopPayPalController(
         secureStorage.getString(StorageKeys.PENDING_PAYPAL_ORDER_ID, "") ?: ""
     private var pendingPlanId: String =
         secureStorage.getString(StorageKeys.PENDING_PAYPAL_PLAN_ID, "") ?: ""
+    private val _plans = MutableStateFlow<List<com.example.data.ai.dto.SubscriptionPlan>>(emptyList())
+    val plans: StateFlow<List<com.example.data.ai.dto.SubscriptionPlan>> = _plans.asStateFlow()
+    fun loadPlans() {
+        scope.launch {
+            val result = payPalRepository.getPlans()
+            if (result is Result.Success) {
+                _plans.value = result.data.plans
+            }
+        }
+    }
     private val _isCreatingOrder = MutableStateFlow(false)
     val isCreatingOrder: StateFlow<Boolean> = _isCreatingOrder.asStateFlow()
     private val _isCapturingOrder = MutableStateFlow(false)

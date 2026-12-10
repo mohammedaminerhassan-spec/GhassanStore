@@ -1,11 +1,10 @@
 #include "AiService.h"
-#include "../utils/FastJson.h"
+#include "../utils/JsonIn.h"
 #include "../utils/JsonWrite.h"
 #include "../utils/CircuitBreaker.h"
 #include "../utils/TextUtil.h"
 #include "../utils/MediaCleanup.h"
 #include <drogon/drogon.h>
-#include <json/json.h>
 #include <openssl/evp.h>
 #include <algorithm>
 #include <future>
@@ -39,11 +38,32 @@ std::string getEnvStr(const char* name, const char* fallback = "") {
     return (v && *v) ? std::string(v) : std::string(fallback);
 }
 
-std::string extractAssistantContent(const Json::Value& j) {
+// Env model names land in the request URL path: restrict to the characters
+// legitimate Gemini/NVIDIA model ids use, otherwise a misconfigured env
+// (spaces, '/', '?') silently builds a broken or redirected URL.
+std::string validModelOr(const char* envName, const char* fallback) {
+    const std::string m = getEnvStr(envName, fallback);
+    bool ok = !m.empty() && m.size() <= 128;
+    for (unsigned char u : m) {
+        if (!(std::isalnum(u) || u == '.' || u == '_' || u == '-' || u == '/')) { ok = false; break; }
+    }
+    if (!ok) {
+        LOG_WARN << "Ignoring malformed model env " << envName << "; using default";
+        return fallback;
+    }
+    return m;
+}
+
+// asString() throws on object/array members; provider JSON is untrusted.
+std::string strMemberOrEmpty(const ::utils::JsonIn& j, const char* key) {
+    return (j.isMember(key) && j[key].isString()) ? j[key].asString() : std::string{};
+}
+
+std::string extractAssistantContent(const ::utils::JsonIn& j) {
     try {
-        const Json::Value& choices = j["choices"];
+        const auto choices = j["choices"];
         if (!choices.isArray() || choices.empty()) return {};
-        const Json::Value& msg = choices[0]["message"];
+        const auto msg = choices[0]["message"];
         std::string content = msg.get("content", "").asString();
         // Never fall back to reasoning_content: live-verified (2026-12-09)
         // the nemotron model can also place its chain-of-thought directly
@@ -62,11 +82,11 @@ std::string extractAssistantContent(const Json::Value& j) {
     }
 }
 
-std::string extractGeminiContent(const Json::Value& j) {
+std::string extractGeminiContent(const ::utils::JsonIn& j) {
     try {
-        const Json::Value& candidates = j["candidates"];
+        const auto candidates = j["candidates"];
         if (!candidates.isArray() || candidates.empty()) return {};
-        const Json::Value& parts = candidates[0]["content"]["parts"];
+        const auto parts = candidates[0]["content"]["parts"];
         if (!parts.isArray() || parts.empty()) return {};
         return parts[0].get("text", "").asString();
     } catch (...) {
@@ -119,9 +139,16 @@ std::string AiService::chat(const std::string& userMessage, const std::string& h
 
     static ::utils::CircuitBreaker aiBreaker(5, std::chrono::seconds(30));
     if (!aiBreaker.allow()) return kUnavailable;
+    // Guard immediately after allow(): the empty-message early return below
+    // previously leaked the HalfOpen probe slot until the breaker timeout.
+    ::utils::CircuitBreaker::ProbeGuard probe(aiBreaker);
 
     const std::string url = getEnvStr("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1/chat/completions");
-    const std::string model = getEnvStr("NVIDIA_CHAT_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b");
+    if (url.rfind("https://", 0) != 0) {
+        LOG_ERROR << "NVIDIA_BASE_URL must be https; refusing provider call";
+        return kUnavailable;
+    }
+    const std::string model = validModelOr("NVIDIA_CHAT_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b");
 
     ::utils::JsonBuilder reqB;
     reqB.beginObj().strField("model", model).intField("max_tokens", 768).numField("temperature", 0.35).boolField("stream", false)
@@ -145,15 +172,15 @@ std::string AiService::chat(const std::string& userMessage, const std::string& h
     reqB.beginObj().strField("role", "system").strField("content", identity).endObj();
 
     if (!historyJson.empty()) {
-        Json::Value h;
-        if (utils::parseFast(historyJson, h) && h.isArray()) {
-            const int total = static_cast<int>(h.size());
+        if (const auto h = ::utils::JsonIn::parse(historyJson); h && h->isArray()) {
+            const int total = static_cast<int>(h->size());
             const int keep = std::min(total, 8);
             for (int i = total - keep; i < total; ++i) {
-                if (!h[i].isObject()) continue;
-                std::string c = sanitizeUntrusted(h[i].get("content", "").asString(), 2000);
+                const auto turn = (*h)[i];
+                if (!turn.isObject()) continue;
+                std::string c = sanitizeUntrusted(strMemberOrEmpty(turn, "content"), 2000);
                 if (c.empty()) continue;
-                const std::string role = h[i].get("role", "").asString();
+                const std::string role = strMemberOrEmpty(turn, "role");
                 reqB.beginObj().strField("role", (role == "assistant") ? "assistant" : "user").strField("content", c).endObj();
             }
         }
@@ -165,7 +192,6 @@ std::string AiService::chat(const std::string& userMessage, const std::string& h
     reqB.endArr().endObj();
 
     const std::string body = reqB.take();
-    ::utils::CircuitBreaker::ProbeGuard probe(aiBreaker);
     const auto resp = http_->postJson(url, body, activeKey, true, 20L);
     if (resp.code != 200) {
         // Provider error text can echo user content; log the status only.
@@ -178,13 +204,13 @@ std::string AiService::chat(const std::string& userMessage, const std::string& h
         return kUnavailable;
     }
 
-    Json::Value j;
-    if (!utils::parseFast(resp.body, j)) {
+    const auto j = ::utils::JsonIn::parse(resp.body);
+    if (!j) {
         aiBreaker.onFailure();
         probe.dismiss();
         return kUnavailable;
     }
-    const std::string content = extractAssistantContent(j);
+    const std::string content = extractAssistantContent(*j);
     if (content.empty()) {
         aiBreaker.onFailure();
         probe.dismiss();
@@ -226,7 +252,7 @@ ModerationResult AiService::moderate(const std::string& title, const std::string
 
     ::utils::HttpClient::Response resp;
     {
-        const std::string gemModel = getEnvStr("GEMINI_MODERATION_MODEL", "gemini-3.5-flash-lite");
+        const std::string gemModel = validModelOr("GEMINI_MODERATION_MODEL", "gemini-3.5-flash-lite");
         const std::string url = "https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent";
         ::utils::JsonBuilder reqB;
         reqB.beginObj()
@@ -262,27 +288,28 @@ ModerationResult AiService::moderate(const std::string& title, const std::string
             r.reason = "moderation service unavailable — try later";
             return r;
         }
-        Json::Value j;
-        if (!utils::parseFast(resp.body, j)) {
+        const auto j = ::utils::JsonIn::parse(resp.body);
+        if (!j) {
             modBreaker.onFailure();
             probe.dismiss();
             r.providerFailed = true;
             r.reason = "moderation service unavailable — try later";
             return r;
         }
-        std::string content = extractGeminiContent(j);
+        std::string content = extractGeminiContent(*j);
         size_t s = content.find('{');
         size_t e = content.rfind('}');
         if (s != std::string::npos && e != std::string::npos && e > s) content = content.substr(s, e - s + 1);
-        Json::Value out;
-        if (utils::parseFast(content, out) && out.isObject() && out.isMember("is_safe") && out["is_safe"].isBool()) {
-            r.isSafe = out["is_safe"].asBool();
-            r.reason = out.get("reason", "").asString();
-            const Json::Value& violations = out["violations"];
+        const auto out = ::utils::JsonIn::parse(content);
+        if (out && out->isObject() && out->isMember("is_safe") && (*out)["is_safe"].isBool()) {
+            r.isSafe = (*out)["is_safe"].asBool();
+            r.reason = strMemberOrEmpty(*out, "reason");
+            const auto violations = (*out)["violations"];
             if (violations.isArray()) {
-                for (Json::ArrayIndex i = 0; i < violations.size() && r.violations.size() < 8; ++i) {
-                    if (!violations[i].isString()) continue;
-                    const std::string v = ::utils::truncateUtf8(sanitizeUntrusted(violations[i].asString(), 160), 160);
+                for (std::size_t i = 0; i < violations.size() && r.violations.size() < 8; ++i) {
+                    const auto violation = violations[static_cast<int>(i)];
+                    if (!violation.isString()) continue;
+                    const std::string v = ::utils::truncateUtf8(sanitizeUntrusted(violation.asString(), 160), 160);
                     if (!v.empty()) r.violations.push_back(v);
                 }
             }
@@ -292,8 +319,7 @@ ModerationResult AiService::moderate(const std::string& title, const std::string
         }
         modBreaker.onFailure();
         probe.dismiss();
-        LOG_WARN << "Gemini moderation output invalid; content starts: "
-                 << content.substr(0, 200);
+        LOG_WARN << "Gemini moderation output invalid; content length=" << content.size();
         r.providerFailed = true;
         r.reason = "moderation output invalid";
         return r;
@@ -335,6 +361,9 @@ ModerationResult AiService::moderateImages(const std::vector<std::string>& image
         r.reason = "visual moderation service unavailable — try later";
         return r;
     }
+    // Guard immediately after allow(): the image-fetch early return below
+    // previously leaked the HalfOpen probe slot until the breaker timeout.
+    ::utils::CircuitBreaker::ProbeGuard probe(visionBreaker);
 
     const std::string t = sanitizeUntrusted(title, 500);
     const std::string c = sanitizeUntrusted(category, 200);
@@ -349,7 +378,7 @@ ModerationResult AiService::moderateImages(const std::vector<std::string>& image
 
     std::string content;
     {
-        const std::string gemModel = getEnvStr("GEMINI_MODERATION_MODEL", "gemini-3.5-flash-lite");
+        const std::string gemModel = validModelOr("GEMINI_MODERATION_MODEL", "gemini-3.5-flash-lite");
         const std::string url = "https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent";
 
         constexpr size_t kMaxModerationImageBytes = 2 * 1024 * 1024;
@@ -361,10 +390,26 @@ ModerationResult AiService::moderateImages(const std::vector<std::string>& image
         fetched.reserve(imageUrls.size());
         for (const auto& imageUrl : imageUrls) {
             fetched.emplace_back(std::async(std::launch::async, [this, imageUrl]() {
-                const auto imgResp = http_->get(imageUrl, "", 8L);
-                const bool ok = imgResp.code == 200 && !imgResp.body.empty() &&
-                    imgResp.body.size() <= kMaxModerationImageBytes;
-                return std::make_pair(ok, ok ? base64Encode(imgResp.body) : std::string{});
+                // Bounded fetch (H-3): never buffer an unbounded body on the
+                // word of a user-supplied URL. HEAD first: a declared length
+                // over the cap (or any inconclusive HEAD) must not reach a
+                // full GET. Inconclusive HEAD falls back to a capped range
+                // probe; only a provably-small object (short range body)
+                // proceeds, and a full GET's size is still re-checked below.
+                const auto headResp = http_->head(imageUrl, 8L);
+                if (headResp.code == 200 && headResp.contentLength >= 0) {
+                    if (headResp.contentLength == 0 ||
+                        static_cast<size_t>(headResp.contentLength) > kMaxModerationImageBytes)
+                        return std::make_pair(false, std::string{});
+                    const auto imgResp = http_->get(imageUrl, "", 8L);
+                    const bool ok = imgResp.code == 200 && !imgResp.body.empty() &&
+                        imgResp.body.size() <= kMaxModerationImageBytes;
+                    return std::make_pair(ok, ok ? base64Encode(imgResp.body) : std::string{});
+                }
+                const auto probe = http_->getRange(imageUrl, 0, 4095, 8L);
+                const bool small = (probe.code == 200 || probe.code == 206) &&
+                    !probe.body.empty() && probe.body.size() < 4096;
+                return std::make_pair(small, small ? base64Encode(probe.body) : std::string{});
             }));
         }
         ::utils::JsonBuilder reqB;
@@ -373,7 +418,17 @@ ModerationResult AiService::moderateImages(const std::vector<std::string>& image
             .key("contents").beginArr().beginObj().strField("role", "user")
             .key("parts").beginArr().beginObj().strField("text", userPrompt).endObj();
         for (size_t idx = 0; idx < imageUrls.size(); ++idx) {
-            const auto [ok, b64] = fetched[idx].get();
+            bool ok = false;
+            std::string b64;
+            try {
+                auto fetchedOne = fetched[idx].get();
+                ok = fetchedOne.first;
+                b64 = std::move(fetchedOne.second);
+            } catch (...) {
+                r.providerFailed = true;
+                r.reason = "failed to fetch moderation image";
+                return r;
+            }
             if (!ok) {
                 r.providerFailed = true;
                 r.reason = "failed to fetch moderation image";
@@ -390,7 +445,6 @@ ModerationResult AiService::moderateImages(const std::vector<std::string>& image
             "Content-Type: application/json",
             "x-goog-api-key: " + geminiKey
         };
-        ::utils::CircuitBreaker::ProbeGuard probe(visionBreaker);
         const auto resp = http_->postJsonWithHeaders(url, reqBody, headers, std::max<long>(timeoutSeconds, 20));
         if (resp.code != 200) {
             LOG_WARN << "Gemini visual moderation failed: HTTP " << resp.code << " err=" << resp.error
@@ -403,41 +457,41 @@ ModerationResult AiService::moderateImages(const std::vector<std::string>& image
             r.reason = "visual moderation service unavailable — try later";
             return r;
         }
-        Json::Value response;
-        if (!utils::parseFast(resp.body, response)) {
+        const auto response = ::utils::JsonIn::parse(resp.body);
+        if (!response) {
             visionBreaker.onFailure();
             probe.dismiss();
             r.providerFailed = true;
             r.reason = "visual moderation returned invalid response";
             return r;
         }
-        content = extractGeminiContent(response);
+        content = extractGeminiContent(*response);
         const auto jsonStart = content.find('{');
         const auto jsonEnd = content.rfind('}');
         if (jsonStart != std::string::npos && jsonEnd != std::string::npos && jsonEnd > jsonStart)
             content = content.substr(jsonStart, jsonEnd - jsonStart + 1);
-        Json::Value output;
-        if (!utils::parseFast(content, output) || !output.isObject() ||
-            !output.isMember("is_safe") || !output["is_safe"].isBool()) {
+        const auto output = ::utils::JsonIn::parse(content);
+        if (!output || !output->isObject() ||
+            !output->isMember("is_safe") || !(*output)["is_safe"].isBool()) {
             visionBreaker.onFailure();
             probe.dismiss();
             r.providerFailed = true;
             r.reason = "visual moderation output invalid";
             return r;
         }
-        r.isSafe = output["is_safe"].asBool();
-        r.confidenceScore = 0.8f;
-        r.reason = ::utils::truncateUtf8(sanitizeUntrusted(output.get("reason", "").asString(), 500), 500);
+        r.isSafe = (*output)["is_safe"].asBool();
+        r.reason = ::utils::truncateUtf8(sanitizeUntrusted(strMemberOrEmpty(*output, "reason"), 500), 500);
         if (!r.isSafe && r.reason.empty()) r.reason = "visual_content_policy_violation";
-        if (output.isMember("confidence_score") && output["confidence_score"].isNumeric()) {
-            const double confidence = output["confidence_score"].asDouble();
+        if (output->isMember("confidence_score") && (*output)["confidence_score"].isNumeric()) {
+            const double confidence = (*output)["confidence_score"].asDouble();
             if (std::isfinite(confidence)) r.confidenceScore = static_cast<float>(std::clamp(confidence, 0.0, 1.0));
         }
-        const Json::Value& violations = output["violations"];
+        const auto violations = (*output)["violations"];
         if (violations.isArray()) {
-            for (Json::ArrayIndex i = 0; i < violations.size() && r.violations.size() < 8; ++i) {
-                if (!violations[i].isString()) continue;
-                const std::string value = ::utils::truncateUtf8(sanitizeUntrusted(violations[i].asString(), 200), 200);
+            for (std::size_t i = 0; i < violations.size() && r.violations.size() < 8; ++i) {
+                const auto violation = violations[static_cast<int>(i)];
+                if (!violation.isString()) continue;
+                const std::string value = ::utils::truncateUtf8(sanitizeUntrusted(violation.asString(), 200), 200);
                 if (!value.empty() && std::find(r.violations.begin(), r.violations.end(), value) == r.violations.end())
                     r.violations.push_back(value);
             }
@@ -464,6 +518,15 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
         r.reason = "video moderation unavailable - no provider";
         return r;
     }
+    // Breaker gate BEFORE reading/fetching up to 10MB: when the provider is
+    // down there is no point spending worker time and I/O on the payload.
+    static ::utils::CircuitBreaker videoBreaker(3, std::chrono::seconds(60));
+    if (!videoBreaker.allow()) {
+        r.providerFailed = true;
+        r.reason = "video moderation service unavailable - try later";
+        return r;
+    }
+    ::utils::CircuitBreaker::ProbeGuard probe(videoBreaker);
     // The video is sent inline (base64 expands by 4/3), so cap the raw bytes
     // well below Gemini's request limit. The client compresses before upload.
     constexpr std::size_t kMaxVideoBytes = 10u * 1024u * 1024u;
@@ -492,28 +555,45 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
             }
         }
     }
-    if (!haveVideo && (videoUrlOrPath.rfind("https://", 0) == 0 || videoUrlOrPath.rfind("http://", 0) == 0)) {
-        const auto fetched = http_->get(videoUrlOrPath, "", 20L);
-        if (fetched.code == 200 && !fetched.body.empty()) {
-            if (fetched.body.size() > kMaxVideoBytes) {
+    // SSRF guard (parity with moderateImages): only https URLs on the
+    // configured public-media hosts may be fetched server-side. Plain http
+    // and arbitrary hosts (loopback/private/metadata) are never fetched.
+    if (!haveVideo && videoUrlOrPath.rfind("https://", 0) == 0 &&
+        ::utils::MediaCleanup::isAllowedPublicMediaUrl(videoUrlOrPath, false)) {
+        // Bounded fetch (H-3), as in moderateImages: HEAD declares the size
+        // before any body is buffered; inconclusive HEAD falls back to a
+        // capped range probe and only a provably-small object proceeds.
+        const auto headResp = http_->head(videoUrlOrPath, 20L);
+        if (headResp.code == 200 && headResp.contentLength >= 0) {
+            if (static_cast<size_t>(headResp.contentLength) > kMaxVideoBytes) {
                 r.isSafe = false;
                 r.reason = "video_too_large_for_moderation";
                 return r;
             }
-            videoBytes = fetched.body;
-            haveVideo = true;
+            const auto fetched = http_->get(videoUrlOrPath, "", 20L);
+            if (fetched.code == 200 && !fetched.body.empty()) {
+                if (fetched.body.size() > kMaxVideoBytes) {
+                    r.isSafe = false;
+                    r.reason = "video_too_large_for_moderation";
+                    return r;
+                }
+                videoBytes = fetched.body;
+                haveVideo = true;
+            }
+        } else {
+            const auto probe = http_->getRange(videoUrlOrPath, 0, 4095, 20L);
+            if ((probe.code == 200 || probe.code == 206) && !probe.body.empty() &&
+                probe.body.size() < 4096) {
+                videoBytes = probe.body;
+                haveVideo = true;
+            }
+            // Otherwise the size is unprovable within the cap: leave
+            // haveVideo false so the caller fails closed (providerFailed).
         }
     }
     if (!haveVideo) {
         r.providerFailed = true;
         r.reason = "video not found or unreadable";
-        return r;
-    }
-
-    static ::utils::CircuitBreaker videoBreaker(3, std::chrono::seconds(60));
-    if (!videoBreaker.allow()) {
-        r.providerFailed = true;
-        r.reason = "video moderation service unavailable - try later";
         return r;
     }
 
@@ -536,7 +616,7 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
 
     // Cheapest current model by default (quota-friendly). If it rejects video,
     // set GEMINI_VIDEO_MODERATION_MODEL to a video-capable model.
-    const std::string gemModel = getEnvStr("GEMINI_VIDEO_MODERATION_MODEL", "gemini-3.5-flash-lite");
+    const std::string gemModel = validModelOr("GEMINI_VIDEO_MODERATION_MODEL", "gemini-3.5-flash-lite");
     const std::string url = "https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent";
 
     ::utils::JsonBuilder reqB;
@@ -554,7 +634,6 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
         "Content-Type: application/json",
         "x-goog-api-key: " + geminiKey
     };
-    ::utils::CircuitBreaker::ProbeGuard probe(videoBreaker);
     const auto resp = http_->postJsonWithHeaders(url, reqBody, headers, std::max<long>(timeoutSeconds, 20));
     if (resp.code != 200) {
         LOG_WARN << "Gemini video moderation failed: HTTP " << resp.code << " model=" << gemModel;
@@ -566,41 +645,41 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
         r.reason = "video moderation service unavailable - try later";
         return r;
     }
-    Json::Value response;
-    if (!utils::parseFast(resp.body, response)) {
+    const auto response = ::utils::JsonIn::parse(resp.body);
+    if (!response) {
         videoBreaker.onFailure();
         probe.dismiss();
         r.providerFailed = true;
         r.reason = "video moderation returned invalid response";
         return r;
     }
-    std::string content = extractGeminiContent(response);
+    std::string content = extractGeminiContent(*response);
     const auto jsonStart = content.find('{');
     const auto jsonEnd = content.rfind('}');
     if (jsonStart != std::string::npos && jsonEnd != std::string::npos && jsonEnd > jsonStart)
         content = content.substr(jsonStart, jsonEnd - jsonStart + 1);
-    Json::Value output;
-    if (!utils::parseFast(content, output) || !output.isObject() ||
-        !output.isMember("is_safe") || !output["is_safe"].isBool()) {
+    const auto output = ::utils::JsonIn::parse(content);
+    if (!output || !output->isObject() ||
+        !output->isMember("is_safe") || !(*output)["is_safe"].isBool()) {
         videoBreaker.onFailure();
         probe.dismiss();
         r.providerFailed = true;
         r.reason = "video moderation output invalid";
         return r;
     }
-    r.isSafe = output["is_safe"].asBool();
-    r.confidenceScore = 0.8f;
-    r.reason = ::utils::truncateUtf8(sanitizeUntrusted(output.get("reason", "").asString(), 500), 500);
+    r.isSafe = (*output)["is_safe"].asBool();
+    r.reason = ::utils::truncateUtf8(sanitizeUntrusted(strMemberOrEmpty(*output, "reason"), 500), 500);
     if (!r.isSafe && r.reason.empty()) r.reason = "video_content_policy_violation";
-    if (output.isMember("confidence_score") && output["confidence_score"].isNumeric()) {
-        const double confidence = output["confidence_score"].asDouble();
+    if (output->isMember("confidence_score") && (*output)["confidence_score"].isNumeric()) {
+        const double confidence = (*output)["confidence_score"].asDouble();
         if (std::isfinite(confidence)) r.confidenceScore = static_cast<float>(std::clamp(confidence, 0.0, 1.0));
     }
-    const Json::Value& violations = output["violations"];
+    const auto violations = (*output)["violations"];
     if (violations.isArray()) {
-        for (Json::ArrayIndex i = 0; i < violations.size() && r.violations.size() < 8; ++i) {
-            if (!violations[i].isString()) continue;
-            const std::string value = ::utils::truncateUtf8(sanitizeUntrusted(violations[i].asString(), 200), 200);
+        for (std::size_t i = 0; i < violations.size() && r.violations.size() < 8; ++i) {
+            const auto violation = violations[static_cast<int>(i)];
+            if (!violation.isString()) continue;
+            const std::string value = ::utils::truncateUtf8(sanitizeUntrusted(violation.asString(), 200), 200);
             if (!value.empty() && std::find(r.violations.begin(), r.violations.end(), value) == r.violations.end())
                 r.violations.push_back(value);
         }

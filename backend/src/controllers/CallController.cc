@@ -6,12 +6,10 @@
 #include "../utils/Globals.h"
 #include "../utils/AuthGuard.h"
 #include "../utils/WorkerPools.h"
-#include <json/json.h>
 #include <drogon/utils/Utilities.h>
 #include <algorithm>
 #include <chrono>
 #include <mutex>
-#include <random>
 #include <unordered_map>
 #include <vector>
 #include "../utils/JwtUtil.h"
@@ -40,8 +38,27 @@ public:
         // A large burst of distinct authenticated IDs can otherwise grow this
         // map indefinitely while every entry is still within the 60-second window.
         constexpr std::size_t kMaxTrackedCallers = 25000;
-        if (calls_.find(caller) == calls_.end() && calls_.size() >= kMaxTrackedCallers)
-            return false;
+        if (calls_.find(caller) == calls_.end() && calls_.size() >= kMaxTrackedCallers) {
+            // At cap: sweep expired entries, then evict the single stalest
+            // caller instead of rejecting new callers outright (which let an
+            // attacker with many authenticated IDs lock out every legit new
+            // caller until restart).
+            for (auto it = calls_.begin(); it != calls_.end();) {
+                auto& v = it->second;
+                v.erase(std::remove_if(v.begin(), v.end(), [&](const auto& t) { return now - t > std::chrono::seconds(60); }), v.end());
+                if (v.empty()) it = calls_.erase(it);
+                else ++it;
+            }
+            if (calls_.size() >= kMaxTrackedCallers) {
+                auto stalest = calls_.begin();
+                for (auto it = calls_.begin(); it != calls_.end(); ++it) {
+                    const auto a = stalest->second.empty() ? Clock::time_point{} : stalest->second.back();
+                    const auto b = it->second.empty() ? Clock::time_point{} : it->second.back();
+                    if (b < a) stalest = it;
+                }
+                calls_.erase(stalest);
+            }
+        }
         auto& vec = calls_[caller];
         vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const auto& t) { return now - t > std::chrono::seconds(60); }), vec.end());
         if (vec.size() >= 10) return false;
@@ -54,6 +71,15 @@ private:
     std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> calls_;
 } callInitiateLimiter;
 static std::atomic<int> s_activeRingingCalls{0};
+// Clamped decrement: load-then-subtract races could drive the counter
+// negative (self-healed by the periodic recount, but keep it exact).
+void decActiveRinging() {
+    int current = s_activeRingingCalls.load(std::memory_order_relaxed);
+    while (current > 0) {
+        if (s_activeRingingCalls.compare_exchange_weak(current, current - 1,
+                std::memory_order_relaxed, std::memory_order_relaxed)) break;
+    }
+}
 }
 void CallController::expireStaleRingingCalls() noexcept {
     try {
@@ -102,7 +128,7 @@ void CallController::create(const HttpRequestPtr& req, std::function<void(const 
         [this, req](auto&& workerCb) {
             this->createBlocking(req, std::move(workerCb));
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Heavy);
 }
 void CallController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     auto j = ::utils::JsonIn::parseBody(req);
@@ -144,15 +170,28 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        auto chk = db->execSqlSync("SELECT id FROM merchants WHERE id=$1 AND is_banned=false", calleeId);
-        if (chk.empty()) { auto r = ::utils::jsonError("callee not found"); r->setStatusCode(k404NotFound); cb(r); return; }
-        auto callerChk = db->execSqlSync("SELECT 1 FROM merchants WHERE id=$1 AND is_banned=false", callerId);
-        if (callerChk.empty()) { auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); cb(r); return; }
+        // One round-trip for callee existence (not banned) + caller display
+        // name/avatar. Caller ban/existence already established by
+        // callerActive() above; the empty-result fallback below preserves
+        // the original 404-vs-403 distinction on races.
+        auto parties = db->execSqlSync(
+            "SELECT c.id AS callee_id, COALESCE(p.name,'Caller') AS caller_name, COALESCE(p.avatar_uri,'') AS caller_avatar "
+            "FROM merchants c, merchants p "
+            "WHERE c.id=$1 AND c.is_banned=false AND p.id=$2", calleeId, callerId);
+        if (parties.empty()) {
+            auto calleeOnly = db->execSqlSync("SELECT 1 FROM merchants WHERE id=$1 AND is_banned=false", calleeId);
+            if (calleeOnly.empty()) { auto r = ::utils::jsonError("callee not found"); r->setStatusCode(k404NotFound); cb(r); return; }
+            auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); cb(r); return;
+        }
+        std::string callerName = parties[0]["caller_name"].isNull() ? std::string("Caller") : parties[0]["caller_name"].as<std::string>();
+        if (callerName.empty()) callerName = "Caller";
+        std::string avatar = parties[0]["caller_avatar"].isNull() ? std::string{} : parties[0]["caller_avatar"].as<std::string>();
         std::string channel = "call_" + drogon::utils::getUuid();
         auto res = db->execSqlSync(
             "INSERT INTO calls (channel,caller_id,callee_id,call_type,status,ring_expires_at) "
             "VALUES ($1,$2,$3,$4,'ringing', NOW() + INTERVAL '60 seconds') RETURNING id",
             channel, callerId, calleeId, callType);
+        if (res.empty()) { auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r); return; }
         long long callId = res[0]["id"].as<long long>();
         s_activeRingingCalls.fetch_add(1, std::memory_order_relaxed);
         std::vector<std::string> tokens;
@@ -162,15 +201,8 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
                 std::string t = row["token"].as<std::string>();
                 if (!t.empty()) tokens.push_back(t);
             }
-        } catch (...) {}
-        std::string callerName = "Caller";
-        std::string avatar = "";
-        try {
-            auto uRes = db->execSqlSync("SELECT name,avatar_uri FROM merchants WHERE id=$1", callerId);
-            if (!uRes.empty()) {
-                callerName = uRes[0]["name"].as<std::string>();
-                try { avatar = uRes[0]["avatar_uri"].as<std::string>(); } catch (...) {}
-            }
+        } catch (const std::exception& e) {
+            LOG_WARN << "call_push: token fetch failed for callee=" << calleeId << ": " << e.what();
         } catch (...) {}
         if (!tokens.empty() && g_fcm) {
             long long cid = callId;
@@ -250,7 +282,7 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
             ? db->execSqlSync("UPDATE calls SET status='accepted', accepted_at=COALESCE(accepted_at,NOW()) WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' RETURNING id", std::to_string(callId), userId)
             : db->execSqlSync("UPDATE calls SET status='declined' WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' RETURNING id", std::to_string(callId), userId);
         if (changed.empty()) { auto r = ::utils::jsonError("call_not_ringing"); r->setStatusCode(k409Conflict); cb(r); return; }
-        if (s_activeRingingCalls.load(std::memory_order_relaxed) > 0) s_activeRingingCalls.fetch_sub(1, std::memory_order_relaxed);
+        decActiveRinging();
         std::string callerId = chk[0]["caller_id"].as<std::string>();
         std::string ch = chk[0]["channel"].as<std::string>();
         ::utils::JsonBuilder wsB;
@@ -285,9 +317,8 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
         if (chk[0]["caller_id"].as<std::string>() != userId && chk[0]["callee_id"].as<std::string>() != userId) { auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); cb(r); return; }
         auto changed = db->execSqlSync("UPDATE calls SET status='ended', ended_at=NOW(), duration_seconds=CASE WHEN accepted_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW()-accepted_at))::INTEGER) ELSE NULL END WHERE id=$1::bigint AND status IN ('ringing','accepted') RETURNING id", std::to_string(cid));
         if (changed.empty()) { auto r = ::utils::jsonError("call_already_ended"); r->setStatusCode(k409Conflict); cb(r); return; }
-        if (chk[0]["status"].as<std::string>() == "ringing" &&
-            s_activeRingingCalls.load(std::memory_order_relaxed) > 0) {
-            s_activeRingingCalls.fetch_sub(1, std::memory_order_relaxed);
+        if (chk[0]["status"].as<std::string>() == "ringing") {
+            decActiveRinging();
         }
         {
             std::string callerId = chk[0]["caller_id"].as<std::string>();
@@ -314,7 +345,7 @@ void CallController::history(const HttpRequestPtr& req, std::function<void(const
         [this, req](auto&& workerCb) {
             this->historyBlocking(req, std::move(workerCb));
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Light);
 }
 void CallController::historyBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string auth = req->getHeader("Authorization");

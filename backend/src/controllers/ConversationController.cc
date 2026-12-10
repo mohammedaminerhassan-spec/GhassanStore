@@ -12,7 +12,6 @@
 #include "../utils/Config.h"
 #include <drogon/utils/Utilities.h>
 #include <drogon/orm/DbClient.h>
-#include <json/json.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -50,34 +49,34 @@ long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
-std::string compactJson(const Json::Value& value) {
-    return ::utils::jsonString(value);
+// Stored product/location blobs were validated as objects at ingress, so
+// history/broadcast embed the raw stored string verbatim after a cheap
+// simdjson re-validation -- no value-tree round-trip per row.
+bool isStoredObjectJson(const std::string& raw) {
+    if (raw.empty() || raw.size() > 65536) return false;
+    const auto doc = ::utils::JsonIn::parse(raw);
+    return doc && doc->isObject();
 }
-Json::Value parseProductJson(const std::string& raw) {
-    Json::Value value;
-    if (raw.empty() || raw.size() > 65536) return value;
-    // simdjson instead of jsoncpp's stream parser: this runs for every
-    // product/location message that a page of chat history returns.
-    if (::utils::parseFast(raw, value) && value.isObject()) return value;
-    return Json::Value();
-    }
     std::string truncateUtf8(const std::string& s, size_t maxChars);
-bool extractLocation(const ::utils::JsonIn& src, Json::Value& out) {
+bool extractLocation(const ::utils::JsonIn& src, std::string& out) {
     if (!src.isObject()) return false;
-    Json::Value d;
+    double lat = 0.0, lng = 0.0;
+    std::string address, name;
     try {
-        d["lat"] = src.get("lat", src.get("latitude", 0)).asDouble();
-        d["lng"] = src.get("lng", src.get("longitude", 0)).asDouble();
-        d["address"] = truncateUtf8(src.get("address", "").asString(), 400);
-        d["name"] = truncateUtf8(src.get("name", "").asString(), 120);
+        lat = src.get("lat", src.get("latitude", 0)).asDouble();
+        lng = src.get("lng", src.get("longitude", 0)).asDouble();
+        address = truncateUtf8(src.get("address", "").asString(), 400);
+        name = truncateUtf8(src.get("name", "").asString(), 120);
         } catch (...) {
         return false;
         }
-    const double lat = d["lat"].asDouble();
-    const double lng = d["lng"].asDouble();
     if (!(lat >= -90.0 && lat <= 90.0) || !(lng >= -180.0 && lng <= 180.0)) return false;
-    if (d["address"].asString().empty() && d["name"].asString().empty()) return false;
-    out = d;
+    if (address.empty() && name.empty()) return false;
+    // Sorted key order (address,lat,lng,name) matches the old jsoncpp
+    // compactJson byte output for stored location blobs.
+    ::utils::JsonBuilder b;
+    b.beginObj().strField("address", address).numField("lat", lat).numField("lng", lng).strField("name", name).endObj();
+    out = b.take();
     return true;
     }
 std::string truncateUtf8(const std::string& s, size_t maxChars) {
@@ -99,7 +98,7 @@ void pushChatNotification(const std::string& senderId, const std::string& target
     const bool accepted = ::utils::WorkerPools::notificationPool().enqueue(
         [senderId, targetId, conversationId, preview, cachedSenderName, cachedSenderAvatar]() {
             try {
-                auto db = g_db;
+                auto db = dbClient();
                 if (!db) return;
                 std::string senderName = cachedSenderName.empty() ? senderId : cachedSenderName;
                 std::string senderAvatar = cachedSenderAvatar;
@@ -111,6 +110,8 @@ void pushChatNotification(const std::string& senderId, const std::string& target
                             senderName = sr[0]["name"].as<std::string>();
                             senderAvatar = sr[0]["avatar_uri"].as<std::string>();
                         }
+                    } catch (const std::exception& e) {
+                        LOG_WARN << "pushChatNotification sender lookup failed: " << e.what();
                     } catch (...) {}
                 }
                 ::utils::JsonBuilder exB;
@@ -124,6 +125,8 @@ void pushChatNotification(const std::string& senderId, const std::string& target
                         "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) VALUES ($1,$2,$3,$4,$5,$6)",
                         drogon::utils::getUuid(), targetId, senderName, body, "message",
                         metaB.take());
+                } catch (const std::exception& e) {
+                    LOG_WARN << "pushChatNotification DB insert failed: " << e.what();
                 } catch (...) {}
                 if (!g_fcm) return;
                 std::vector<std::string> tokens;
@@ -135,8 +138,12 @@ void pushChatNotification(const std::string& senderId, const std::string& target
                 }
                 if (!tokens.empty()) {
                     try { g_fcm->sendBatch(tokens, senderName, body, "message", extra); }
-                    catch (...) {}
+                    catch (const std::exception& e) {
+                        LOG_WARN << "pushChatNotification FCM batch threw: " << e.what();
+                    } catch (...) {}
                 }
+            } catch (const std::exception& e) {
+                LOG_WARN << "pushChatNotification failed: " << e.what();
             } catch (...) {}
         });
     if (!accepted)
@@ -185,8 +192,8 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                     "    AND m.conversation_seq > COALESCE(cr.last_read_seq,0)"
                     ") u ON TRUE "
                     "WHERE (c.user1_id=$1 OR c.user2_id=$1) AND COALESCE(o.is_banned,false)=false "
-                    "AND (c.last_message_at,c.id) < ($2::bigint,$3) "
-                    "ORDER BY c.last_message_at DESC, c.id DESC LIMIT $4",
+                    "AND (COALESCE(c.last_message_at,0),c.id) < ($2::bigint,$3) "
+                    "ORDER BY COALESCE(c.last_message_at,0) DESC, c.id DESC LIMIT $4",
                     uid,
                     std::to_string(cursorAt),
                     cursorId,
@@ -205,7 +212,7 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                     "    AND m.conversation_seq > COALESCE(cr.last_read_seq,0)"
                     ") u ON TRUE "
                     "WHERE (c.user1_id=$1 OR c.user2_id=$1) AND COALESCE(o.is_banned,false)=false "
-                    "ORDER BY c.last_message_at DESC, c.id DESC LIMIT $2",
+                    "ORDER BY COALESCE(c.last_message_at,0) DESC, c.id DESC LIMIT $2",
                     uid,
                     std::to_string(limit + 1));
                 ::utils::JsonBuilder out;
@@ -216,12 +223,13 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                     const auto& r = rows[i];
                     long long unread = 0;
                     try { unread = r["unread_count"].as<long long>(); } catch (...) {}
+                    const std::string otherUserId = (uid == r["user1_id"].as<std::string>())
+                        ? r["user2_id"].as<std::string>() : r["user1_id"].as<std::string>();
                     out.beginObj().strField("id", r["id"].as<std::string>())
                        .strField("name", r["other_name"].as<std::string>())
-                       .strField("otherUserId", (uid == r["user1_id"].as<std::string>())
-                            ? r["user2_id"].as<std::string>() : r["user1_id"].as<std::string>())
+                       .strField("otherUserId", otherUserId)
                        .strField("otherUserAvatar", r["other_avatar"].as<std::string>())
-                       .boolField("otherUserOnline", r["is_online"].as<bool>())
+                       .boolField("otherUserOnline", ChatWsController::isUserConnected(otherUserId) || r["is_online"].as<bool>())
                        .strField("lastMessage", r["last_message"].as<std::string>())
                        .strField("time", std::to_string(r["last_message_at"].as<long long>()))
                        .intField("unreadCount", unread < 0 ? 0 : unread).endObj();
@@ -237,7 +245,8 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                 resp->addHeader("X-Next-Cursor", nextCursor);
                 resp->addHeader("X-Has-More", hasMore ? "1" : "0");
                 done(resp);
-            } catch (...) { done(errorResp(k503ServiceUnavailable, "conversation_list_failed")); }
+            } catch (const std::exception& e) { LOG_ERROR << "conversation list failed: " << e.what(); done(errorResp(k503ServiceUnavailable, "conversation_list_failed")); }
+              catch (...) { LOG_ERROR << "conversation list failed: unknown error"; done(errorResp(k503ServiceUnavailable, "conversation_list_failed")); }
         }, std::move(cb));
 }
 void ConversationController::messages(const drogon::HttpRequestPtr& req,
@@ -298,22 +307,18 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                     "SELECT 1 FROM conversations WHERE id=$1 AND (user1_id=$2 OR user2_id=$2)", id, uid);
                 if (access.empty()) { done(errorResp(k403Forbidden, "forbidden")); return; }
                 drogon::orm::Result rows{nullptr};
-                bool descRows = false;
                 if (hasCursor) {
-                    descRows = true;
                     rows = db->execSqlSync(
                         base +
                         " AND (m.conversation_seq, m.id) < ($2::bigint, $3) "
                         "ORDER BY m.conversation_seq DESC, m.id DESC LIMIT $4",
                         id, std::to_string(cursorSeq), cursorMsgId, static_cast<long long>(limit + 1));
                 } else if (legacyOffset) {
-                    descRows = true;
                     rows = db->execSqlSync(
                         base +
                         " ORDER BY m.conversation_seq DESC, m.id DESC LIMIT $2 OFFSET $3",
                         id, static_cast<long long>(limit + 1), static_cast<long long>(offset));
                 } else {
-                    descRows = true;
                     rows = db->execSqlSync(
                         base +
                         " ORDER BY m.conversation_seq DESC, m.id DESC LIMIT $2",
@@ -328,7 +333,7 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                 long long newestSeq = 0;
                 std::string newestId;
                 for (size_t k = 0; k < n; ++k) {
-                    const auto& r = descRows ? rows[n - 1 - k] : rows[k];
+                    const auto& r = rows[n - 1 - k];
                     const long long seq = r["conversation_seq"].as<long long>();
                     out.beginObj().strField("id", r["id"].as<std::string>())
                        .strField("senderId", r["sender_id"].as<std::string>())
@@ -344,11 +349,13 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                        .strField("thumbnailUrl", r["thumbnail_url"].as<std::string>());
                     if (r["message_type"].as<std::string>() == "product" ||
                         r["message_type"].as<std::string>() == "location") {
-                        const auto product = parseProductJson(r["product_json"].as<std::string>());
-                        if (!product.isNull() && product.isObject()) {
-                            const std::string productRaw = ::utils::jsonString(product);
-                            out.rawField("product", productRaw);
+                        const std::string productRaw = r["product_json"].as<std::string>();
+                        if (isStoredObjectJson(productRaw)) {
+                            // Location payloads are emitted ONLY under
+                            // "location": also putting them under "product"
+                            // made Android fabricate an empty product card.
                             if (r["message_type"].as<std::string>() == "location") out.rawField("location", productRaw);
+                            else out.rawField("product", productRaw);
                         }
                     }
                     out.intField("conversation_seq", seq).intField("conversationSeq", seq)
@@ -394,22 +401,22 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     auto body = ::utils::JsonIn::parseBody(req);
     if (!body) { cb(errorResp(k400BadRequest, "invalid_json")); return; }
     auto json = *body;
-    const std::string idem = json.get("idempotency_key", json.get("idempotencyKey", "")).asString();
-    const std::string text = json.get("text", "").asString();
-    const std::string type = json.get("messageType", json.get("message_type", "text")).asString();
-    const std::string media = json.get("mediaUrl", json.get("media_url", "")).asString();
-    const int durationSeconds = ::utils::asIntClamped(json.get("durationSeconds", json.get("duration_seconds", Json::Value())), 0, 0, 86400);
-    const std::string fileName = json.get("fileName", json.get("file_name", "")).asString();
-    const std::string mimeType = json.get("mimeType", json.get("mime_type", "")).asString();
-    const std::string thumbnailUrl = json.get("thumbnailUrl", json.get("thumbnail_url", "")).asString();
+    const std::string idem = json.get("idempotency_key", json.get("idempotencyKey", "")).asStringSafe();
+    const std::string text = json.get("text", "").asStringSafe();
+    const std::string type = json.get("messageType", json.get("message_type", "text")).asStringSafe();
+    const std::string media = json.get("mediaUrl", json.get("media_url", "")).asStringSafe();
+    const int durationSeconds = ::utils::asIntClamped(::utils::firstOf(json, "durationSeconds", "duration_seconds"), 0, 0, 86400);
+    const std::string fileName = json.get("fileName", json.get("file_name", "")).asStringSafe();
+    const std::string mimeType = json.get("mimeType", json.get("mime_type", "")).asStringSafe();
+    const std::string thumbnailUrl = json.get("thumbnailUrl", json.get("thumbnail_url", "")).asStringSafe();
     bool fileSizeOk = true;
-    const long long fileSize = ::utils::asInt64Exact(json.get("fileSize", json.get("file_size", Json::Value())), 0, 0, 16777216, fileSizeOk);
+    const long long fileSize = ::utils::asInt64Exact(::utils::firstOf(json, "fileSize", "file_size"), 0, 0, 16777216, fileSizeOk);
     if (!fileSizeOk) { cb(errorResp(k400BadRequest, "file_too_large")); return; }
     const std::string productJson =
-        (json.isMember("product") && json["product"].isObject()) ? compactJson(json["product"].toValue()) : std::string{};
-    Json::Value locObj;
+        (json.isMember("product") && json["product"].isObject()) ? json["product"].toJsonString() : std::string{};
+    std::string locationJson;
     const bool wantsLocation = (type == "location");
-    if (wantsLocation && !extractLocation(json.isMember("location") ? json["location"] : json, locObj)) {
+    if (wantsLocation && !extractLocation(json.isMember("location") ? json["location"] : json, locationJson)) {
         cb(errorResp(k400BadRequest, "invalid_location"));
         return;
     }
@@ -424,7 +431,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
         return;
     }
     const std::string blobJson =
-        wantsLocation ? compactJson(locObj) : productJson;
+        wantsLocation ? locationJson : productJson;
     auto* replyLoop = drogon::app().getLoop();
     auto continuePersistence = [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
                                 thumbnailUrl, blobJson, replyLoop](std::function<void(const HttpResponsePtr&)>&& workerCb) {
@@ -432,15 +439,18 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
             [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
              thumbnailUrl, blobJson, replyLoop](auto&& done) {
                 if (!::utils::callerActive(uid)) { done(::utils::accountSuspendedResponse()); return; }
-                // Per-user REST send budget (WS has its own path): every REST
-                // text triggers a provider moderation call, so an unbounded
-                // loop would burn quota. 30/min is far above human use.
+                // Per-user chat send budget, shared with the WS path under the
+                // same "chat:mod:" key (single replica: the local pre-gate in
+                // sendMessage and the WS local check share this bucket; Redis
+                // counts REST sends across instances). Every text triggers a
+                // provider moderation call, so an unbounded loop would burn
+                // quota. 30/min is far above human use.
                 {
                     long long hits = 0;
                     // Fail closed on a Redis outage via the local fallback
                     // counter (every REST send triggers a moderation call).
-                    const bool counted = ::utils::RedisCache::instance().incrWithTtl("chat:rest:" + uid, 60, hits)
-                                      || ::utils::RedisCache::instance().incrLocalWithTtl("chat:rest:" + uid, 60, hits);
+                    const bool counted = ::utils::RedisCache::instance().incrWithTtl("chat:mod:" + uid, 60, hits)
+                                      || ::utils::RedisCache::instance().incrLocalWithTtl("chat:mod:" + uid, 60, hits);
                     if (!counted || hits > 30) {
                         done(errorResp(k429TooManyRequests, "rate_limited"));
                         return;
@@ -458,19 +468,22 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                     // A private attachment must be an upload owned by the
                     // sender; otherwise a message could reference somebody
                     // else's private file and grant the sender download access.
-                    if (!::utils::MediaCleanup::ownsPrivateMedia(db, uid, media) ||
+                    // Public URLs must pass the public-media allowlist.
+                    const bool mediaUrlOk = media.empty() || ::utils::MediaCleanup::isPrivateMediaUrl(media) ||
+                                            ::utils::MediaCleanup::isAllowedPublicMediaReference(media, false);
+                    const bool thumbOk = thumbnailUrl.empty() || ::utils::MediaCleanup::isPrivateMediaUrl(thumbnailUrl) ||
+                                         ::utils::MediaCleanup::isAllowedPublicMediaReference(thumbnailUrl, false);
+                    if (!mediaUrlOk || !thumbOk ||
+                        !::utils::MediaCleanup::ownsPrivateMedia(db, uid, media) ||
                         !::utils::MediaCleanup::ownsPrivateMedia(db, uid, thumbnailUrl)) {
                         done(errorResp(k400BadRequest, "invalid_media"));
                         return;
                     }
                     trx = db->newTransaction();
                     if (!trx) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
-                    try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
+                    try { trx->execSqlSync("SET LOCAL statement_timeout='8s'"); } catch (...) {}
                 auto memberRows = trx->execSqlSync(
-                    "SELECT user1_id,user2_id,"
-                    "COALESCE(other_user_name,'') AS peer_name,"
-                    "COALESCE(other_user_avatar,'') AS peer_avatar "
-                    "FROM conversations WHERE id=$1 FOR UPDATE", id);
+                    "SELECT user1_id,user2_id FROM conversations WHERE id=$1 FOR UPDATE", id);
                 if (memberRows.empty()) {
                     try { trx->rollback(); } catch (...) {}
                     done(errorResp(k404NotFound, "conversation_not_found"));
@@ -478,8 +491,6 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 }
                 const auto u1 = memberRows[0]["user1_id"].as<std::string>();
                 const auto u2 = memberRows[0]["user2_id"].as<std::string>();
-                const std::string peerName = memberRows[0]["peer_name"].as<std::string>();
-                const std::string peerAvatar = memberRows[0]["peer_avatar"].as<std::string>();
                 if (uid != u1 && uid != u2) {
                     try { trx->rollback(); } catch (...) {}
                     done(errorResp(k403Forbidden, "forbidden"));
@@ -564,11 +575,9 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                    .intField("durationSeconds", durationSeconds).strField("fileName", fileName)
                    .intField("fileSize", static_cast<long long>(fileSize))
                    .strField("mimeType", mimeType).strField("thumbnailUrl", thumbnailUrl);
-                const auto product = parseProductJson(blobJson);
-                if (!product.isNull() && product.isObject()) {
-                    const std::string productRaw = ::utils::jsonString(product);
-                    out.rawField("product", productRaw);
-                    if (type == "location") out.rawField("location", productRaw);
+                if (isStoredObjectJson(blobJson)) {
+                    if (type == "location") out.rawField("location", blobJson);
+                    else out.rawField("product", blobJson);
                 }
                 out.intField("conversation_seq", seq).intField("createdAt", ts).endObj().endObj();
                 const std::string encoded = out.take();
@@ -593,7 +602,6 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                                              text.empty() ? std::string("\xF0\x9F\x93\x8E مرفق") : text,
                                              std::string(), std::string());
                     }
-                    (void)peerName; (void)peerAvatar;
                 }
                 ::utils::JsonBuilder ack;
                 ack.beginObj().strField("id", msgId).intField("createdAt", ts).boolField("duplicate", duplicate).intField("conversation_seq", seq).endObj();
@@ -613,10 +621,33 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     // skip moderation entirely. Moderate whatever user-controlled text is
     // available (caption, else file name); media ownership is re-checked in
     // the persistence transaction below.
+    // Cheap local pre-moderation gate: the authoritative Redis budget is
+    // checked inside the persistence worker, but moderation (provider spend)
+    // happens before that. This per-instance counter sheds floods before any
+    // provider call; the worker check remains the global authority.
+    {
+        long long preHits = 0;
+        if (!::utils::RedisCache::instance().incrLocalWithTtl("chat:mod:" + uid, 60, preHits) || preHits > 30) {
+            cb(errorResp(k429TooManyRequests, "rate_limited"));
+            return;
+        }
+    }
     const std::string modText = !text.empty() ? text : fileName;
+    if (!g_ai && !modText.empty()) {
+        // No AiService constructed at all: same fail-closed semantics as a
+        // provider failure (mirrors Social comments), unless the permissive
+        // escape hatch is explicitly on. Previously this skipped moderation
+        // and persisted the message unmoderated.
+        if (!::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
+            cb(errorResp(k503ServiceUnavailable, "moderation_unavailable"));
+            return;
+        }
+        continuePersistence(std::move(cb));
+        return;
+    }
     if (g_ai && !modText.empty()) {
         auto cbHolder = std::make_shared<std::function<void(const HttpResponsePtr&)>>(std::move(cb));
-        const bool queued = ::utils::moderateOnPoolAsync(
+        ::utils::moderateOnPoolAsync(
             "رسالة", "", modText, "ar", 4,
             [continuePersistence, cbHolder](services::ModerationResult mod) mutable {
                 if (mod.providerFailed) {
@@ -630,13 +661,8 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 }
                 if (*cbHolder) continuePersistence(std::move(*cbHolder));
             });
-        if (!queued) {
-            if (::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
-                if (*cbHolder) continuePersistence(std::move(*cbHolder));
-            } else {
-                if (*cbHolder) (*cbHolder)(errorResp(k503ServiceUnavailable, "moderation_unavailable"));
-            }
-        }
+        // moderateOnPoolAsync guarantees exactly one callback invocation
+        // (inline on saturation/null provider); no second handling here.
     } else {
         continuePersistence(std::move(cb));
     }
@@ -695,7 +721,7 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                 const std::string b = std::max(uid, userId);
                 auto trx = db->newTransaction();
                 if (!trx) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
-                try { trx->execSqlSync("SET LOCAL statement_timeout='15s'"); } catch (...) {}
+                try { trx->execSqlSync("SET LOCAL statement_timeout='8s'"); } catch (...) {}
                 std::string conv;
                 try {
                     conv = drogon::utils::getUuid();
@@ -734,7 +760,7 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                 out.beginObj().strField("conversationId", conv).strField("otherUserId", userId)
                    .strField("otherUserName", target[0]["name"].as<std::string>())
                    .strField("otherUserAvatar", target[0]["avatar_uri"].as<std::string>())
-                   .boolField("otherUserOnline", false).endObj();
+                   .boolField("otherUserOnline", ChatWsController::isUserConnected(userId)).endObj();
                 done(::utils::jsonResponse(std::move(out)));
             } catch (...) { done(errorResp(k503ServiceUnavailable, "conversation_create_failed")); }
         }, std::move(cb));

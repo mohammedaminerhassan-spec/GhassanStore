@@ -22,13 +22,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.example.ui.state.userErrorString
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
     application: Application,
     private val merchantRepository: MerchantRepositoryInterface,
     private val shopRepository: ShopRepository,
     private val secureStorage: SecureStorage,
-    private val aiApiService: com.example.data.ai.remote.AiApiService
+    private val aiApiService: com.example.data.ai.remote.AiApiService,
+    private val payPalRepository: com.example.domain.repository.PayPalRepository
 ) : AndroidViewModel(application) {
     private val _currentProfile = MutableStateFlow<MerchantEntity?>(null)
     val currentProfile: StateFlow<MerchantEntity?> = _currentProfile.asStateFlow()
@@ -57,10 +59,20 @@ class ProfileViewModel @Inject constructor(
     val isProfileLoading: StateFlow<Boolean> = _isProfileLoading.asStateFlow()
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
-    private val _isPremium = MutableStateFlow(secureStorage.getBoolean(StorageKeys.IS_PREMIUM, false))
+    // Premium single source (H10): session entity + server status below —
+    // never device prefs (stale across accounts/devices).
+    private val _isPremium = MutableStateFlow(false)
     val isPremium: StateFlow<Boolean> = _isPremium.asStateFlow()
-    private val _subscriptionPlan = MutableStateFlow(secureStorage.getString(StorageKeys.SUBSCRIPTION_PLAN, "") ?: "")
+    private val _subscriptionPlan = MutableStateFlow("")
     val subscriptionPlan: StateFlow<String> = _subscriptionPlan.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            shopRepository.currentUser.collect { user ->
+                _isPremium.value = user?.hasSubscription == true
+            }
+        }
+    }
     val subscriptionTier: StateFlow<com.example.domain.model.SubscriptionTier> = combine(_isPremium, _subscriptionPlan) { premium, plan ->
         com.example.domain.model.SubscriptionManager.getTier(premium, plan)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.domain.model.SubscriptionTier.FREE)
@@ -71,18 +83,24 @@ class ProfileViewModel @Inject constructor(
             try {
                 when (val result = merchantRepository.getMerchantProfile(userId)) {
                     is Result.Success -> _currentProfile.value = result.data
-                    is Result.Error -> _error.value = result.error.message
+                    is Result.Error -> _error.value = userErrorString(result.error)
                     else -> {}
                 }
                 try {
                     val active = shopRepository.checkPremiumStatus(userId)
                     _isPremium.value = active
-                    try { secureStorage.putBoolean(StorageKeys.IS_PREMIUM, active) } catch (_: Exception) {}
+                    // Plan id comes from the server status (same source as
+                    // ShopPayPalController), not from local prefs.
+                    val status = payPalRepository.getSubscriptionStatus()
+                    if (status is Result.Success) {
+                        _isPremium.value = status.data.active
+                        _subscriptionPlan.value = status.data.planId
+                    }
                 } catch (_: Exception) { }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _error.value = e.message
+                _error.value = userErrorString(e)
             } finally {
                 _isLoading.value = false
             }
@@ -115,13 +133,11 @@ class ProfileViewModel @Inject constructor(
         _visitingProducts.value = emptyList()
         _visitingReels.value = emptyList()
         _isProfileLoading.value = true
-        _isPremium.value = secureStorage.getBoolean(StorageKeys.IS_PREMIUM, false)
-        _subscriptionPlan.value = secureStorage.getString(StorageKeys.SUBSCRIPTION_PLAN, "") ?: ""
         profileJob = viewModelScope.launch {
             val profileResult = merchantRepository.getMerchantProfile(merchantId)
             when (profileResult) {
                 is Result.Success -> _visitingProfile.value = profileResult.data
-                is Result.Error -> _error.value = profileResult.error.message
+                is Result.Error -> _error.value = userErrorString(profileResult.error)
                 else -> {}
             }
             _isProfileLoading.value = false
@@ -335,13 +351,13 @@ class ProfileViewModel @Inject constructor(
             try {
                 when (val result = merchantRepository.updateProfile(name, phone, avatar, cover)) {
                     is Result.Success -> { _currentProfile.value = result.data; ok = true }
-                    is Result.Error -> _error.value = result.error.message
+                    is Result.Error -> _error.value = userErrorString(result.error)
                     else -> {}
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _error.value = e.message
+                _error.value = userErrorString(e)
             }
             _isLoading.value = false
             onDone?.invoke(ok)
@@ -356,7 +372,7 @@ class ProfileViewModel @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _error.value = e.message
+                _error.value = userErrorString(e)
             } finally {
                 // Always reset the spinner and answer, or the caller's button
                 // stays disabled forever after one failure.

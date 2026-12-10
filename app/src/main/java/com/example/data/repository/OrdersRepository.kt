@@ -35,7 +35,6 @@ class OrdersRepository @Inject constructor(
     private val _orders = MutableStateFlow<List<Order>>(emptyList())
     val orders: StateFlow<List<Order>> = _orders.asStateFlow()
     private val loaded = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val pendingAdds = java.util.concurrent.ConcurrentLinkedQueue<Order>()
     private val stateLock = Any()
     private fun ownerKey(owner: String = currentOwnerKey()): String = "${KEY_PREFIX}${owner}"
     private fun currentOwnerKey(): String =
@@ -47,7 +46,6 @@ class OrdersRepository @Inject constructor(
         synchronized(stateLock) {
             if (loaded.get() && loadedOwner == owner) return
             val persisted = loadOrders(owner)
-            pendingAdds.clear()
             loadedOwner = owner
             loaded.set(true)
             _orders.value = persisted
@@ -94,7 +92,7 @@ class OrdersRepository @Inject constructor(
     private fun persist(orders: List<Order>, owner: String = currentOwnerKey()) {
         try {
             val arr = org.json.JSONArray()
-            for (o in orders.take(200)) {
+            for (o in orders.take(MAX_ORDERS)) {
                 val p = org.json.JSONObject()
                     .put("id", o.product.id)
                     .put("title", o.product.title)
@@ -223,7 +221,11 @@ class OrdersRepository @Inject constructor(
                     existing.body()?.order?.takeIf { it.id.isNotBlank() }?.let { return it }
                 }
             }
-            throw IllegalStateException("order_submit_http_${response.code()}")
+            val serverCode = parseErrorCode(response)
+            throw IllegalStateException(
+                if (serverCode.isBlank()) "order_submit_http_${response.code()}"
+                else "order_submit_http_${response.code()}:$serverCode"
+            )
         }
         return response.body()?.order?.takeIf { it.id.isNotBlank() }
             ?: throw IllegalStateException("order_response_missing")
@@ -249,7 +251,9 @@ class OrdersRepository @Inject constructor(
                     quantity = qty,
                     status = if (orderApi == null && !requireServer) "pending" else "pending_sync",
                     clientToken = retryToken.orEmpty()
-                ).also { _orders.value = listOf(it) + _orders.value }
+                // M5: cap at insertion so memory never holds orders that the
+                // 200-row persist cap would silently drop on process death.
+                ).also { _orders.value = (listOf(it) + _orders.value).take(MAX_ORDERS) }
             }
             persistInBackground(owner)
             val api = orderApi ?: return@withContext if (requireServer) {
@@ -295,7 +299,7 @@ class OrdersRepository @Inject constructor(
             status = if (orderApi == null) "pending" else "pending_sync"
         )
         synchronized(stateLock) {
-            _orders.value = listOf(order) + _orders.value
+            _orders.value = (listOf(order) + _orders.value).take(MAX_ORDERS)
         }
         persistInBackground(owner)
         if (orderApi == null) return
@@ -342,6 +346,11 @@ class OrdersRepository @Inject constructor(
         // restored stock on cancellation and other devices never saw it.
         val api = orderApi ?: return
         if (orderId.startsWith("local_") || orderId.startsWith("pending_")) return
+        // A pending_sync order has no server row yet: pushing a status PUT
+        // with the client UUID 404s and the rollback below reverts the local
+        // change. flushPendingSync creates the row first; only then do
+        // transitions belong on the server.
+        if (previousStatus == "pending_sync") return
         val previous = previousStatus
         appScope.launch(Dispatchers.IO) {
             val ok = try {
@@ -364,13 +373,58 @@ class OrdersRepository @Inject constructor(
     fun clearAll() {
         val owner = currentOwnerKey()
         synchronized(stateLock) {
-            pendingAdds.clear()
             loadedOwner = owner
             loaded.set(true)
             _orders.value = emptyList()
         }
         persistInBackground(owner)
     }
+    private val flushMutex = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Retry every locally-queued pending_sync order against the server.
+     * Orders placed offline (or whose submit response was lost) previously
+     * stayed pending_sync forever — nothing ever retried them. The local id
+     * doubles as the server idempotency key, so a retry after an ambiguous
+     * failure dedupes instead of double-ordering.
+     */
+    suspend fun flushPendingSync(): Int = withContext(Dispatchers.IO) {
+        if (orderApi == null) return@withContext 0
+        if (!flushMutex.tryLock()) return@withContext 0
+        try {
+            val owner = currentOwnerKey()
+            switchAccount(owner)
+            val pending = synchronized(stateLock) { _orders.value.filter { it.status == "pending_sync" } }
+            var flushed = 0
+            for (local in pending) {
+                if (local.product.id.isBlank()) continue
+                val server = try {
+                    placeServerOrder(local.product.id, local.quantity, local.id)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                synchronized(stateLock) {
+                    val base = if (loadedOwner == owner) _orders.value else loadOrders(owner)
+                    val next = base.map {
+                        if (it.id == local.id) it.copy(
+                            id = server.id,
+                            status = normalizeServerStatus(server.status),
+                            createdAt = parseCreatedAt(server.createdAt, it.createdAt)
+                        ) else it
+                    }
+                    if (loadedOwner == owner) _orders.value = next
+                }
+                flushed++
+            }
+            if (flushed > 0) persistInBackground(owner)
+            flushed
+        } finally {
+            flushMutex.unlock()
+        }
+    }
+
     suspend fun refreshOrders(): Boolean {
         val api = orderApi ?: return false
         val owner = currentOwnerKey()
@@ -395,9 +449,12 @@ class OrdersRepository @Inject constructor(
                     )
                     if (index >= 0) next[index] = serverOrder else next.add(serverOrder)
                 }
-                _orders.value = next.distinctBy { it.id }.sortedByDescending { it.createdAt }.take(200)
+                _orders.value = next.distinctBy { it.id }.sortedByDescending { it.createdAt }.take(MAX_ORDERS)
             }
             persistInBackground(owner)
+            // Opportunistically retry offline-queued orders now that the
+            // server listing succeeded (connectivity is back by definition).
+            flushPendingSync()
             return true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -406,6 +463,7 @@ class OrdersRepository @Inject constructor(
     fun getOrdersCount(): Int = _orders.value.size
     companion object {
         private const val KEY_PREFIX = "orders_json_"
+        const val MAX_ORDERS = 200
         private val SERVER_TIMESTAMP = Regex(
             """^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2})(?::?(\d{2}))?)?$"""
         )

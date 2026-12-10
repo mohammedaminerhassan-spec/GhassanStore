@@ -1,7 +1,6 @@
 #include "ReelController.h"
 #include <drogon/drogon.h>
 #include "../utils/RequestOffload.h"
-#include <json/json.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -34,6 +33,7 @@ const char* const kReelSelect =
     "COALESCE(r.width,0) AS width,COALESCE(r.height,0) AS height,"
     "r.views_count,r.likes_count,r.comments_count,r.merchant_id,r.merchant_name,"
     "COALESCE(r.merchant_avatar,'') AS merchant_avatar,"
+    "COALESCE(r.is_visible,true) AS is_visible,"
     "COALESCE(r.moderation_status,'approved') AS moderation_status,"
     "r.date_added,r.created_at "
     "FROM reels r ";
@@ -46,10 +46,11 @@ const char* const kReelDetailCols =
     "COALESCE(width,0) AS width,COALESCE(height,0) AS height,"
     "views_count,likes_count,comments_count,merchant_id,merchant_name,"
     "COALESCE(NULLIF(merchant_avatar,''),COALESCE((SELECT avatar_uri FROM merchants WHERE id = reels.merchant_id),'')) AS merchant_avatar,"
+    "COALESCE(is_visible,true) AS is_visible,"
     "COALESCE(moderation_status,'approved') AS moderation_status,"
     "date_added,created_at FROM reels ";
 // Detail objects are written by appendReelJson below (RowJson streaming,
-// same fields/order as the old Json::Value tree builder).
+// same fields/order as the old tree builder).
 // Direct row -> JSON writer for the reel feed. The detail endpoint keeps
 // using the jsoncpp tree (it serves a single object), but a feed page used to
 // build a tree of thousands of nodes and then serialise it a second time.
@@ -73,7 +74,7 @@ void appendReelJson(std::string& out, const drogon::orm::Row& r) {
     j.intField("duration_seconds", r, "duration_seconds", 0);
     j.intField("width", r, "width", 0);
     j.intField("height", r, "height", 0);
-    j.boolField("is_visible", true);
+    j.boolField("is_visible", r, "is_visible", true);
     j.strField("moderation_status", r, "moderation_status", "approved");
     j.strField("created_at", r, "created_at");
     j.optStrField("merchant_id", r, "merchant_id");
@@ -324,13 +325,12 @@ void scheduleReelModeration(const std::string& id,
                 // clients that cannot sample frames). Requiring EXACTLY three
                 // permanently rejected every such reel. Accept 0..3 frames and
                 // fall back to text-only moderation when there are none.
-                // Parsed with simdjson directly (no Json::Value conversion).
+                // Parsed with simdjson directly (no tree conversion).
                 std::vector<std::string> frames;
                 {
                     bool framesMalformed = false;
                     bool framesNonString = false;
-#ifdef GS_HAVE_SIMDJSON
-                    ::utils::FastDoc frameDoc;
+::utils::FastDoc frameDoc;
                     if (!frameDoc.load(frameJson)) {
                         framesMalformed = true;
                     } else {
@@ -350,18 +350,7 @@ void scheduleReelModeration(const std::string& id,
                             }
                         }
                     }
-#else
-                    Json::Value frameValue;
-                    if (!::utils::parseFast(frameJson, frameValue) || !frameValue.isArray() || frameValue.size() > 3) {
-                        framesMalformed = true;
-                    } else {
-                        frames.reserve(frameValue.size());
-                        for (const auto& value : frameValue) {
-                            if (!value.isString()) { framesNonString = true; break; }
-                            frames.push_back(value.asString());
-                        }
-                    }
-#endif
+
                     if (framesMalformed) {
                         rejectMalformedFrames("invalid_frame_array");
                         return;
@@ -551,7 +540,7 @@ void ReelController::list(const HttpRequestPtr& req, std::function<void(const Ht
                 [this, req](auto&& workerCb) {
                     this->listBlocking(req, std::move(workerCb));
                 },
-                std::move(inner));
+                std::move(inner), ::utils::Governor::Class::Light);
         },
         std::move(cb));
 }
@@ -628,25 +617,26 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
             if (!merchantId.empty()) {
                 res = db->execSqlSync(
                     std::string(kReelSelect) + boundary + " AND r.merchant_id=$3" +
-                    " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit),
-                    cursorDate, cursorId, merchantId);
+                    " ORDER BY r.date_added DESC,r.id DESC LIMIT $4",
+                    cursorDate, cursorId, merchantId, static_cast<long long>(fetchLimit));
             } else {
                 res = db->execSqlSync(
                     std::string(kReelSelect) + boundary +
-                    " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit),
-                    cursorDate, cursorId);
+                    " ORDER BY r.date_added DESC,r.id DESC LIMIT $3",
+                    cursorDate, cursorId, static_cast<long long>(fetchLimit));
             }
         } else {
             const std::string baseWhere = " WHERE r.is_deleted=false AND r.is_visible=true AND r.moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=r.merchant_id AND m.is_banned)";
             if (!merchantId.empty()) {
                 res = db->execSqlSync(
                     std::string(kReelSelect) + baseWhere + " AND r.merchant_id=$1" +
-                    " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit),
-                    merchantId);
+                    " ORDER BY r.date_added DESC,r.id DESC LIMIT $2",
+                    merchantId, static_cast<long long>(fetchLimit));
             } else {
                 res = db->execSqlSync(
                     std::string(kReelSelect) + baseWhere +
-                    " ORDER BY r.date_added DESC,r.id DESC LIMIT " + std::to_string(fetchLimit));
+                    " ORDER BY r.date_added DESC,r.id DESC LIMIT $1",
+                    static_cast<long long>(fetchLimit));
             }
         }
         const bool hasMore = res.size() > static_cast<std::size_t>(limit);
@@ -667,8 +657,12 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         body.push_back(']');
         std::string nextCursor;
         if (hasMore && emitted > 0) {
-            const auto &last = res[static_cast<std::size_t>(limit - 1)];
-            nextCursor = ::utils::JwtUtil::base64UrlEncode(std::to_string(last["date_added"].as<long long>()) + ":" + last["id"].as<std::string>());
+            try {
+                const auto &last = res[static_cast<std::size_t>(limit - 1)];
+                nextCursor = ::utils::JwtUtil::base64UrlEncode(std::to_string(last["date_added"].as<long long>()) + ":" + last["id"].as<std::string>());
+            } catch (...) {
+                nextCursor.clear();
+            }
         }
         std::string cacheVal = packReelListCache(nextCursor, hasMore, emitted, body);
         auto resp = HttpResponse::newHttpResponse();
@@ -733,6 +727,12 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         std::string id = (*j).get("id","").asString();
         if (id.empty()) id = drogon::utils::getUuid();
         if (id.size() > 128) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
+        // Id charset parity with Product create: ids flow into cache keys,
+        // cursors and URLs, so separators/control chars must never be stored.
+        for (char c : id) {
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+            if (!ok) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
+        }
         std::string merchant_id = (*j).get("merchant_id","").asString();
         if (merchant_id.empty()) merchant_id = (*j).get("merchantId","").asString();
         if (merchant_id.empty()) merchant_id = uid;
@@ -784,8 +784,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         const std::string videoExt = ::utils::MediaCleanup::extensionOf(video_uri);
         const bool isVideoReel = videoExt == ".mp4" || videoExt == ".mov" || videoExt == ".webm" ||
                                  videoExt == ".mkv" || videoExt == ".m4v" || videoExt == ".3gp";
-        const char* permEnv = std::getenv("MODERATION_PERMISSIVE_WITHOUT_KEY");
-        const bool permissiveNoKey = permEnv && std::string(permEnv) == "1";
+        const bool permissiveNoKey = ::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY");
         if ((!moderationFrameUrls.empty() || (isVideoReel && !permissiveNoKey)) && moderationFrameUrls.size() != 3) {
             auto r = ::utils::jsonError("exactly_three_unique_moderation_frames_required"); r->setStatusCode(k400BadRequest); cb(r); return;
         }
@@ -858,8 +857,8 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                 const auto ownedFrame = db->execSqlSync(
                     "SELECT 1 FROM media_assets WHERE owner_id=$1 AND deleted_at IS NULL "
                     "AND COALESCE(ref_table,'')='' AND COALESCE(ref_id,'')='' "
-                    "AND ((storage_kind='object' AND public_url=$2) "
-                    "OR (storage_kind='local' AND local_path=$3)) LIMIT 1",
+                    "AND (($2<>'' AND storage_kind='object' AND public_url=$2) "
+                    "OR ($3<>'' AND storage_kind='local' AND local_path=$3)) LIMIT 1",
                     uid, frameUrl, localFramePath);
                 if (ownedFrame.empty()) {
                     auto r = ::utils::jsonError("moderation_frame_not_owned_or_already_attached"); r->setStatusCode(k403Forbidden); cb(r); return;
@@ -867,7 +866,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             }
         }
         if (!product_id.empty()) {
-            auto prow = db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND is_deleted=false", product_id);
+            auto prow = db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned)", product_id);
             if (prow.empty()) {
                 auto r = ::utils::jsonError("product_not_found"); r->setStatusCode(k404NotFound); cb(r); return;
             }
@@ -964,7 +963,7 @@ void ReelController::getOne(const HttpRequestPtr& req, std::function<void(const 
         [this, req, id](auto&& workerCb) {
             this->getOneBlocking(req, std::move(workerCb), id);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Light);
 }
 void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     if (id.empty() || id.size() > 128) {
@@ -982,22 +981,32 @@ void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<voi
             r->setBody(body);
             ::utils::markJson(r);
             r->addHeader("X-Cache", hitVal);
+            r->addHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=30");
             cb(r);
         };
         auto serve404 = [&]() {
             auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); cb(r);
         };
         if (auto c = ::utils::LruCache::instance().getShared(cacheKey)) {
-            if (*c == "__404__") { serve404(); return; }
-            serveDetail(*c, "HIT");
-            return;
+            if (*c == "__404__") {
+                // Authenticated callers may be the owner previewing a pending
+                // reel: fall through to the DB owner check below instead of
+                // serving a stranger's cached 404.
+                if (viewerUid.empty()) { serve404(); return; }
+            } else {
+                serveDetail(*c, "HIT");
+                return;
+            }
         }
         std::string redisBody;
         if (::utils::RedisCache::instance().get(cacheKey, redisBody)) {
             ::utils::LruCache::instance().put(cacheKey, redisBody, 10);
-            if (redisBody == "__404__") { serve404(); return; }
-            serveDetail(redisBody, "HIT-REDIS");
-            return;
+            if (redisBody == "__404__") {
+                if (viewerUid.empty()) { serve404(); return; }
+            } else {
+                serveDetail(redisBody, "HIT-REDIS");
+                return;
+            }
         }
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -1008,12 +1017,15 @@ void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<voi
             auto ores = db->execSqlSync(
                 std::string(kReelDetailCols) + "WHERE id=$1 AND is_deleted=false", id);
             if (!ores.empty() && !ores[0]["merchant_id"].isNull() &&
-                ores[0]["merchant_id"].as<std::string>() == viewerUid) {
+                ores[0]["merchant_id"].as<std::string>() == viewerUid &&
+                ::utils::callerActive(viewerUid)) {
                 std::string body;
                 appendReelJson(body, ores[0]);
                 auto r = HttpResponse::newHttpResponse();
                 r->setBody(std::move(body));
                 ::utils::markJson(r);
+                r->addHeader("Cache-Control", "private, no-store");
+                r->addHeader("X-Cache-Private", "1");
                 cb(r); return;
             }
         }
@@ -1031,6 +1043,7 @@ void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<voi
         resp->setBody(body);
         ::utils::markJson(resp);
         resp->addHeader("X-Cache", "MISS");
+        resp->addHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=30");
         ::utils::LruCache::instance().put(cacheKey, body, 10);
         ::utils::RedisCache::instance().set(cacheKey, body, 10);
         cb(resp);
@@ -1134,6 +1147,17 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
     if (!j) {
         auto r = ::utils::jsonError("invalid json"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
+    // Media fields are immutable via PATCH (replacing video/frames requires
+    // a fresh create + moderation cycle). Reject loudly instead of silently
+    // ignoring them while answering "updated".
+    for (const char* field : {"video_uri", "videoUri", "video_url", "thumbnail_uri", "thumbnailUri",
+                              "audio_uri", "audioUri", "product_id", "productId",
+                              "moderation_frame_urls", "duration_seconds", "width", "height",
+                              "file_size", "language", "media_type", "mime_type"}) {
+        if (j->isMember(field)) {
+            auto r = ::utils::jsonError("media_fields_not_editable"); r->setStatusCode(k400BadRequest); cb(r); return;
+        }
+    }
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -1156,9 +1180,22 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         const bool oldPublishIntent = !chk[0]["moderation_publish_intent"].isNull()
             ? chk[0]["moderation_publish_intent"].as<bool>() : oldIsVisible;
         const bool hasVisibilityField = j->isMember("is_visible") || j->isMember("isVisible");
-        const bool requestedVisibility = j->isMember("is_visible")
-            ? j->get("is_visible", true).asBool()
-            : j->get("isVisible", true).asBool();
+        bool requestedVisibility = oldPublishIntent;
+        if (hasVisibilityField) {
+            const auto vv = j->isMember("is_visible") ? (*j)["is_visible"] : (*j)["isVisible"];
+            if (vv.isBool()) {
+                requestedVisibility = vv.asBool();
+            } else if (vv.isString()) {
+                const std::string s = vv.asString();
+                if (s == "true" || s == "1") requestedVisibility = true;
+                else if (s == "false" || s == "0") requestedVisibility = false;
+                else { auto r = ::utils::jsonError("invalid is_visible"); r->setStatusCode(k400BadRequest); cb(r); return; }
+            } else if (vv.isIntegral()) {
+                requestedVisibility = vv.asInt64() != 0;
+            } else {
+                auto r = ::utils::jsonError("invalid is_visible"); r->setStatusCode(k400BadRequest); cb(r); return;
+            }
+        }
 
         std::string nextTitle = oldTitle;
         std::string nextCategory = oldCategory;
@@ -1272,11 +1309,11 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
     }
 }
 void ReelController::addView(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+    ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req, id](auto&& workerCb) {
             this->addViewBlocking(req, std::move(workerCb), id);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Light);
 }
 void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     std::string auth = req->getHeader("Authorization");
@@ -1301,7 +1338,7 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
                 "SELECT 1 FROM reels WHERE id=$1 AND is_deleted=false AND is_visible=true AND COALESCE(moderation_status,'approved')='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=reels.merchant_id AND m.is_banned) LIMIT 1",
                 id);
             const std::string val = exists.empty() ? "0" : "1";
-            ::utils::LruCache::instance().put(pubKey, val, 30);
+            ::utils::LruCache::instance().put(pubKey, val, 5);
             pubState = val;
         }
         if (*pubState != "1") {

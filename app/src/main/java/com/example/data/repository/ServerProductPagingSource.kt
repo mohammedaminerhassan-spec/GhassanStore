@@ -22,7 +22,14 @@ class ServerProductPagingSource(
                 category = category,
                 merchantId = merchantId
             )
-            if (!res.isSuccessful) return LoadResult.Error(Exception("Server ${res.code()}"))
+            if (!res.isSuccessful) {
+                // Surface the backend's shed hint in the error so Paging
+                // retry/UI copy can back off instead of instant-retrying (H1).
+                val retryAfter = parseRetryAfterSeconds(res.headers())
+                return LoadResult.Error(
+                    Exception("Server ${res.code()}" + if (retryAfter != null) " retry-after=${retryAfter}s" else "")
+                )
+            }
             val dtos = res.body() ?: emptyList()
             val headers = res.headers()
             val nextCursor = (headers["X-Next-Cursor"] ?: headers["x-next-cursor"])?.takeIf { it.isNotBlank() }

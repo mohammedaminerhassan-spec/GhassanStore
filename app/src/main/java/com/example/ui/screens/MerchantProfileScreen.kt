@@ -53,11 +53,11 @@ import kotlinx.coroutines.flow.filter
 @Composable
 fun MerchantProfileScreen(
     merchantId: String,
-    profileViewModel: ProfileViewModel,
+    profileViewModel: ProfileViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     shopViewModel: com.example.ui.viewmodel.ShopViewModel,
     authViewModel: AuthViewModel,
-    productViewModel: ProductViewModel,
-    reelViewModel: ReelViewModel,
+    productViewModel: ProductViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
+    reelViewModel: ReelViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     onBack: () -> Unit = {},
     onNavigateToMessage: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onProductClick: (String) -> Unit = {},
@@ -125,8 +125,12 @@ fun MerchantProfileScreen(
             .distinctBy { it.id }.sortedByDescending { it.dateAdded }
     }
     var selectedSubTab by remember { mutableIntStateOf(0) }
-    val productGridState = rememberLazyGridState()
-    val reelGridState = rememberLazyGridState()
+    val productGridState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver
+    ) { androidx.compose.foundation.lazy.grid.LazyGridState() }
+    val reelGridState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver
+    ) { androidx.compose.foundation.lazy.grid.LazyGridState() }
 
     val followingIds by shopViewModel.followingIds.collectAsStateWithLifecycle()
     val isFollowing = merchantId in followingIds
@@ -153,7 +157,9 @@ fun MerchantProfileScreen(
         }
     }
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("ghassanstore_settings", android.content.Context.MODE_PRIVATE) }
+    // TODO(backend): merchant response_time/payment_info fields do not exist
+    // yet; the response/payment rows used to read device-local prefs (always
+    // "غير محدد" on a visitor's device). Re-add when the server exposes them.
     val verifiedMerchantName = merchant?.name ?: "التاجر المغربي"
     // Bind the badge to the merchant's real verification/subscription state
     // instead of claiming every visited store is a certified seller.
@@ -340,9 +346,7 @@ fun MerchantProfileScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             items(activeProducts, key = { it.id }) { product ->
-                                ProductProfileThumbnail(product = product) {
-                                    onProductClick(product.id)
-                                }
+                                ProductProfileThumbnail(product = product, onClick = { onProductClick(product.id) })
                             }
                         }
                     }
@@ -362,11 +366,12 @@ fun MerchantProfileScreen(
                             items(activeReels, key = { it.id }) { reel ->
                                 ReelProfileThumbnail(
                                     reel = reel,
+                                    showLike = true,
                                     isLiked = reel.id in likedReelIds,
-                                    onLike = { reelViewModel.toggleLike(reel.id, null) }
-                                ) {
-                                    onReelClick(reel.id)
-                                }
+                                    onToggleLike = { reelViewModel.toggleLike(reel.id, null) },
+                                    square = true,
+                                    onClick = { onReelClick(reel.id) }
+                                )
                             }
                         }
                     }
@@ -390,10 +395,6 @@ fun MerchantProfileScreen(
                                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.3f))
                                 val displayPhone = merchant?.phone?.takeIf { it.isNotBlank() } ?: "غير محدد"
                                 StoreInfoRow(Icons.Default.Phone, "رقم الهاتف (واتساب)", displayPhone, Color(0xFF25D366))
-                                val displayResponse = remember(merchant?.id) { prefs.getString("store_response_${merchant?.id}", null) ?: prefs.getString("merchant_response_${merchant?.id}", null) ?: "غير محدد" }
-                                StoreInfoRow(Icons.Default.Schedule, "أوقات الاستجابة", displayResponse, Color(0xFF8B5CF6))
-                                val displayPayment = remember(merchant?.id) { prefs.getString("store_payment_${merchant?.id}", null) ?: prefs.getString("merchant_payment_${merchant?.id}", null) ?: "غير محدد" }
-                                StoreInfoRow(Icons.Default.Payment, "طريقة الدفع", displayPayment, Color(0xFF10B981))
                                 StoreInfoRow(Icons.Default.VerifiedUser, "حالة الحساب", merchantBadgeText, Color(0xFF3B82F6))
                             }
                         }
@@ -426,131 +427,12 @@ private fun RowScope.ProfileTab(icon: androidx.compose.ui.graphics.vector.ImageV
     }
 }
 @Composable
-private fun EmptyTabPlaceholder(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(icon, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(48.dp))
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(text, color = LocalAppColors.current.onSurfaceMuted, fontSize = 14.sp)
-    }
-}
-@Composable
 private fun StoreInfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, tint: Color) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
         Column {
             Text(label, fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted)
             Text(value, fontSize = 13.sp, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Medium)
-        }
-    }
-}
-@Composable
-private fun ProductProfileThumbnail(
-    product: com.example.data.database.ProductEntity,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .aspectRatio(1f)
-            .background(LocalAppColors.current.surfaceVariant)
-            .clickable { onClick() }
-    ) {
-        if (product.logoUri.isBlank() || product.logoUri == "placeholder" || product.logoUri == "logo_store" || product.logoUri == "default_logo") {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF334155)))),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(product.title.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
-            }
-        } else {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(product.logoUri).crossfade(true).size(480, 480).build(),
-                placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                contentDescription = product.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        }
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(4.dp)
-                .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
-                .padding(horizontal = 4.dp, vertical = 2.dp)
-        ) {
-            Text("${product.price.toInt()} ${product.currency}", color = GoldLight, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-@Composable
-private fun ReelProfileThumbnail(
-    reel: com.example.data.database.ReelEntity,
-    isLiked: Boolean,
-    onLike: () -> Unit,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .aspectRatio(1f)
-            .background(LocalAppColors.current.surfaceVariant)
-            .clickable { onClick() }
-    ) {
-        val thumbUrl = reel.thumbnailUri.takeIf { it.isNotBlank() } ?: reel.videoUri
-        if (thumbUrl.isNotBlank()) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(thumbUrl).crossfade(true).size(480, 480).build(),
-                placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else {
-            Box(modifier = Modifier.fillMaxSize().background(Color(0xFF1E293B)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.PlayCircle, contentDescription = null, tint = Color.White.copy(alpha = 0.5f), modifier = Modifier.size(32.dp))
-            }
-        }
-        Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f)))))
-        Column(modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                Icon(Icons.Default.Visibility, null, tint = Color.White, modifier = Modifier.size(11.dp))
-                Text("${reel.viewsCount}", color = Color.White, fontSize = 10.sp)
-            }
-        }
-        IconButton(onClick = onLike, modifier = Modifier.align(Alignment.TopEnd).size(30.dp)) {
-            Icon(
-                if (isLiked) Icons.Filled.Favorite else Icons.Default.FavoriteBorder,
-                "Like", tint = if (isLiked) Color.Red else Color.White
-            )
-        }
-        Box(
-            modifier = Modifier.size(30.dp).align(Alignment.Center).background(Color.Black.copy(alpha = 0.4f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
-        }
-    }
-}
-@Composable
-private fun SkeletonProfileScreen() {
-    Column(
-        modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background).padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        ShimmerPlaceholder(modifier = Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(12.dp)))
-        ShimmerPlaceholder(modifier = Modifier.size(80.dp).clip(CircleShape), shape = RoundedCornerShape(40.dp))
-        ShimmerPlaceholder(modifier = Modifier.size(width = 150.dp, height = 20.dp), shape = RoundedCornerShape(4.dp))
-        ShimmerPlaceholder(modifier = Modifier.size(width = 240.dp, height = 14.dp), shape = RoundedCornerShape(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            ShimmerPlaceholder(modifier = Modifier.weight(1f).height(40.dp), shape = RoundedCornerShape(8.dp))
-            ShimmerPlaceholder(modifier = Modifier.weight(1f).height(40.dp), shape = RoundedCornerShape(8.dp))
-        }
-        Row(horizontalArrangement = Arrangement.SpaceAround, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-            repeat(3) { ShimmerPlaceholder(modifier = Modifier.size(width = 60.dp, height = 30.dp), shape = RoundedCornerShape(4.dp)) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            repeat(3) { ShimmerPlaceholder(modifier = Modifier.weight(1f).height(100.dp), shape = RoundedCornerShape(8.dp)) }
         }
     }
 }

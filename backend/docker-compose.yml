@@ -29,8 +29,8 @@ services:
         max-size: "10m"
         max-file: "3"
     restart: unless-stopped
-    mem_limit: 2G
-    memswap_limit: 2500M
+    mem_limit: 3G
+    memswap_limit: 3500M
     # 0.75 OCPU: Postgres is the second-largest CPU consumer on a 2-OCPU
     # free instance. It gets three quarters of a core so a heavy query
     # cannot take the whole API down, while autovacuum and checkpoints
@@ -39,7 +39,7 @@ services:
     environment:
       POSTGRES_DB: ghassanstore
       POSTGRES_USER: ghassan
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -96,12 +96,14 @@ services:
       - ./database/50_final_index_cleanup.sql:/docker-entrypoint-initdb.d/50-final-index-cleanup.sql:ro
       - ./database/51_product_moderation_claim_lease.sql:/docker-entrypoint-initdb.d/51-product-moderation-claim-lease.sql:ro
       - ./database/52_rating_default_zero.sql:/docker-entrypoint-initdb.d/52-rating-default-zero.sql:ro
+      - ./database/53_audit_hardening.sql:/docker-entrypoint-initdb.d/53-audit-hardening.sql:ro
+      - ./database/54_perf_indexes_cleanup.sql:/docker-entrypoint-initdb.d/54-perf-indexes-cleanup.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
       timeout: 5s
       retries: 15
-    command: ["postgres", "-c", "max_connections=40", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1536MB", "-c", "work_mem=4MB", "-c", "maintenance_work_mem=64MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200", "-c", "checkpoint_completion_target=0.9", "-c", "wal_buffers=16MB", "-c", "autovacuum=on", "-c", "autovacuum_vacuum_scale_factor=0.05", "-c", "autovacuum_analyze_scale_factor=0.02", "-c", "log_min_duration_statement=500", "-c", "idle_in_transaction_session_timeout=30000", "-c", "statement_timeout=30000"]
+    command: ["postgres", "-c", "max_connections=40", "-c", "shared_buffers=768MB", "-c", "effective_cache_size=3072MB", "-c", "work_mem=4MB", "-c", "maintenance_work_mem=64MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200", "-c", "checkpoint_completion_target=0.9", "-c", "wal_buffers=16MB", "-c", "autovacuum=on", "-c", "autovacuum_vacuum_scale_factor=0.05", "-c", "autovacuum_analyze_scale_factor=0.02", "-c", "log_min_duration_statement=500", "-c", "idle_in_transaction_session_timeout=30000", "-c", "statement_timeout=30000"]
   redis:
     image: redis:7.2-alpine
     container_name: ghassanstore_redis
@@ -125,15 +127,15 @@ services:
     restart: unless-stopped
     mem_limit: 512M
     memswap_limit: 600M
-    # Redis is single-threaded for command execution, so a quarter of a core
-    # is already more than it can use; the old 0.5 was budget that the free
-    # 2-OCPU instance cannot spare.
-    cpus: 0.25
+    # Redis is single-threaded for command execution, so half a core is a
+    # ceiling it can actually use under cache/rate-limit load without
+    # starving the backend on the 2-OCPU instance.
+    cpus: 0.5
     deploy:
       resources:
         limits:
           memory: 512M
-          cpus: "0.25"
+          cpus: "0.5"
         reservations:
           memory: 128M
   pgbouncer:
@@ -149,13 +151,13 @@ services:
       DB_HOST: "${DB_HOST:-db}"
       DB_PORT: "${DB_PORT:-5432}"
       DB_USER: "ghassan"
-      DB_PASSWORD: "${POSTGRES_PASSWORD:-postgres}"
+      DB_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
       DB_NAME: "ghassanstore"
       POOL_MODE: "transaction"
       MAX_CLIENT_CONN: "200"
-      DEFAULT_POOL_SIZE: "20"
+      DEFAULT_POOL_SIZE: "15"
       MIN_POOL_SIZE: "5"
-      RESERVE_POOL_SIZE: "5"
+      RESERVE_POOL_SIZE: "3"
       RESERVE_POOL_TIMEOUT: "3"
       SERVER_IDLE_TIMEOUT: "30"
       SERVER_LIFETIME: "3600"
@@ -195,22 +197,29 @@ services:
         max-file: "3"
     # Explicit caps keep memory bounded on small/free VMs. Tune these from
     # .env only after measuring the actual host quota and load-test results.
-    # 1.0 OCPU is half of the 2-OCPU Always Free A1 instance: enough for the
-    # Drogon event loops plus the worker pools, and it leaves the other core
-    # to Postgres and to the occasional `docker compose build` on the same VM.
+    # 1.5 OCPU of the 2-OCPU Always Free A1 instance: production Postgres is
+    # remote (Neon), so no local core needs reserving for it; the remaining
+    # 0.5 OCPU covers nginx (0.5 ceiling) + Redis (0.5 ceiling), both mostly
+    # idle-waiting. Most backend threads block on network RTTs, not CPU.
     mem_limit: ${BACKEND_MEMORY_LIMIT:-2G}
-    cpus: ${BACKEND_CPUS:-1.0}
+    cpus: ${BACKEND_CPUS:-1.5}
     deploy:
       resources:
         limits:
           memory: ${BACKEND_MEMORY_LIMIT:-2G}
-          cpus: "${BACKEND_CPUS:-1.0}"
+          cpus: "${BACKEND_CPUS:-1.5}"
         reservations:
           memory: 256M
           cpus: "0.5"
     depends_on:
       redis:
         condition: service_healthy
+      # Local Postgres only under --profile local-db: wait for it when it is
+      # part of this deployment, but do not fail when DATABASE_URL points at
+      # a managed Postgres (Neon) and the db service is not started at all.
+      db:
+        condition: service_healthy
+        required: false
     environment:
       ENV: "${DEPLOY_ENV:-prod}"
       USE_MIMALLOC: "${USE_MIMALLOC:-ON}"
@@ -221,8 +230,6 @@ services:
       REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
       REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in backend/.env}"
       JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET (64 hex chars) in backend/.env}"
-      NEON_REALTIME_API_URL: "${NEON_REALTIME_API_URL:-}"
-      NEON_REALTIME_SECRET: "${NEON_REALTIME_SECRET:-}"
       NVIDIA_API_KEY: "${NVIDIA_API_KEY:-}"
       NVIDIA_BASE_URL: "${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1/chat/completions}"
       NVIDIA_CHAT_MODEL: "${NVIDIA_CHAT_MODEL:-nvidia/nemotron-3.5-lightning-30b-a3b}"
@@ -265,7 +272,6 @@ services:
       POSTGRES_USER: "${POSTGRES_USER:-ghassan}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
       POSTGRES_SSLMODE: "${POSTGRES_SSLMODE:-require}"
-      DB_POOLED: "${DB_POOLED:-false}"
       REDIS_HOST: "${REDIS_HOST:-redis}"
       REDIS_PORT: "${REDIS_PORT:-6379}"
       REDIS_USERNAME: "${REDIS_USERNAME:-}"
@@ -302,20 +308,22 @@ services:
       # with .env.example. Benchmark login latency on the target VM before overriding.
       PBKDF2_ITERATIONS: "${PBKDF2_ITERATIONS:-600000}"
       CPU_THREADS: "${CPU_THREADS:-1}"
-      CRITICAL_THREADS: "${CRITICAL_THREADS:-2}"
+      CRITICAL_THREADS: "${CRITICAL_THREADS:-3}"
       CALL_THREADS: "${CALL_THREADS:-1}"
       ADMIN_THREADS: "${ADMIN_THREADS:-1}"
       HEALTH_THREADS: "${HEALTH_THREADS:-1}"
-      READ_THREADS: "${READ_THREADS:-4}"
-      CHAT_THREADS: "${CHAT_THREADS:-1}"
-      NOTIF_THREADS: "${NOTIF_THREADS:-2}"
-      MEDIA_THREADS: "${MEDIA_THREADS:-1}"
+      READ_THREADS: "${READ_THREADS:-8}"
+      CHAT_THREADS: "${CHAT_THREADS:-3}"
+      NOTIF_THREADS: "${NOTIF_THREADS:-3}"
+      MEDIA_THREADS: "${MEDIA_THREADS:-3}"
       WEBHOOK_THREADS: "${WEBHOOK_THREADS:-1}"
-      AI_THREADS: "${AI_THREADS:-1}"
-      MODERATION_THREADS: "${MODERATION_THREADS:-1}"
+      AI_THREADS: "${AI_THREADS:-4}"
+      MODERATION_THREADS: "${MODERATION_THREADS:-6}"
       AUTH_THREADS: "${AUTH_THREADS:-2}"
       ANALYTICS_THREADS: "${ANALYTICS_THREADS:-1}"
-      DB_CONNS: "${DB_CONNS:-8}"
+      METRICS_THREADS: "${METRICS_THREADS:-1}"
+      VERIFY_THREADS: "${VERIFY_THREADS:-1}"
+      DB_CONNS: "${DB_CONNS:-16}"
       UPLOAD_DAILY_QUOTA_MB: "${UPLOAD_DAILY_QUOTA_MB:-512}"
       MEDIA_PURGE_RETAIN_DAYS: "${MEDIA_PURGE_RETAIN_DAYS:-7}"
       MEDIA_ORPHAN_GRACE_DAYS: "${MEDIA_ORPHAN_GRACE_DAYS:-1}"
@@ -323,8 +331,8 @@ services:
       # Queue bounds protect RAM: reject excess work rather than retaining thousands of captured requests.
       CPU_QUEUE_CAPACITY: "${CPU_QUEUE_CAPACITY:-128}"
       CRITICAL_QUEUE_CAPACITY: "${CRITICAL_QUEUE_CAPACITY:-64}"
-      READ_QUEUE_CAPACITY: "${READ_QUEUE_CAPACITY:-64}"
-      CHAT_QUEUE_CAPACITY: "${CHAT_QUEUE_CAPACITY:-64}"
+      READ_QUEUE_CAPACITY: "${READ_QUEUE_CAPACITY:-128}"
+      CHAT_QUEUE_CAPACITY: "${CHAT_QUEUE_CAPACITY:-256}"
       NOTIF_QUEUE_CAPACITY: "${NOTIF_QUEUE_CAPACITY:-64}"
       MEDIA_QUEUE_CAPACITY: "${MEDIA_QUEUE_CAPACITY:-16}"
       WEBHOOK_QUEUE_CAPACITY: "${WEBHOOK_QUEUE_CAPACITY:-64}"
@@ -332,13 +340,13 @@ services:
       AUTH_QUEUE_CAPACITY: "${AUTH_QUEUE_CAPACITY:-32}"
       ANALYTICS_QUEUE_CAPACITY: "${ANALYTICS_QUEUE_CAPACITY:-64}"
       METRICS_QUEUE_CAPACITY: "${METRICS_QUEUE_CAPACITY:-64}"
-      MODERATION_QUEUE_CAPACITY: "${MODERATION_QUEUE_CAPACITY:-16}"
+      MODERATION_QUEUE_CAPACITY: "${MODERATION_QUEUE_CAPACITY:-64}"
       ADMIN_QUEUE_CAPACITY: "${ADMIN_QUEUE_CAPACITY:-16}"
       CALL_QUEUE_CAPACITY: "${CALL_QUEUE_CAPACITY:-32}"
       HEALTH_QUEUE_CAPACITY: "${HEALTH_QUEUE_CAPACITY:-8}"
-      GOVERNOR_LIGHT_LIMIT: "${GOVERNOR_LIGHT_LIMIT:-256}"
+      GOVERNOR_LIGHT_LIMIT: "${GOVERNOR_LIGHT_LIMIT:-1024}"
       GOVERNOR_NORMAL_LIMIT: "${GOVERNOR_NORMAL_LIMIT:-64}"
-      GOVERNOR_HEAVY_LIMIT: "${GOVERNOR_HEAVY_LIMIT:-4}"
+      GOVERNOR_HEAVY_LIMIT: "${GOVERNOR_HEAVY_LIMIT:-12}"
       GOVERNOR_BULK_LIMIT: "${GOVERNOR_BULK_LIMIT:-1}"
       # One mimalloc arena per vCPU. The container is limited to 1.5 CPUs, so
       # the mimalloc default of 8 arenas meant eight independent heaps
@@ -372,9 +380,10 @@ services:
         max-file: "3"
     mem_limit: 256M
     memswap_limit: 384M
-    # Nginx only proxies JSON and static files here; TLS is terminated by the
-    # Cloudflare Tunnel, so a quarter core covers it on the free instance.
-    cpus: 0.25
+    # Nginx only proxies JSON and static files here. It shares the host with
+    # the backend; half a core ceiling covers proxying + gzip on the free
+    # instance without starving Drogon.
+    cpus: 0.5
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/api/v1/health/live || exit 1"]
       interval: 15s
@@ -385,10 +394,20 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8088:80"
+      - "${HTTP_BIND:-127.0.0.1}:8088:80"
+      - "${HTTPS_BIND:-127.0.0.1}:8443:443"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - ./uploads:/var/www/uploads:ro
+      - ./certs:/etc/nginx/certs:ro
+      # TLS is opt-in and deliberately NOT mounted by default (nginx would
+      # fail to start without certificates): drop fullchain.pem +
+      # privkey.pem into ./certs, then add this mount via an override:
+      #   - ./nginx-tls.conf:/etc/nginx/conf.d/tls.conf:ro
+      # and set HTTP_BIND/HTTPS_BIND to 0.0.0.0 (or a public interface).
+      # Persist the public-feed proxy cache across container recreations;
+      # without a volume every deploy starts with a cold cache burst.
+      - nginx_cache:/var/cache/nginx/api
     restart: unless-stopped
     ulimits:
       nofile:
@@ -472,3 +491,4 @@ services:
 volumes:
   pgdata:
   redisdata:
+  nginx_cache:

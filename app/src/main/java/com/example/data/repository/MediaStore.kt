@@ -80,6 +80,14 @@ class MediaStore(
             val file = java.io.File(localPath)
             if (!file.exists() || !file.isFile) return@withContext null
             if (file.length() <= 0L) return@withContext null
+            // The backend multipart endpoint caps bodies at 17 MB wire /
+            // 16 MB file: streaming a larger file through it (plus the temp
+            // copy above) can only end in a 413 after burning mobile data.
+            // Fail fast; the direct-to-storage path has no such ceiling.
+            if (file.length() > 16L * 1024L * 1024L) {
+                android.util.Log.w(TAG, "backend fallback upload refused: ${file.length()} bytes > 16MB cap")
+                return@withContext null
+            }
             val baseBody = file.asRequestBody(mimeType.toMediaTypeOrNull())
             val requestFile: okhttp3.RequestBody =
                 if (onProgress != null) CountingRequestBody(baseBody, onProgress) else baseBody
@@ -228,8 +236,13 @@ class MediaStore(
             }
             if (completed != null && !completed!!.isSuccessful &&
                 isTransientUploadFailure(completed!!.code()) && completeAttempts < 3) {
+                // Honor the backend's shed hint (Governor/burst Retry-After)
+                // over the local backoff so a 429/503 does not get retried
+                // inside the window the server just asked us to wait out.
+                val retryAfterMs = parseRetryAfterSeconds(completed!!.headers())
+                    ?.times(1000L) ?: 0L
                 completed = null
-                kotlinx.coroutines.delay(600L * completeAttempts)
+                kotlinx.coroutines.delay(maxOf(600L * completeAttempts, retryAfterMs))
             }
         }
         val completedResp = completed ?: return DirectOutcome.NotAvailable

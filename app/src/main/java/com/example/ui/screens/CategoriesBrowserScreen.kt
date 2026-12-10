@@ -36,6 +36,8 @@ import com.example.core.localization.Localization
 import com.example.core.util.MediaUtils
 import com.example.data.database.ProductEntity
 import com.example.ui.theme.LocalAppColors
+import com.example.ui.components.rememberThumbRequest
+import com.example.ui.components.formatPrice
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ProductViewModel
 import kotlinx.coroutines.delay
@@ -457,7 +459,7 @@ private fun CatalogProductCard(
             ) {
                 if (imageUrl.isNotBlank()) {
                     AsyncImage(
-                        model = imageUrl,
+                        model = rememberThumbRequest(imageUrl, 480),
                         contentDescription = product.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -535,7 +537,7 @@ private fun CatalogProductCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${String.format(java.util.Locale.US, "%.2f", product.price)} ${product.currency}",
+                        text = formatPrice(product.price, product.currency),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.primary

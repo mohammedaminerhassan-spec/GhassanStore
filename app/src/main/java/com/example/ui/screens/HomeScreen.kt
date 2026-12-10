@@ -54,7 +54,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    productViewModel: ProductViewModel,
+    productViewModel: ProductViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     authViewModel: com.example.ui.viewmodel.AuthViewModel,
     onNavigateToChat: () -> Unit,
     onProductClick: (String) -> Unit,
@@ -72,30 +72,16 @@ fun HomeScreen(
     val isRefreshing by productViewModel.isRefreshing.collectAsStateWithLifecycle()
     val orders by ordersViewModel.orders.collectAsStateWithLifecycle()
     val ordersCount = orders.size
-    val serverSearchQuery by productViewModel.searchQuery.collectAsStateWithLifecycle()
-    val bannerContext = LocalContext.current
-    val isOffline by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(bannerContext)) {
-        val cm = bannerContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) { value = false }
-            override fun onLost(network: android.net.Network) {
-                value = !com.example.core.util.ConnectivityUtil.isOnline(bannerContext)
-            }
-        }
-        try {
-            cm.registerDefaultNetworkCallback(cb)
-        } catch (_: Exception) { }
-        awaitDispose {
-            try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
-        }
-    }
+    val isOffline by rememberIsOffline()
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(searchQuery) {
-        delay(300)
-        productViewModel.setSearchQuery(searchQuery)
-        // The search history is recorded on submit / suggestion click, not on
-        // every debounce: typing "ip" -> "iph" -> "ipho" stored three entries.
-    }
+    // NOTE (H2 minimal step): the duplicate server-Paging row that used to
+    // sit above the grid was removed — Room paging (localPagedProducts) is
+    // the single grid source. Search/favorites still filter the bounded
+    // local snapshot (see filteredProducts). DEFERRED: a RemoteMediator
+    // server-paging source so search can page Room by query (needs a
+    // data-layer DAO query `getPagedProductsByQuery(query, category)` +
+    // ProductViewModel.pagedLocalProducts(category, query) overload,
+    // then drive the grid from it whenever searchQuery is non-blank).
     var activeCategory by rememberSaveable { mutableStateOf("الكل") }
     val localProductsFlow = remember(activeCategory) {
         productViewModel.pagedLocalProducts(if (activeCategory == "الكل") "" else activeCategory)
@@ -126,7 +112,9 @@ fun HomeScreen(
     // Infinite scroll: the next page of the feed is requested ONLY when the
     // user scrolls to the end of the list. The catalogue is never pulled in
     // one go.
-    val homeListState = rememberLazyListState()
+    val homeListState = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
     val nearEndOfFeed by remember {
         derivedStateOf {
             val info = homeListState.layoutInfo
@@ -221,51 +209,6 @@ fun HomeScreen(
                     )
                 )
             }
-            if (serverSearchQuery.isNotBlank()) {
-                item {
-                    // Collected only while the server-search row is on screen:
-                    // the pager used to run for every Home visit even with an
-                    // empty query.
-                    val pagedProducts = productViewModel.pagedProducts.collectAsLazyPagingItems()
-                    androidx.compose.foundation.lazy.LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                    ) {
-                        items(pagedProducts.itemCount) { idx ->
-                            val prod = pagedProducts[idx]
-                            if (prod != null) {
-                                ProductItemCard(
-                                    product = prod,
-                                    isFavorite = favoriteProductIds.contains(prod.id),
-                                    onFavoriteToggle = { productViewModel.toggleFavorite(prod.id) },
-                                    onClick = { onProductClick(prod.id) }
-                                )
-                            }
-                        }
-                        when {
-                            pagedProducts.loadState.refresh is androidx.paging.LoadState.Loading ->
-                                item { Box(modifier = Modifier.size(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary) } }
-                            pagedProducts.loadState.refresh is androidx.paging.LoadState.Error ->
-                                item {
-                                    TextButton(onClick = { pagedProducts.retry() }) {
-                                        Text("تعذر التحميل — إعادة المحاولة")
-                                    }
-                                }
-                        }
-                        if (pagedProducts.loadState.append is androidx.paging.LoadState.Loading) {
-                            item { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp)) }
-                        }
-                        if (pagedProducts.loadState.append is androidx.paging.LoadState.Error) {
-                            item {
-                                TextButton(onClick = { pagedProducts.retry() }) {
-                                    Text("تعذر تحميل المزيد — إعادة المحاولة")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             item {
                 HeroBannerCarousel(onBannerClick = { category ->
                     activeCategory = category
@@ -331,10 +274,12 @@ fun HomeScreen(
             if ((isLoading && filteredProducts.isEmpty()) ||
                 (usePagedFeed && localPagedProducts.itemCount == 0 &&
                     localPagedProducts.loadState.refresh is androidx.paging.LoadState.Loading)) {
-                item { ProductSkeletonList() }
+                // ONE skeleton (was row + grid = ~55 shimmer transitions),
+                // all boxes driven by a single shared transition clock.
                 item {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    ProductGridShimmer(count = 6)
+                    ShimmerEffectHost {
+                        ProductGridShimmer(count = 6)
+                    }
                 }
             } else if (usePagedFeed && localPagedProducts.itemCount == 0 &&
                        localPagedProducts.loadState.refresh is androidx.paging.LoadState.Error) {
@@ -628,12 +573,20 @@ private fun BannerCard(banner: BannerData, onClick: () -> Unit) {
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )
+        // Brush gradients are physical: mirror the dark side in RTL so it
+        // stays behind the (start-aligned) text column.
+        val isRtlBanner = androidx.compose.ui.platform.LocalLayoutDirection.current ==
+            androidx.compose.ui.unit.LayoutDirection.Rtl
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
-                        colors = listOf(
+                        colors = if (isRtlBanner) listOf(
+                            Color.Transparent,
+                            Color.Black.copy(alpha = 0.1f),
+                            Color.Black.copy(alpha = 0.5f)
+                        ) else listOf(
                             Color.Black.copy(alpha = 0.5f),
                             Color.Black.copy(alpha = 0.1f),
                             Color.Transparent
@@ -750,7 +703,7 @@ fun HomeAppBar(
             Box(contentAlignment = Alignment.TopEnd) {
                 IconButton(
                     onClick = onOrdersClick,
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         Icons.Default.ShoppingCart,
@@ -779,7 +732,7 @@ fun HomeAppBar(
             }
             IconButton(
                 onClick = onNavigateToChat,
-                modifier = Modifier.size(38.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     Icons.Default.ChatBubbleOutline,
@@ -791,7 +744,7 @@ fun HomeAppBar(
             IconButton(
                 onClick = onOpenDrawer,
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(48.dp)
                     .background(LocalAppColors.current.surfaceVariant.copy(alpha = 0.9f), CircleShape)
                     .border(1.dp, Color.White.copy(alpha = 0.06f), CircleShape)
             ) {
@@ -1020,7 +973,7 @@ fun ProductItemCard(
                     }
                 } else {
                     AsyncImage(
-                        model = displayImage,
+                        model = rememberThumbRequest(displayImage, 480),
                         contentDescription = product.title,
                         modifier = Modifier.fillMaxSize().padding(if (isBarcode) AppSpacing.sm else 0.dp),
                         contentScale = if (isBarcode) ContentScale.Fit else ContentScale.Crop,
@@ -1084,14 +1037,14 @@ fun ProductItemCard(
                     overflow = TextOverflow.Ellipsis,
                     color = LocalAppColors.current.onBackground
                 )
-                val formattedCurrency = if (product.currency.uppercase() == "MAD" || product.currency.isBlank()) "د.م." else product.currency
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(vertical = 4.dp)
                 ) {
                     Text(
-                        text = "${product.price} $formattedCurrency",
+                        text = formatPrice(product.price, product.currency),
                         color = LocalAppColors.current.warning,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 15.sp
@@ -1110,7 +1063,7 @@ fun ProductItemCard(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         Icon(Icons.Default.LocationOn, null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(11.dp))
-                        Text(text = "المغرب", fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted, maxLines = 1)
+                        Text(text = product.address.trim().ifBlank { product.commercialZone.trim() }.ifBlank { "المغرب" }, fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted, maxLines = 1)
                     }
                     if (product.quantity <= 5) {
                         Text(

@@ -67,22 +67,7 @@ fun MessagesScreen(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-        val bannerCtx = androidx.compose.ui.platform.LocalContext.current
-        val isOfflineNow by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)) {
-            val cm = bannerCtx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: android.net.Network) { value = false }
-                override fun onLost(network: android.net.Network) {
-                    value = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
-                }
-            }
-            try {
-                cm.registerDefaultNetworkCallback(cb)
-            } catch (_: Exception) {}
-            awaitDispose {
-                try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
-            }
-        }
+        val isOfflineNow by com.example.ui.components.rememberIsOffline()
         com.example.ui.components.OfflineBanner(
             isOffline = isOfflineNow,
             onRetry = { chatViewModel.fetchConversations() }
@@ -242,7 +227,11 @@ fun MessagesScreen(
                             }
                         }
                     }
+                    val messagesListState = androidx.compose.runtime.saveable.rememberSaveable(
+                        saver = androidx.compose.foundation.lazy.LazyListState.Saver
+                    ) { androidx.compose.foundation.lazy.LazyListState() }
                     LazyColumn(
+                        state = messagesListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = AppSpacing.xxl)
                     ) {
@@ -381,19 +370,13 @@ fun PremiumConversationItem(
             Box(
                 modifier = Modifier
                     .size(58.dp)
-                    .shadow(
-                        elevation = if (hasUnread) 6.dp else 0.dp,
-                        shape = CircleShape,
-                        ambientColor = avatarGradients.first().copy(alpha = 0.4f),
-                        spotColor = avatarGradients.first().copy(alpha = 0.4f)
-                    )
                     .clip(CircleShape)
                     .background(Brush.linearGradient(avatarGradients)),
                 contentAlignment = Alignment.Center
             ) {
                 if (conversation.otherUserAvatar.isNotEmpty()) {
                     coil3.compose.AsyncImage(
-                        model = conversation.otherUserAvatar,
+                        model = rememberThumbRequest(conversation.otherUserAvatar, 192),
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize().clip(CircleShape),
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop
@@ -460,12 +443,6 @@ fun PremiumConversationItem(
                     Spacer(Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
-                            .shadow(
-                                elevation = 4.dp,
-                                shape = CircleShape,
-                                ambientColor = Color(0xFF25D366).copy(alpha = 0.6f),
-                                spotColor = Color(0xFF25D366).copy(alpha = 0.6f)
-                            )
                             .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
                             .clip(CircleShape)
                             .background(Color(0xFF25D366))
@@ -492,8 +469,3 @@ fun PremiumConversationItem(
             .background(LocalAppColors.current.border)
     )
 }
-@Composable
-fun ConversationItem(
-    conversation: ConversationUiModel,
-    onClick: () -> Unit
-) = PremiumConversationItem(conversation = conversation, index = 0, onClick = onClick)

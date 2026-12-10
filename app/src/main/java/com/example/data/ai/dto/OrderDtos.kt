@@ -30,7 +30,8 @@ data class CreateOrderResponse(
 @JsonClass(generateAdapter = true)
 data class OrdersListResponse(
     @Json(name = "orders") val orders: List<ServerOrderDto> = emptyList(),
-    @Json(name = "hasMore") val hasMore: Boolean = false
+    @Json(name = "hasMore") val hasMore: Boolean = false,
+    @Json(name = "nextCursor") val nextCursor: String? = null
 )
 @JsonClass(generateAdapter = true)
 data class UpdateOrderStatusRequest(

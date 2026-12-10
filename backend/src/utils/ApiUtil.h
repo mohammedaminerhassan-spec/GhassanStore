@@ -5,7 +5,6 @@
 #include <drogon/drogon.h>
 #include <algorithm>
 #include <drogon/orm/DbClient.h>
-#include <json/json.h>
 #include <limits>
 #include <string>
 namespace utils {
@@ -30,18 +29,17 @@ inline drogon::HttpResponsePtr errorResponse(drogon::HttpStatusCode code, const 
 inline std::string bearerUid(const drogon::HttpRequestPtr& req) {
     if (!g_jwt || !req) return {};
     const std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ", 0) != 0) return {};
+    // RFC 7235: the auth scheme is case-insensitive ("Bearer"/"bearer"/...).
+    if (auth.size() < 8 || auth[6] != ' ') return {};
+    for (size_t i = 0; i < 6; ++i) {
+        const char c = auth[i];
+        const char want = "bearer"[i];
+        if (c != want && !(c >= 'A' && c <= 'Z' && static_cast<char>(c - 'A' + 'a') == want))
+            return {};
+    }
     const std::string token = auth.substr(7);
     if (token.empty() || token.size() > 8192) return {};
     return g_jwt->verifyAccessToken(token);
-}
-inline std::string bearerToken(const drogon::HttpRequestPtr& req) {
-    if (!req) return {};
-    const std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ", 0) != 0) return {};
-    const std::string token = auth.substr(7);
-    if (token.size() > 8192) return {};
-    return token;
 }
 inline std::string escapeLike(const std::string& s) {
     std::string o;
@@ -51,20 +49,6 @@ inline std::string escapeLike(const std::string& s) {
         o.push_back(c);
     }
     return o;
-}
-inline std::string fnv1aHex(const std::string& s) {
-    unsigned long long h = 1469598103934665603ULL;
-    for (unsigned char c : s) {
-        h ^= static_cast<unsigned long long>(c);
-        h *= 1099511628211ULL;
-    }
-    static const char* hex = "0123456789abcdef";
-    std::string out(16, '0');
-    for (int i = 15; i >= 0; --i) {
-        out[static_cast<size_t>(i)] = hex[h & 0xFULL];
-        h >>= 4;
-    }
-    return out;
 }
 inline long long parseCents(const std::string& v) {
     // Currency amounts must be a plain decimal representation. std::stoll
@@ -118,6 +102,15 @@ inline std::string normalizePhone(const std::string& in) {
     else if (d.rfind("212", 0) == 0 && d.size() > 9) d = "+" + d;
     else if (d.size() == 10 && d[0] == '0') d = "+212" + d.substr(1);
     else if (d.size() == 9 && (d[0] == '6' || d[0] == '7')) d = "+212" + d;
+    // Canonical identities only: optional leading '+', then 7-15 digits.
+    // Anything else (letters, malformed prefixes) yields empty instead of a
+    // non-canonical identity that would silently duplicate accounts.
+    // Callers that need the raw input fall back to it explicitly.
+    const std::string digits = (!d.empty() && d[0] == '+') ? d.substr(1) : d;
+    if (digits.size() < 7 || digits.size() > 15) return {};
+    for (char c : digits) {
+        if (c < '0' || c > '9') return {};
+    }
     return d;
 }
 inline std::string trimAscii(const std::string& s) {

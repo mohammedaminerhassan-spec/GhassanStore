@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
+import com.example.ui.state.userErrorString
 @HiltViewModel
 class AuthViewModel @Inject constructor(
     application: Application,
@@ -56,6 +57,7 @@ class AuthViewModel @Inject constructor(
     private val _isPremium = MutableStateFlow(false)
     val isPremium: StateFlow<Boolean> = _isPremium.asStateFlow()
     val currentUser = shopRepository.currentUser
+    val sessionResolved = shopRepository.sessionResolved
     init {
         viewModelScope.launch {
             val user = shopRepository.currentUser.value
@@ -79,15 +81,12 @@ class AuthViewModel @Inject constructor(
             _isPremium.value = shopRepository.checkPremiumStatus(currentUser.value?.id.orEmpty())
         }
     }
-    private val _subscriptionPlan = MutableStateFlow(secureStorage.getString(StorageKeys.SUBSCRIPTION_PLAN, "") ?: "")
-    val subscriptionPlan: StateFlow<String> = _subscriptionPlan.asStateFlow()
     fun refreshPremiumStatus() {
         val userId = currentUser.value?.id ?: return
         viewModelScope.launch {
             try {
                 val active = shopRepository.checkPremiumStatus(userId)
                 _isPremium.value = active
-                if (!active) _subscriptionPlan.value = ""
             } catch (_: Exception) {
             }
         }
@@ -249,7 +248,7 @@ class AuthViewModel @Inject constructor(
                 _otpSent.value = if (sent) email else null
                 _passwordResetResult.value = sent
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                _error.value = e.message
+                _error.value = userErrorString(e)
                 _passwordResetResult.value = false
             } finally {
                 _isLoading.value = false
@@ -270,7 +269,7 @@ class AuthViewModel @Inject constructor(
             _passwordResetVerified.value = valid
             return valid
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            _error.value = e.message
+            _error.value = userErrorString(e)
             _passwordResetVerified.value = false
             return false
         } finally {
@@ -286,7 +285,7 @@ class AuthViewModel @Inject constructor(
                 if (success) _verificationCode = ""
                 _passwordUpdateResult.value = success
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                _error.value = e.message
+                _error.value = userErrorString(e)
                 _passwordUpdateResult.value = false
             } finally {
                 _isLoading.value = false
@@ -320,7 +319,7 @@ class AuthViewModel @Inject constructor(
                     _error.value = null
                 }
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                _error.value = e.message
+                _error.value = userErrorString(e)
                 _accountDeleted.value = false
             } finally {
                 _isLoading.value = false

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import com.example.ui.state.userErrorString
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
     private val repository: IDashboardAnalyticsRepository
@@ -44,7 +45,7 @@ class DashboardViewModel @Inject constructor(
                 }
                 .onFailure { e ->
                     if (period != currentPeriod) return@onFailure
-                    _state.update { it.copy(isLoading = false, error = e.message) }
+                    _state.update { it.copy(isLoading = false, error = userErrorString(e)) }
                 }
         }
     }

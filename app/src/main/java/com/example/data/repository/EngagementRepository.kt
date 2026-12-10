@@ -100,6 +100,13 @@ class EngagementRepository @Inject constructor(
         secureStorage.putStringSet(StorageKeys.LIKED_REELS, current)
         isLikedNow
     }
+    // H5: absolute setter for optimistic-toggle rollback (single likes truth).
+    suspend fun setLikedReel(reelId: String, liked: Boolean) = mutex.withLock {
+        val current = _likedReelIds.value.toMutableSet()
+        if (liked) current.add(reelId) else current.remove(reelId)
+        _likedReelIds.value = current.toSet()
+        secureStorage.putStringSet(StorageKeys.LIKED_REELS, current)
+    }
     suspend fun toggleSavedReel(reelId: String): Boolean = mutex.withLock {
         val current = _savedReelIds.value.toMutableSet()
         val isSavedNow = if (current.contains(reelId)) {

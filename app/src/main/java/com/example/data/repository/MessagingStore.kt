@@ -68,6 +68,13 @@ class MessagingStore(
                 }
                 return com.example.core.domain.Result.Success(mapped)
             }
+            // M6: a definitive 401 must surface as auth failure, not as a
+            // fake-successful cached list (which masked expired sessions).
+            if (response.code() == 401) {
+                return com.example.core.domain.Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
         }
         val convs = shopDao.getConversations(myId).first()
@@ -100,6 +107,8 @@ class MessagingStore(
         val myId = session.currentUserValue()?.id ?: return null
         val conv = try {
             shopDao.getConversationById(conversationId).first()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         } ?: return null
@@ -109,91 +118,171 @@ class MessagingStore(
             ?: return null
         return serverId.takeIf { !it.startsWith("local_") }
     }
+    // H7 outbox: write the PENDING row (PK = idempotency key) BEFORE the
+    // REST call, remap to the server id + SENT on success, keep PENDING on
+    // any failure so flushPendingMessages can retry with the SAME key
+    // (backend dedupes on it — a retry after a lost response cannot
+    // double-post). A duplicate:true ack is still success.
+    private suspend fun deliverPending(
+        targetId: String,
+        request: com.example.data.ai.dto.SendMessageRequestDto,
+        pending: com.example.data.database.MessageEntity
+    ): Boolean {
+        try { shopDao.insertMessage(pending) } catch (_: Exception) {}
+        return try {
+            val response = aiApiService.sendConversationMessage(targetId, request)
+            if (!response.isSuccessful) return false
+            val body = response.body()
+            val serverId = body?.id?.takeIf { it.isNotBlank() }
+            val sentTs = body?.createdAt?.let { ServerTimestamp.parse(it, pending.timestamp) } ?: pending.timestamp
+            if (serverId != null && serverId != pending.id) {
+                try { shopDao.deleteMessageById(pending.id) } catch (_: Exception) {}
+                shopDao.insertMessage(pending.copy(id = serverId, status = "SENT", timestamp = sentTs))
+            } else {
+                shopDao.insertMessage(pending.copy(status = "SENT", timestamp = sentTs))
+            }
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+    private fun pendingEntity(
+        conversationId: String, idem: String, messageType: String, text: String,
+        mediaUrl: String = "", durationSeconds: Int = 0, fileName: String = "",
+        fileSize: Long = 0L, mimeType: String = "", thumbnailUrl: String = "", productJson: String = ""
+    ) = com.example.data.database.MessageEntity(
+        id = idem,
+        conversationId = conversationId,
+        senderId = session.currentUserValue()?.id.orEmpty(),
+        messageText = text,
+        messageType = messageType,
+        mediaUrl = mediaUrl,
+        isRead = true,
+        timestamp = System.currentTimeMillis(),
+        idempotencyKey = idem,
+        status = "PENDING",
+        durationSeconds = durationSeconds,
+        fileName = fileName,
+        fileSize = fileSize,
+        mimeType = mimeType,
+        thumbnailUrl = thumbnailUrl,
+        productJson = productJson
+    )
+    suspend fun flushPendingMessages(conversationId: String): Int {
+        val pending = try {
+            shopDao.getPendingMessages(conversationId)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { return 0 }
+        if (pending.isEmpty()) return 0
+        val targetId = resolveSendableConversationId(conversationId) ?: return 0
+        var flushed = 0
+        for (row in pending) {
+            val request = com.example.data.ai.dto.SendMessageRequestDto(
+                idempotencyKey = row.idempotencyKey.ifBlank { row.id },
+                text = row.messageText,
+                messageType = row.messageType,
+                mediaUrl = row.mediaUrl,
+                durationSeconds = row.durationSeconds,
+                fileName = row.fileName,
+                fileSize = row.fileSize,
+                mimeType = row.mimeType,
+                thumbnailUrl = row.thumbnailUrl,
+                product = if (row.messageType == "product" && row.productJson.isNotBlank()) {
+                    try {
+                        val p = org.json.JSONObject(row.productJson)
+                        com.example.data.ai.dto.ApiProductShareDto(
+                            id = p.optString("id", ""), title = p.optString("title", ""),
+                            price = p.optDouble("price", 0.0), currency = p.optString("currency", "MAD"),
+                            image = p.optString("image", "")
+                        )
+                    } catch (_: Exception) { null }
+                } else null,
+                location = if (row.messageType == "location" && row.productJson.isNotBlank()) {
+                    try {
+                        val l = org.json.JSONObject(row.productJson)
+                        com.example.data.ai.dto.ApiLocationShareDto(
+                            lat = l.optDouble("lat", 0.0), lng = l.optDouble("lng", 0.0),
+                            address = l.optString("address", ""), name = l.optString("name", "")
+                        )
+                    } catch (_: Exception) { null }
+                } else null
+            )
+            if (deliverPending(targetId, request, row)) flushed++
+        }
+        return flushed
+    }
     suspend fun sendMessage(conversationId: String, message: String, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || message.isBlank()) return false
         val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
-        return try {
-            val response = aiApiService.sendConversationMessage(
-                targetId,
-                com.example.data.ai.dto.SendMessageRequestDto(
-                    idempotencyKey = idem,
-                    text = message.trim(),
-                    messageType = "text"
-                )
-            )
-            response.isSuccessful
-        } catch (_: Exception) {
-            false
-        }
+        val text = message.trim()
+        return deliverPending(
+            targetId,
+            com.example.data.ai.dto.SendMessageRequestDto(idempotencyKey = idem, text = text, messageType = "text"),
+            pendingEntity(conversationId, idem, "text", text)
+        )
     }
     suspend fun sendProductMessage(conversationId: String, product: com.example.domain.repository.ProductShare, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || product.productId.isBlank()) return false
         val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
-        return try {
-            val response = aiApiService.sendConversationMessage(
-                targetId,
-                com.example.data.ai.dto.SendMessageRequestDto(
-                    idempotencyKey = idem,
-                    text = "📦 ${product.title}",
-                    messageType = "product",
-                    mediaUrl = product.imageUri,
-                    product = com.example.data.ai.dto.ApiProductShareDto(
-                        product.productId, product.title, product.price, product.currency, product.imageUri
-                    )
+        val productJson = org.json.JSONObject().apply {
+            put("id", product.productId); put("title", product.title)
+            put("price", product.price); put("currency", product.currency); put("image", product.imageUri)
+        }.toString()
+        return deliverPending(
+            targetId,
+            com.example.data.ai.dto.SendMessageRequestDto(
+                idempotencyKey = idem,
+                text = "📦 ${product.title}",
+                messageType = "product",
+                mediaUrl = product.imageUri,
+                product = com.example.data.ai.dto.ApiProductShareDto(
+                    product.productId, product.title, product.price, product.currency, product.imageUri
                 )
-            )
-            response.isSuccessful
-        } catch (_: Exception) {
-            false
-        }
+            ),
+            pendingEntity(conversationId, idem, "product", "📦 ${product.title}", mediaUrl = product.imageUri, productJson = productJson)
+        )
     }
     suspend fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank()) return false
         if (lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) return false
         val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
-        return try {
-            val response = aiApiService.sendConversationMessage(
-                targetId,
-                com.example.data.ai.dto.SendMessageRequestDto(
-                    idempotencyKey = idem,
-                    text = name.ifBlank { address.ifBlank { "📍" } },
-                    messageType = "location",
-                    location = com.example.data.ai.dto.ApiLocationShareDto(
-                        lat = lat,
-                        lng = lng,
-                        address = address,
-                        name = name
-                    )
-                )
-            )
-            response.isSuccessful
-        } catch (_: Exception) {
-            false
-        }
+        val label = name.ifBlank { address.ifBlank { "📍" } }
+        val locationJson = org.json.JSONObject().apply {
+            put("lat", lat); put("lng", lng); put("address", address); put("name", name)
+        }.toString()
+        return deliverPending(
+            targetId,
+            com.example.data.ai.dto.SendMessageRequestDto(
+                idempotencyKey = idem,
+                text = label,
+                messageType = "location",
+                location = com.example.data.ai.dto.ApiLocationShareDto(lat = lat, lng = lng, address = address, name = name)
+            ),
+            pendingEntity(conversationId, idem, "location", label, productJson = locationJson)
+        )
     }
     suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || mediaUrl.isBlank()) return false
         val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
-        return try {
-            val response = aiApiService.sendConversationMessage(
-                targetId,
-                com.example.data.ai.dto.SendMessageRequestDto(
-                    idempotencyKey = idem,
-                    text = "🎤 رسالة صوتية",
-                    messageType = "voice",
-                    mediaUrl = mediaUrl,
-                    durationSeconds = durationSeconds.coerceIn(0, 86400),
-                    mimeType = "audio/mp4"
-                )
-            )
-            response.isSuccessful
-        } catch (_: Exception) {
-            false
-        }
+        val dur = durationSeconds.coerceIn(0, 86400)
+        return deliverPending(
+            targetId,
+            com.example.data.ai.dto.SendMessageRequestDto(
+                idempotencyKey = idem,
+                text = "🎤 رسالة صوتية",
+                messageType = "voice",
+                mediaUrl = mediaUrl,
+                durationSeconds = dur,
+                mimeType = "audio/mp4"
+            ),
+            pendingEntity(conversationId, idem, "voice", "🎤 رسالة صوتية", mediaUrl = mediaUrl, durationSeconds = dur, mimeType = "audio/mp4")
+        )
     }
     suspend fun sendFileMessage(
         conversationId: String,
@@ -207,24 +296,29 @@ class MessagingStore(
         val isImage = mimeType.startsWith("image/")
         val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
-        return try {
-            val response = aiApiService.sendConversationMessage(
-                targetId,
-                com.example.data.ai.dto.SendMessageRequestDto(
-                    idempotencyKey = idem,
-                    text = if (isImage) "📷 صورة" else "📎 $fileName",
-                    messageType = if (isImage) "image" else "file",
-                    mediaUrl = mediaUrl,
-                    fileName = fileName.take(255),
-                    fileSize = fileSize.coerceIn(0L, 16L * 1024L * 1024L),
-                    mimeType = mimeType.take(128),
-                    thumbnailUrl = if (isImage) mediaUrl else ""
-                )
+        val cleanName = fileName.take(255)
+        val cleanSize = fileSize.coerceIn(0L, 16L * 1024L * 1024L)
+        val cleanMime = mimeType.take(128)
+        val msgType = if (isImage) "image" else "file"
+        val msgText = if (isImage) "📷 صورة" else "📎 $fileName"
+        return deliverPending(
+            targetId,
+            com.example.data.ai.dto.SendMessageRequestDto(
+                idempotencyKey = idem,
+                text = msgText,
+                messageType = msgType,
+                mediaUrl = mediaUrl,
+                fileName = cleanName,
+                fileSize = cleanSize,
+                mimeType = cleanMime,
+                thumbnailUrl = if (isImage) mediaUrl else ""
+            ),
+            pendingEntity(
+                conversationId, idem, msgType, msgText, mediaUrl = mediaUrl,
+                fileName = cleanName, fileSize = cleanSize, mimeType = cleanMime,
+                thumbnailUrl = if (isImage) mediaUrl else ""
             )
-            response.isSuccessful
-        } catch (_: Exception) {
-            false
-        }
+        )
     }
     suspend fun markConversationAsRead(conversationId: String) {
         val myId = session.currentUserValue()?.id ?: return
@@ -340,6 +434,8 @@ class MessagingStore(
         )
     }
     suspend fun syncMessagesFromServer(conversationId: String, limit: Int = 100) = withContext(Dispatchers.IO) {
+        // H7: retry any PENDING outbox rows first (same idempotency keys).
+        try { flushPendingMessages(conversationId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         try {
             val response = aiApiService.getConversationMessages(conversationId, limit = limit.coerceIn(1, 100), offset = 0)
             if (!response.isSuccessful) return@withContext false
@@ -418,6 +514,7 @@ class MessagingStore(
         )
 
     suspend fun loadOlderMessages(conversationId: String, limit: Int = 100): Int = withContext(Dispatchers.IO) {
+        try { flushPendingMessages(conversationId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         try {
             val page = limit.coerceIn(1, 100)
             val oldest = shopDao.oldestMessageRef(conversationId)

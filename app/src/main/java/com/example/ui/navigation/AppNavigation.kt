@@ -51,15 +51,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppNavigation() {
+    // Only session-wide VMs are hoisted here (activity-scoped): auth (theme/
+    // language/logout), chat (single WS owner — see ShareSheetModal), shop
+    // (session sync + global reel-upload tracker) and notifications (drawer
+    // badge). Product/Reel/AI/Profile/Orders VMs are destination-owned via
+    // hiltViewModel() defaults on the screens — hoisting them here built
+    // their whole dependency graphs (and Room collectors) at splash/login.
     val authViewModel: AuthViewModel = hiltViewModel()
-    val productViewModel: ProductViewModel = hiltViewModel()
-    val reelViewModel: ReelViewModel = hiltViewModel()
-    val aiViewModel: AIViewModel = hiltViewModel()
-    val profileViewModel: ProfileViewModel = hiltViewModel()
     val chatViewModel: ChatViewModel = hiltViewModel()
     val notificationViewModel: NotificationViewModel = hiltViewModel()
     val shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel()
-    val ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = hiltViewModel()
     val navController = rememberNavController()
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
@@ -70,12 +71,26 @@ fun AppNavigation() {
         mutableStateOf(!introPrefs.getBoolean("has_seen_intro_splash", false))
     }
     val notifications by notificationViewModel.notifications.collectAsStateWithLifecycle()
+    // Session gate (H8): currentUser starts null while the session restores
+    // async, so capturing startDestination on first composition flashed
+    // Login for returning users. Hold the splash surface until the data
+    // layer reports the persisted outcome (SessionState.sessionResolved —
+    // true for signed-in AND guest outcomes); a generous timeout remains
+    // only as a safety net if restore somehow never completes.
+    val sessionResolved by authViewModel.sessionResolved.collectAsStateWithLifecycle()
+    var settleTimedOut by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(6000)
+        settleTimedOut = true
+    }
+    val sessionSettled = sessionResolved || settleTimedOut
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val unreadNotifCount by remember {
         derivedStateOf { notifications.count { !it.isRead } }
     }
     Box(modifier = Modifier.fillMaxSize()) {
+        if (showSplash || !sessionSettled) {
         if (showSplash) {
         SplashScreen(
             onVideoEnd = {
@@ -87,6 +102,16 @@ fun AppNavigation() {
                 showSplash = false
             }
         )
+        } else {
+            // Session still restoring after the video splash: hold a plain
+            // surface instead of flashing Login (H8).
+            Box(
+                modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = BrandLight)
+            }
+        }
     } else {
         var showAddDialog by rememberSaveable { mutableStateOf(false) }
         val drawerBackStackEntry by navController.currentBackStackEntryAsState()
@@ -230,30 +255,28 @@ LaunchedEffect(user, currentRoute) {
                                 top = innerPadding.calculateTopPadding(),
                                 bottom = if (showBar) innerPadding.calculateBottomPadding() else 0.dp
                             ),
+                        // No scale: scaling full-screen video/chat layers was
+                        // costly and jarring. Media destinations below use
+                        // fade-only transitions.
                         enterTransition = {
                             slideInHorizontally(initialOffsetX = { dir * (it / 5) }, animationSpec = tween(180)) +
-                            fadeIn(animationSpec = tween(150)) +
-                            scaleIn(initialScale = 0.98f, animationSpec = tween(180))
+                            fadeIn(animationSpec = tween(150))
                         },
                         exitTransition = {
                             slideOutHorizontally(targetOffsetX = { -dir * (it / 5) }, animationSpec = tween(150)) +
-                            fadeOut(animationSpec = tween(120)) +
-                            scaleOut(targetScale = 0.98f, animationSpec = tween(150))
+                            fadeOut(animationSpec = tween(120))
                         },
                         popEnterTransition = {
                             slideInHorizontally(initialOffsetX = { -dir * (it / 5) }, animationSpec = tween(180)) +
-                            fadeIn(animationSpec = tween(150)) +
-                            scaleIn(initialScale = 0.98f, animationSpec = tween(180))
+                            fadeIn(animationSpec = tween(150))
                         },
                         popExitTransition = {
                             slideOutHorizontally(targetOffsetX = { dir * (it / 5) }, animationSpec = tween(150)) +
-                            fadeOut(animationSpec = tween(120)) +
-                            scaleOut(targetScale = 0.98f, animationSpec = tween(150))
+                            fadeOut(animationSpec = tween(120))
                         }
                     ) {
                     composable(Screen.Home.route) {
                         HomeScreen(
-                            productViewModel = productViewModel,
                             authViewModel = authViewModel,
                             onNavigateToChat = { navController.navigate(Screen.Messages.route) },
                             onProductClick = { productId ->
@@ -265,8 +288,7 @@ LaunchedEffect(user, currentRoute) {
                             },
                             onOpenCategories = {
                                 navController.navigate(Screen.CategoriesBrowser.route) { launchSingleTop = true }
-                            },
-                            ordersViewModel = ordersViewModel
+                            }
                         )
                     }
                     composable(Screen.Login.route) {
@@ -336,8 +358,6 @@ LaunchedEffect(user, currentRoute) {
                     composable(Screen.Dashboard.route) {
                         DashboardScreen(
                             authViewModel = authViewModel,
-                            productViewModel = productViewModel,
-                            reelViewModel = reelViewModel,
                             onNavigateToContentManagement = { navController.navigate(Screen.ContentManagement.route) },
                             onNavigateToSubscription = { navController.navigate(Screen.Subscription.route) },
                             onOpenProduct = { navController.navigate(Screen.ProductDetails.createRoute(it)) },
@@ -346,8 +366,6 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.ContentManagement.route) {
                         ContentManagementScreen(
-                            productViewModel = productViewModel,
-                            reelViewModel = reelViewModel,
                             onBack = { navController.popBackStack() },
                             onNavigateToReelEditor = { navController.navigate(Screen.ReelEditor.route) },
                             initialOpenAddProduct = false,
@@ -366,7 +384,6 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.AddProduct.route) {
                         AddProductScreen(
-                            productViewModel = productViewModel,
                             onBack = { navController.popBackStack() },
                             onSuccess = {
                                 navController.navigate(Screen.Home.route) {
@@ -437,7 +454,6 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.Orders.route) {
                         com.example.ui.screens.OrdersScreen(
-                            ordersViewModel = ordersViewModel,
                             onBack = { navController.popBackStack() },
                             onProductClick = { productId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
@@ -448,11 +464,8 @@ LaunchedEffect(user, currentRoute) {
                         val merchantId = backStackEntry.arguments?.getString("merchantId") ?: return@composable
                         MerchantProfileScreen(
                             merchantId = merchantId,
-                            profileViewModel = profileViewModel,
                             shopViewModel = shopViewModel,
                             authViewModel = authViewModel,
-                            productViewModel = productViewModel,
-                            reelViewModel = reelViewModel,
                             onBack = { navController.popBackStack() },
                             onNavigateToMessage = { conversationId, targetId, targetName, targetAvatar ->
                                 navController.navigate(Screen.Chat.createRoute(conversationId, targetId, targetName, targetAvatar))
@@ -464,10 +477,7 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.Profile.route) {
                         ProfileScreen(
-                            profileViewModel = profileViewModel,
                             authViewModel = authViewModel,
-                            productViewModel = productViewModel,
-                            reelViewModel = reelViewModel,
                             onNavigateToSettings = { navController.navigate(Screen.Settings.route) },
                             onProductClick = { productId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
@@ -479,7 +489,13 @@ LaunchedEffect(user, currentRoute) {
                             onNavigateToReelEditor = { navController.navigate(Screen.ReelEditor.route) }
                         )
                     }
-                    composable(Screen.ReelView.route) { backStackEntry ->
+                    composable(
+                        Screen.ReelView.route,
+                        enterTransition = { fadeIn(animationSpec = tween(180)) },
+                        exitTransition = { fadeOut(animationSpec = tween(140)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(140)) }
+                    ) { backStackEntry ->
                         val reelId = backStackEntry.arguments?.getString("reelId") ?: return@composable
                         ReelViewScreen(
                             reelId = reelId,
@@ -579,6 +595,10 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(
                         route = Screen.Chat.route,
+                        enterTransition = { fadeIn(animationSpec = tween(180)) },
+                        exitTransition = { fadeOut(animationSpec = tween(140)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(140)) },
                         arguments = listOf(
                             androidx.navigation.navArgument("conversationId") { type = androidx.navigation.NavType.StringType },
                             androidx.navigation.navArgument("otherUserId") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
@@ -598,7 +618,7 @@ LaunchedEffect(user, currentRoute) {
                         val resolvedOtherAvatar = if (currentConv?.otherUserAvatar?.isNotBlank() == true) currentConv.otherUserAvatar else argUserAvatar
                         ChatScreen(
                             chatViewModel = chatViewModel,
-                            productViewModel = productViewModel,
+                            productViewModel = hiltViewModel(),
                             conversationId = convId,
                             otherUserId = resolvedOtherUserId,
                             otherUserName = resolvedOtherUserName,
@@ -621,7 +641,13 @@ LaunchedEffect(user, currentRoute) {
                             }
                         )
                     }
-                    composable(Screen.VoiceCall.route) { backStackEntry ->
+                    composable(
+                        Screen.VoiceCall.route,
+                        enterTransition = { fadeIn(animationSpec = tween(180)) },
+                        exitTransition = { fadeOut(animationSpec = tween(140)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(140)) }
+                    ) { backStackEntry ->
                         // Navigation already Uri-decoded this path argument.
                         val callName = backStackEntry.arguments?.getString("callerName") ?: "User"
                         val callInitial = backStackEntry.arguments?.getString("callerInitial") ?: "?"
@@ -639,7 +665,13 @@ LaunchedEffect(user, currentRoute) {
                             }
                         )
                     }
-                    composable(Screen.VideoCall.route) { backStackEntry ->
+                    composable(
+                        Screen.VideoCall.route,
+                        enterTransition = { fadeIn(animationSpec = tween(180)) },
+                        exitTransition = { fadeOut(animationSpec = tween(140)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(140)) }
+                    ) { backStackEntry ->
                         // Navigation already Uri-decoded this path argument.
                         val callName = backStackEntry.arguments?.getString("callerName") ?: "User"
                         val callInitial = backStackEntry.arguments?.getString("callerInitial") ?: "?"
@@ -675,7 +707,6 @@ LaunchedEffect(user, currentRoute) {
                     composable(Screen.ProductDetails.route) { backStackEntry ->
                         val productId = backStackEntry.arguments?.getString("productId") ?: ""
                         ProductDetailsScreen(
-                            productViewModel = productViewModel,
                             shopViewModel = shopViewModel,
                             productId = productId,
                             onBack = { navController.popBackStack() },
@@ -706,7 +737,6 @@ LaunchedEffect(user, currentRoute) {
                         val productId = backStackEntry.arguments?.getString("productId") ?: ""
                         com.example.ui.screens.BarcodeDetailScreen(
                             productId = productId,
-                            productViewModel = productViewModel,
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -722,10 +752,8 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.AiChat.route) {
                         AiChatScreen(
-                            aiViewModel = aiViewModel,
                             authViewModel = authViewModel,
-                            productViewModel = productViewModel,
-                            reelViewModel = reelViewModel,
+                            shopViewModel = shopViewModel,
                             onBack = { navController.popBackStack() },
                             onNavigateToSubscription = {
                                 navController.navigate(Screen.Subscription.route)
@@ -734,19 +762,11 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.CategoriesBrowser.route) {
                         CategoriesBrowserScreen(
-                            productViewModel = productViewModel,
                             authViewModel = authViewModel,
                             onBack = { navController.popBackStack() },
                             onProductClick = { productId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
                             }
-                        )
-                    }
-                    composable(Screen.EditProfile.route) {
-                        EditProfileScreen(
-                            profileViewModel = profileViewModel,
-                            authViewModel = authViewModel,
-                            onBack = { navController.popBackStack() }
                         )
                     }
                     composable(
@@ -759,7 +779,6 @@ LaunchedEffect(user, currentRoute) {
                         ReelTrackingScreen(
                             reelId = reelId,
                             viewModel = shopViewModel,
-                            reelViewModel = reelViewModel,
                             onDone = {
                                 navController.navigate(Screen.Home.route) {
                                     popUpTo(navController.graph.findStartDestination().id) { saveState = true; inclusive = false }
@@ -797,7 +816,6 @@ fun AppBottomNavigation(
     onAddClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val appContext = LocalContext.current.applicationContext
     NavigationBar(
         modifier = modifier.fillMaxWidth(),
         containerColor = LocalAppColors.current.surface,
@@ -825,7 +843,6 @@ fun AppBottomNavigation(
         NavigationBarItem(
             selected = currentRoute == Screen.Explore.route,
             onClick = {
-                try { com.example.data.media.ExoPlayerCache.shared(appContext) } catch (_: Exception) {}
                 navController.navigate(Screen.Explore.route) {
                     popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                     launchSingleTop = true; restoreState = true

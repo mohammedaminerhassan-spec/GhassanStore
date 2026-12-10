@@ -2,10 +2,9 @@
 #include "../utils/HttpClient.h"
 #include "../utils/CircuitBreaker.h"
 #include "../utils/Cache.h"
-#include "../utils/FastJson.h"
 #include "../utils/JsonWrite.h"
-#include <json/json.h>
 #include <trantor/utils/Logger.h>
+#include <cctype>
 #include <cstdlib>
 #include <chrono>
 #include <mutex>
@@ -35,6 +34,17 @@ long long bumpLocal(const std::string& key, int windowSec) {
         for (auto it = g_local.begin(); it != g_local.end();) {
             it = (now > it->second.expires) ? g_local.erase(it) : std::next(it);
         }
+    }
+    // Bound the fallback map: distinct-caller keys (attacker-chosen
+    // recipients) otherwise grow RSS until the periodic sweep, forever if
+    // entries keep being refreshed. New keys over the cap fail closed
+    // (sentinel over every limit); existing keys keep counting.
+    constexpr std::size_t kMaxLocalCounters = 50000;
+    if (g_local.find(key) == g_local.end() && g_local.size() >= kMaxLocalCounters) {
+        for (auto it = g_local.begin(); it != g_local.end();) {
+            it = (now > it->second.expires) ? g_local.erase(it) : std::next(it);
+        }
+        if (g_local.size() >= kMaxLocalCounters) return (1LL << 40);
     }
     auto& e = g_local[key];
     if (now > e.expires) {
@@ -66,7 +76,17 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
         if (to.find('@') == std::string::npos) return false;
         if (to.find_first_of("\r\n") != std::string::npos) return false;
         if (subject.find_first_of("\r\n") != std::string::npos) return false;
-        const long long perRecipient = bumpCounter("email:to:" + to, 3600);
+        // Canonical lowercase key: case variants of the same address must
+        // share one hourly bucket instead of each getting a fresh budget.
+        std::string toKey = to;
+        for (char& c : toKey) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        // Breaker BEFORE consuming quota: counting first let anyone burn a
+        // victim's hourly budget (3) with attempts that never sent while
+        // the provider breaker was open.
+        static ::utils::CircuitBreaker breaker(10, std::chrono::seconds(30));
+        if (!breaker.allow()) return false;
+        ::utils::CircuitBreaker::ProbeGuard probeGuard(breaker);
+        const long long perRecipient = bumpCounter("email:to:" + toKey, 3600);
         if (perRecipient >= 0 && perRecipient > kPerRecipientHourlyLimit) {
             LOG_WARN << "EmailService: hourly limit reached for recipient";
             return false;
@@ -76,16 +96,10 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
             LOG_WARN << "EmailService: global per-minute limit reached";
             return false;
         }
-        static ::utils::CircuitBreaker breaker(10, std::chrono::seconds(30));
-        if (!breaker.allow()) return false;
-        ::utils::CircuitBreaker::ProbeGuard probeGuard(breaker);
-        Json::Value body;
-        body["from"] = from;
-        body["to"] = Json::arrayValue;
-        body["to"][0] = to;
-        body["subject"] = subject;
-        body["text"] = textBody;
-        const std::string payload = ::utils::jsonString(body);
+        ::utils::JsonBuilder bodyB;
+        bodyB.beginObj().strField("from", from).key("to").beginArr().str(to).endArr()
+            .strField("subject", subject).strField("text", textBody).endObj();
+        const std::string payload = bodyB.take();
         utils::HttpClient client;
         const auto resp = client.postJsonWithHeaders(
             "https://api.resend.com/emails", payload,
@@ -109,7 +123,11 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
             LOG_WARN << "EmailService: provider rejected request code=" << resp.code;
         }
         return false;
+    } catch (const std::exception& e) {
+        LOG_WARN << "EmailService: send threw: " << e.what();
+        return false;
     } catch (...) {
+        LOG_WARN << "EmailService: send threw unknown exception";
         return false;
     }
 }

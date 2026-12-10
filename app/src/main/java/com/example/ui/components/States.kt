@@ -1,4 +1,4 @@
-﻿package com.example.ui.components
+package com.example.ui.components
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -23,8 +23,26 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
+/**
+ * One shared shimmer clock per screen. Without this every shimmer box
+ * created its own [rememberInfiniteTransition] (a Home loading state was
+ * ~55 infinite animations). Wrap skeleton content in [ShimmerEffectHost];
+ * outside a host each box falls back to its own transition (legacy calls).
+ */
+val LocalShimmerTransition = compositionLocalOf<InfiniteTransition?> { null }
+
+@Composable
+fun ShimmerEffectHost(content: @Composable () -> Unit) {
+    val transition = rememberInfiniteTransition(label = "shimmer_host")
+    CompositionLocalProvider(LocalShimmerTransition provides transition) {
+        content()
+    }
+}
+
 fun Modifier.shimmerEffect(): Modifier = composed {
-    val transition = rememberInfiniteTransition(label = "shimmer")
+    val shared = LocalShimmerTransition.current
+    val ownTransition = if (shared == null) rememberInfiniteTransition(label = "shimmer") else null
+    val transition = shared ?: ownTransition!!
     val translateAnim by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1000f,
@@ -149,82 +167,6 @@ fun EmptyState(
 @Composable
 fun ShimmerPlaceholder(modifier: Modifier = Modifier, shape: RoundedCornerShape = RoundedCornerShape(AppRadius.sm)) {
     Box(modifier = modifier.clip(shape).shimmerEffect())
-}
-@Composable
-fun AnimatedIconContainer(
-    icon: ImageVector,
-    modifier: Modifier = Modifier,
-    outerSize: Dp = 120.dp,
-    innerSize: Dp = 80.dp,
-    outerColor: Color = BrandLight,
-    innerColor: Color = LocalAppColors.current.surfaceVariant,
-    iconColor: Color = LocalAppColors.current.onSurfaceMuted,
-    iconSize: Dp = 40.dp
-) {
-    Box(
-        modifier = modifier
-            .size(outerSize)
-            .background(
-                Brush.radialGradient(
-                    listOf(outerColor.copy(alpha = 0.2f), Color.Transparent)
-                ),
-                CircleShape
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(innerSize)
-                .background(innerColor, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconColor,
-                modifier = Modifier.size(iconSize)
-            )
-        }
-    }
-}
-@Composable
-fun PremiumLockedCard(
-    title: String,
-    subtitle: String,
-    actionLabel: String,
-    onAction: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    GsCard(
-        modifier = modifier.fillMaxWidth(),
-        containerColor = LocalAppColors.current.surface
-    ) {
-        Column(
-            modifier = Modifier.padding(AppSpacing.xl),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Lock,
-                contentDescription = null,
-                tint = BrandLight.copy(alpha = 0.5f),
-                modifier = Modifier.size(48.dp)
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = LocalAppColors.current.onBackground
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = LocalAppColors.current.onSurfaceMuted,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-            PrimaryButton(text = actionLabel, onClick = onAction)
-        }
-    }
 }
 @Composable
 fun ErrorState(

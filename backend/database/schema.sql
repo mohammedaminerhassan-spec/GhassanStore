@@ -1,3 +1,31 @@
+-- ============================================================================
+-- FOSSIL WARNING (audit F-01) — READ BEFORE USING THIS FILE
+-- This file alone does NOT match the current backend code and must NEVER be
+-- used to initialize a database by itself. It is the historical starting
+-- point of the chain; the numbered migrations through the latest one
+-- (currently 56_*) are mandatory and change/add/remove a large part of it.
+-- Running only this file leaves a database the current backend cannot use.
+--
+-- Main objects the migrations add BEYOND this file:
+--   * merchants.account_type / store_description / store_address /
+--     professional_activated_at                       (49_professional_mode)
+--   * orders table + indexes                          (05, 08, 17, 21)
+--   * user_upload_bytes + quota functions             (07)
+--   * refresh_tokens.family_id (+ reuse table/family) (13, 19, 53 hash unique)
+--   * reels.moderation_publish_intent (43), moderation_claimed_at/token (44),
+--     views_last_batch_seq (45); products.moderation_claimed_at (51) and
+--     moderation_claim_token (53)
+--   * media_assets.bucket/object_key/public_url/etag (38), purge_attempts (21)
+--   * maintenance_jobs + dispatcher functions         (26)
+--   * notifications.metadata_json is TEXT here but JSONB in the final schema
+--     (21, 25); subscriptions one-pending unique       (53)
+-- Objects this file still creates that later migrations DROP as dead:
+--   delivery_companies, product_deliveries (41), ai_cache, chat_history,
+--   analytics_events_daily is migration-only (21 -> 31), view v_products_full
+--   (31), push_devices is migration-only (03 -> 06).
+-- Apply the FULL chain in order (see migrate-prod.sh); a fresh-install
+-- squashed baseline is planned as a later wave and will replace this file.
+-- ============================================================================
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 

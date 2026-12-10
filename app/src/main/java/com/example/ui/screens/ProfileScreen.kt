@@ -69,7 +69,6 @@ fun ProfileScreen(
     val isPremium by profileViewModel.isPremium.collectAsStateWithLifecycle()
     val subscriptionTier by profileViewModel.subscriptionTier.collectAsStateWithLifecycle()
     val profileLoading by profileViewModel.isProfileLoading.collectAsStateWithLifecycle()
-    val likedReelIds by reelViewModel.likedReelIds.collectAsStateWithLifecycle()
     val merchantProducts by productViewModel.merchantProducts.collectAsStateWithLifecycle()
     val merchantReels by reelViewModel.merchantReels.collectAsStateWithLifecycle()
     val visitingProducts by profileViewModel.visitingProducts.collectAsStateWithLifecycle()
@@ -102,8 +101,12 @@ fun ProfileScreen(
             .sortedByDescending { it.dateAdded }
     }
     var selectedSubTab by remember { mutableIntStateOf(0) }
-    val productGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-    val reelGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val productGridState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver
+    ) { androidx.compose.foundation.lazy.grid.LazyGridState() }
+    val reelGridState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver
+    ) { androidx.compose.foundation.lazy.grid.LazyGridState() }
     LaunchedEffect(selectedSubTab, user?.id, hasMoreVisitingProducts, activeProducts.size) {
         if (selectedSubTab == 0) {
             androidx.compose.runtime.snapshotFlow {
@@ -151,24 +154,14 @@ fun ProfileScreen(
     }
     var showEditSheet by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("ghassanstore_settings", android.content.Context.MODE_PRIVATE) }
+    // TODO(backend): response_time / payment_info merchant fields do not exist
+    // yet. They used to be stored in device-local SharedPreferences, which
+    // only ever worked on the merchant's own device and misled visitors.
+    // Re-add the response-time/payment cards once the server exposes them.
     val verifiedMerchantName = user?.name ?: "التاجر المغربي"
     val merchantBadgeText = if (isPremium) {
         if (subscriptionTier.isGold) "✦ بائع ذهبي" else "✓ بائع مميز"
     } else "بائع معتمد"
-    val storePrefsKey = user?.id ?: ""
-    val storeData = remember(storePrefsKey) {
-        mutableStateOf(
-            Triple(
-                prefs.getString("store_bio_$storePrefsKey", null)
-                    ?: prefs.getString("merchant_bio_$storePrefsKey", null),
-                prefs.getString("store_response_$storePrefsKey", null)
-                    ?: prefs.getString("merchant_response_$storePrefsKey", null),
-                prefs.getString("store_payment_$storePrefsKey", null)
-                    ?: prefs.getString("merchant_payment_$storePrefsKey", null)
-            )
-        )
-    }
     if (profileLoading) {
         SkeletonProfileScreen()
         return
@@ -280,13 +273,17 @@ fun ProfileScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isPremium) Success else LocalAppColors.current.onSurfaceMuted
                 )
-                val savedBio = storeData.value.first
-                Text(
-                    text = savedBio ?: "تاجر مغربي موثوق على منصة غسان ستور",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalAppColors.current.onSurfaceMuted,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
+                // Real server field only — the previous fallback slogan
+                // claimed every merchant was "trusted" with no basis.
+                val savedBio = user?.storeDescription?.takeIf { it.isNotBlank() }
+                if (savedBio != null) {
+                    Text(
+                        text = savedBio,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LocalAppColors.current.onSurfaceMuted,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
@@ -358,9 +355,7 @@ fun ProfileScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 items(activeProducts, key = { it.id }) { product ->
-                                    ProductProfileThumbnail(product = product) {
-                                        onProductClick(product.id)
-                                    }
+                                    ProductProfileThumbnail(product = product, onClick = { onProductClick(product.id) })
                                 }
                             }
                         }
@@ -385,8 +380,6 @@ fun ProfileScreen(
                                 items(activeReels, key = { it.id }) { reel ->
                                     ReelProfileThumbnail(
                                         reel = reel,
-                                        likedReelIds = likedReelIds,
-                                        onToggleLike = { reelViewModel.toggleLike(it, null) },
                                         onClick = { onReelClick(reel.id) }
                                     )
                                 }
@@ -416,20 +409,9 @@ fun ProfileScreen(
                                     }
                                 }
                             )
-                            val displayResponse = storeData.value.second ?: "يرد خلال ساعات"
-                            StoreInfoCard(
-                                icon = Icons.Default.Schedule,
-                                label = "أوقات الاستجابة",
-                                value = displayResponse,
-                                tint = Color(0xFF8B5CF6)
-                            )
-                            val displayPayment = storeData.value.third ?: "الدفع عند الاستلام / تحويل بنكي"
-                            StoreInfoCard(
-                                icon = Icons.Default.Payment,
-                                label = "طريقة الدفع",
-                                value = displayPayment,
-                                tint = Color(0xFF10B981)
-                            )
+                            // Response-time / payment cards hidden until the
+                            // backend exposes merchant response_time/payment_info
+                            // (they were device-local prefs — see TODO above).
                             StoreInfoCard(
                                 icon = Icons.Default.VerifiedUser,
                                 label = "حالة الحساب",
@@ -446,24 +428,9 @@ fun ProfileScreen(
         EditProfileSheet(
             currentName = user?.name ?: "",
             currentPhone = user?.phone ?: "",
-            currentBio = prefs.getString("store_bio_${user?.id}", null)
-                ?: prefs.getString("merchant_bio_${user?.id}", null)
-                ?: "تاجر مغربي موثوق على منصة غسان ستور",
-            currentResponseTime = prefs.getString("store_response_${user?.id}", null)
-                ?: prefs.getString("merchant_response_${user?.id}", null)
-                ?: "يرد خلال ساعات",
-            currentPaymentMethod = prefs.getString("store_payment_${user?.id}", null)
-                ?: prefs.getString("merchant_payment_${user?.id}", null)
-                ?: "الدفع عند الاستلام / تحويل بنكي آمن",
             onDismiss = { showEditSheet = false },
-            onSave = { name, phone, bio, response, payment ->
+            onSave = { name, phone ->
                 profileViewModel.updateProfile(name, phone, user?.avatarUri ?: "", user?.coverUri ?: "")
-                prefs.edit()
-                    .putString("store_bio_${user?.id}", bio)
-                    .putString("store_response_${user?.id}", response)
-                    .putString("store_payment_${user?.id}", payment)
-                    .apply()
-                storeData.value = Triple(bio, response, payment)
                 showEditSheet = false
                 Toast.makeText(context, "✓ تم حفظ التغييرات", Toast.LENGTH_SHORT).show()
             }
@@ -511,35 +478,6 @@ private fun RowScope.ProfileSegmentTab(
     }
 }
 @Composable
-private fun EmptyTabPlaceholder(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, actionText: String? = null, onAction: (() -> Unit)? = null) {
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Box(
-            modifier = Modifier.size(84.dp)
-                .background(BrandLight.copy(alpha = 0.10f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, null, tint = BrandLight, modifier = Modifier.size(38.dp))
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(text, color = LocalAppColors.current.onSurfaceMuted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-        if (actionText != null && onAction != null) {
-            Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = onAction,
-                shape = RoundedCornerShape(AppRadius.md),
-                colors = ButtonDefaults.buttonColors(containerColor = Brand),
-                modifier = Modifier.height(48.dp)
-            ) {
-                Text(actionText, fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-@Composable
 private fun StoreInfoCard(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, tint: Color, onClick: (() -> Unit)? = null) {
     Row(
         modifier = Modifier
@@ -571,17 +509,14 @@ private fun StoreInfoCard(icon: androidx.compose.ui.graphics.vector.ImageVector,
 private fun EditProfileSheet(
     currentName: String,
     currentPhone: String,
-    currentBio: String,
-    currentResponseTime: String,
-    currentPaymentMethod: String,
     onDismiss: () -> Unit,
-    onSave: (name: String, phone: String, bio: String, responseTime: String, paymentMethod: String) -> Unit
+    onSave: (name: String, phone: String) -> Unit
 ) {
+    // Bio/response-time/payment editing removed: those values were persisted
+    // only in device-local prefs (invisible to visitors). Re-add with the
+    // backend merchant response_time/payment_info/store_description fields.
     var name by remember { mutableStateOf(currentName) }
     var phone by remember { mutableStateOf(currentPhone) }
-    var bio by remember { mutableStateOf(currentBio) }
-    var responseTime by remember { mutableStateOf(currentResponseTime) }
-    var paymentMethod by remember { mutableStateOf(currentPaymentMethod) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = LocalAppColors.current.surface,
@@ -604,185 +539,12 @@ private fun EditProfileSheet(
             )
             GsTextField(value = name, onValueChange = { name = it }, label = "الاسم الكامل / اسم المتجر", modifier = Modifier.fillMaxWidth())
             GsTextField(value = phone, onValueChange = { phone = it }, label = "رقم الهاتف (واتساب)", modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(
-                value = bio,
-                onValueChange = { bio = it },
-                label = { Text("الوصف (البيو)", color = LocalAppColors.current.onSurfaceMuted, fontSize = 13.sp) },
-                modifier = Modifier.fillMaxWidth().height(100.dp),
-                singleLine = false,
-                maxLines = 4,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = BrandLight,
-                    unfocusedBorderColor = LocalAppColors.current.border,
-                    focusedTextColor = LocalAppColors.current.onBackground,
-                    unfocusedTextColor = LocalAppColors.current.onBackground,
-                    cursorColor = BrandLight
-                )
-            )
-            Text("طريقة الدفع", fontSize = 13.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Medium)
-            val paymentOptions = listOf(
-                "الدفع عند الاستلام / تحويل بنكي آمن",
-                "الدفع عند الاستلام فقط",
-                "تحويل بنكي / PayPal",
-                "بيتكوين / USDT"
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                paymentOptions.forEach { option ->
-                    val selected = paymentMethod == option
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) BrandLight.copy(alpha = 0.14f) else LocalAppColors.current.surfaceVariant)
-                            .border(1.5.dp, if (selected) BrandLight else Color.Transparent, RoundedCornerShape(12.dp))
-                            .clickable { paymentMethod = option }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(option, fontSize = 13.sp, color = if (selected) BrandLight else LocalAppColors.current.onBackground, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                        if (selected) Icon(Icons.Default.CheckCircle, null, tint = BrandLight, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-            Text("وقت الاستجابة", fontSize = 13.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Medium)
-            val responseOptions = listOf("يرد فوراً 🟢", "يرد خلال ساعات", "يرد خلال يوم", "يرد خلال أيام")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                responseOptions.forEach { option ->
-                    val selected = responseTime == option
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) BrandLight.copy(alpha = 0.18f) else LocalAppColors.current.surfaceVariant)
-                            .border(1.5.dp, if (selected) BrandLight else Color.Transparent, RoundedCornerShape(10.dp))
-                            .clickable { responseTime = option }
-                            .padding(vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(option, fontSize = 10.sp, color = if (selected) BrandLight else LocalAppColors.current.onSurfaceMuted, textAlign = TextAlign.Center, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(4.dp))
             PrimaryButton(
                 text = "حفظ التغييرات",
-                onClick = { onSave(name, phone, bio, responseTime, paymentMethod) },
+                onClick = { onSave(name, phone) },
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
-}
-@Composable
-private fun ProductProfileThumbnail(
-    product: com.example.data.database.ProductEntity,
-    onClick: () -> Unit
-) {
-    val displayImage = remember(product.logoUri, product.imagesUris) {
-        val raw = when {
-            product.logoUri.isNotBlank() && product.logoUri != "placeholder"
-                && product.logoUri != "logo_store" && product.logoUri != "default_logo" -> product.logoUri
-            product.imagesUris.isNotBlank() -> product.imagesUris.split(",").firstOrNull()?.trim() ?: ""
-            else -> ""
-        }
-        if (raw.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(raw)
-    }
-    Box(
-        modifier = Modifier
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(14.dp))
-            .background(LocalAppColors.current.surfaceVariant)
-            .clickable { onClick() }
-    ) {
-        if (displayImage.isBlank()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF334155)))),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(product.title.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Black, fontSize = 24.sp)
-            }
-        } else {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(displayImage).crossfade(true).size(480, 480).build(),
-                placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                contentDescription = product.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        }
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(6.dp)
-                .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(7.dp))
-                .padding(horizontal = 6.dp, vertical = 3.dp)
-        ) {
-            Text("${product.price.toInt()} ${product.currency}", color = GoldLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-@Composable
-private fun ReelProfileThumbnail(
-    reel: com.example.data.database.ReelEntity,
-    likedReelIds: Set<String>,
-    onToggleLike: (String) -> Unit,
-    onClick: () -> Unit
-) {
-    val isLiked = reel.id in likedReelIds
-    val thumbUrl = remember(reel.thumbnailUri, reel.videoUri) {
-        val raw = reel.thumbnailUri.takeIf { it.isNotBlank() } ?: reel.videoUri
-        if (raw.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(raw)
-    }
-    Box(
-        modifier = Modifier
-            .aspectRatio(9f / 16f)
-            .clip(RoundedCornerShape(AppRadius.sm))
-            .background(LocalAppColors.current.surfaceVariant)
-            .clickable { onClick() }
-    ) {
-        if (thumbUrl.isNotBlank()) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(thumbUrl).crossfade(true).size(480, 480).build(),
-                placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else {
-            Box(modifier = Modifier.fillMaxSize().background(Color(0xFF1E293B)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.PlayCircle, contentDescription = null, tint = Color.White.copy(alpha = 0.5f), modifier = Modifier.size(32.dp))
-            }
-        }
-        Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)))))
-        Column(modifier = Modifier.align(Alignment.BottomStart).padding(7.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                Icon(Icons.Default.Visibility, null, tint = Color.White, modifier = Modifier.size(11.dp))
-                Text("${reel.viewsCount}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        // No heart/play overlays on the owner's own grid: tap opens the reel,
-        // the views chip is the only metadata that matters here.
-    }
-}
-@Composable
-private fun SkeletonProfileScreen() {
-    Column(
-        modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background).padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        ShimmerPlaceholder(modifier = Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(12.dp)))
-        ShimmerPlaceholder(modifier = Modifier.size(80.dp).clip(CircleShape), shape = RoundedCornerShape(40.dp))
-        ShimmerPlaceholder(modifier = Modifier.size(width = 150.dp, height = 20.dp), shape = RoundedCornerShape(4.dp))
-        ShimmerPlaceholder(modifier = Modifier.size(width = 240.dp, height = 14.dp), shape = RoundedCornerShape(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            ShimmerPlaceholder(modifier = Modifier.weight(1f).height(40.dp), shape = RoundedCornerShape(8.dp))
-            ShimmerPlaceholder(modifier = Modifier.weight(1f).height(40.dp), shape = RoundedCornerShape(8.dp))
-        }
-        Row(horizontalArrangement = Arrangement.SpaceAround, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-            repeat(3) { ShimmerPlaceholder(modifier = Modifier.size(width = 60.dp, height = 30.dp), shape = RoundedCornerShape(4.dp)) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            repeat(3) { ShimmerPlaceholder(modifier = Modifier.weight(1f).height(100.dp), shape = RoundedCornerShape(8.dp)) }
         }
     }
 }

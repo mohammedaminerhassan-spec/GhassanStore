@@ -359,7 +359,7 @@ fun LoginScreen(
                                                 return@PrimaryButton
                                             }
                                             if (password != confirmPassword) {
-                                                Toast.makeText(context, Localization.getString("confirm_password", lang), Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, Localization.getString("error_password_mismatch", lang).takeIf { it != "error_password_mismatch" } ?: "كلمتا المرور غير متطابقتين", Toast.LENGTH_SHORT).show()
                                                 return@PrimaryButton
                                             }
                                             if (!ConnectivityUtil.isOnline(context)) {
@@ -424,11 +424,11 @@ fun LoginScreen(
                                             }
                                             val rawId = email.trim()
                                             if (rawId.isBlank()) {
-                                                Toast.makeText(context, Localization.getString("login_hint", lang), Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, Localization.getString("error_identifier_required", lang).takeIf { it != "error_identifier_required" } ?: "أدخل البريد الإلكتروني أو رقم الهاتف", Toast.LENGTH_SHORT).show()
                                                 return@PrimaryButton
                                             }
                                             if (password.isBlank()) {
-                                                Toast.makeText(context, Localization.getString("password_hint", lang), Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, Localization.getString("error_password_required", lang).takeIf { it != "error_password_required" } ?: "أدخل كلمة المرور", Toast.LENGTH_SHORT).show()
                                                 return@PrimaryButton
                                             }
                                             if (!ConnectivityUtil.isOnline(context)) {
@@ -676,8 +676,9 @@ private fun LanguageSelectorRow(
                         color = if (isSelected) PurpleLight else Color.White.copy(alpha = 0.18f),
                         shape = RoundedCornerShape(14.dp)
                     )
+                    .heightIn(min = 48.dp)
                     .clickable { onSelectLanguage(appLang) }
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -749,7 +750,9 @@ private fun LoginErrorText(currentError: String?) {
         ) {
             Icon(Icons.Default.ErrorOutline, contentDescription = "خطأ", tint = Error, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
-            Text(text = currentError ?: "", color = LocalAppColors.current.onBackground, fontSize = 12.sp)
+            // Card is always dark glass (even in light theme): theme
+            // onBackground would be near-invisible here.
+            Text(text = currentError ?: "", color = Color.White, fontSize = 12.sp)
         }
     }
 }
@@ -787,17 +790,14 @@ private fun AuthTextField(
         },
         trailingIcon = trailingIcon?.let {
             {
-                Icon(
-                    imageVector = it,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.7f),
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onTrailingIconClick?.invoke() }
-                )
+                IconButton(onClick = { onTrailingIconClick?.invoke() }) {
+                    Icon(
+                        imageVector = it,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         },
         singleLine = true,

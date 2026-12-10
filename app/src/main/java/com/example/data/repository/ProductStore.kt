@@ -46,6 +46,10 @@ class ProductStore(
     private val media: MediaStore,
     private val orders: OrdersRepository
 ) {
+    // Single-flight guard for loadMoreProducts: a fling-scroll can fire many
+    // concurrent calls with the same stored cursor; without this each one
+    // refetched the same page (and hammered a shedding backend, H1).
+    private val loadMoreInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     fun getRecentProducts(limit: Int = 300): Flow<List<ProductEntity>> =
         shopDao.getRecentProducts(limit.coerceIn(1, 500))
     fun getPagedProducts(category: String): Flow<PagingData<ProductEntity>> =
@@ -290,6 +294,11 @@ class ProductStore(
             if (remote.isBlank()) return@withContext false
             remoteImageParts.add(remote)
         }
+        var remoteBarcode = product.barcodeImageUri
+        if (remoteBarcode.startsWith("content://") || remoteBarcode.startsWith("file://")) {
+            remoteBarcode = media.uploadToCdn(remoteBarcode)
+            if (remoteBarcode.isBlank()) return@withContext false
+        }
         val responseState = try {
             val body = com.example.data.ai.dto.UpdateProductRequest(
                 title = product.title,
@@ -298,7 +307,17 @@ class ProductStore(
                 price = product.price,
                 quantity = product.quantity,
                 logoUri = remoteLogo,
-                imagesUris = remoteImageParts.joinToString(",")
+                imagesUris = remoteImageParts.joinToString(","),
+                latitude = product.latitude,
+                longitude = product.longitude,
+                address = product.address,
+                commercialZone = product.commercialZone,
+                facebookLink = product.facebookLink,
+                instagramLink = product.instagramLink,
+                whatsappNumber = product.whatsappNumber,
+                barcodeValue = product.barcodeValue,
+                barcodeImageUri = remoteBarcode,
+                barcodeType = product.barcodeType
             )
             val resp = aiApiService.updateProductOnServer(product.id, body)
             if (!resp.isSuccessful) null else resp.body()
@@ -313,6 +332,9 @@ class ProductStore(
             val statusFromServer = returnedStatus
                 ?: if (!visibleFromServer) "pending" else product.moderationStatus
             shopDao.insertProduct(product.copy(
+                logoUri = remoteLogo,
+                imagesUris = remoteImageParts.joinToString(","),
+                barcodeImageUri = remoteBarcode,
                 isVisible = visibleFromServer && statusFromServer == "approved",
                 moderationStatus = statusFromServer
             ).resolved())
@@ -344,7 +366,7 @@ class ProductStore(
                                 quantity = dto.quantity,
                                 logoUri = dto.logoUri,
                                 imagesUris = dto.imagesUris,
-                                reelsUri = "",
+                                reelsUri = dto.reelsUri,
                                 merchantId = dto.merchantId,
                                 merchantName = dto.merchantName,
                                 merchantPhone = dto.merchantPhone,
@@ -385,7 +407,17 @@ class ProductStore(
         val local = shopDao.getProductById(productId)
         return try {
             val response = aiApiService.getProductById(productId)
-            if (!response.isSuccessful) return local
+            if (!response.isSuccessful) {
+                // H3: a definitive 404 means the product was deleted
+                // server-side (owner/moderator). Reconcile by deleting the
+                // local ghost instead of serving it forever. local_ rows
+                // never existed server-side, so they are exempt.
+                if (response.code() == 404 && !productId.startsWith("local_")) {
+                    try { shopDao.deleteProductById(productId) } catch (_: Exception) {}
+                    return null
+                }
+                return local
+            }
             val dto = response.body() ?: return local
             if (dto.id.isBlank()) return local
             val entity = com.example.data.database.ProductEntity(
@@ -398,7 +430,7 @@ class ProductStore(
                 quantity = dto.quantity,
                 logoUri = dto.logoUri,
                 imagesUris = dto.imagesUris,
-                reelsUri = "",
+                reelsUri = dto.reelsUri,
                 merchantId = dto.merchantId,
                 merchantName = dto.merchantName,
                 merchantPhone = dto.merchantPhone,
@@ -426,8 +458,21 @@ class ProductStore(
     }
     suspend fun deleteProduct(id: String): Boolean {
         val user = session.currentUserValue()
+        if (id.startsWith("local_")) {
+            // Never reached the server (offline-created): a server DELETE
+            // would 404 forever and the row could never be removed.
+            shopDao.deleteProductById(id)
+            if (user != null) {
+                val updated = user.copy(productsCount = (user.productsCount - 1).coerceAtLeast(0))
+                shopDao.insertMerchant(updated)
+                session.setCurrentUser(updated)
+            }
+            return true
+        }
         val deletedOnServer = try {
             aiApiService.deleteProductOnServer(id).isSuccessful
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) { false }
         if (!deletedOnServer) {
             // Offline / server error: keep the local row so the user can retry.
@@ -452,6 +497,10 @@ class ProductStore(
             var cursor: String? = null
             var pageCount = 0
             var hasMore = true
+            // H3 ghost-sweep bookkeeping (non-preserved path only): ids the
+            // server actually returned + the oldest fetched dateAdded bound.
+            val fetchedIds = mutableListOf<String>()
+            var minFetchedDateAdded = Long.MAX_VALUE
             while (hasMore && pageCount++ < maxPages) {
                 val response = try {
                     aiApiService.getProducts(page = null, limit = PRODUCT_PAGE_SIZE, cursor = cursor)
@@ -468,12 +517,29 @@ class ProductStore(
                     break
                 }
                 upsertProductPage(serverProducts)
+                if (!preserveExistingCursor) {
+                    fetchedIds.addAll(serverProducts.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } })
+                    serverProducts.forEach { dto ->
+                        if (dto.dateAdded in 1 until minFetchedDateAdded) minFetchedDateAdded = dto.dateAdded
+                    }
+                }
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
                 cursor = nextCursor
                 hasMore = more && cursor != null && serverProducts.isNotEmpty()
                 if (!preserveExistingCursor) session.storeCursor("products", if (hasMore) cursor else null)
                 if (!hasMore) break
                 kotlinx.coroutines.delay(50)
+            }
+            // H3: reconcile server-side deletions. Only on the fresh
+            // (non-preserved) path: the fetched window is authoritative for
+            // rows at/older than the oldest fetched item. Background
+            // preserve-cursor syncs never delete (their page-1 window may
+            // legitimately not contain rows the user already paged in).
+            if (!preserveExistingCursor && fetchedIds.isNotEmpty() && minFetchedDateAdded != Long.MAX_VALUE) {
+                try {
+                    shopDao.deleteGhostProducts(fetchedIds.distinct(), minFetchedDateAdded)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                  catch (_: Exception) { }
             }
             true
         } catch (e: java.io.IOException) { false }
@@ -493,6 +559,8 @@ class ProductStore(
      */
     fun hasMoreProductsPages(): Boolean = session.getStoredCursor("products") != null
     suspend fun loadMoreProducts(): Boolean = withContext(Dispatchers.IO) {
+        if (!loadMoreInFlight.compareAndSet(false, true)) return@withContext false
+        try {
         val cursor = session.getStoredCursor("products") ?: return@withContext false
         try {
             val response = aiApiService.getProducts(page = null, limit = PRODUCT_PAGE_SIZE, cursor = cursor)
@@ -516,6 +584,9 @@ class ProductStore(
         } catch (e: java.io.IOException) { false }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { false }
+        } finally {
+            loadMoreInFlight.set(false)
+        }
     }
 
     /**

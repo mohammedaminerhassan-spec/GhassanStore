@@ -254,6 +254,34 @@ interface ShopDao {
     suspend fun clearCredentials()
     @Query("DELETE FROM ai_cache")
     suspend fun clearAiCache()
+    // ---- H4: owner-scoped logout wipe -------------------------------------
+    // Deletes every OTHER account's rows while preserving the outgoing
+    // owner's unsynced work: local_ pending products (re-uploaded next
+    // login by SyncStore) and reel_outbox rows (+ their reel rows).
+    // Tables without an owner column (chat_history, local_notifications,
+    // ai_cache) are session-scoped caches and are fully deleted by the
+    // caller via clearChatHistory()/clearNotifications()/clearAiCache().
+    // Order matters: messages before conversations (subquery), reels
+    // before reel_outbox is not required (outbox is preserved, reels
+    // preserve via NOT EXISTS against it).
+    @Query("DELETE FROM messages WHERE conversationId NOT IN (SELECT id FROM conversations WHERE user1Id = :owner OR user2Id = :owner)")
+    suspend fun deleteMessagesNotOfOwner(owner: String)
+    @Query("DELETE FROM conversations WHERE user1Id != :owner AND user2Id != :owner")
+    suspend fun deleteConversationsNotOfOwner(owner: String)
+    @Query("DELETE FROM products WHERE NOT (merchantId = :owner AND substr(id, 1, 6) = 'local_')")
+    suspend fun deleteProductsExceptOwnerPending(owner: String)
+    @Query("DELETE FROM reels WHERE NOT (merchantId = :owner AND EXISTS (SELECT 1 FROM reel_outbox WHERE reel_outbox.id = reels.id AND reel_outbox.merchantId = :owner))")
+    suspend fun deleteReelsExceptOwnerPending(owner: String)
+    @Query("DELETE FROM reel_outbox WHERE merchantId != :owner")
+    suspend fun deleteReelOutboxNotOfOwner(owner: String)
+    @Query("DELETE FROM merchants WHERE id != :owner")
+    suspend fun deleteMerchantsNotOfOwner(owner: String)
+    @Query("DELETE FROM local_credentials WHERE userId != :owner")
+    suspend fun deleteCredentialsNotOfOwner(owner: String)
+    @Query("DELETE FROM comments WHERE merchantId != :owner")
+    suspend fun deleteCommentsNotOfOwner(owner: String)
+    @Query("DELETE FROM followers WHERE followerId != :owner")
+    suspend fun deleteFollowersNotOfOwner(owner: String)
     /**
      * One atomic "store an incoming message and its side effects" step.
      * The check-then-insert used to run as separate statements from two
@@ -325,6 +353,11 @@ interface ShopDao {
     suspend fun deleteProduct(product: ProductEntity)
     @Query("DELETE FROM products WHERE id = :id")
     suspend fun deleteProductById(id: String)
+    // H3 ghost sweep: rows at/older than the fetched window that the server
+    // no longer returns are server-deleted products. local_ pending uploads
+    // and non-approved rows (pending/rejected moderation) are exempt.
+    @Query("DELETE FROM products WHERE id NOT IN (:ids) AND dateAdded <= :maxDateAdded AND substr(id, 1, 6) <> 'local_' AND moderationStatus IN ('approved', 'unknown')")
+    suspend fun deleteGhostProducts(ids: List<String>, maxDateAdded: Long)
     @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC")
     fun getAllReels(): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels WHERE id = :id")
@@ -422,6 +455,12 @@ interface ShopDao {
     // Oldest local message (the cursor anchor for older-history pagination).
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND conversationSeq > 0 ORDER BY conversationSeq ASC, id ASC LIMIT 1")
     suspend fun oldestMessageRef(conversationId: String): MessageEntity?
+    // H7 chat outbox: PENDING rows written before the REST send, flushed by
+    // MessagingStore.flushPendingMessages with their stored idempotency key.
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND status = 'PENDING' ORDER BY timestamp ASC, id ASC")
+    suspend fun getPendingMessages(conversationId: String): List<MessageEntity>
+    @Query("DELETE FROM messages WHERE id = :id")
+    suspend fun deleteMessageById(id: String)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: MessageEntity)
     @Insert(onConflict = OnConflictStrategy.REPLACE)

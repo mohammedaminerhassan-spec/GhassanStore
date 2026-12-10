@@ -1,24 +1,10 @@
 package com.example.data.calls
-import com.example.BuildConfig
 import com.example.core.security.SecureStorage
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import org.json.JSONObject
 object CallSignaling {
     private var scope: CoroutineScope? = null
-    @Volatile
-    private var webSocket: WebSocket? = null
-    @Volatile
-    private var reconnectJob: Job? = null
-    @Volatile
-    private var backoffMs = 2_000L
     @Volatile
     private var shouldRun = false
     private val generation = java.util.concurrent.atomic.AtomicLong(0L)
@@ -32,88 +18,28 @@ object CallSignaling {
         scope = appScope
     }
     fun start() {
-        // Call events are multiplexed over ChatWebSocketClient's single /v1/ws connection
-        // to avoid opening a duplicate WebSocket per user.
+        // Call events are multiplexed over ChatWebSocketClient's single
+        // /api/v1/ws/chat connection (see ChatWebSocketClient routing of
+        // call_* frames into handleJsonEvent) to avoid a duplicate socket.
+        // The legacy dedicated-socket connect()/reconnect loop that used to
+        // live here was dead code (start() never connected) and is removed.
+        if (secureStorage == null || httpClient == null || scope == null) return
         shouldRun = true
     }
     fun stop() {
         shouldRun = false
         generation.incrementAndGet()
-        try { reconnectJob?.cancel() } catch (_: Exception) {}
-        try { webSocket?.close(1000, "app_stop") } catch (_: Exception) {}
-        webSocket = null
     }
     fun logout() {
         stop()
         secureStorage = null
         httpClient = null
     }
-    private fun connect() {
-        if (!shouldRun) return
-        val token = secureStorage?.getString(SecureStorage.KEY_AUTH_TOKEN)
-        if (token.isNullOrEmpty()) return
-        val client = httpClient ?: return
-        val base = BuildConfig.BASE_URL
-            .replace("https://", "wss://")
-            .replace("http://", "ws://")
-            .trimEnd('/')
-        val url = "$base/v1/ws"
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("Authorization", "Bearer $token")
-            .build()
-        val epoch = generation.incrementAndGet()
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (epoch != generation.get()) return
-                backoffMs = 2_000L
-            }
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                if (epoch != generation.get()) return
-                handleMessage(webSocket, text)
-            }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (epoch != generation.get()) return
-                if (response?.code == 401) {
-                    CallSessionManager.postEvent(CallSessionManager.CallSignalEvent.AuthExpired)
-                    return
-                }
-                scheduleReconnect(epoch)
-            }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (epoch != generation.get()) return
-                if (code == 4401) {
-                    CallSessionManager.postEvent(CallSessionManager.CallSignalEvent.AuthExpired)
-                    return
-                }
-                scheduleReconnect(epoch)
-            }
-        })
-    }
-    private fun scheduleReconnect(epoch: Long) {
-        if (!shouldRun || epoch != generation.get()) return
-        reconnectJob?.cancel()
-        reconnectJob = scope?.launch {
-            delay(backoffMs + kotlin.random.Random.nextLong(0L, 1_000L))
-            backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
-            if (!shouldRun || epoch != generation.get()) return@launch
-            connect()
-        }
-    }
-    private fun handleMessage(source: WebSocket, text: String) {
-        val event = try { JSONObject(text) } catch (e: Exception) { return }
-        if (event.optString("type") == "ping") {
-            try { source.send("{\"type\":\"pong\"}") } catch (_: Exception) {}
-            return
-        }
-        handleJsonEvent(event)
-    }
     fun handleJsonEvent(event: JSONObject) {
-        // Guard (mirrors handleMessage's generation checks): after stop()
-        // (logout) in-flight ChatWS frames must not mutate call state.
-        // NOTE: connect()/scheduleReconnect below are legacy dead code —
-        // start() intentionally never connects (events are multiplexed
-        // over ChatWebSocketClient); scheduled for removal in cleanup.
+        // Guard: after stop() (logout) in-flight ChatWS frames must not
+        // mutate call state. Generation is bumped by stop() but frames
+        // arrive via ChatWebSocketClient without CallSignaling's epoch, so
+        // shouldRun is the gate here.
         if (!shouldRun) return
         when (event.optString("type")) {
             "call_incoming" -> {

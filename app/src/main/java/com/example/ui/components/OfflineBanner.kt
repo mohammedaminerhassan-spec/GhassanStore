@@ -13,6 +13,36 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.State
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.awaitCancellation
+
+/**
+ * Single reactive connectivity observer (replaces 7 copy-pasted
+ * produceState+NetworkCallback blocks across screens).
+ */
+@Composable
+fun rememberIsOffline(): State<Boolean> {
+    val context = LocalContext.current
+    return produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(context)) {
+        val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+            as android.net.ConnectivityManager
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) { value = false }
+            override fun onLost(network: android.net.Network) {
+                value = !com.example.core.util.ConnectivityUtil.isOnline(context)
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            awaitCancellation()
+        } catch (_: Exception) { } finally {
+            try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
+        }
+    }
+}
+
 @Composable
 fun OfflineBanner(
     isOffline: Boolean,

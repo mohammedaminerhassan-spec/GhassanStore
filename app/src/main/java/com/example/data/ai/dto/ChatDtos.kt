@@ -118,35 +118,16 @@ data class ConversationCreateResponseDto(
     val otherUserOnline: Boolean = false
 )
 @JsonClass(generateAdapter = true)
-data class CallHistoryDto(
-    val id: String = "",
-    val callType: String = "",
-    val status: String = "",
-    val durationSeconds: Int = 0,
-    val startedAt: String = "",
-    val endedAt: String = "",
-    val otherName: String = "",
-    val otherAvatar: String = ""
-)
-@JsonClass(generateAdapter = true)
-data class InitiateCallRequestDto(
-    // Must match the C++ CallController field names.
-    @Json(name = "callee_id") val calleeId: String = "",
-    @Json(name = "call_type") val callType: String = "voice"
-)
-@JsonClass(generateAdapter = true)
-data class InitiateCallResponseDto(
-    val callId: String = "",
-    val roomName: String = "",
-    val startedAt: String = ""
-)
-@JsonClass(generateAdapter = true)
 data class FollowRequestDto(
     @Json(name = "following_id") val followingId: String = "",
     @Json(name = "user_id") val userId: String = ""
 )
 @JsonClass(generateAdapter = true)
 data class ReelCommentRequestDto(
+    // Client-generated idempotency id: the backend stores the comment under
+    // this id and dedupes retries on it, so a lost response + resend cannot
+    // double-post. Empty means "server assigns".
+    @Json(name = "id") val id: String = "",
     val text: String = "",
     val image_url: String = ""
 )
@@ -158,27 +139,6 @@ data class ReelLikeRequestDto(
 data class ReelLikeResponseDto(
     @Json(name = "likes_count") val likesCount: Int = 0,
     val liked: Boolean = true
-)
-@JsonClass(generateAdapter = true)
-data class ServerCallDto(
-    val id: Long = 0L,
-    val channel: String = "",
-    @Json(name = "call_type") val callType: String = "",
-    val status: String = "",
-    @Json(name = "caller_id") val callerId: String = "",
-    @Json(name = "callee_id") val calleeId: String = "",
-    // No @FlexibleString here: combining a qualifier with @Json crashes
-    // Moshi's KSP codegen ($Proxy.value), and created_at is always an ISO
-    // string (or absent) from the backend anyway.
-    @Json(name = "created_at") val createdAt: String? = null
-)
-@JsonClass(generateAdapter = true)
-data class InitiateCallEnvelopeDto(
-    val call: ServerCallDto? = null
-)
-@JsonClass(generateAdapter = true)
-data class EndCallRequestDto(
-    val durationSeconds: Int = 0
 )
 @JsonClass(generateAdapter = true)
 data class MediaUploadResponseDto(

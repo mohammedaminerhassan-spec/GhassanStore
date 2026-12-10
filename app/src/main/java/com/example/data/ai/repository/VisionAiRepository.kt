@@ -32,6 +32,8 @@ class VisionAiRepositoryImpl @Inject constructor(
                     confidence = 0.85f
                 )
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }

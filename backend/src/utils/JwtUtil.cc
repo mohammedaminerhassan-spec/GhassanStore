@@ -8,6 +8,7 @@
 #include <openssl/rand.h>
 #include <chrono>
 #include <cstdlib>
+#include <stdexcept>
 #include <sstream>
 #include <iomanip>
 namespace utils {
@@ -33,7 +34,7 @@ std::chrono::hours refreshTtl() {
     return ttl;
 }
 // Minimal JWT payload writer: {"k":v,...} with jsoncpp-compatible escaping
-// and number spelling, but no Json::Value tree per token.
+// and number spelling, but no value tree per token.
 void appendJwtString(std::string& out, bool& first, const char* key, const std::string& value) {
     if (!first) out.push_back(',');
     first = false;
@@ -62,7 +63,66 @@ void closeJwtObject(std::string& out) {
 const std::string JwtUtil::kIssuer = "ghassanstore";
 const std::string JwtUtil::kAudience = "ghassanstore-api";
 JwtUtil::JwtUtil(std::string secret, std::string issuer, std::string audience)
-    : secret_(std::move(secret)), issuer_(std::move(issuer)), audience_(std::move(audience)) {}
+    : secret_(std::move(secret)), issuer_(std::move(issuer)), audience_(std::move(audience)) {
+    if (secret_.size() < 32) throw std::invalid_argument("JWT secret too short (min 32 chars)");
+}
+std::string JwtUtil::hmacWithSecretSuffix(const std::string& suffix, const std::string& data) const {
+    return hmacSha256(secret_ + suffix, data);
+}
+std::string JwtUtil::verifyRefreshToken(const std::string& token) const {
+    if (token.empty() || token.size() > 8192) return "";
+    const size_t p1 = token.find('.');
+    if (p1 == std::string::npos) return "";
+    const size_t p2 = token.find('.', p1 + 1);
+    if (p2 == std::string::npos) return "";
+    const std::string encH = token.substr(0, p1);
+    const std::string encP = token.substr(p1 + 1, p2 - p1 - 1);
+    const std::string sig = token.substr(p2 + 1);
+    const std::string headerJson = base64UrlDecode(encH);
+    if (headerJson.empty()) return "";
+    if (headerJson != "{\"alg\":\"HS256\",\"typ\":\"JWT\"}") {
+        const auto h = JsonIn::parse(headerJson);
+        if (!h) return "";
+        if (h->get("alg", "").asString() != "HS256") return "";
+        if (h->get("typ", "").asString() != "JWT") return "";
+    }
+    const std::string signing = encH + "." + encP;
+    const std::string expected = base64UrlEncode(hmacSha256(secret_, signing));
+    if (expected.empty() || sig.empty()) return "";
+    if (expected.size() != sig.size() || CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return "";
+    const std::string payloadJson = base64UrlDecode(encP);
+    if (payloadJson.empty()) return "";
+    const auto payload = JsonIn::parse(payloadJson);
+    if (!payload) return "";
+    const long long exp = payload->get("exp", 0).asInt64();
+    const long long now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    if (exp <= now) return "";
+    const long long iat = payload->get("iat", 0).asInt64();
+    if (iat > now + 60) return "";
+    if (payload->get("type", "").asString() != "refresh") return "";
+    if (payload->get("iss", "").asString() != issuer_) return "";
+    if (payload->get("aud", "").asString() != audience_) return "";
+    return payload->get("sub", "").asString();
+}
+long long JwtUtil::tokenExp(const std::string& token) const {
+    // Unverified payload read for session bounding ONLY (see JwtUtil.h):
+    // callers must have verified this exact token string first.
+    try {
+        if (token.empty() || token.size() > 8192) return 0;
+        const size_t p1 = token.find('.');
+        if (p1 == std::string::npos) return 0;
+        const size_t p2 = token.find('.', p1 + 1);
+        if (p2 == std::string::npos) return 0;
+        const std::string payloadJson = base64UrlDecode(token.substr(p1 + 1, p2 - p1 - 1));
+        if (payloadJson.empty()) return 0;
+        const auto payload = JsonIn::parse(payloadJson);
+        if (!payload) return 0;
+        return payload->get("exp", 0).asInt64();
+    } catch (...) {
+        return 0;
+    }
+}
 JwtUtil::~JwtUtil() {
     try { OPENSSL_cleanse(secret_.data(), secret_.size()); } catch (...) {}
 }
@@ -73,7 +133,8 @@ std::string JwtUtil::base64UrlEncode(const std::string& input) {
     out.resize(outLen);
     int actual = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(out.data()),
                                  reinterpret_cast<const unsigned char*>(input.data()), inLen);
-    out.resize(actual);
+    if (actual < 0) return {};
+    out.resize(static_cast<size_t>(actual));
     for (auto &c : out) { if (c == '+') c = '-'; else if (c == '/') c = '_'; }
     while (!out.empty() && out.back() == '=') out.pop_back();
     return out;
@@ -100,10 +161,16 @@ std::string JwtUtil::base64UrlDecode(const std::string& input) {
 std::string JwtUtil::hmacSha256(const std::string& key, const std::string& data) {
     unsigned char result[EVP_MAX_MD_SIZE];
     unsigned int len = 0;
-    HMAC(EVP_sha256(),
+    const unsigned char* ok = HMAC(EVP_sha256(),
          reinterpret_cast<const unsigned char*>(key.data()), static_cast<int>(key.size()),
          reinterpret_cast<const unsigned char*>(data.data()), data.size(),
          result, &len);
+    // Fail closed: on HMAC()` failure len may stay 0 and the empty string
+    // would otherwise compare equal to an empty signature in verify paths.
+    if (!ok || len != 32) {
+        OPENSSL_cleanse(result, sizeof(result));
+        return {};
+    }
     std::string out(reinterpret_cast<char*>(result), len);
     OPENSSL_cleanse(result, sizeof(result));
     return out;
@@ -129,6 +196,7 @@ std::string JwtUtil::generateAccessToken(const std::string& userId, const std::s
     const std::string encP = base64UrlEncode(payload);
     const std::string signing = kEncHeader + "." + encP;
     const std::string sig = base64UrlEncode(hmacSha256(secret_, signing));
+    if (sig.empty()) return {};
     return signing + "." + sig;
 }
 std::string JwtUtil::generateRefreshToken(const std::string& userId) {
@@ -161,6 +229,7 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
     const std::string encP = base64UrlEncode(payload);
     const std::string signing = kEncHeader + "." + encP;
     const std::string sig = base64UrlEncode(hmacSha256(secret_, signing));
+    if (sig.empty()) return {};
     return signing + "." + sig;
 }
 std::string JwtUtil::verifyAccessToken(const std::string& token) const {
@@ -213,6 +282,7 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     }
     std::string signing = encH + "." + encP;
     std::string expected = base64UrlEncode(hmacSha256(secret_, signing));
+    if (expected.empty() || sig.empty()) return "";
     if (expected.size() != sig.size() || CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return "";
     std::string payloadJson = base64UrlDecode(encP);
     if (payloadJson.empty()) return "";
@@ -233,20 +303,31 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
     if (sub.empty()) return "";
     {
         std::lock_guard<std::mutex> lk(shard.mtx);
-        if (shard.map.size() >= kVerifyCacheMax && !shard.lru.empty()) {
-            const std::string& oldest = shard.lru.back();
-            shard.map.erase(oldest);
-            shard.lru.pop_back();
+        // Concurrent verifies of the same token must not push a second LRU
+        // node: map.emplace() would keep the old iterator while the new node
+        // leaked into the list, diverging lru/map and growing unbounded.
+        auto existing = shard.map.find(cacheKey);
+        if (existing != shard.map.end()) {
+            existing->second.uid = sub;
+            existing->second.expSec = exp;
+            existing->second.cachedAt = std::chrono::steady_clock::now();
+            shard.lru.splice(shard.lru.begin(), shard.lru, existing->second.lruIt);
+        } else {
+            if (shard.map.size() >= kVerifyCacheMax && !shard.lru.empty()) {
+                const std::string oldest = shard.lru.back();
+                shard.map.erase(oldest);
+                shard.lru.pop_back();
+            }
+            // Lookups use the hashed cacheKey; storing under the raw token made
+            // every lookup miss and re-do HMAC + JSON parsing on each request.
+            shard.lru.push_front(cacheKey);
+            VerifyCacheEntry entry;
+            entry.uid = sub;
+            entry.expSec = exp;
+            entry.cachedAt = std::chrono::steady_clock::now();
+            entry.lruIt = shard.lru.begin();
+            shard.map.emplace(cacheKey, std::move(entry));
         }
-        // Lookups use the hashed cacheKey; storing under the raw token made
-        // every lookup miss and re-do HMAC + JSON parsing on each request.
-        shard.lru.push_front(cacheKey);
-        VerifyCacheEntry entry;
-        entry.uid = sub;
-        entry.expSec = exp;
-        entry.cachedAt = std::chrono::steady_clock::now();
-        entry.lruIt = shard.lru.begin();
-        shard.map.emplace(cacheKey, std::move(entry));
     }
     return sub;
 }

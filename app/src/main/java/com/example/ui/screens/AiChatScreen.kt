@@ -64,14 +64,14 @@ fun AiChatScreen(
     authViewModel: AuthViewModel = hiltViewModel(),
     productViewModel: ProductViewModel = hiltViewModel(),
     reelViewModel: ReelViewModel = hiltViewModel(),
+    shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel(),
     onBack: () -> Unit,
     onNavigateToSubscription: () -> Unit
 ) {
-    val isPremium by authViewModel.isPremium.collectAsStateWithLifecycle()
-    // Refresh from the server on every entry: the value used to be loaded only
-    // at login, so the AI assistant stayed locked after subscribing until an
-    // app restart.
-    LaunchedEffect(Unit) { authViewModel.refreshPremiumStatus() }
+    // Single premium source: the shared ShopViewModel PayPal controller
+    // (same one Settings reads), refreshed from the server on entry.
+    val isPremium by shopViewModel.isPremium.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { shopViewModel.checkSubscriptionStatus() }
     val messages by aiViewModel.coachMessages.collectAsStateWithLifecycle()
     val isLoading by aiViewModel.isCoachLoading.collectAsStateWithLifecycle()
     val allProductsState by productViewModel.allProducts.collectAsStateWithLifecycle()
@@ -146,32 +146,42 @@ fun AiChatScreen(
                 actions = {
                     if (messages.isNotEmpty() && messages.last().first == "assistant") {
                         IconButton(onClick = {
-                            try {
+                            // File/MediaStore IO off the main thread (was a
+                            // synchronous write in the click handler).
+                            scope.launch {
                                 val markdown = messages.last().second
-                                val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-                                val fileName = "Business_Plan_$timestamp.md"
-                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                                    val resolver = context.contentResolver
-                                    val contentValues = android.content.ContentValues().apply {
-                                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/markdown")
-                                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                                val saved = try {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+                                        val fileName = "Business_Plan_$timestamp.md"
+                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                                            val resolver = context.contentResolver
+                                            val contentValues = android.content.ContentValues().apply {
+                                                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                                                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/markdown")
+                                                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                                            }
+                                            val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
+                                            uri?.let {
+                                                resolver.openOutputStream(it)?.use { out -> out.write(markdown.toByteArray()) }
+                                                true
+                                            } ?: false
+                                        } else {
+                                            @Suppress("DEPRECATION")
+                                            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                                            if (!downloadsDir.exists()) downloadsDir.mkdirs()
+                                            File(downloadsDir, fileName).writeText(markdown)
+                                            true
+                                        }
                                     }
-                                    val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
-                                    uri?.let {
-                                        resolver.openOutputStream(it)?.use { out -> out.write(markdown.toByteArray()) }
-                                        Toast.makeText(context, "تم حفظ الخطة في التنزيلات", Toast.LENGTH_LONG).show()
-                                    } ?: Toast.makeText(context, "فشل الحفظ", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    @Suppress("DEPRECATION")
-                                    val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                                    if (!downloadsDir.exists()) downloadsDir.mkdirs()
-                                    val file = File(downloadsDir, fileName)
-                                    file.writeText(markdown)
-                                    Toast.makeText(context, "تم حفظ الخطة في التنزيلات", Toast.LENGTH_LONG).show()
+                                } catch (_: Exception) {
+                                    false
                                 }
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "فشل الحفظ: ${e.message}", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    if (saved) "تم حفظ الخطة في التنزيلات" else "فشل الحفظ، حاول مرة أخرى",
+                                    if (saved) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                                ).show()
                             }
                         }) {
                             Icon(Icons.Default.Download, contentDescription = "حفظ كـ MD", tint = BrandLight)

@@ -147,8 +147,10 @@ data class VisionAnalysisResponseDto(
     val resolution_height: Int = 0,
     val resolution_quality: String = "",
     val issues: List<String> = emptyList(),
-    val authoritative: Boolean = true,
-    val availability: String = "enabled"
+    // Fail closed: backend vision is disabled (503, authoritative=false,
+    // availability="disabled"); defaults must never claim otherwise.
+    val authoritative: Boolean = false,
+    val availability: String = "disabled"
 )
 @JsonClass(generateAdapter = true)
 data class ContentModerationResponseDto(
@@ -202,7 +204,8 @@ data class NotificationResponseDto(
 @JsonClass(generateAdapter = true)
 data class NotificationsListResponseDto(
     val notifications: List<NotificationResponseDto> = emptyList(),
-    val count: Int = 0
+    val count: Int = 0,
+    val hasMore: Boolean = false
 )
 typealias NotificationDto = NotificationResponseDto
 @JsonClass(generateAdapter = true)
@@ -347,6 +350,7 @@ data class ProductSyncDto(
     @Json(name = "quantity") val quantity: Int = 0,
     @Json(name = "logo_uri") val logoUri: String = "",
     @Json(name = "images_uris") val imagesUris: String = "",
+    @Json(name = "images_uris_json") val imagesUrisJson: List<String> = emptyList(),
     @Json(name = "reels_uri") val reelsUri: String = "",
     @Json(name = "merchant_id") val merchantId: String = "",
     @Json(name = "merchant_name") val merchantName: String = "",

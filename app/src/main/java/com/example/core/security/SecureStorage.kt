@@ -243,7 +243,24 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
     }
     fun getStringSet(key: String, defaultValue: Set<String> = emptySet()): Set<String> {
         if (isUiOnlyKey(key)) {
-            return try { uiPrefs.getStringSet(key, defaultValue) ?: defaultValue } catch (_: Exception) { defaultValue }
+            // One-time migration for keys promoted to UI-only (SAVED_REELS):
+            // values written by older builds live in encrypted prefs. Move
+            // them to uiPrefs on first read so upgrading users keep their
+            // saved reels instead of silently losing the set.
+            return try {
+                if (uiPrefs.contains(key)) {
+                    uiPrefs.getStringSet(key, defaultValue) ?: defaultValue
+                } else {
+                    val legacy = try { securePrefsOrThrow(key).getStringSet(key, null) } catch (_: Exception) { null }
+                    if (legacy != null) {
+                        try {
+                            uiPrefs.edit().putStringSet(key, legacy).apply()
+                            securePrefsOrThrow(key).edit().remove(key).apply()
+                        } catch (_: Exception) { /* retry next launch */ }
+                        legacy
+                    } else defaultValue
+                }
+            } catch (_: Exception) { defaultValue }
         }
         fun fromMemory(): Set<String>? {
             @Suppress("UNCHECKED_CAST")
@@ -316,6 +333,7 @@ class SecureStorage @Inject constructor(@dagger.hilt.android.qualifiers.Applicat
             StorageKeys.LANG_CODE,
             StorageKeys.FAVORITE_PRODUCTS,
             StorageKeys.LIKED_REELS,
+            StorageKeys.SAVED_REELS,
             StorageKeys.REEL_REACTIONS,
             StorageKeys.SEARCH_HISTORY,
             StorageKeys.SEARCH_HISTORY_ORDERED,

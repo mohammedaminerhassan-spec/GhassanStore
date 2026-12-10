@@ -1,4 +1,5 @@
 #include "Cache.h"
+#include <exception>
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -213,7 +214,7 @@ void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
     }
     s.lru.emplace_front(LruNode{key, std::move(shared), std::chrono::steady_clock::now()+std::chrono::seconds(ttlSec)});
     auto lruIt = s.lru.begin();
-    s.map.emplace(lruIt->key, Entry{std::move(lruIt->value), lruIt->expiry, lruIt});
+    s.map.emplace(lruIt->key, Entry{std::move(lruIt->value), lruIt});
     s.bytes += entryBytes;
     s.evictIfNeeded();
 }
@@ -256,7 +257,7 @@ std::string resolveRedisPassword() {
         const auto slash = rest.find('/');
         if (at != std::string::npos && (slash == std::string::npos || at < slash)) {
             const std::string creds = rest.substr(0, at);
-            const auto colon = creds.rfind(':');
+            const auto colon = creds.find(':');  // first colon: password may contain ':'
             const std::string pass = colon == std::string::npos ? creds : creds.substr(colon + 1);
             if (!pass.empty()) return decodeRedisUrlCredential(pass);
         }
@@ -303,6 +304,10 @@ struct RedisCache::Pool {
         explicit Lease(std::shared_ptr<sw::redis::ConnectionPool> pool)
             : pool_(std::move(pool)), conn_(pool_->fetch()) {}
         ~Lease() {
+            // If a command threw, the hiredis context may hold a partial
+            // reply: destroying conn_ closes the socket instead of returning
+            // a desynchronized connection to the pool.
+            if (std::uncaught_exceptions() > 0) return;
             try { pool_->release(std::move(conn_)); } catch (...) {}
         }
         Lease(const Lease&) = delete;
@@ -376,14 +381,27 @@ RedisCache::RedisCache(){
     const auto at = hp.rfind('@');
     if (at != std::string::npos) hp = hp.substr(at + 1);
     const auto slash = hp.find('/');
-    const auto colon = hp.find(':');
-    const auto hostEnd = colon == std::string::npos ? slash : (slash == std::string::npos ? colon : std::min(colon, slash));
-    std::string h = hp.substr(0, hostEnd);
-    if (!h.empty()) host_=h;
-    if (colon!=std::string::npos) {
-        std::string ps = hp.substr(colon+1, (slash==std::string::npos? std::string::npos : slash-colon-1));
-        try{ port_=std::stoi(ps);}catch(...){}
+    std::string h;
+    if (!hp.empty() && hp[0] == '[') {
+        // IPv6 literal authority: [addr]:port
+        const auto rb = hp.find(']');
+        if (rb != std::string::npos) {
+            h = hp.substr(1, rb - 1);
+            if (rb + 1 < hp.size() && hp[rb + 1] == ':') {
+                std::string ps = hp.substr(rb + 2, (slash == std::string::npos ? std::string::npos : slash - rb - 2));
+                try { port_ = std::stoi(ps); } catch (...) {}
+            }
+        }
+    } else {
+        const auto colon = hp.find(':');
+        const auto hostEnd = colon == std::string::npos ? slash : (slash == std::string::npos ? colon : std::min(colon, slash));
+        h = hp.substr(0, hostEnd);
+        if (colon != std::string::npos) {
+            std::string ps = hp.substr(colon + 1, (slash == std::string::npos ? std::string::npos : slash - colon - 1));
+            try { port_ = std::stoi(ps); } catch (...) {}
+        }
     }
+    if (!h.empty()) host_ = h;
 #ifdef HAVE_HIREDIS
     username_ = resolveRedisUsername();
     password_ = resolveRedisPassword();
@@ -481,6 +499,7 @@ bool RedisCache::probe(){
 #endif
 }
 bool RedisCache::get(const std::string& key, std::string& out){
+    if (key.empty() || key.size() > 512) return false;
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
     auto livePool = snapshotPool();
@@ -498,7 +517,14 @@ bool RedisCache::get(const std::string& key, std::string& out){
             hits_.fetch_add(1, std::memory_order_relaxed);
             return true;
         }
-        recordSuccess();
+        if (reply && reply->type == REDIS_REPLY_NIL) {
+            recordSuccess();
+            misses_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        // ERROR (LOADING/OOM/...) or unexpected reply is not a cache miss:
+        // counting it as success hid Redis outages from health/probe logic.
+        if (borrowed) recordFailure();
         misses_.fetch_add(1, std::memory_order_relaxed);
         return false;
     } catch (...) {
@@ -514,6 +540,7 @@ void RedisCache::stats(unsigned long long& hits, unsigned long long& misses) {
     misses = misses_.load(std::memory_order_relaxed);
 }
 bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec){
+    if (key.empty() || key.size() > 512 || val.size() > (1u << 20)) return false;
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
     auto livePool = snapshotPool();
@@ -541,6 +568,7 @@ bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec)
 #endif
 }
 bool RedisCache::del(const std::string& key){
+    if (key.empty() || key.size() > 512) return false;
 #ifdef HAVE_HIREDIS
     if (!available_.load() && !probe()) return false;
     auto livePool = snapshotPool();
@@ -560,38 +588,6 @@ bool RedisCache::del(const std::string& key){
         return false;
     }
 #else
-    return false;
-#endif
-}
-bool RedisCache::setIfAbsentWithTtl(const std::string& key, const std::string& value,
-                                       int ttlSec, bool& inserted) {
-#ifdef HAVE_HIREDIS
-    if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
-    if (!available_.load() && !probe()) return false;
-    auto livePool = snapshotPool();
-    if (!livePool) return false;
-    bool borrowed = false;
-    try {
-        static const std::string script =
-            "local r = redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', ARGV[2]) "
-            "if r then return 1 else return 0 end";
-        std::vector<std::string> keys{key};
-        std::vector<std::string> args{value, std::to_string(ttlSec)};
-        Pool::Lease lease(livePool->conns);
-        auto& conn = lease.conn();
-        borrowed = true;
-        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
-        auto reply = conn.recv();
-        if (!reply || reply->type != REDIS_REPLY_INTEGER) { recordFailure(); return false; }
-        inserted = reply->integer == 1;
-        recordSuccess();
-        return true;
-    } catch (...) {
-        if (borrowed) recordFailure();
-        return false;
-    }
-#else
-    (void)key; (void)value; (void)ttlSec; (void)inserted;
     return false;
 #endif
 }
@@ -635,31 +631,48 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
 bool RedisCache::incrLocalWithTtl(const std::string& key, int ttlSec, long long& out) {
     if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
     static std::mutex mtx;
-    static std::unordered_map<std::string, std::pair<std::chrono::steady_clock::time_point, long long>> buckets;
+    // Per-entry window TTL: buckets are created by callers with different
+    // TTLs (60s limiters, 3600s quotas), so expiry/sweep must use each
+    // entry's own TTL, not the current caller's.
+    struct LocalWindow {
+        std::chrono::steady_clock::time_point start;
+        long long count = 0;
+        int ttlSec = 0;
+    };
+    static std::unordered_map<std::string, LocalWindow> buckets;
     static unsigned long long sweepTicks = 0;
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lk(mtx);
-    // Bounded map: periodic sweep of expired windows; a full map refuses new
-    // keys (returns false) so callers fail closed instead of growing forever.
-    if (buckets.size() > 20000 && (++sweepTicks % 64U == 0U)) {
+    const auto sweepExpired = [&]() {
         for (auto it = buckets.begin(); it != buckets.end();) {
-            if (now - it->second.first > std::chrono::seconds(ttlSec) * 3) it = buckets.erase(it);
+            if (now - it->second.start > std::chrono::seconds(it->second.ttlSec) * 3) it = buckets.erase(it);
             else ++it;
         }
-    }
+    };
+    // Bounded map: periodic sweep of expired windows; a full map refuses new
+    // keys (returns false) so callers fail closed instead of growing forever.
+    // (The old guard `size() > 20000` could never fire: inserts stop at
+    // 20000, so expired keys accumulated and new keys failed closed forever
+    // after any Redis outage filled the map.)
+    if (buckets.size() >= 20000 && (++sweepTicks % 64U == 0U)) sweepExpired();
     auto it = buckets.find(key);
     if (it == buckets.end()) {
-        if (buckets.size() >= 20000) return false;
-        buckets.emplace(key, std::make_pair(now, 1LL));
+        if (buckets.size() >= 20000) {
+            // Refusal is the moment a sweep matters most: reclaim expired
+            // windows before failing closed on this new key.
+            sweepExpired();
+            if (buckets.size() >= 20000) return false;
+        }
+        buckets.emplace(key, LocalWindow{now, 1LL, ttlSec});
         out = 1;
         return true;
     }
-    if (now - it->second.first > std::chrono::seconds(ttlSec)) {
-        it->second = std::make_pair(now, 1LL);
+    if (now - it->second.start > std::chrono::seconds(it->second.ttlSec)) {
+        it->second = LocalWindow{now, 1LL, ttlSec};
         out = 1;
         return true;
     }
-    out = ++it->second.second;
+    out = ++it->second.count;
     return true;
 }
 
@@ -1021,6 +1034,11 @@ void RedisCache::subscribeLoop(const std::string& channel, SubCallback cb){
                 if (rep->type != REDIS_REPLY_ARRAY || rep->elements != 3){ awaitingPong = 0; continue; }
                 redisReply* kind = rep->element[0];
                 if (!kind || kind->type != REDIS_REPLY_STRING) continue;
+                // Any well-formed pub/sub reply (pong/subscribe/message)
+                // proves liveness: reset the keepalive-stall counter here,
+                // not only on message delivery, or an idle-but-healthy
+                // subscriber "stalls" and reconnects every ~2 cycles.
+                awaitingPong = 0;
                 if (std::string((const char*)kind->str, kind->len) != "message") continue;
                 redisReply* ch = rep->element[1];
                 redisReply* pl = rep->element[2];

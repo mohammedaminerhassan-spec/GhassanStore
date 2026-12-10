@@ -12,22 +12,12 @@ data class OkResponseDto(
     @Json(name = "durable") val durable: Boolean? = null
 )
 @JsonClass(generateAdapter = true)
-data class IdResponseDto(
-    val id: String = "",
-    val message: String = "",
-    val status: String = ""
-)
-@JsonClass(generateAdapter = true)
-data class HealthResponseDto(
-    val status: String = "",
-    val db: String = "",
-    val redis: Boolean = false,
-    val workers: Map<String, Int> = emptyMap()
-)
-@JsonClass(generateAdapter = true)
 data class FollowResponseDto(
     val ok: Boolean = false,
     val following: Boolean = true,
+    // Backend emits already_following (not "following"); without this field
+    // the fabricate-true default above hid the already-following case.
+    @Json(name = "already_following") val alreadyFollowing: Boolean = false,
     val message: String = ""
 )
 @JsonClass(generateAdapter = true)
@@ -46,6 +36,11 @@ data class ReelCommentResponseDto(
     val text: String = "",
     @Json(name = "image_url") val imageUrl: String = "",
     val timestamp: Long = 0L
+)
+@JsonClass(generateAdapter = true)
+data class VerifyEmailRequestDto(
+    @Json(name = "email") val email: String = "",
+    @Json(name = "code") val code: String = ""
 )
 @JsonClass(generateAdapter = true)
 data class VerifyEmailResponseDto(
@@ -72,11 +67,6 @@ data class UpdateReelResponseDto(
     @Json(name = "message") val message: String = "",
     @Json(name = "moderation_status") val moderationStatus: String? = null,
     @Json(name = "is_visible") val isVisible: Boolean? = null
-)
-@JsonClass(generateAdapter = true)
-data class CallActionResponseDto(
-    val message: String = "",
-    val status: String = ""
 )
 @JsonClass(generateAdapter = true)
 data class ProductScoreDto(
@@ -108,7 +98,18 @@ data class UpdateProductRequest(
     @Json(name = "price") val price: Double? = null,
     @Json(name = "quantity") val quantity: Int? = null,
     @Json(name = "logo_uri") val logoUri: String? = null,
-    @Json(name = "images_uris") val imagesUris: String? = null
+    @Json(name = "images_uris") val imagesUris: String? = null,
+    // M1: field names mirror CreateProductRequest (AllAiDtos) / backend update.
+    @Json(name = "latitude") val latitude: Double? = null,
+    @Json(name = "longitude") val longitude: Double? = null,
+    @Json(name = "address") val address: String? = null,
+    @Json(name = "commercial_zone") val commercialZone: String? = null,
+    @Json(name = "facebook_link") val facebookLink: String? = null,
+    @Json(name = "instagram_link") val instagramLink: String? = null,
+    @Json(name = "whatsapp_number") val whatsappNumber: String? = null,
+    @Json(name = "barcode_value") val barcodeValue: String? = null,
+    @Json(name = "barcode_image_uri") val barcodeImageUri: String? = null,
+    @Json(name = "barcode_type") val barcodeType: String? = null
 )
 
 @JsonClass(generateAdapter = true)

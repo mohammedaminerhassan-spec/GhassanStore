@@ -28,6 +28,21 @@ fun SplashScreen(
     onVideoEnd: () -> Unit,
     onLoginClick: () -> Unit
 ) {
+    // Hard cap: the video must never block app entry indefinitely (a stuck
+    // decoder / slow first frame used to freeze first launch on the splash).
+    // Whichever comes first — video completion, error, skip tap, or 1500ms —
+    // dismisses the splash exactly once.
+    var dismissed by remember { mutableStateOf(false) }
+    fun dismissOnce() {
+        if (!dismissed) {
+            dismissed = true
+            onVideoEnd()
+        }
+    }
+    LaunchedEffect(Unit) {
+        delay(1500)
+        dismissOnce()
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -41,10 +56,10 @@ fun SplashScreen(
                     videoViewRef = this
                     setVideoURI(android.net.Uri.parse("android.resource://${ctx.packageName}/" + com.example.R.raw.splash_market))
                     setOnCompletionListener {
-                        onVideoEnd()
+                        dismissOnce()
                     }
                     setOnErrorListener { _, _, _ ->
-                        onVideoEnd()
+                        dismissOnce()
                         true
                     }
                     start()
@@ -62,7 +77,7 @@ fun SplashScreen(
             }
         }
         TextButton(
-            onClick = onLoginClick,
+            onClick = { if (!dismissed) { dismissed = true; onLoginClick() } },
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(16.dp)

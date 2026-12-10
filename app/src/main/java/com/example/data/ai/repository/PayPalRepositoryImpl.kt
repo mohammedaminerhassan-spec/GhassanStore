@@ -23,6 +23,8 @@ class PayPalRepositoryImpl @Inject constructor(
             } else {
                 Result.Error(AppError.NetworkError("Failed to create order: ${response.code()}"))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.Error(AppError.NetworkError(e.message ?: "Network error"))
         }
@@ -42,6 +44,8 @@ class PayPalRepositoryImpl @Inject constructor(
             } else {
                 Result.Error(AppError.NetworkError("Failed to capture order: ${response.code()}"))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.Error(AppError.NetworkError(e.message ?: "Network error"))
         }
@@ -54,6 +58,8 @@ class PayPalRepositoryImpl @Inject constructor(
             } else {
                 Result.Error(AppError.NetworkError("Failed to get subscription: ${response.code()}"))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.Error(AppError.NetworkError(e.message ?: "Network error"))
         }
@@ -66,6 +72,8 @@ class PayPalRepositoryImpl @Inject constructor(
             } else {
                 Result.Error(AppError.NetworkError("Failed to cancel subscription: ${response.code()}"))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.Error(AppError.NetworkError(e.message ?: "Network error"))
         }
@@ -78,6 +86,8 @@ class PayPalRepositoryImpl @Inject constructor(
             } else {
                 Result.Error(AppError.NetworkError("Failed to get plans: ${response.code()}"))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.Error(AppError.NetworkError(e.message ?: "Network error"))
         }

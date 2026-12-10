@@ -19,9 +19,19 @@ for d in /app/logs /app/uploads /app/uploads/products /app/uploads/private /app/
   mkdir -p "$d" || { echo "[entrypoint] FATAL: cannot create $d"; exit 1; }
 done
 
-# 2. Fix ownership/permissions if running as root
+# 2. Fix ownership/permissions if running as root.
+#    Only when a top directory is not owned by app: a recursive chown/chmod
+#    over a large uploads tree on every boot rewrites metadata for thousands
+#    of files (slow restarts, inode churn). Files are only ever created by
+#    the dropped-privilege app process, so a correctly-owned top directory
+#    implies correctly-owned contents.
 if [ "$(id -u)" = "0" ]; then
-  chown -R app:app /app/logs /app/uploads /app/static 2>/dev/null || true
+  APP_UID=$(id -u app 2>/dev/null || echo "")
+  for d in /app/logs /app/uploads /app/static; do
+    if [ -n "$APP_UID" ] && [ "$(stat -c %u "$d" 2>/dev/null)" != "$APP_UID" ]; then
+      chown -R app:app "$d" 2>/dev/null || true
+    fi
+  done
   # Logs stay private, but nginx runs as a different user and must be able to
   # read the media files it serves, so uploads keep o+rX.
   chmod -R ug+rwX,o-rwx /app/logs 2>/dev/null || true
@@ -59,6 +69,25 @@ else
   echo "[entrypoint] DATABASE_URL not set - main.cc falls back to dev config."
 fi
 
+# 5b. Warn-only migration ledger sanity. A database that was never migrated
+# (or migrated by a runner older than the chain this image expects) boots
+# fine and then fails per-request. Detect it here, but NEVER block boot on
+# it: the ledger may legitimately lag during a staged rollout, and a slow
+# DATABASE_URL must not hang startup (5s connect timeout, errors ignored).
+# Keep LATEST_MIGRATION in sync with backend/database/migrate-prod.sh.
+LATEST_MIGRATION="54_perf_indexes_cleanup.sql"
+if [ -n "$DATABASE_URL" ] && command -v psql >/dev/null 2>&1; then
+  ledger_latest=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -tAX -c \
+    "SELECT CASE WHEN to_regclass('public.migration_ledger') IS NULL THEN ''
+                 ELSE COALESCE((SELECT filename FROM migration_ledger WHERE filename='$LATEST_MIGRATION'),'')
+            END" 2>/dev/null) && ledger_rc=0 || ledger_rc=$?
+  if [ "$ledger_rc" != "0" ]; then
+    echo "[entrypoint] migration ledger check skipped (database unreachable at boot)"
+  elif [ "$ledger_latest" != "$LATEST_MIGRATION" ]; then
+    echo "[entrypoint] WARNING: migration_ledger does not contain $LATEST_MIGRATION - database may be behind the expected schema. Run backend/database/migrate-prod.sh." >&2
+  fi
+fi
+
 # Activate the allocator selected at image build time. The library is shipped
 # in the runtime image and is deliberately preloaded before the app process so
 # its malloc/free/realloc implementations are actually used. Set
@@ -92,6 +121,14 @@ run_as_app() {
     export USER=app
     export LOGNAME=app
     if command -v setpriv >/dev/null 2>&1; then
+      # Post-drop writability proof: the section-2b check ran as root, where
+      # test -w succeeds almost everywhere. Verify as the app user instead.
+      for d in /app/uploads /app/uploads/products /app/uploads/private /app/logs; do
+        if ! setpriv --reuid=app --regid=app --init-groups test -w "$d"; then
+          echo "[entrypoint] FATAL: $d is not writable by app after privilege drop - refusing to start" >&2
+          exit 1
+        fi
+      done
       exec setpriv --reuid=app --regid=app --init-groups "$@"
     elif command -v su >/dev/null 2>&1; then
       exec su -s /bin/sh app -c '"$@"' -- "$@"

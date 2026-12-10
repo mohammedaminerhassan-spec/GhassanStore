@@ -39,13 +39,19 @@ object CallSessionManager {
     val state: StateFlow<State> = _state.asStateFlow()
     private val _events = MutableSharedFlow<CallSignalEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<CallSignalEvent> = _events.asSharedFlow()
+    // M7: transitions are invoked from OkHttp WS threads, the FCM thread and
+    // the UI thread concurrently; the check-then-set in startIncoming raced
+    // (double-ring / lost clear). All session+state mutations take this lock.
+    private val lock = Any()
     fun startOutgoing(session: Session) {
-        _session.value = session.copy(isOutgoing = true)
-        _state.value = State.RINGING
-        armRingingTimeout(session.callId)
+        synchronized(lock) {
+            _session.value = session.copy(isOutgoing = true)
+            _state.value = State.RINGING
+            armRingingTimeout(session.callId)
+        }
     }
     /** Returns false when another call is already in progress (busy). */
-    fun startIncoming(session: Session): Boolean {
+    fun startIncoming(session: Session): Boolean = synchronized(lock) {
         val current = _session.value
         if (_state.value != State.IDLE && current != null && current.callId != session.callId) {
             postEvent(CallSignalEvent.CallFailed(session.callId, "busy"))
@@ -71,9 +77,11 @@ object CallSessionManager {
         return true
     }
     fun markConnected() {
-        ringingTimeout?.cancel()
-        ringingTimeout = null
-        _state.value = State.CONNECTED
+        synchronized(lock) {
+            ringingTimeout?.cancel()
+            ringingTimeout = null
+            _state.value = State.CONNECTED
+        }
     }
     fun postEvent(event: CallSignalEvent) {
         if (!_events.tryEmit(event)) {
@@ -81,10 +89,12 @@ object CallSessionManager {
         }
     }
     fun clear() {
-        ringingTimeout?.cancel()
-        ringingTimeout = null
-        _session.value = null
-        _state.value = State.IDLE
+        synchronized(lock) {
+            ringingTimeout?.cancel()
+            ringingTimeout = null
+            _session.value = null
+            _state.value = State.IDLE
+        }
     }
     // Voice<->video switch keeps the SAME call but recreates the screen. The
     // outgoing screen must not clear the session while the incoming one takes

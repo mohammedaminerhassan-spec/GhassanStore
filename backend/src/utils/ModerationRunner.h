@@ -48,9 +48,12 @@ inline services::ModerationResult moderateOnPool(const std::string& title,
         return out;
     }
     auto slot = std::make_shared<services::ModerationResult>();
+    // Capture a shared_ptr copy so a shutdown/reset of g_ai between enqueue
+    // and execution cannot null-deref on the moderation thread.
+    auto ai = g_ai;
     const bool done = runOnModerationPool(
-        [title, category, description, language, providerTimeoutSeconds, slot]() {
-            *slot = g_ai->moderate(title, category, description, language, providerTimeoutSeconds);
+        [title, category, description, language, providerTimeoutSeconds, slot, ai]() {
+            *slot = ai->moderate(title, category, description, language, providerTimeoutSeconds);
         },
         waitSeconds);
     if (done) return *slot;
@@ -73,6 +76,13 @@ inline services::ModerationResult moderateOnPool(const std::string& title,
 //
 // Usage: call from a chatPool lambda. In your callback, avoid calling back
 // into chatPool synchronously to prevent priority inversion.
+//
+// Contract: when a valid callback is supplied it is invoked EXACTLY ONCE --
+// on the moderationPool thread normally, or inline on the calling thread
+// when g_ai is null or the pool is saturated (with providerFailed=true).
+// Callers must NOT also handle saturation themselves: doing so invoked the
+// callback twice (double HTTP responses / duplicate persisted rows).
+// Returns false only when no callback was supplied.
 inline bool moderateOnPoolAsync(
     const std::string& title,
     const std::string& category,
@@ -92,11 +102,12 @@ inline bool moderateOnPoolAsync(
         return true;
     }
     auto cbPtr = std::make_shared<std::function<void(services::ModerationResult)>>(std::move(callback));
+    auto ai = g_ai;
     const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
-        [title, category, description, language, providerTimeoutSeconds, cbPtr]() mutable {
+        [title, category, description, language, providerTimeoutSeconds, cbPtr, ai]() mutable {
             services::ModerationResult result;
             try {
-                result = g_ai->moderate(title, category, description, language,
+                result = ai->moderate(title, category, description, language,
                                           providerTimeoutSeconds);
             } catch (const std::exception& e) {
                 LOG_WARN << "moderateOnPoolAsync task failed: " << e.what();
@@ -114,7 +125,10 @@ inline bool moderateOnPoolAsync(
         out.providerFailed = true;
         out.reason = "moderation pool saturated";
         try { if (*cbPtr) (*cbPtr)(std::move(out)); } catch (...) {}
+        // Callback already delivered exactly once (above); report handled,
+        // like the g_ai-null path, so callers do not answer a second time.
+        return true;
     }
-    return queued;
+    return true;
 }
 }

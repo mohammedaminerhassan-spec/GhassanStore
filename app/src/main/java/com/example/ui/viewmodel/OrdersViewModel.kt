@@ -38,5 +38,11 @@ class OrdersViewModel @Inject constructor(
     fun removeOrder(id: String) = repository.removeOrder(id)
     // Server-backed cancel (restocks + syncs to other devices); the
     // repository rolls the optimistic status back if the call fails.
-    fun cancelOrder(id: String) = repository.updateStatus(id, "cancelled")
+    fun cancelOrder(id: String) {
+        // Defense in depth mirroring OrdersScreen: never cancel an order that
+        // has shipped / been delivered / already been cancelled.
+        val order = orders.value.firstOrNull { it.id == id } ?: return
+        if (order.status != "confirmed" && order.status != "pending_sync") return
+        repository.updateStatus(id, "cancelled")
+    }
 }

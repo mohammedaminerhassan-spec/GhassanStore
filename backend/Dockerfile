@@ -36,7 +36,7 @@ RUN set -eu; \
     install_ok=0; \
     for i in 1 2 3; do \
       if apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host \
-         git g++ cmake make pkg-config libjsoncpp-dev libcurl4-openssl-dev libssl-dev \
+         git g++ cmake make pkg-config libjsoncpp-dev libssl-dev \
          libpq-dev uuid-dev libhiredis-dev zlib1g-dev ca-certificates \
          libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev libargon2-dev; then \
         install_ok=1; \
@@ -55,16 +55,15 @@ RUN set -eu; \
 RUN git clone --depth 1 --branch ${DROGON_VERSION} https://github.com/drogonframework/drogon.git /tmp/drogon \
  && cd /tmp/drogon && git submodule update --init \
  && mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release \
- && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" && make install && ldconfig
+ && make -j"$(j="$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')"; if [ -z "$j" ] || [ "$j" -lt 1 ]; then j=2; fi; printf '%s' "$j")" && make install && ldconfig
 FROM drogon-builder AS app-builder
 WORKDIR /app
 ARG REDIS_PLUS_PLUS_VERSION
 ARG BUILD_JOBS
 RUN git clone --depth 1 --branch ${REDIS_PLUS_PLUS_VERSION} https://github.com/sewenew/redis-plus-plus.git /tmp/redis-plus-plus \
- || git clone --depth 1 https://github.com/sewenew/redis-plus-plus.git /tmp/redis-plus-plus \
  && cd /tmp/redis-plus-plus \
  && mkdir build && cd build && cmake -DCMAKE_BUILD_TYPE=Release -DREDIS_PLUS_PLUS_CXX_STANDARD=20 -DREDIS_PLUS_PLUS_BUILD_TEST=OFF -DREDIS_PLUS_PLUS_BUILD_SHARED=ON .. \
-  && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" && make install && ldconfig \
+  && make -j"$(j="$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')"; if [ -z "$j" ] || [ "$j" -lt 1 ]; then j=2; fi; printf '%s' "$j")" && make install && ldconfig \
   && rm -rf /tmp/redis-plus-plus \
   && echo "redis-plus-plus installed"
 COPY CMakeLists.txt config.json.template ./
@@ -74,7 +73,7 @@ ARG USE_MIMALLOC=ON
 COPY src ./src
 RUN mkdir build && cd build \
  && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} \
- && make -j"$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')" \
+ && make -j"$(j="$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')"; if [ -z "$j" ] || [ "$j" -lt 1 ]; then j=2; fi; printf '%s' "$j")" \
  && strip ghassanstore_backend
 FROM ubuntu:24.04
 # Carry the build-time allocator choice into the runtime entrypoint. Linking
@@ -86,15 +85,15 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host || apt-get update --fix-missing; \
     for i in 1 2 3; do \
       apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host \
-      libcurl4 libjsoncpp25 libfmt9 libpq5 libhiredis1.1.0 libssl3 libuuid1 \
-      libxxhash0 libsimdjson19 curl ca-certificates libargon2-1 \
+      libjsoncpp25 libfmt9 libpq5 libhiredis1.1.0 libssl3 libuuid1 \
+      libxxhash0 libsimdjson19 libcurl4 curl ca-certificates libargon2-1 postgresql-client \
       && { apt-get install -y --no-install-recommends libmimalloc2.0 || apt-get install -y --no-install-recommends libmimalloc-dev; } \
       && break; \
       apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 || true; \
     done; \
     ldconfig; \
-    for so in libcurl.so.4 libjsoncpp.so.25 libfmt.so.9 libpq.so.5 libhiredis.so.1.1.0 \
-              libssl.so.3 libuuid.so.1 libxxhash.so.0 libmimalloc.so.2 libargon2.so.1; do \
+    for so in libjsoncpp.so.25 libfmt.so.9 libpq.so.5 libhiredis.so.1.1.0 \
+              libssl.so.3 libuuid.so.1 libxxhash.so.0 libmimalloc.so.2 libargon2.so.1 libsimdjson.so.19; do \
       ldconfig -p | grep -q "$so" || { echo "MISSING RUNTIME LIB: $so"; exit 1; }; \
     done; \
     rm -rf /var/lib/apt/lists/*

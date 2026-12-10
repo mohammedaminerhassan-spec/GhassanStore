@@ -20,6 +20,15 @@ if [ -z "$DATABASE_URL" ]; then
   echo "[backup] FATAL: DATABASE_URL is not set — refusing to run." >&2
   exit 1
 fi
+# F-21: pg_dump needs a direct/session connection; Neon transaction-pooler
+# endpoints (host contains "-pooler.") are unreliable for dumps. Refuse and
+# point at the direct endpoint (same host without "-pooler").
+case "$DATABASE_URL" in
+  *-pooler.*|*"pgbouncer"*)
+    echo "[backup] FATAL: DATABASE_URL looks like a Neon TRANSACTION POOLER endpoint (-pooler.)." >&2
+    echo "[backup] pg_dump requires the DIRECT endpoint — remove '-pooler' from the host and retry." >&2
+    exit 1 ;;
+esac
 if [ "${ALLOW_LOCAL_DB:-0}" = "1" ]; then
   echo "[backup] ALLOW_LOCAL_DB=1: accepting a same-host database URL (Oracle single-VM layout)."
 else
@@ -47,12 +56,15 @@ echo "[backup] source: $DB_SHAPE"
 echo "[backup] 1/3 pg_dump → $BACKUP_DIR/db-$STAMP.dump"
 PGOPTIONS="-c statement_timeout=0" pg_dump "$DATABASE_URL" -F c -f "$BACKUP_DIR/db-$STAMP.dump"
 echo "[backup] db OK ($(wc -c < "$BACKUP_DIR/db-$STAMP.dump") bytes)"
+MEDIA_INCLUDED=0
 if [ -d "$MEDIA_DIR" ]; then
   echo "[backup] 2/3 media tar → $BACKUP_DIR/media-$STAMP.tar.gz"
   tar -czf "$BACKUP_DIR/media-$STAMP.tar.gz" -C "$(dirname "$MEDIA_DIR")" "$(basename "$MEDIA_DIR")"
   echo "[backup] media OK ($(wc -c < "$BACKUP_DIR/media-$STAMP.tar.gz") bytes)"
+  MEDIA_INCLUDED=1
 else
-  echo "[backup] 2/3 SKIP: media dir not found ($MEDIA_DIR)"
+  echo "[backup] WARNING: MEDIA_DIR not found ($MEDIA_DIR) — this is a DB-ONLY backup." >&2
+  echo "[backup] WARNING: object-storage bytes (S3-compatible presigned uploads) are NOT included; back them up bucket-side." >&2
 fi
 echo "[backup] 3/3 verify"
 pg_restore --list "$BACKUP_DIR/db-$STAMP.dump" > /dev/null \
@@ -64,7 +76,20 @@ if [ -f "$BACKUP_DIR/media-$STAMP.tar.gz" ]; then
     || { echo "[backup] FATAL: media tar verification failed." >&2; exit 1; }
 fi
 echo "[backup] retention: keep newest $RETENTION of each kind"
-ls -1t "$BACKUP_DIR"/db-*.dump 2>/dev/null | tail -n +"$((RETENTION + 1))" | xargs -r rm -f
-ls -1t "$BACKUP_DIR"/media-*.tar.gz 2>/dev/null | tail -n +"$((RETENTION + 1))" | xargs -r rm -f
+# Read line-by-line instead of xargs: a BACKUP_DIR containing spaces used to
+# split into bogus paths and delete nothing (or the wrong thing).
+ls -1t "$BACKUP_DIR"/db-*.dump 2>/dev/null | tail -n +"$((RETENTION + 1))" | while IFS= read -r old; do
+  case "$old" in
+    "$BACKUP_DIR"/*) rm -f -- "$old" ;;
+  esac
+done
+ls -1t "$BACKUP_DIR"/media-*.tar.gz 2>/dev/null | tail -n +"$((RETENTION + 1))" | while IFS= read -r old; do
+  case "$old" in
+    "$BACKUP_DIR"/*) rm -f -- "$old" ;;
+  esac
+done
 echo "[backup] ALL DONE ($STAMP). Copy $BACKUP_DIR off-host (RPO 24h)."
+if [ "$MEDIA_INCLUDED" != "1" ]; then
+  echo "[backup] NOTE: DB-ONLY backup — no media archive was included (see WARNING above); object-storage bytes must be backed up bucket-side."
+fi
 echo "[backup] Restore: pg_restore -d \$DATABASE_URL db-<stamp>.dump + tar -xzf media-<stamp>.tar.gz"

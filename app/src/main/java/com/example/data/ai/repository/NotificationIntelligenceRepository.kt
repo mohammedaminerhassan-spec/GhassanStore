@@ -29,6 +29,10 @@ class NotificationIntelligenceRepositoryImpl(
                 }
                 _notifications.value = list
                 Result.success(list)
+            } else if (remote.code() == 401 || remote.code() == 429 || remote.code() >= 500) {
+                // No fake success on auth/rate-limit/server errors (see
+                // RecommendationRepositoryImpl); offline still falls back.
+                Result.failure(Exception("notifications_http_${remote.code()}"))
             } else {
                 Result.success(generateLocalNotifications(merchantId))
             }
@@ -41,11 +45,11 @@ class NotificationIntelligenceRepositoryImpl(
     override fun observeNotifications(merchantId: String) = _notifications.asStateFlow()
     override suspend fun markAsRead(notificationId: String) {
         _notifications.value = _notifications.value.map { if (it.id == notificationId) it.copy(isRead = true) else it }
-        try { aiApiService.markNotificationRead(notificationId) } catch (_: Exception) {}
+        try { aiApiService.markNotificationRead(notificationId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
     }
     override suspend fun dismissNotification(notificationId: String) {
         _notifications.value = _notifications.value.map { if (it.id == notificationId) it.copy(isDismissed = true) else it }
-        try { aiApiService.deleteNotification(notificationId) } catch (_: Exception) {}
+        try { aiApiService.deleteNotification(notificationId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
     }
     override suspend fun clearAll(merchantId: String) { _notifications.value = emptyList() }
     override suspend fun getUnreadCount(merchantId: String): Int =
@@ -69,6 +73,8 @@ class NotificationIntelligenceRepositoryImpl(
                 )
             )
             cacheDao.pruneExpired()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {}
     }
     private suspend fun generateLocalNotifications(merchantId: String): List<com.example.domain.model.ai.SmartNotification> {

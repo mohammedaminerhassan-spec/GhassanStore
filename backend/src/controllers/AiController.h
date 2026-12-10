@@ -11,7 +11,6 @@ public:
         ADD_METHOD_TO(AiController::autocomplete, "/api/v1/ai/search/autocomplete", drogon::Get);
         ADD_METHOD_TO(AiController::trending, "/api/v1/ai/search/trending", drogon::Get);
         ADD_METHOD_TO(AiController::recommendations, "/api/v1/ai/recommendations", drogon::Post);
-        ADD_METHOD_TO(AiController::visionAnalyze, "/api/v1/ai/vision/analyze", drogon::Post);
         ADD_METHOD_TO(AiController::analyticsReport, "/api/v1/ai/analytics/report", drogon::Get);
         ADD_METHOD_TO(AiController::analyticsTrack, "/api/v1/ai/analytics/track", drogon::Post);
         ADD_METHOD_TO(AiController::priceRange, "/api/v1/ai/products/price-range", drogon::Post);
@@ -24,7 +23,6 @@ public:
     void autocomplete(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
     void trending(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
     void recommendations(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
-    void visionAnalyze(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
     void analyticsReport(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
     void analyticsTrack(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);
     void priceRange(const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&&);

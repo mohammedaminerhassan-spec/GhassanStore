@@ -103,6 +103,8 @@ object FFmpegEngine {
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
             Result.success(VideoProbe(dw, dh, getVideoFps(context, inputUri), durationMs, sizeBytes))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             Log.e(TAG, "probeVideo failed: ${e.message}", e)
             Result.failure(Exception("Probe failed: ${e.message}"))
@@ -118,6 +120,8 @@ object FFmpegEngine {
         try {
             retriever = openRetriever(context, inputUri) ?: return@withContext null
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toDoubleOrNull()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getVideoFps failed: ${e.message}", e)
             null
@@ -381,6 +385,9 @@ object FFmpegEngine {
                     sizeAfter = sizeAfter
                 )
             )
+        } catch (e: CancellationException) {
+            outputFile?.let { if (it.exists()) it.delete() }
+            throw e
         } catch (e: Throwable) {
             outputFile?.let { if (it.exists()) it.delete() }
             Log.e(TAG, "prepareReelVideo failed: ${e.message}", e)
@@ -472,6 +479,8 @@ object FFmpegEngine {
                 } catch (_: Exception) {
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             Log.e(TAG, "generateThumbnail failed: ${e.message}", e)
             Result.failure(Exception("Thumbnail generation failed: ${e.message}"))
@@ -555,6 +564,8 @@ object FFmpegEngine {
                 } catch (_: Exception) {
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             Log.e(TAG, "generateThumbnailSmall failed: ${e.message}", e)
             Result.failure(Exception("Small thumbnail failed: ${e.message}"))
@@ -575,6 +586,9 @@ object FFmpegEngine {
         try {
             val srcSize = sourceSizeBytes(context, inputUri)
             if (srcSize <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
+            // Parity with prepareReelVideo: never start a transcode that the
+            // main path would have refused outright.
+            if (srcSize > MAX_INPUT_BYTES) return@withContext Result.failure(Exception("Video too large (max 256MB)"))
             retriever = openRetriever(context, inputUri)
                 ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
             val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
@@ -605,6 +619,12 @@ object FFmpegEngine {
                 return@withContext Result.failure(transformResult.exceptionOrNull() ?: Exception("Compact compression failed"))
             }
             val sizeAfter = outputFile.length()
+            if (sizeAfter > REEL_UPLOAD_MAX_BYTES) {
+                outputFile.let { if (it.exists()) it.delete() }
+                return@withContext Result.failure(
+                    Exception("Transcoded video exceeds the upload limit (${REEL_UPLOAD_MAX_BYTES / (1024 * 1024)}MB max)")
+                )
+            }
             Log.i(TAG, "Reel compact OK (${formatSize(srcSize)} → ${formatSize(sizeAfter)})")
             if (onProgress != null) onProgress(1f)
             Result.success(
@@ -620,6 +640,9 @@ object FFmpegEngine {
                     sizeAfter = sizeAfter
                 )
             )
+        } catch (e: CancellationException) {
+            outputFile?.let { if (it.exists()) it.delete() }
+            throw e
         } catch (e: Throwable) {
             outputFile?.let { if (it.exists()) it.delete() }
             Log.e(TAG, "prepareReelVideoCompact failed: ${e.message}", e)

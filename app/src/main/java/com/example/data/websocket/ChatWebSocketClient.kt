@@ -219,7 +219,24 @@ class ChatWebSocketClient @Inject constructor(
                             ))
                         }
                         "error" -> {
-                            _events.tryEmit(ChatWsEvent.Error(json.optString("error", "Unknown error")))
+                            // Two backend shapes: {error:<code>} sync and
+                            // {code:<CODE>,reason|message} async. Surface the
+                            // machine code (callers distinguish moderation vs
+                            // busy vs persist failures), and map the
+                            // handshake-auth failure to AuthExpired so the
+                            // persister refreshes the token and reconnects.
+                            val errField = json.optString("error", "")
+                            val codeField = json.optString("code", "")
+                            if (errField == "unauthorized" || codeField == "unauthorized") {
+                                _events.tryEmit(ChatWsEvent.AuthExpired)
+                                scheduleReconnect()
+                            } else if (codeField.isNotBlank()) {
+                                val detail = json.optString("reason", "")
+                                    .ifBlank { json.optString("message", "") }
+                                _events.tryEmit(ChatWsEvent.Error(if (detail.isBlank()) codeField else "$codeField: $detail"))
+                            } else {
+                                _events.tryEmit(ChatWsEvent.Error(errField.ifBlank { "Unknown error" }))
+                            }
                         }
                         "subscribe_ack", "unsubscribe_ack", "mark_read_ack" -> {
                             if (!json.optBoolean("ok", true)) {

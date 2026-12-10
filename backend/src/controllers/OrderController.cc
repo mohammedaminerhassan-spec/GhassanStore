@@ -8,8 +8,10 @@
 #include "../utils/AuthGuard.h"
 #include "../utils/JwtUtil.h"
 #include "../services/FcmService.h"
-#include <json/json.h>
 #include <algorithm>
+#include <cmath>
+#include <future>
+#include <limits>
 #include <string>
 #include <vector>
 #include "../utils/JsonWrite.h"
@@ -28,6 +30,30 @@ HttpResponsePtr err(int code, const std::string& e) {
     auto r = ::utils::jsonError(e);
     r->setStatusCode(static_cast<HttpStatusCode>(code));
     return r;
+}
+bool tryAdmit(std::function<void(const HttpResponsePtr&)>& cb, ::utils::Governor::Ticket& ticket) {
+    if (ticket.admitted()) return true;
+    auto r = err(k503ServiceUnavailable, "overloaded");
+    r->addHeader("Retry-After", "2");
+    cb(r);
+    return false;
+}
+// Commits via Drogon's async commit and blocks the (worker) thread until
+// PostgreSQL confirms, so clients are never told "done" before the
+// transaction is durable. Bounded wait; false on failure/timeout.
+bool commitAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
+    auto done = std::make_shared<std::promise<bool>>();
+    trx->setCommitCallback([done](bool ok) {
+        try { done->set_value(ok); } catch (...) {}
+    });
+    trx.reset();
+    try {
+        auto fut = done->get_future();
+        if (fut.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return false;
+        return fut.get();
+    } catch (...) {
+        return false;
+    }
 }
 const char* kOrderColumns =
     "o.id,o.buyer_id,o.merchant_id,o.product_id,p.title AS product_title,"
@@ -64,21 +90,6 @@ bool isoTimestampShape(const std::string& s) {
         if (!ok) return false;
     }
     return true;
-}
-long long parseCents(const std::string& v) {
-    if (v.empty() || v.size() > 32) return -1;
-    const size_t dot = v.find('.');
-    try {
-        if (dot == std::string::npos) return std::stoll(v) * 100;
-        std::string whole = v.substr(0, dot);
-        std::string frac = v.substr(dot + 1);
-        if (frac.size() > 2) return -1;
-        while (frac.size() < 2) frac.push_back('0');
-        const long long w = whole.empty() ? 0 : std::stoll(whole);
-        const long long f = std::stoll(frac);
-        if (w < 0 || f < 0 || f > 99) return -1;
-        return w * 100 + f;
-    } catch (...) { return -1; }
 }
 std::string centsToStr(long long c) {
     if (c < 0) c = 0;
@@ -119,13 +130,15 @@ void notifyStatusChange(drogon::orm::DbClientPtr db, const std::string& recipien
                     if (!t.empty() && tokens.size() < 10) tokens.push_back(t);
                 }
                 if (tokens.empty() || !g_fcm) return;
+                ::utils::JsonBuilder metaB;
+                metaB.beginObj().strField("type", "order").strField("order_id", orderId).strField("status", status).endObj();
+                const std::string meta = metaB.take();
                 try {
                     db->execSqlSync(
                         "INSERT INTO notifications (id,user_id,title,body,type,metadata_json) "
                         "VALUES ($1,$2,$3,$4,'order',$5)",
                         drogon::utils::getUuid(), recipient, "تحديث الطلب",
-                        "طلبك " + orderId + " أصبح: " + status,
-                        "{\"type\":\"order\",\"order_id\":\"" + orderId + "\",\"status\":\"" + status + "\"}");
+                        "طلبك " + orderId + " أصبح: " + status, meta);
                 } catch (...) {}
                 // FIX #3: replace sequential per-token sendToToken loop with a single
                 // sendBatch call. The old loop held a notificationPool thread for the
@@ -133,16 +146,18 @@ void notifyStatusChange(drogon::orm::DbClientPtr db, const std::string& recipien
                 // sendBatch fans out to all tokens in one HTTP round-trip.
                 try {
                     g_fcm->sendBatch(tokens, "تحديث الطلب",
-                                     "طلبك " + orderId + " أصبح: " + status, "order",
-                                     "{\"type\":\"order\",\"order_id\":\"" + orderId +
-                                     "\",\"status\":\"" + status + "\"}");
+                                     "طلبك " + orderId + " أصبح: " + status, "order", meta);
                 } catch (...) {}
             } catch (...) {}
         });
-    (void)accepted;
+    if (!accepted) {
+        LOG_WARN << "orders: status notification dropped (notificationPool saturated) order=" << orderId;
+    }
 }
 }
 void OrderController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy};
+    if (!tryAdmit(cb, admission)) return;
     std::string bearer;
     const std::string auth = req->getHeader("Authorization");
     if (auth.rfind("Bearer ", 0) == 0) bearer = auth.substr(7);
@@ -165,7 +180,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         const std::string productId = (*j).get("product_id", "").asString().empty()
             ? (*j).get("productId", "").asString()
             : (*j).get("product_id", "").asString();
-        bool qtyOk = true; const int qty = ::utils::asIntStrict((*j).get("quantity", Json::Value()), 1, 0, 1000000000, qtyOk);
+        bool qtyOk = true; const int qty = ::utils::asIntStrict((*j)["quantity"], 1, 0, 1000000000, qtyOk);
         std::string idem = (*j).get("idempotency_key", "").asString();
         if (idem.empty()) idem = (*j).get("idempotencyKey", "").asString();
         std::string orderId = (*j).get("id", "").asString();
@@ -238,20 +253,24 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             const std::string merchantId = prow[0]["merchant_id"].as<std::string>();
             if (merchantId == uid) { try { trx->rollback(); } catch (...) {} return err(k400BadRequest, "cannot_order_own_product"); }
             // A banned merchant's products are not purchasable (fail closed).
-            bool merchantBanned = false;
+            bool merchantBanned = true;
             try {
                 auto mrows = trx->execSqlSync("SELECT COALESCE(is_banned,false) AS is_banned FROM merchants WHERE id=$1", merchantId);
-                if (!mrows.empty() && !mrows[0]["is_banned"].isNull()) merchantBanned = mrows[0]["is_banned"].as<bool>();
+                if (!mrows.empty()) {
+                    bool known = false;
+                    const bool parsed = ::utils::parsePgBool(mrows[0]["is_banned"], known);
+                    if (known) merchantBanned = parsed;
+                }
             } catch (...) { merchantBanned = true; }
             if (merchantBanned) { try { trx->rollback(); } catch (...) {} return err(k404NotFound, "product_not_found"); }
             std::string unitStr;
             try {
                 if (!prow[0]["price"].isNull()) unitStr = prow[0]["price"].as<std::string>();
             } catch (...) {
-                try { unitStr = centsToStr(static_cast<long long>(prow[0]["price"].as<double>() * 100.0)); }
+                try { unitStr = centsToStr(std::llround(prow[0]["price"].as<double>() * 100.0)); }
                 catch (...) { unitStr.clear(); }
             }
-            const long long unitCents = parseCents(unitStr);
+            const long long unitCents = ::utils::parseCents(unitStr);
             if (unitCents < 0) { try { trx->rollback(); } catch (...) {} return err(k500InternalServerError, "internal"); }
             if (unitCents > 9000000000LL / static_cast<long long>(qty)) {
                 try { trx->rollback(); } catch (...) {}
@@ -306,7 +325,10 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             out.boolField("duplicate", duplicate).endObj();
             auto created = ::utils::jsonResponse(std::move(out));
             created->setStatusCode(k201Created);
-            trx.reset();
+            if (!commitAndWait(trx)) {
+                LOG_ERROR << "orders/create commit FAILED order=" << finalId;
+                return err(k503ServiceUnavailable, "commit_failed");
+            }
             if (!duplicate) {
                 // Stock changed in this transaction: drop cached product
                 // detail/feed pages instead of serving stale quantity.
@@ -337,7 +359,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             if (trx) { try { trx->rollback(); } catch (...) {} }
             return err(k500InternalServerError, "internal");
         }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 // Pending orders reserve stock from creation time. Without an expiry, a
 // buyer could park a product's entire inventory forever by simply never
@@ -348,11 +370,18 @@ void OrderController::expireStalePendingOrders() {
         try {
             auto db = dbClient();
             if (!db) return;
+            int expired = 0;
+            int batches = 0;
+            for (;;) {
             auto rows = db->execSqlSync(
                 "SELECT id FROM orders WHERE status='pending' "
                 "AND created_at < NOW() - INTERVAL '24 hours' "
                 "ORDER BY created_at ASC LIMIT 100");
-            int expired = 0;
+            if (rows.empty()) break;
+            // Bound work per sweep run (a persistently failing row must not
+            // spin this loop forever refetching the same batch).
+            if (++batches > 10) break;
+            const std::size_t batchSize = rows.size();
             for (const auto& row : rows) {
                 const std::string oid = row["id"].as<std::string>();
                 std::string productId, buyer, merchant;
@@ -361,6 +390,7 @@ void OrderController::expireStalePendingOrders() {
                     auto trx = db->newTransaction();
                     if (!trx) continue;
                     try {
+                        try { trx->execSqlSync("SET LOCAL statement_timeout='8s'"); } catch (...) {}
                         auto upd = trx->execSqlSync(
                             "UPDATE orders SET status='cancelled' WHERE id=$1 AND status='pending' "
                             "RETURNING product_id, quantity, buyer_id, merchant_id", oid);
@@ -377,7 +407,10 @@ void OrderController::expireStalePendingOrders() {
                         try { trx->rollback(); } catch (...) {}
                         continue;
                     }
-                    trx.reset();  // commit cancel + restock together
+                    if (!commitAndWait(trx)) {
+                        LOG_ERROR << "orders: expiry commit FAILED order=" << oid;
+                        continue;
+                    }
                 }
                 if (!productId.empty()) {
                     ::utils::LruCache::instance().del("product:" + productId);
@@ -387,6 +420,8 @@ void OrderController::expireStalePendingOrders() {
                 notifyStatusChange(db, buyer, oid, "cancelled");
                 notifyStatusChange(db, merchant, oid, "cancelled");
                 ++expired;
+            }
+            if (batchSize < 100) break;
             }
             if (expired > 0)
                 LOG_INFO << "orders: expired " << expired << " stale pending orders (stock restocked)";
@@ -401,6 +436,8 @@ void OrderController::expireStalePendingOrders() {
 }
 
 void OrderController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Light};
+    if (!tryAdmit(cb, admission)) return;
     std::string bearer;
     const std::string auth = req->getHeader("Authorization");
     if (auth.rfind("Bearer ", 0) == 0) bearer = auth.substr(7);
@@ -485,9 +522,11 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
         } catch (...) {
             return err(k500InternalServerError, "internal");
         }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void OrderController::getOne(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Light};
+    if (!tryAdmit(cb, admission)) return;
     std::string bearer;
     const std::string auth = req->getHeader("Authorization");
     if (auth.rfind("Bearer ", 0) == 0) bearer = auth.substr(7);
@@ -500,21 +539,19 @@ void OrderController::getOne(const HttpRequestPtr& req, std::function<void(const
         auto db = dbClient();
         if (!db) return err(k503ServiceUnavailable, "database_unavailable");
         try {
+            // Uniform 404 for missing AND other users' orders (no existence oracle).
             auto res = db->execSqlSync(
                 std::string("SELECT ") + kOrderColumns +
-                " FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1", id);
+                " FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 AND (o.buyer_id=$2 OR o.merchant_id=$2)", id, uid);
             if (res.empty()) return err(k404NotFound, "not_found");
             auto r0 = res[0];
-            const std::string buyer = r0["buyer_id"].as<std::string>();
-            const std::string merchant = r0["merchant_id"].as<std::string>();
-            if (buyer != uid && merchant != uid) return err(k403Forbidden, "forbidden");
             ::utils::JsonBuilder out;
             out.beginObj().key("order");
             appendOrderJson(out, r0);
             out.endObj();
             return ::utils::jsonResponse(std::move(out));
         } catch (...) { return err(k500InternalServerError, "internal"); }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::string& id, const std::string& to) {
     auto db = dbClient();
@@ -525,6 +562,7 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
         auto trx = db->newTransaction();
         if (!trx) return err(k503ServiceUnavailable, "database_unavailable");
         try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
+        std::string restockProductId;
         try {
             auto res = trx->execSqlSync(
                 std::string("SELECT ") + kOrderColumns +
@@ -548,17 +586,20 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
             if (to == "cancelled" && qty > 0 && !productId.empty()) {
                 trx->execSqlSync("SELECT id FROM products WHERE id=$1 FOR UPDATE", productId);
                 trx->execSqlSync("UPDATE products SET quantity = quantity + $1 WHERE id=$2", qty, productId);
-                // Restocked: invalidate cached quantity (pre-commit delete is
-                // harmless — worst case a reader repopulates within the TTL).
-                ::utils::LruCache::instance().del("product:" + productId);
-                ::utils::RedisCache::instance().del("product:" + productId);
-                ::utils::LruCache::incrementProductVersion();
+                restockProductId = productId;  // cache invalidated after durable commit below
             }
         } catch (...) {
             try { trx->rollback(); } catch (...) {}
             throw;
         }
-        trx.reset();
+        if (!commitAndWait(trx)) {
+            return err(k503ServiceUnavailable, "commit_failed");
+        }
+        if (!restockProductId.empty()) {
+            ::utils::LruCache::instance().del("product:" + restockProductId);
+            ::utils::RedisCache::instance().del("product:" + restockProductId);
+            ::utils::LruCache::incrementProductVersion();
+        }
     } catch (const std::exception& e) {
         try { LOG_ERROR << "orders/updateStatus failed: " << e.what(); } catch (...) {}
         return err(k500InternalServerError, "internal");
@@ -581,6 +622,8 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
     } catch (...) { return err(k500InternalServerError, "internal"); }
 }
 void OrderController::updateStatus(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy};
+    if (!tryAdmit(cb, admission)) return;
     std::string bearer;
     const std::string auth = req->getHeader("Authorization");
     if (auth.rfind("Bearer ", 0) == 0) bearer = auth.substr(7);
@@ -596,7 +639,7 @@ void OrderController::updateStatus(const HttpRequestPtr& req, std::function<void
         if (to.empty()) to = req->getParameter("status");
         if (to.size() > 32) return err(k400BadRequest, "invalid_status");
         return updateStatusImpl(uid, id, to);
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void OrderController::updateStatusPost(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     updateStatus(req, std::move(cb), std::move(id));

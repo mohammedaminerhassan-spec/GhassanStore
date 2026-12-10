@@ -40,7 +40,7 @@ class ShopRepository @Inject constructor(
     private val products = ProductStore(shopDao, context, secureStorage, appScope, aiApiService, session, media, ordersRepository)
     private val merchants = MerchantStore(shopDao, context, aiApiService)
     private val reels = ReelStore(shopDao, context, secureStorage, aiApiService, session, media)
-    private val social = SocialStore(shopDao, aiApiService, appScope, session, media)
+    private val social = SocialStore(shopDao, aiApiService, appScope, session, media, engagementRepository)
     private val messaging = MessagingStore(shopDao, aiApiService, session, chatWsClient)
     private val sync = SyncStore(shopDao, context, aiApiService, session, media)
     init {
@@ -49,6 +49,7 @@ class ShopRepository @Inject constructor(
         appScope.launch(kotlinx.coroutines.Dispatchers.IO) { session.restoreSession() }
     }
     val currentUser: StateFlow<MerchantEntity?> get() = session.currentUser
+    val sessionResolved: StateFlow<Boolean> get() = session.sessionResolved
     fun getStoredCursor(feed: String): String? = session.getStoredCursor(feed)
     fun storeCursor(feed: String, cursor: String?) = session.storeCursor(feed, cursor)
     fun isValidEmail(email: String): Boolean = auth.isValidEmail(email)
@@ -68,8 +69,8 @@ class ShopRepository @Inject constructor(
     suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String) {
         // Upload picked local images first (mirrors activateProfessionalMode)
         // so the server sync in AuthStore receives durable URLs.
-        val uploadedAvatar = if (avatar.isNotBlank()) media.uploadToCdn(avatar, "profile") else ""
-        val uploadedCover = if (cover.isNotBlank()) media.uploadToCdn(cover, "profile") else ""
+        val uploadedAvatar = if (avatar.isNotBlank()) media.uploadToCdn(avatar, "avatar") else ""
+        val uploadedCover = if (cover.isNotBlank()) media.uploadToCdn(cover, "avatar") else ""
         auth.updateProfile(
             name, phone,
             uploadedAvatar.ifBlank { avatar },
@@ -83,8 +84,8 @@ class ShopRepository @Inject constructor(
         avatarUri: String,
         coverUri: String
     ): Result<MerchantEntity> {
-        val uploadedAvatar = if (avatarUri.isNotBlank()) media.uploadToCdn(avatarUri, "profile") else ""
-        val uploadedCover = if (coverUri.isNotBlank()) media.uploadToCdn(coverUri, "profile") else ""
+        val uploadedAvatar = if (avatarUri.isNotBlank()) media.uploadToCdn(avatarUri, "avatar") else ""
+        val uploadedCover = if (coverUri.isNotBlank()) media.uploadToCdn(coverUri, "avatar") else ""
         return auth.activateProfessionalMode(
             storeName = storeName,
             storeDescription = storeDescription,

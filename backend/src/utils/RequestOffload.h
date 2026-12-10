@@ -9,6 +9,7 @@
 #include <optional>
 #include <utility>
 #include "../utils/JsonWrite.h"
+#include "JsonIn.h"
 namespace utils {
 // Request counters, exposed through /metrics.
 //
@@ -79,9 +80,7 @@ inline trantor::EventLoop* reactorLoop() {
 inline void queueToLoopSafe(std::shared_ptr<std::function<void(const drogon::HttpResponsePtr&)>> responseCb,
                              drogon::HttpResponsePtr response) {
     if (!response) {
-        Json::Value err;
-        err["error"] = "internal_error";
-        response = ::utils::jsonResponse(err);
+        response = ::utils::jsonError("internal_error");
         response->setStatusCode(drogon::k500InternalServerError);
     }
     // Offloaded workers call this from pool threads: hop back onto the
@@ -93,7 +92,11 @@ inline void queueToLoopSafe(std::shared_ptr<std::function<void(const drogon::Htt
                 if (responseCb && *responseCb) {
                     (*responseCb)(response);
                 }
-            } catch (...) {}
+            } catch (const std::exception& e) {
+                LOG_ERROR << "offload response callback failed: " << e.what();
+            } catch (...) {
+                LOG_ERROR << "offload response callback failed: unknown exception";
+            }
         });
         return;
     }
@@ -103,7 +106,11 @@ inline void queueToLoopSafe(std::shared_ptr<std::function<void(const drogon::Htt
         if (responseCb && *responseCb) {
             (*responseCb)(response);
         }
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        LOG_ERROR << "offload response callback failed: " << e.what();
+    } catch (...) {
+        LOG_ERROR << "offload response callback failed: unknown exception";
+    }
 }
 class OnceResponder {
 public:
@@ -117,9 +124,7 @@ private:
     std::atomic<bool> fired_{false};
 };
 inline drogon::HttpResponsePtr makeError(const char* code, drogon::HttpStatusCode status) {
-    Json::Value err;
-    err["error"] = code;
-    auto response = ::utils::jsonResponse(err);
+    auto response = ::utils::jsonError(code);
     response->setStatusCode(status);
     return response;
 }
@@ -128,13 +133,24 @@ inline void offloadResponse(Worker& worker,
                             Fn&& operation,
                             std::function<void(const drogon::HttpResponsePtr&)>&& cb,
                             Governor::Class cls = Governor::Class::Normal) {
+    Governor::Ticket ticket(cls);
+    offloadResponse(worker, std::forward<Fn>(operation), std::move(cb), std::move(ticket));
+}
+// Pre-admission overload: the caller acquires the ticket at handler entry
+// (before any parse/verify work on the I/O thread) and hands it over here;
+// the slot is held across queue + execution exactly as with `cls`.
+template <typename Worker, typename Fn>
+inline void offloadResponse(Worker& worker,
+                            Fn&& operation,
+                            std::function<void(const drogon::HttpResponsePtr&)>&& cb,
+                            Governor::Ticket&& admission) {
     auto responseCb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(cb));
     auto once = std::make_shared<OnceResponder>();
     // Admission happens before the task is queued. A queued task holds its
     // request, its captured state and - for an upload - up to a megabyte of
     // body buffer in memory, so refusing now is what keeps the resident set
     // flat when the load is above what this machine can serve.
-    auto ticket = std::make_shared<Governor::Ticket>(cls);
+    auto ticket = std::make_shared<Governor::Ticket>(std::move(admission));
     if (!ticket->admitted()) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
         response->addHeader("Retry-After", "2");
@@ -143,7 +159,9 @@ inline void offloadResponse(Worker& worker,
         return;
     }
     const auto startedAt = nowMicros();
-    const bool accepted = worker.enqueue(
+    bool accepted = false;
+    try {
+        accepted = worker.enqueue(
         [op = std::forward<Fn>(operation), responseCb, once, startedAt, ticket]() mutable {
             drogon::HttpResponsePtr response;
             try {
@@ -158,6 +176,11 @@ inline void offloadResponse(Worker& worker,
             once->send(responseCb, response);
             RequestStats::recordOffloaded(nowMicros() - startedAt);
         });
+    } catch (const std::exception& e) {
+        LOG_ERROR << "offload enqueue failed: " << e.what();
+    } catch (...) {
+        LOG_ERROR << "offload enqueue failed: unknown exception";
+    }
     if (!accepted) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
         response->addHeader("Retry-After", "2");
@@ -186,7 +209,11 @@ inline void serveFastOrOffload(FastFn&& fastFn,
     std::optional<drogon::HttpResponsePtr> fast;
     try {
         fast = fastFn();
+    } catch (const std::exception& e) {
+        LOG_WARN << "fast path failed, falling back to slow path: " << e.what();
+        fast.reset();
     } catch (...) {
+        LOG_WARN << "fast path failed, falling back to slow path: unknown exception";
         fast.reset();
     }
     if (fast.has_value() && fast.value()) {
@@ -202,9 +229,19 @@ inline void offloadCallback(Worker& worker,
                             Fn&& operation,
                             std::function<void(const drogon::HttpResponsePtr&)>&& cb,
                             Governor::Class cls = Governor::Class::Normal) {
+    Governor::Ticket ticket(cls);
+    offloadCallback(worker, std::forward<Fn>(operation), std::move(cb), std::move(ticket));
+}
+// Pre-admission overload (see offloadResponse): ticket acquired by the
+// caller at handler entry, held across queue + execution.
+template <typename Worker, typename Fn>
+inline void offloadCallback(Worker& worker,
+                            Fn&& operation,
+                            std::function<void(const drogon::HttpResponsePtr&)>&& cb,
+                            Governor::Ticket&& admission) {
     auto responseCb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(cb));
     auto once = std::make_shared<OnceResponder>();
-    auto ticket = std::make_shared<Governor::Ticket>(cls);
+    auto ticket = std::make_shared<Governor::Ticket>(std::move(admission));
     if (!ticket->admitted()) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
         response->addHeader("Retry-After", "2");
@@ -213,14 +250,21 @@ inline void offloadCallback(Worker& worker,
         return;
     }
     const auto startedAt = nowMicros();
-    const bool accepted = worker.enqueue([
+    bool accepted = false;
+    try {
+        accepted = worker.enqueue([
         op = std::forward<Fn>(operation), responseCb, once, startedAt, ticket]() mutable {
-        auto safeCb = [responseCb, once](const drogon::HttpResponsePtr& response) {
+        auto recorded = std::make_shared<std::atomic<bool>>(false);
+        auto safeCb = [responseCb, once, startedAt, recorded](const drogon::HttpResponsePtr& response) {
             once->send(responseCb, response);
+            // Duration recorded at callback completion, not op() return,
+            // so async operations are measured end-to-end (exactly once).
+            if (!recorded->exchange(true, std::memory_order_acq_rel))
+                RequestStats::recordOffloaded(nowMicros() - startedAt);
         };
         try {
             op(safeCb);
-        } catch (const Json::LogicError& e) {
+        } catch (const ::utils::JsonInTypeError& e) {
             LOG_WARN << "offload invalid payload: " << e.what();
             once->send(responseCb, makeError("invalid_payload", drogon::k400BadRequest));
         } catch (const std::exception& e) {
@@ -230,8 +274,12 @@ inline void offloadCallback(Worker& worker,
             LOG_ERROR << "offload task failed: unknown exception";
             once->send(responseCb, makeError("internal_error", drogon::k500InternalServerError));
         }
-        RequestStats::recordOffloaded(nowMicros() - startedAt);
     });
+    } catch (const std::exception& e) {
+        LOG_ERROR << "offload enqueue failed: " << e.what();
+    } catch (...) {
+        LOG_ERROR << "offload enqueue failed: unknown exception";
+    }
     if (!accepted) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
         response->addHeader("Retry-After", "2");

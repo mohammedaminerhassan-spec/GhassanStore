@@ -29,6 +29,7 @@ import androidx.paging.cachedIn
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import com.example.data.repository.ServerProductPagingSource
+import com.example.ui.state.userErrorString
 @HiltViewModel
 class ProductViewModel @Inject constructor(
     application: Application,
@@ -262,7 +263,7 @@ class ProductViewModel @Inject constructor(
             } catch (e: Throwable) {
                 // Throwable: an OOM during multi-image copy/upload must become
                 // an error state, not a process kill on publish.
-                _error.value = e.message
+                _error.value = userErrorString(e)
                 onResult?.invoke(ProductAddResult(false, false, "error", false))
             } finally {
                 _isLoading.value = false

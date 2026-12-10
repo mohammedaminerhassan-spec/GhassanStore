@@ -336,7 +336,9 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setCategory(NotificationCompat.CATEGORY_SOCIAL)
             .setAutoCancel(true)
             .setContentIntent(pending)
-        manager.notify((targetId + System.currentTimeMillis()).hashCode() and 0x7FFFFFFF, builder.build())
+        // Stable id per (type,target): repeat pushes for the same product/
+        // reel update one notification instead of stacking new ones.
+        manager.notify((type + ":" + targetId).hashCode() and 0x7FFFFFFF, builder.build())
     }
     private fun handleOrder(data: Map<String, String>) {
         val title = data["title"] ?: "تحديث الطلب"

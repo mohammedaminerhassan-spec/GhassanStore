@@ -35,6 +35,8 @@ class AuthStore(
             val resp = authApiService.checkEmailExists(clean)
             if (resp.isSuccessful) resp.body()?.exists == true
             else shopDao.getMerchantById(clean) != null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             shopDao.getMerchantById(clean) != null
         }
@@ -268,7 +270,12 @@ class AuthStore(
                     com.example.data.ai.remote.TokenStore.setToken(body.token)
                     runCatching { secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, body.token) }
                     if (body.refresh_token.isNotBlank()) {
-                        secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, body.refresh_token)
+                        // A failed refresh-token put used to throw into the
+                        // outer catch and report refresh FAILURE even though
+                        // the in-memory session above already holds the new
+                        // access token — callers then wiped a live session.
+                        runCatching { secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, body.refresh_token) }
+                            .onFailure { android.util.Log.w("AuthStore", "could not persist rotated refresh token", it) }
                     }
                     com.example.core.di.RefreshFailFast.reset()
                     true
@@ -283,9 +290,9 @@ class AuthStore(
         }
     }
 
-    suspend fun fetchMe(): UserDto? {
-        return try {
-            val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) ?: return null
+    suspend fun fetchMe(): UserDto? = withContext(Dispatchers.IO) {
+        return@withContext try {
+            val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) ?: return@withContext null
             val response = authApiService.getMe("Bearer $token")
             if (response.isSuccessful) response.body()?.user else null
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -294,8 +301,8 @@ class AuthStore(
             null
         }
     }
-    suspend fun deleteAccount(password: String? = null): Boolean {
-        return try {
+    suspend fun deleteAccount(password: String? = null): Boolean = withContext(Dispatchers.IO) {
+        return@withContext try {
             val response = authApiService.deleteAccount(
                 com.example.data.ai.remote.DeleteAccountRequestDto(password?.takeIf { it.isNotBlank() })
             )
@@ -310,13 +317,21 @@ class AuthStore(
         }
     }
     fun logout() {
-        val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
-        val refresh = secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
-        val fcmToken = try {
+        // Secure-storage reads are Keystore IPC; logout is typically invoked
+        // from the main thread. Read + remote-logout on IO, but clear the
+        // local session synchronously so the UI/token stop immediately.
+        // M9: capture the FCM token synchronously BEFORE launching — the
+        // clearSessionLocal IO job removes it, and the previous code raced
+        // its own read against that removal (push_token="" leaked the
+        // device registration to the next account).
+        val capturedFcmToken = runCatching {
             secureStorage.getString(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN, null)
-        } catch (_: Exception) { null }
-        if (!token.isNullOrBlank()) {
-            appScope.launch {
+        }.getOrNull()
+        appScope.launch(Dispatchers.IO) {
+            val token = runCatching { secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) }.getOrNull()
+            val refresh = runCatching { secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN) }.getOrNull()
+            val fcmToken = capturedFcmToken
+            if (!token.isNullOrBlank()) {
                 try {
                     authApiService.logout(
                         "Bearer $token",
@@ -327,9 +342,9 @@ class AuthStore(
                     )
                 } catch (_: Exception) {}
             }
+            // The device is no longer registered for this account.
+            try { secureStorage.remove(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN) } catch (_: Exception) {}
         }
-        // The device is no longer registered for this account.
-        try { secureStorage.remove(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN) } catch (_: Exception) {}
         session.clearSessionLocal()
     }
     private fun persistUserSession(merchant: MerchantEntity) {
@@ -404,6 +419,8 @@ class AuthStore(
         return try {
             val response = authApiService.getSubscriptionStatus()
             response.isSuccessful && response.body()?.active == true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             false
         }
@@ -413,6 +430,8 @@ class AuthStore(
             authApiService
                 .requestPasswordReset(com.example.data.ai.remote.PasswordResetRequestDto(email))
                 .isSuccessful
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             false
         }
@@ -422,6 +441,8 @@ class AuthStore(
             authApiService
                 .verifyResetCode(com.example.data.ai.remote.VerifyResetCodeRequestDto(email, code))
                 .isSuccessful
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             false
         }

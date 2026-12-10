@@ -1,8 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Bounded connect timeout BEFORE any psql invocation (F-20): libpq's default
+# connect_timeout is unbounded, so an unreachable DB used to hang forever.
+export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-5}"
 if [[ -z "${DATABASE_URL:-}" ]]; then
   echo "ERROR: DATABASE_URL not set (export DATABASE_URL=postgresql://...)" >&2
   exit 1
+fi
+# Same local-URL guard as backup-prod.sh: refuse to run ad-hoc DDL against a
+# developer/local database by accident (single-VM Oracle layout opts in with
+# ALLOW_LOCAL_DB=1).
+if [[ "${ALLOW_LOCAL_DB:-0}" != "1" ]]; then
+  case "$DATABASE_URL" in
+    *@db:5432/*|*@localhost*|*@127.0.0.1*)
+      echo "ERROR: refusing to run against a LOCAL-looking database. Set ALLOW_LOCAL_DB=1 for the single-VM Oracle deployment." >&2
+      exit 1 ;;
+  esac
 fi
 SQL=""
 if [[ "${1:-}" == "--file" ]]; then
@@ -11,9 +24,27 @@ else
   SQL="${1:?SQL required}"
 fi
 echo "[BSSH] Executing DDL..."
-echo "$SQL" | PGOPTIONS="${PGOPTIONS:-} -c statement_timeout=5000" psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -X -q
+# No statement_timeout here (F-20): DDL on a live table can legitimately run
+# longer than 5s; the old 5000ms cap killed builds mid-flight. Bounded
+# timeouts apply to the cheap verify queries below only.
+echo "$SQL" | psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -X -q
 echo "[BSSH] Verifying..."
-echo "$SQL" | grep -oP 'CREATE TABLE IF NOT EXISTS \K\w+' | while read -r tbl; do
-  psql "$DATABASE_URL" -c "SELECT to_regclass('public.$tbl') IS NOT NULL AS exists;" -X -q -t -A | grep -q t && echo "[BSSH] Table $tbl OK" || echo "[BSSH] Table $tbl FAIL"
-done
-echo "[BSSH] Done — RAM <5MB, time <1s, no leak (RAII psql)"
+failures=0
+tables=$(echo "$SQL" | grep -oP 'CREATE TABLE IF NOT EXISTS \K\w+' || true)
+if [[ -z "$tables" ]]; then
+  echo "[BSSH] No CREATE TABLE statements found — nothing to verify."
+fi
+while IFS= read -r tbl; do
+  [[ -z "$tbl" ]] && continue
+  if PGOPTIONS="${PGOPTIONS:-} -c statement_timeout=5000" psql "$DATABASE_URL" -c "SELECT to_regclass('public.$tbl') IS NOT NULL AS exists;" -X -q -t -A | grep -q t; then
+    echo "[BSSH] Table $tbl OK"
+  else
+    echo "[BSSH] Table $tbl FAIL" >&2
+    failures=$((failures + 1))
+  fi
+done <<< "$tables"
+if [[ "$failures" -gt 0 ]]; then
+  echo "[BSSH] FAILED: $failures table(s) missing after DDL." >&2
+  exit 1
+fi
+echo "[BSSH] Done."

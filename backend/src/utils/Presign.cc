@@ -1,5 +1,6 @@
 #include "Presign.h"
 #include <openssl/evp.h>
+#include <algorithm>
 #include <openssl/hmac.h>
 #include <openssl/sha.h>
 #include <cstdio>
@@ -110,6 +111,22 @@ std::string trimTrailingSlash(std::string s)
     return s;
 }
 
+bool validObjectKey(const std::string& objectKey, std::string& error)
+{
+    if (objectKey.empty() || objectKey.size() > 512) {
+        error = "invalid_object_key";
+        return false;
+    }
+    // The key must not be able to escape its prefix.
+    if (objectKey.find("..") != std::string::npos || objectKey.find("//") != std::string::npos ||
+        objectKey[0] == '/' || objectKey.find('\r') != std::string::npos ||
+        objectKey.find('\n') != std::string::npos) {
+        error = "invalid_object_key";
+        return false;
+    }
+    return true;
+}
+
 // Splits the configured endpoint into its scheme, host and base path.
 void splitEndpoint(const PresignConfig& config, std::string& scheme, std::string& host,
                    std::string& basePath)
@@ -123,6 +140,11 @@ void splitEndpoint(const PresignConfig& config, std::string& scheme, std::string
     }
     const auto slashPos = endpoint.find('/');
     host = slashPos == std::string::npos ? endpoint : endpoint.substr(0, slashPos);
+    // Userinfo in the endpoint authority must never leak into the signed
+    // host or the generated URL: keep only the real host[:port].
+    const auto atPos = host.rfind('@');
+    if (atPos != std::string::npos)
+        host = host.substr(atPos + 1);
     // SigV4 signs the host exactly as the client sends it; HTTP host names are
     // case-insensitive and curl lowercases them, so an uppercase endpoint in
     // the env would otherwise produce a signature mismatch.
@@ -148,6 +170,10 @@ bool presignForMethod(const PresignConfig& config,
     splitEndpoint(config, scheme, host, basePath);
     if (host.empty()) {
         error = "presigner_not_configured";
+        return false;
+    }
+    if (scheme != "https") {
+        error = "endpoint_must_use_https";
         return false;
     }
 
@@ -201,14 +227,22 @@ bool presignForMethod(const PresignConfig& config,
     const std::string canonicalRequest = method + "\n" + canonicalUri + "\n" + canonicalQuery + "\n" +
                                          canonicalHeaders + "\n" + signedHeaders + "\n" +
                                          "UNSIGNED-PAYLOAD";
-    const std::string stringToSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" +
-                                     sha256Hex(canonicalRequest);
+    const std::string payloadHash = sha256Hex(canonicalRequest);
+    if (payloadHash.empty()) {
+        error = "signing_failed";
+        return false;
+    }
+    const std::string stringToSign = "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + payloadHash;
 
     const std::string kDate = hmacSha256("AWS4" + config.secretAccessKey, date);
     const std::string kRegion = hmacSha256(kDate, config.region);
     const std::string kService = hmacSha256(kRegion, config.service);
     const std::string kSigning = hmacSha256(kService, "aws4_request");
     const std::string mac = hmacSha256(kSigning, stringToSign);
+    if (kDate.empty() || kRegion.empty() || kService.empty() || kSigning.empty() || mac.empty()) {
+        error = "signing_failed";
+        return false;
+    }
     const std::string signature =
         hexEncode(reinterpret_cast<const unsigned char*>(mac.data()), mac.size());
 
@@ -222,6 +256,12 @@ Presigner& Presigner::instance()
 {
     static Presigner presigner;
     return presigner;
+}
+
+std::shared_ptr<const PresignConfig> Presigner::snapshot() const
+{
+    std::lock_guard<std::mutex> lk(configMtx_);
+    return config_;
 }
 
 void Presigner::configureFromEnv()
@@ -249,7 +289,11 @@ void Presigner::configureFromEnv()
         c.maxBytes = 64LL * 1024 * 1024;
     c.enabled = !c.endpoint.empty() && !c.bucket.empty() && !c.accessKeyId.empty() &&
                 !c.secretAccessKey.empty();
-    config_ = c;
+    {
+        auto fresh = std::make_shared<const PresignConfig>(std::move(c));
+        std::lock_guard<std::mutex> lk(configMtx_);
+        config_ = std::move(fresh);
+    }
 }
 
 bool Presigner::presignPut(const std::string& objectKey,
@@ -258,22 +302,13 @@ bool Presigner::presignPut(const std::string& objectKey,
                            PresignedUpload& out,
                            std::string& error) const
 {
-    if (!config_.enabled) {
+    const auto cfg = snapshot();
+    if (!cfg->enabled) {
         error = "presigner_not_configured";
         return false;
     }
-    if (objectKey.empty() || objectKey.size() > 512) {
-        error = "invalid_object_key";
-        return false;
-    }
-    // The key must not be able to escape its prefix.
-    if (objectKey.find("..") != std::string::npos || objectKey.find("//") != std::string::npos ||
-        objectKey[0] == '/' || objectKey.find('\r') != std::string::npos ||
-        objectKey.find('\n') != std::string::npos) {
-        error = "invalid_object_key";
-        return false;
-    }
-    if (maxBytes <= 0 || maxBytes > config_.maxBytes) {
+    if (!validObjectKey(objectKey, error)) return false;
+    if (maxBytes <= 0 || maxBytes > cfg->maxBytes) {
         error = "file_too_large";
         return false;
     }
@@ -284,86 +319,80 @@ bool Presigner::presignPut(const std::string& objectKey,
     }
     // maxBytes is the exact declared size from the caller (the same value
     // reserved in the quota/DB row), so sign it as the binding length.
-    if (!presignForMethod(config_, "PUT", objectKey, config_.expiresSeconds, contentType, maxBytes, out.uploadUrl, error))
+    if (!presignForMethod(*cfg, "PUT", objectKey, cfg->expiresSeconds, contentType, maxBytes, out.uploadUrl, error))
         return false;
     out.objectKey = objectKey;
     out.publicUrl = publicUrl(objectKey);
     out.contentType = contentType;
-    out.expiresIn = config_.expiresSeconds;
+    out.expiresIn = cfg->expiresSeconds;
     out.maxBytes = maxBytes;
     return true;
 }
 
 bool Presigner::presignDelete(const std::string& objectKey, std::string& url, std::string& error) const
 {
-    if (!config_.enabled) {
+    const auto cfg = snapshot();
+    if (!cfg->enabled) {
         error = "presigner_not_configured";
         return false;
     }
-    if (objectKey.empty() || objectKey.size() > 512) {
-        error = "invalid_object_key";
-        return false;
-    }
-    if (objectKey.find("..") != std::string::npos || objectKey.find("//") != std::string::npos ||
-        objectKey[0] == '/' || objectKey.find('\r') != std::string::npos ||
-        objectKey.find('\n') != std::string::npos) {
-        error = "invalid_object_key";
-        return false;
-    }
-    return presignForMethod(config_, "DELETE", objectKey, config_.expiresSeconds, "", -1, url, error);
+    if (!validObjectKey(objectKey, error)) return false;
+    // Server-side sweep deletes immediately; a short-lived DELETE signature
+    // limits the window if a signed URL ever reaches a log line.
+    return presignForMethod(*cfg, "DELETE", objectKey, std::min(cfg->expiresSeconds, 60), "", -1, url, error);
 }
 
 bool Presigner::presignHead(const std::string& objectKey, std::string& url, std::string& error) const
 {
-    if (!config_.enabled) {
+    const auto cfg = snapshot();
+    if (!cfg->enabled) {
         error = "presigner_not_configured";
         return false;
     }
-    if (objectKey.empty() || objectKey.size() > 512 ||
-        objectKey.find("..") != std::string::npos || objectKey.find("//") != std::string::npos ||
-        objectKey[0] == '/' || objectKey.find('\r') != std::string::npos ||
-        objectKey.find('\n') != std::string::npos) {
-        error = "invalid_object_key";
-        return false;
-    }
-    return presignForMethod(config_, "HEAD", objectKey, config_.expiresSeconds, "", -1, url, error);
+    if (!validObjectKey(objectKey, error)) return false;
+    return presignForMethod(*cfg, "HEAD", objectKey, cfg->expiresSeconds, "", -1, url, error);
 }
 
 bool Presigner::presignGet(const std::string& objectKey, std::string& url, std::string& error) const
 {
-    if (!config_.enabled) {
+    const auto cfg = snapshot();
+    if (!cfg->enabled) {
         error = "presigner_not_configured";
         return false;
     }
-    if (objectKey.empty() || objectKey.size() > 512 ||
-        objectKey.find("..") != std::string::npos || objectKey.find("//") != std::string::npos ||
-        objectKey[0] == '/' || objectKey.find('\r') != std::string::npos ||
-        objectKey.find('\n') != std::string::npos) {
-        error = "invalid_object_key";
-        return false;
-    }
-    return presignForMethod(config_, "GET", objectKey, config_.expiresSeconds, "", -1, url, error);
+    if (!validObjectKey(objectKey, error)) return false;
+    return presignForMethod(*cfg, "GET", objectKey, cfg->expiresSeconds, "", -1, url, error);
 }
 
 std::string Presigner::publicUrl(const std::string& objectKey) const
 {
     if (objectKey.empty())
         return {};
-    if (!config_.publicBase.empty())
-        return config_.publicBase + "/" + objectKey;
+    const auto cfg = snapshot();
+    // Encode the key so stored URLs round-trip through keyFromPublicUrl
+    // even for keys containing characters that are unsafe in a URL path.
+    const std::string encodedKey = uriEncode(objectKey, true);
+    if (!cfg->publicBase.empty())
+        return cfg->publicBase + "/" + encodedKey;
     // Without a public base the object is addressed through the storage
     // endpoint itself, which only works when the bucket is public.
-    return config_.endpoint + "/" + config_.bucket + "/" + objectKey;
+    return cfg->endpoint + "/" + cfg->bucket + "/" + encodedKey;
 }
 
 std::string Presigner::keyFromPublicUrl(const std::string& url) const
 {
     if (url.empty())
         return {};
-    std::string prefix = config_.publicBase;
-    if (prefix.empty())
-        prefix = config_.endpoint + "/" + config_.bucket;
-    if (prefix.empty())
+    const auto cfg = snapshot();
+    if (cfg->publicBase.empty() && cfg->endpoint.empty())
+        return {};  // unconfigured: never derive a "key" from an arbitrary URL
+    std::string prefix = cfg->publicBase;
+    if (prefix.empty()) {
+        if (cfg->bucket.empty())
+            return {};
+        prefix = cfg->endpoint + "/" + cfg->bucket;
+    }
+    if (prefix.empty() || prefix == "/")
         return {};
     if (url.rfind(prefix, 0) != 0)
         return {};

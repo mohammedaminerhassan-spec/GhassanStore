@@ -73,7 +73,6 @@ fun SettingsScreen(
     var showLangDialog by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
-    var showSecurityDialog by remember { mutableStateOf(false) }
     var selectedTheme by remember(isDark) {
         mutableStateOf(if (isDark) "dark" else "light")
     }
@@ -266,18 +265,8 @@ fun SettingsScreen(
                     tint = MaterialTheme.colorScheme.secondary,
                     onClick = { showLangDialog = true }
                 )
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 64.dp),
-                    color = LocalAppColors.current.border,
-                    thickness = 0.5.dp
-                )
-                SettingsRow(
-                    title = Localization.getString("security_label", lang),
-                    subtitle = Localization.getString("security_subtitle", lang),
-                    icon = Icons.Rounded.Shield,
-                    tint = MaterialTheme.colorScheme.primary,
-                    onClick = { showSecurityDialog = true }
-                )
+                // Security row removed: its dialog only showed "soon"
+                // Toasts for change-password/biometric/devices (no backend).
             }
         }
         Spacer(modifier = Modifier.height(24.dp))
@@ -431,20 +420,7 @@ fun SettingsScreen(
                     color = LocalAppColors.current.border,
                     thickness = 0.5.dp
                 )
-                SettingsRow(
-                    title = Localization.getString("faq_label", lang),
-                    subtitle = Localization.getString("faq_subtitle", lang),
-                    icon = Icons.AutoMirrored.Rounded.Help,
-                    tint = MaterialTheme.colorScheme.tertiary,
-                    onClick = {
-                        Toast.makeText(context, Localization.getString("help_center_soon", lang), Toast.LENGTH_SHORT).show()
-                    }
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 64.dp),
-                    color = LocalAppColors.current.border,
-                    thickness = 0.5.dp
-                )
+                // FAQ row removed: it only Toasted "help center soon".
                 val crashPrefs = remember(context) {
                     context.getSharedPreferences("ghassanstore_ui_prefs", Context.MODE_PRIVATE)
                 }
@@ -738,72 +714,6 @@ fun SettingsScreen(
             }
         )
     }
-    if (showSecurityDialog) {
-        AlertDialog(
-            onDismissRequest = { showSecurityDialog = false },
-            containerColor = LocalAppColors.current.surface,
-            shape = RoundedCornerShape(20.dp),
-            icon = {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Security,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            },
-            title = {
-                Text(
-                    text = Localization.getString("security_settings", lang),
-                    fontWeight = FontWeight.Bold,
-                    color = LocalAppColors.current.onBackground
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecurityCard(
-                        icon = Icons.Rounded.Lock,
-                        title = Localization.getString("change_password", lang),
-                        subtitle = Localization.getString("change_password_subtitle", lang),
-                        tint = MaterialTheme.colorScheme.primary
-                    ) {
-                        Toast.makeText(context, Localization.getString("soon_backend", lang), Toast.LENGTH_SHORT).show()
-                    }
-                    SecurityCard(
-                        icon = Icons.Rounded.Fingerprint,
-                        title = Localization.getString("biometric", lang),
-                        subtitle = Localization.getString("biometric_subtitle", lang),
-                        tint = LocalAppColors.current.success
-                    ) {
-                        Toast.makeText(context, Localization.getString("soon", lang), Toast.LENGTH_SHORT).show()
-                    }
-                    SecurityCard(
-                        icon = Icons.Rounded.Devices,
-                        title = Localization.getString("connected_devices", lang),
-                        subtitle = Localization.getString("connected_devices_subtitle", lang),
-                        tint = MaterialTheme.colorScheme.secondary
-                    ) {
-                        Toast.makeText(context, Localization.getString("soon", lang), Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { showSecurityDialog = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(Localization.getString("close", lang), fontWeight = FontWeight.Bold)
-                }
-            }
-        )
-    }
 }
 @Composable
 private fun SectionHeader(text: String) {
@@ -907,58 +817,6 @@ private fun SettingsRow(
             contentDescription = null,
             tint = LocalAppColors.current.onSurfaceDim,
             modifier = Modifier.size(20.dp)
-        )
-    }
-}
-@Composable
-private fun SecurityCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    tint: Color,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(LocalAppColors.current.surfaceVariant)
-            .clickable { onClick() }
-            .padding(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .background(tint.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = LocalAppColors.current.onBackground
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = LocalAppColors.current.onSurfaceMuted
-            )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-            contentDescription = null,
-            tint = LocalAppColors.current.onSurfaceDim,
-            modifier = Modifier.size(18.dp)
         )
     }
 }

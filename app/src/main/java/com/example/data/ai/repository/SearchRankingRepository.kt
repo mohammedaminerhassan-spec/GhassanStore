@@ -35,6 +35,8 @@ class SearchRankingRepositoryImpl @Inject constructor(
             } else {
                 Result.failure(Exception("Backend unavailable"))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -53,6 +55,8 @@ class SearchRankingRepositoryImpl @Inject constructor(
                     userId = signal.userId ?: ""
                 )
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Could not send signal: ${e.message}")
         }
@@ -118,6 +122,8 @@ class SearchRankingRepositoryImpl @Inject constructor(
                     )
                 }
             } else null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Backend ranking unavailable: ${e.message}")
             null

@@ -51,7 +51,7 @@ private const val kMaxProductImages = 6
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddProductScreen(
-    productViewModel: ProductViewModel,
+    productViewModel: ProductViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     onBack: () -> Unit,
     onSuccess: () -> Unit
 ) {

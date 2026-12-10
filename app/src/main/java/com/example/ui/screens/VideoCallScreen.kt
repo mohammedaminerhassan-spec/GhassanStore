@@ -1,4 +1,4 @@
-package com.example.ui.screens
+﻿package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.view.SurfaceView
@@ -132,12 +132,14 @@ fun VideoCallScreen(
                     tokenInfo.app_id.isBlank() || tokenInfo.channel_name != s.channel ||
                     tokenInfo.expires_in <= 0 || rtcUid == null) {
                     joinInProgress = false
-                    endCallLocally(true, "تعذر الاتصال بخادم المكالمات")
+                    endCallLocally(true, "ØªØ¹Ø°Ø± Ø§Ù„Ø§ØªØµØ§Ù„ Ø¨Ø®Ø§Ø¯Ù… Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø§Øª")
                     return@launch
                 }
                     val manager = AgoraCallManager(
                         context, tokenInfo.app_id, s.channel, tokenInfo.token, rtcUid, isVideo = true
                     )
+                    manager.tokenRefresher = { ch -> CallRepository.fetchAgoraToken(ch)?.token }
+                    manager.scheduleTokenRenewal(tokenInfo.expires_in)
                     manager.listener = object : AgoraCallManager.Listener {
                         override fun onJoined() {
                             isCallConnected = true
@@ -158,7 +160,7 @@ fun VideoCallScreen(
                             scope.launch {
                                 delay(6_000)
                                 if (!finished && remoteUid == null) {
-                                    endCallLocally(false, "انتهت المكالمة")
+                                    endCallLocally(false, "Ø§Ù†ØªÙ‡Øª Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©")
                                 }
                             }
                         }
@@ -167,7 +169,7 @@ fun VideoCallScreen(
                             // the teardown touches UI state, Toasts and
                             // navigation, so marshal it to the main thread.
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                endCallLocally(true, "خطأ في المكالمة ($code)")
+                                endCallLocally(true, "Ø®Ø·Ø£ ÙÙŠ Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø© ($code)")
                             }
                         }
                     }
@@ -184,7 +186,7 @@ fun VideoCallScreen(
                 throw e
             } catch (_: Exception) {
                 joinInProgress = false
-                endCallLocally(true, "تعذر الاتصال بخادم المكالمات")
+                endCallLocally(true, "ØªØ¹Ø°Ø± Ø§Ù„Ø§ØªØµØ§Ù„ Ø¨Ø®Ø§Ø¯Ù… Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø§Øª")
             }
         }
     }
@@ -199,7 +201,7 @@ fun VideoCallScreen(
         } else {
             // Tell the backend too, otherwise the callee keeps ringing until
             // the stale-call sweeper expires it.
-            endCallLocally(true, "مطلوب إذن الميكروفون والكاميرا للمكالمة")
+            endCallLocally(true, "Ù…Ø·Ù„ÙˆØ¨ Ø¥Ø°Ù† Ø§Ù„Ù…ÙŠÙƒØ±ÙˆÙÙˆÙ† ÙˆØ§Ù„ÙƒØ§Ù…ÙŠØ±Ø§ Ù„Ù„Ù…ÙƒØ§Ù„Ù…Ø©")
         }
     }
     fun ensurePermissions() {
@@ -215,7 +217,7 @@ fun VideoCallScreen(
     }
     LaunchedEffect(Unit) {
         if (userId.isBlank() && CallSessionManager.session.value == null) {
-            Toast.makeText(context, "تعذر بدء المكالمة: معرف المستخدم فارغ", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "ØªØ¹Ø°Ø± Ø¨Ø¯Ø¡ Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©: Ù…Ø¹Ø±Ù Ø§Ù„Ù…Ø³ØªØ®Ø¯Ù… ÙØ§Ø±Øº", Toast.LENGTH_SHORT).show()
             onEndCall()
             return@LaunchedEffect
         }
@@ -228,7 +230,7 @@ fun VideoCallScreen(
         } else {
             val call = CallRepository.createCall(userId, "video")
             if (call == null || call.channel.isBlank()) {
-                Toast.makeText(context, "تعذر بدء المكالمة", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "ØªØ¹Ø°Ø± Ø¨Ø¯Ø¡ Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©", Toast.LENGTH_SHORT).show()
                 onEndCall()
                 return@LaunchedEffect
             }
@@ -278,24 +280,24 @@ fun VideoCallScreen(
                 }
                 is CallSignalEvent.PeerDeclined -> {
                     if (event.callId == CallSessionManager.session.value?.callId) {
-                        endCallLocally(true, "رفض الطرف الآخر المكالمة")
+                        endCallLocally(true, "Ø±ÙØ¶ Ø§Ù„Ø·Ø±Ù Ø§Ù„Ø¢Ø®Ø± Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©")
                     }
                 }
                 is CallSignalEvent.PeerEnded -> {
                     if (event.callId == CallSessionManager.session.value?.callId) {
-                        endCallLocally(false, "انتهت المكالمة")
+                        endCallLocally(false, "Ø§Ù†ØªÙ‡Øª Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©")
                     }
                 }
                 is CallSignalEvent.CallFailed -> {
                     // Guard like every other event: a stale failure for another
                     // call must not tear down the active one.
                     if (event.callId == CallSessionManager.session.value?.callId) {
-                        endCallLocally(true, "فشلت المكالمة")
+                        endCallLocally(true, "ÙØ´Ù„Øª Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©")
                     }
                 }
                 is CallSignalEvent.PeerMissed -> {
                     if (event.callId == CallSessionManager.session.value?.callId) {
-                        endCallLocally(false, "مكالمة فائتة")
+                        endCallLocally(false, "Ù…ÙƒØ§Ù„Ù…Ø© ÙØ§Ø¦ØªØ©")
                     }
                 }
                 else -> {}
@@ -307,7 +309,7 @@ fun VideoCallScreen(
         if (s != null && s.isOutgoing && !isCallConnected) {
             delay(60_000)
             if (!finished && !isCallConnected) {
-                endCallLocally(true, "لا يوجد رد")
+                endCallLocally(true, "Ù„Ø§ ÙŠÙˆØ¬Ø¯ Ø±Ø¯")
             }
         }
     }
@@ -474,7 +476,7 @@ fun VideoCallScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "جاري الاتصال...",
+                        text = "Ø¬Ø§Ø±ÙŠ Ø§Ù„Ø§ØªØµØ§Ù„...",
                         color = BrandLight.copy(alpha = 0.8f),
                         fontSize = 15.sp
                     )
@@ -525,14 +527,12 @@ fun VideoCallScreen(
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.5f))
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
                         ) { agoraManager?.flipCamera() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         Icons.Default.FlipCameraAndroid,
-                        contentDescription = "قلب الكاميرا",
+                        contentDescription = "Ù‚Ù„Ø¨ Ø§Ù„ÙƒØ§Ù…ÙŠØ±Ø§",
                         tint = Color.White,
                         modifier = Modifier.size(16.dp)
                     )
@@ -565,15 +565,13 @@ fun VideoCallScreen(
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.14f))
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
                             ) { endCallLocally(true) }
                             .align(Alignment.CenterStart),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "رجوع",
+                            contentDescription = "Ø±Ø¬ÙˆØ¹",
                             tint = Color.White,
                             modifier = Modifier.size(18.dp)
                         )
@@ -590,7 +588,7 @@ fun VideoCallScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = if (isCallConnected) durationText else "جاري الاتصال...",
+                            text = if (isCallConnected) durationText else "Ø¬Ø§Ø±ÙŠ Ø§Ù„Ø§ØªØµØ§Ù„...",
                             color = if (isCallConnected) Success else Color.White.copy(alpha = 0.75f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
@@ -602,15 +600,13 @@ fun VideoCallScreen(
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.14f))
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
                             ) { agoraManager?.flipCamera() }
                             .align(Alignment.CenterEnd),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Default.Cameraswitch,
-                            contentDescription = "تبديل الكاميرا",
+                            contentDescription = "ØªØ¨Ø¯ÙŠÙ„ Ø§Ù„ÙƒØ§Ù…ÙŠØ±Ø§",
                             tint = Color.White,
                             modifier = Modifier.size(18.dp)
                         )
@@ -645,7 +641,7 @@ fun VideoCallScreen(
                     ) {
                         VideoCallControlButton(
                             icon = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                            label = if (isMuted) "تشغيل" else "كتم",
+                            label = if (isMuted) "ØªØ´ØºÙŠÙ„" else "ÙƒØªÙ…",
                             isActive = isMuted,
                             activeColor = Error,
                             onClick = {
@@ -655,7 +651,7 @@ fun VideoCallScreen(
                         )
                         VideoCallControlButton(
                             icon = if (isCameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                            label = if (isCameraOn) "الكاميرا" else "إيقاف",
+                            label = if (isCameraOn) "Ø§Ù„ÙƒØ§Ù…ÙŠØ±Ø§" else "Ø¥ÙŠÙ‚Ø§Ù",
                             isActive = !isCameraOn,
                             activeColor = Error,
                             onClick = {
@@ -665,7 +661,7 @@ fun VideoCallScreen(
                         )
                         VideoCallControlButton(
                             icon = Icons.Default.Call,
-                            label = "صوت",
+                            label = "ØµÙˆØª",
                             isActive = false,
                             activeColor = BrandLight,
                             onClick = {
@@ -679,7 +675,7 @@ fun VideoCallScreen(
                         )
                         VideoCallControlButton(
                             icon = if (isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                            label = if (isSpeakerOn) "سماعة" else "مكبر",
+                            label = if (isSpeakerOn) "Ø³Ù…Ø§Ø¹Ø©" else "Ù…ÙƒØ¨Ø±",
                             isActive = false,
                             activeColor = BrandLight,
                             onClick = {
@@ -698,21 +694,19 @@ fun VideoCallScreen(
                                         )
                                     )
                                     .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null
                                     ) { endCallLocally(true) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.Default.CallEnd,
-                                    contentDescription = "إنهاء المكالمة",
+                                    contentDescription = "Ø¥Ù†Ù‡Ø§Ø¡ Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©",
                                     tint = Color.White,
                                     modifier = Modifier.size(26.dp)
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "إنهاء",
+                                text = "Ø¥Ù†Ù‡Ø§Ø¡",
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 11.sp,
                                 textAlign = TextAlign.Center
@@ -737,8 +731,6 @@ private fun VideoCallControlButton(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
             onClick = onClick
         )
     ) {

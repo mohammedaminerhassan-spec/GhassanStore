@@ -15,14 +15,24 @@ public:
     std::string generateAccessToken(const std::string& userId, const std::string& email);
     std::string generateRefreshToken(const std::string& userId);
     std::string verifyAccessToken(const std::string& token) const;
+    // Full verification for type=refresh tokens (signature, exp/iat, iss/aud,
+    // sub). Returns the subject userId, or "" on any failure. Callers must
+    // use this instead of re-implementing checks against the raw secret.
+    std::string verifyRefreshToken(const std::string& token) const;
+    // exp claim (epoch seconds) of an ALREADY-VERIFIED token, for bounding
+    // long-lived sessions (e.g. WebSocket connections) by the token lifetime.
+    // Returns 0 when the payload cannot be parsed. Does NOT verify anything:
+    // callers must only use this after verifyAccessToken/verifyRefreshToken
+    // succeeded on the same token string.
+    long long tokenExp(const std::string& token) const;
+    // HMAC-SHA256 keyed with secret+suffix (e.g. email-code hashing), so the
+    // secret itself is never exposed to callers.
+    std::string hmacWithSecretSuffix(const std::string& suffix, const std::string& data) const;
     static std::string base64UrlEncode(const std::string& input);
     static std::string base64UrlDecode(const std::string& input);
     static std::string hmacSha256(const std::string& key, const std::string& data);
     static const std::string kIssuer;
     static const std::string kAudience;
-    const std::string& getSecret() const { return secret_; }
-    const std::string& getIssuer() const { return issuer_; }
-    const std::string& getAudience() const { return audience_; }
 private:
     std::string secret_;
     std::string issuer_;

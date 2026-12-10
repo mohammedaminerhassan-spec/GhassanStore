@@ -61,8 +61,7 @@ private:
     
     struct Entry {
         std::shared_ptr<const std::string> value;
-        std::chrono::steady_clock::time_point expiry;
-        // Iterator to the intrusive LRU list node
+        // Iterator to the intrusive LRU list node (expiry lives on the node)
         using LruIterator = LruNodeList::iterator;
         LruIterator lruIt;
     };
@@ -130,7 +129,6 @@ public:
     // Returns false when the bounded local map is full (fail closed: callers
     // must treat false as "limited", same as a blown budget).
     bool incrLocalWithTtl(const std::string& key, int ttlSec, long long& out);
-    bool setIfAbsentWithTtl(const std::string& key, const std::string& value, int ttlSec, bool& inserted);
     bool isAvailable() const { return available_.load(); }
     // Changes on observed Redis failures and successful recovery. Consumers that
     // maintain durable sequence watermarks can reconcile only after health changes.
@@ -141,7 +139,6 @@ public:
     static void stats(unsigned long long& hits, unsigned long long& misses);
     using SubCallback = std::function<void(const std::string& channel, const std::string& msg)>;
     void subscribeLoop(const std::string& channel, SubCallback cb);
-    size_t poolSize() const { return static_cast<size_t>(poolSize_); }
 private:
     RedisCache();
     ~RedisCache();

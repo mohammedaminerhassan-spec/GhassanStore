@@ -103,7 +103,6 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
         super.onCreate()
         installCrashHandler()
         secureStorage.warmUpAsync()
-        TokenStore.init(this)
         TokenStore.bind(secureStorage)
         CallRepository.bind(callRepository)
         SyncManager(this)

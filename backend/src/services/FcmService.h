@@ -10,9 +10,6 @@ namespace services {
 class FcmService {
 public:
     explicit FcmService(std::string projectId, std::string serviceAccountJson);
-    bool sendToToken(const std::string& token, const std::string& title,
-                     const std::string& body, const std::string& type,
-                     const std::string& extraJson = "{}");
     bool sendBatch(const std::vector<std::string>& tokens, const std::string& title,
                    const std::string& body, const std::string& type,
                    const std::string& extraJson = "{}");

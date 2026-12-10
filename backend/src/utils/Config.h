@@ -34,6 +34,25 @@ inline bool strictEnvBool(const char* name, bool* ignored = nullptr) {
     if (ignored) *ignored = true;
     return false;
 }
+// RFC 3986 userinfo percent-encoding for Redis URLs: passwords containing
+// @:/%#? would otherwise corrupt the URL authority or redirect the host.
+inline std::string uriEncodeUserinfo(const std::string& v) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string o;
+    o.reserve(v.size());
+    for (unsigned char c : v) {
+        const bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~';
+        if (unreserved) {
+            o.push_back(static_cast<char>(c));
+        } else {
+            o.push_back('%');
+            o.push_back(hex[(c >> 4) & 0x0F]);
+            o.push_back(hex[c & 0x0F]);
+        }
+    }
+    return o;
+}
 inline std::string escapeConnArg(const std::string& v) {
     std::string o;
     o.reserve(v.size() + 2);
@@ -52,20 +71,7 @@ struct DatabaseConfig {
     std::string user;
     std::string password;
     std::string sslmode = "require";
-    int maxConnections = 10;
-    bool isPooled = false;
-    std::string toConnectionString() const {
-        std::string conn = "host=" + host + " port=" + std::to_string(port) +
-                           " dbname=" + escapeConnArg(dbname) + " user=" + escapeConnArg(user) +
-                           " password=" + escapeConnArg(password);
-        if (!sslmode.empty()) conn += " sslmode=" + sslmode;
-        if (isPooled) {
-            conn += " connect_timeout=30 keepalives=1 keepalives_idle=30";
-        } else {
-            conn += " connect_timeout=10 options='-c statement_timeout=30000 -c idle_in_transaction_session_timeout=30000'";
-        }
-        return conn;
-    }
+    int maxConnections = 16;
 };
 struct RedisConfig {
     std::string host = "127.0.0.1";
@@ -73,16 +79,6 @@ struct RedisConfig {
     std::string username;
     std::string password;
     int poolSize = 16;
-    std::string toConnectionString() const {
-        std::string url = "redis://";
-        if (!username.empty() && !password.empty()) {
-            url += username + ":" + password + "@";
-        } else if (!password.empty()) {
-            url += ":" + password + "@";
-        }
-        url += host + ":" + std::to_string(port);
-        return url;
-    }
 };
 struct JwtConfig {
     std::string secret;
@@ -98,10 +94,6 @@ struct FcmConfig {
 struct AgoraConfig {
     std::string appId;
     std::string appCertificate;
-};
-struct NeonRealtimeConfig {
-    std::string apiUrl;
-    std::string secret;
 };
 struct PayPalConfig {
     std::string clientId;
@@ -169,13 +161,9 @@ struct GovernorConfig {
 };
 struct LoggingConfig {
     std::string level = "INFO";
-    bool floodGuard = true;
-    int floodWindowSec = 5;
 };
 struct ServerConfig {
     int drogonThreads = 2;
-    int maxBodySize = 16 * 1024 * 1024;
-    int maxMemoryBodySize = 1 * 1024 * 1024;
     int wsMaxConnections = 8000;
     bool wsMultiInstance = false;
     int shutdownDrainSeconds = 5;
@@ -186,7 +174,6 @@ struct AppConfig {
     JwtConfig jwt;
     FcmConfig fcm;
     AgoraConfig agora;
-    NeonRealtimeConfig neonRealtime;
     PayPalConfig paypal;
     MediaConfig media;
     WorkerPoolConfig workerPools;
@@ -194,7 +181,16 @@ struct AppConfig {
     LoggingConfig logging;
     ServerConfig server;
     std::string env = "prod";
-    bool isProd() const { return env != "dev" && env != "staging"; }
+    bool isProd() const {
+        std::string e = env;
+        std::transform(e.begin(), e.end(), e.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const auto b = e.find_first_not_of(" \t\r\n");
+        if (b == std::string::npos) return true;
+        const auto l = e.find_last_not_of(" \t\r\n");
+        e = e.substr(b, l - b + 1);
+        return e != "dev" && e != "staging";
+    }
     int pbkdf2Iterations = 600000;
     std::string baseUrl;
     std::string emailFrom;
@@ -209,7 +205,6 @@ public:
         return cfg;
     }
     const AppConfig& get() const { return config_; }
-    AppConfig& getMutable() { return config_; }
     void loadFromEnv();
     void validate() const;
 private:

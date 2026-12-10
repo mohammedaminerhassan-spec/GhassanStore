@@ -6,7 +6,6 @@
 #include "../utils/WorkerPools.h"
 #include "../utils/Cache.h"
 #include <drogon/drogon.h>
-#include <json/json.h>
 #include <algorithm>
 #include <chrono>
 #include <string>
@@ -19,9 +18,9 @@ std::string userId(const HttpRequestPtr& req) {
     return g_jwt->verifyAccessToken(a.substr(7));
 }
 HttpResponsePtr err(HttpStatusCode code, const char* msg) {
-    ::utils::JsonBuilder b(128);
-    b.beginObj().strField("error", msg ? msg : "").endObj();
-    auto r = ::utils::jsonResponseStr(b.take()); r->setStatusCode(code); return r;
+    auto r = ::utils::jsonError(msg ? msg : "");
+    r->setStatusCode(code);
+    return r;
 }
 long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -59,7 +58,9 @@ void AnalyticsController::overview(const HttpRequestPtr& req, std::function<void
 void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     const std::string uid = userId(req);
     if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
-    if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
+    bool banKnown = false;
+    const bool banned = ::utils::callerBannedState(uid, banKnown);
+    if (banKnown && banned) { cb(::utils::accountSuspendedResponse()); return; }
     std::string period = req->getParameter("period");
     if (period != "day" && period != "week" && period != "month" && period != "year") period = "week";
     const PeriodCfg& cfg = cfgFor(period);
@@ -84,8 +85,12 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             return;
         }
     }
+    // Cache miss + indeterminate ban state (Redis/DB outage): fail closed
+    // only now, so a transient outage cannot 403 a suspended-or-unknown
+    // user who has a valid cached dashboard but still blocks fresh queries.
+    if (!banKnown) { cb(::utils::accountSuspendedResponse()); return; }
     try {
-        auto db = g_db ? g_db : drogon::app().getDbClient();
+        auto db = ::utils::resolveDb();
         if (!db) { cb(err(k503ServiceUnavailable, "database_unavailable")); return; }
         const std::string since = cfg.since;
         const std::string span = cfg.span;
@@ -151,10 +156,11 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
         for (auto& r : rows) {
             std::string label;
             try { label = r["label"].as<std::string>(); } catch (...) { label = ""; }
-            const long long v = r["views"].as<long long>();
-            const long long c = r["clicks"].as<long long>();
-            const long long f = r["favs"].as<long long>();
-            const long long o = r["orders"].as<long long>();
+            long long v = 0, c = 0, f = 0, o = 0;
+            try { v = r["views"].as<long long>(); } catch (...) {}
+            try { c = r["clicks"].as<long long>(); } catch (...) {}
+            try { f = r["favs"].as<long long>(); } catch (...) {}
+            try { o = r["orders"].as<long long>(); } catch (...) {}
             double rev = 0.0;
             try { rev = r["revenue"].as<double>(); } catch (...) { rev = 0.0; }
             curViews += v; curClicks += c; curFavs += f; curOrders += o; curRevenue += rev;

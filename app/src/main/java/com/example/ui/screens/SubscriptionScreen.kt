@@ -31,7 +31,11 @@ import com.example.ui.viewmodel.ShopViewModel
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-// Keep in sync with PAYPAL_MONTHLY_AMOUNT / PAYPAL_YEARLY_AMOUNT on the backend.
+// Fallback only, used when the server plan list is empty/unavailable.
+// Primary source is PayPalRepository.getPlans() via ShopViewModel
+// (loaded in LaunchedEffect below); keep these in sync with
+// PAYPAL_MONTHLY_AMOUNT / PAYPAL_YEARLY_AMOUNT on the backend until the
+// server list is verified end-to-end.
 private const val MONTHLY_PRICE_MAD = 49.0
 private const val YEARLY_PRICE_MAD = 499.0
 private const val MONTHS_PER_YEAR = 12
@@ -108,22 +112,32 @@ fun SubscriptionScreen(
     var selectedPlan by remember { mutableStateOf<Plan?>(null) }
     var confirmCancel by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { viewModel.checkSubscriptionStatus() }
+    LaunchedEffect(Unit) {
+        viewModel.checkSubscriptionStatus()
+        viewModel.loadSubscriptionPlans()
+    }
+    val serverPlans by viewModel.subscriptionPlans.collectAsStateWithLifecycle()
+    val displayPlans = serverPlans.mapNotNull { sp ->
+        val local = PLANS.firstOrNull { it.id == sp.id }
+        Plan(
+            id = sp.id,
+            title = sp.name.ifBlank { local?.title ?: sp.id },
+            subtitle = local?.subtitle ?: "",
+            price = if (sp.price % 1.0 == 0.0) sp.price.toInt().toString() else sp.price.toString(),
+            period = when (sp.interval) {
+                "month" -> "MAD / شهر"
+                "year" -> "MAD / سنة"
+                else -> local?.period ?: ""
+            },
+            badge = local?.badge,
+            features = sp.features.ifEmpty { local?.features ?: emptyList() },
+            recommended = sp.id == "premium_monthly"
+        )
+    }.ifEmpty { PLANS }
 
     // A payment needs the server. Show the shared offline banner (the same
     // behaviour as dashboard/chat) and keep the action disabled while offline.
-    var connectivityRetry by remember { mutableIntStateOf(0) }
-    val isOffline by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(context), connectivityRetry) {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) { value = false }
-            override fun onLost(network: android.net.Network) {
-                value = !com.example.core.util.ConnectivityUtil.isOnline(context)
-            }
-        }
-        try { cm.registerDefaultNetworkCallback(cb) } catch (_: Exception) {}
-        awaitDispose { try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {} }
-    }
+    val isOffline by com.example.ui.components.rememberIsOffline()
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -164,8 +178,6 @@ fun SubscriptionScreen(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
         ) {
             OfflineBanner(isOffline = isOffline, onRetry = {
-                // Re-evaluate connectivity as well: the network callback can be missed.
-                connectivityRetry++
                 viewModel.checkSubscriptionStatus()
             })
 
@@ -216,7 +228,7 @@ fun SubscriptionScreen(
                 modifier = Modifier.padding(top = AppSpacing.sm)
             )
 
-            PLANS.forEach { plan ->
+            displayPlans.forEach { plan ->
                 PlanCard(
                     plan = plan,
                     isCurrent = isPremium && subscriptionPlan == plan.id,

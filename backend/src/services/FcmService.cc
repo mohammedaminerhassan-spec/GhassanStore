@@ -1,12 +1,12 @@
 #include "FcmService.h"
-#include "../utils/FastJson.h"
+#include "../utils/JsonIn.h"
 #include "../utils/JsonWrite.h"
 #include "../utils/TextUtil.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/Globals.h"
+#include "../utils/ApiUtil.h"
 #include "../utils/WorkerPools.h"
 #include <drogon/drogon.h>
-#include <json/json.h>
 #include <openssl/evp.h>
 #include <openssl/bio.h>
 #include <openssl/pem.h>
@@ -42,22 +42,26 @@ const char* clickActionFor(const std::string& type) {
     return "";
 }
 // Adds flattened string fields into the currently-open `data` object.
-void flattenExtraData(const std::string& extraJson, ::utils::JsonBuilder& data) {
+// Callers already emit "type" (and, for regular messages, "title"/"body")
+// into the same object; extra keys with those names must be skipped or the
+// payload would carry duplicate JSON keys with caller-controlled values
+// winning over the routing fields.
+void flattenExtraData(const std::string& extraJson, ::utils::JsonBuilder& data, bool reserveTitleBody) {
     if (extraJson.empty() || extraJson.size() > 4096) return;
-    Json::Value extra;
-    if (!::utils::parseFast(extraJson, extra) || !extra.isObject()) return;
-    for (auto& k : extra.getMemberNames()) {
+    const auto extra = ::utils::JsonIn::parse(extraJson);
+    if (!extra || !extra->isObject()) return;
+    for (auto& [k, v] : extra->members()) {
         if (k.size() > 64) continue;
-        const Json::Value& v = extra[k];
+        if (k == "type") continue;
+        if (reserveTitleBody && (k == "title" || k == "body")) continue;
         std::string s;
         if (v.isString()) s = v.asString();
         else if (v.isBool()) s = v.asBool() ? "true" : "false";
         else if (v.isIntegral()) s = std::to_string(v.asInt64());
         else if (v.isDouble()) s = std::to_string(v.asDouble());
-        else if (v.isNumeric()) s = v.asString();
         else if (v.isNull()) s.clear();
         else {
-            s = ::utils::jsonString(v);
+            s = v.toJsonString();
         }
         data.strField(k, ::utils::truncateUtf8(s, 256));
     }
@@ -71,7 +75,7 @@ std::string buildMessage(const std::string& token, const std::string& title,
     msg.beginObj().key("message").beginObj().strField("token", token)
        .key("notification").beginObj().strField("title", truncTitle).strField("body", truncBody).endObj()
        .key("data").beginObj().strField("type", ::utils::truncateUtf8(type, 64));
-    flattenExtraData(extraJson, msg);
+    flattenExtraData(extraJson, msg, true);
     // Foreground deliveries never render the notification payload, so the
     // service only sees the data map; mirror title/body there as well.
     msg.strField("title", truncTitle).strField("body", truncBody).endObj()
@@ -89,7 +93,7 @@ std::string buildCallDataOnlyMessage(const std::string& token,
     ::utils::JsonBuilder msg;
     msg.beginObj().key("message").beginObj().strField("token", token)
        .key("data").beginObj().strField("type", "call_incoming");
-    flattenExtraData(extraJson, msg);
+    flattenExtraData(extraJson, msg, false);
     msg.endObj()
        .key("android").beginObj().strField("priority", "HIGH").boolField("direct_boot_ok", true).endObj()
        .key("apns").beginObj().key("headers").beginObj().strField("apns-priority", "10").endObj()
@@ -100,14 +104,16 @@ std::string buildCallDataOnlyMessage(const std::string& token,
 void pruneStaleToken(const std::string& token) {
     // Never log the full device token - it is a push credential.
     LOG_WARN << "FCM stale token detected, scheduling removal: " << token.substr(0, 12) << "...(" << token.size() << " chars)";
-    ::utils::WorkerPools::metricsPool().enqueue([token] {
-        try {
-            auto db = g_db;
-            if (db) db->execSqlSync("DELETE FROM push_tokens WHERE token=$1", token);
-        } catch (const std::exception& e) {
-            LOG_WARN << "FCM stale token cleanup failed: " << e.what();
-        } catch (...) {}
-    });
+    if (!::utils::WorkerPools::metricsPool().enqueue([token] {
+            try {
+                auto db = ::utils::resolveDb();
+                if (db) db->execSqlSync("DELETE FROM push_tokens WHERE token=$1", token);
+            } catch (const std::exception& e) {
+                LOG_WARN << "FCM stale token cleanup failed: " << e.what();
+            } catch (...) {}
+        })) {
+        LOG_WARN << "FCM stale token cleanup dropped (metricsPool saturated)";
+    }
 }
 }
 FcmService::FcmService(std::string projectId, std::string serviceAccountJson)
@@ -118,17 +124,18 @@ FcmService::FcmService(std::string projectId, std::string serviceAccountJson)
 FcmService::ServiceAccount FcmService::parseServiceAccountOnce(const std::string& rawJsonOrPath) {
     ServiceAccount out;
     try {
-        Json::Value sa;
-        if (!utils::parseFast(rawJsonOrPath, sa)) {
+        auto sa = utils::JsonIn::parse(rawJsonOrPath);
+        if (!sa) {
             std::ifstream f(rawJsonOrPath);
             if (f) {
                 std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-                sa.clear();
-                utils::parseFast(text, sa);
+                sa = utils::JsonIn::parse(text);
             }
         }
-        out.clientEmail = sa.get("client_email","").asString();
-        out.privateKey = sa.get("private_key","").asString();
+        if (sa) {
+            out.clientEmail = (*sa).get("client_email","").asString();
+            out.privateKey = (*sa).get("private_key","").asString();
+        }
         out.ok = !out.clientEmail.empty() && !out.privateKey.empty();
     } catch (...) { out.ok = false; }
     return out;
@@ -157,7 +164,10 @@ std::string FcmService::getAccessToken() {
             if (refreshCv_.wait_until(lk, deadline) == std::cv_status::timeout) break;
         }
     }
-    { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty()) return cachedToken_; }
+    // Waiters must re-check expiry too: returning any non-empty cached token
+    // handed out an expired credential for up to the full refresh window.
+    const long nowAfterWait = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty() && tokenExpiry_ > nowAfterWait + 60) return cachedToken_; }
     return "";
 }
 std::string FcmService::refreshAccessTokenNow() {
@@ -196,46 +206,22 @@ std::string FcmService::refreshAccessTokenNow() {
     std::string body = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=" + jwt;
     std::vector<std::string> hdrs = {"Content-Type: application/x-www-form-urlencoded"};
     auto resp = http_->postJsonWithHeaders("https://oauth2.googleapis.com/token", body, hdrs);
-    if (resp.code != 200) return "";
-    Json::Value j;
-    if (!utils::parseFast(resp.body, j)) return "";
-    { std::lock_guard<std::mutex> lk(tokenMtx_); cachedToken_ = j.get("access_token","").asString(); tokenExpiry_ = now + j.get("expires_in", 3600).asInt64(); return cachedToken_; }
-}
-bool FcmService::sendToToken(const std::string& token, const std::string& title,
-                             const std::string& body, const std::string& type,
-                             const std::string& extraJson) {
-    if (token.empty() || projectId_.empty() || token.size() > 4096) return false;
-    std::string access = getAccessToken();
-    if (access.empty()) return false;
-    std::string url = "https://fcm.googleapis.com/v1/projects/" + projectId_ + "/messages:send";
-    const std::string jsonStr = buildMessage(token, title, body, type, extraJson);
-    std::vector<std::string> hdrs = {"Content-Type: application/json", "Authorization: Bearer " + access};
-    const std::string authHeaderPrefix = "Authorization: Bearer ";
-    auto isRetriable = [](long code) {
-        return code == 0 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504;
-    };
-    ::utils::HttpClient::Response resp;
-    bool didRefresh = false;
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
-        if (resp.code == 200) return true;
-        if (resp.code == 404 || resp.code == 410) {
-            pruneStaleToken(token);
-            return false;
-        }
-        if (resp.code == 401 && !didRefresh) {
-            didRefresh = true;
-            { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }
-            access = getAccessToken();
-            if (access.empty()) return false;
-            hdrs[1] = authHeaderPrefix + access;
-            continue;
-        }
-        if (!isRetriable(resp.code)) return false;
-        if (attempt == 2) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(200LL * (attempt + 1)));
+    if (resp.code != 200) {
+        LOG_WARN << "FCM token refresh failed: HTTP " << resp.code << " err=" << resp.error;
+        return "";
     }
-    return false;
+    const auto j = utils::JsonIn::parse(resp.body);
+    if (!j) return "";
+    std::string freshToken;
+    long long expiresIn = 3600;
+    try {
+        if (j->isMember("access_token") && (*j)["access_token"].isString()) freshToken = (*j)["access_token"].asString();
+        if (j->isMember("expires_in") && (*j)["expires_in"].isNumeric()) expiresIn = (*j)["expires_in"].asInt64();
+    } catch (...) { return ""; }
+    if (freshToken.empty()) return "";
+    if (expiresIn < 300) expiresIn = 300;
+    if (expiresIn > 86400) expiresIn = 86400;
+    { std::lock_guard<std::mutex> lk(tokenMtx_); cachedToken_ = freshToken; tokenExpiry_ = now + expiresIn; return cachedToken_; }
 }
 bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::string& title,
                            const std::string& body, const std::string& type,
@@ -267,6 +253,7 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
     // pool. HttpClient handles are thread-local and
     // getAccessToken/pruneStaleToken are already thread-safe.
     auto sendOne = [&](const std::string& t) {
+      try {
         const std::string bodyStr = buildMessage(t, title, body, type, extraJson);
         for (int attempt = 0; attempt < 2; ++attempt) {
             std::string curAccess;
@@ -294,9 +281,21 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
                 // token instead of dropping its message on a 401 race.
                 continue;
             }
+            if (resp.code == 429) {
+                // Unified with sendToToken: 429 is retriable (batch used to
+                // drop the token on the first 429 while single sends retried).
+                if (attempt == 0) std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                continue;
+            }
             if (resp.code == 0 || resp.code >= 500) continue;
             break;
         }
+      } catch (const std::exception& e) {
+        // An exception escaping a raw worker thread calls std::terminate.
+        LOG_WARN << "FCM batch sendOne failed: " << e.what();
+      } catch (...) {
+        LOG_WARN << "FCM batch sendOne failed: unknown exception";
+      }
     };
     {
         const size_t workers = std::min<size_t>(8, validTokens.size());

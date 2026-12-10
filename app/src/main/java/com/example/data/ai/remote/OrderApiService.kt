@@ -27,9 +27,4 @@ interface OrderApiService {
         @Path("id") orderId: String,
         @Body request: UpdateOrderStatusRequest
     ): Response<CreateOrderResponse>
-    @POST("api/v1/orders/{id}/status")
-    suspend fun updateStatusPost(
-        @Path("id") orderId: String,
-        @Body request: UpdateOrderStatusRequest
-    ): Response<CreateOrderResponse>
 }

@@ -1,5 +1,4 @@
 #include "JsonIn.h"
-#include "FastJson.h"
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -40,6 +39,69 @@ std::string_view stringOf(const simdjson::dom::element &el)
 {
     const auto res = el.get_string();
     return res.error() ? std::string_view{} : res.value_unsafe();
+}
+
+// Serializes a dom element without materializing a value tree.
+// Object keys keep document (insertion) order; numbers use the same
+// JsonBuilder spelling as outbound responses.
+void appendElementJson(std::string &out, const simdjson::dom::element &el)
+{
+    switch (el.type())
+    {
+        case ET::OBJECT: {
+            simdjson::dom::object obj;
+            if (el.get_object().get(obj) != simdjson::SUCCESS) { out.append("null", 4); return; }
+            out.push_back('{');
+            bool first = true;
+            for (auto kv : obj)
+            {
+                if (!first) out.push_back(',');
+                first = false;
+                detail::appendEscaped(out, kv.key.data(), kv.key.size());
+                out.push_back(':');
+                appendElementJson(out, kv.value);
+            }
+            out.push_back('}');
+            return;
+        }
+        case ET::ARRAY: {
+            simdjson::dom::array arr;
+            if (el.get_array().get(arr) != simdjson::SUCCESS) { out.append("null", 4); return; }
+            out.push_back('[');
+            bool first = true;
+            for (auto v : arr)
+            {
+                if (!first) out.push_back(',');
+                first = false;
+                appendElementJson(out, v);
+            }
+            out.push_back(']');
+            return;
+        }
+        case ET::STRING: {
+            const std::string_view sv = stringOf(el);
+            out.push_back('"');
+            detail::appendEscaped(out, sv.data(), sv.size());
+            out.push_back('"');
+            return;
+        }
+        case ET::INT64:
+            detail::appendInteger(out, el.get_int64().value_unsafe());
+            return;
+        case ET::UINT64:
+            detail::appendInteger(out, el.get_uint64().value_unsafe());
+            return;
+        case ET::DOUBLE:
+            detail::appendNumber(out, el.get_double().value_unsafe());
+            return;
+        case ET::BOOL:
+            out.append(el.get_bool().value_unsafe() ? "true" : "false",
+                       el.get_bool().value_unsafe() ? 4 : 5);
+            return;
+        default:
+            out.append("null", 4);
+            return;
+    }
 }
 
 // jsoncpp's valueToString(double): "%.17g".
@@ -113,15 +175,20 @@ simdjson::dom::element findMember(const simdjson::dom::object &obj, const char *
     if (!key)
         return {};
     const std::string_view wanted(key);
+    // Return the LAST match: jsoncpp objects keep the last duplicate key,
+    // and callers validate with JsonIn then serialize the same document, so
+    // first-match here would let duplicate-key payloads smuggle a different
+    // value past validation into the materialized tree.
+    simdjson::dom::element last{};
     for (auto kv : obj)
     {
         if (kv.key == wanted)
         {
             found = true;
-            return kv.value;
+            last = kv.value;
         }
     }
-    return {};
+    return last;
 }
 }  // namespace
 
@@ -160,42 +227,42 @@ std::shared_ptr<JsonIn> JsonIn::parseBody(const drogon::HttpRequestPtr &req)
 bool JsonIn::isNull() const
 {
     if (hasFallback_)
-        return fallback_.isNull();
+        return fallback_.type == Fallback::Type::Null;
     return !has_ || el_.type() == kNullType;
 }
 
 bool JsonIn::isObject() const
 {
     if (hasFallback_)
-        return fallback_.isObject();
+        return false;  // fallbacks are scalars only
     return has_ && el_.type() == ET::OBJECT;
 }
 
 bool JsonIn::isArray() const
 {
     if (hasFallback_)
-        return fallback_.isArray();
+        return false;  // fallbacks are scalars only
     return has_ && el_.type() == ET::ARRAY;
 }
 
 bool JsonIn::isString() const
 {
     if (hasFallback_)
-        return fallback_.isString();
+        return fallback_.type == Fallback::Type::String;
     return has_ && el_.type() == ET::STRING;
 }
 
 bool JsonIn::isBool() const
 {
     if (hasFallback_)
-        return fallback_.isBool();
+        return fallback_.type == Fallback::Type::Bool;
     return has_ && el_.type() == ET::BOOL;
 }
 
 bool JsonIn::isInt64() const
 {
     if (hasFallback_)
-        return fallback_.isInt64();
+        return fallback_.type == Fallback::Type::Int;
     if (!has_)
         return false;
     if (el_.type() == ET::INT64)
@@ -209,7 +276,8 @@ bool JsonIn::isInt64() const
 bool JsonIn::isUInt64() const
 {
     if (hasFallback_)
-        return fallback_.isUInt64();
+        return fallback_.type == Fallback::Type::UInt ||
+               (fallback_.type == Fallback::Type::Int && fallback_.i64 >= 0);
     if (!has_)
         return false;
     if (el_.type() == ET::UINT64)
@@ -222,7 +290,7 @@ bool JsonIn::isUInt64() const
 bool JsonIn::isIntegral() const
 {
     if (hasFallback_)
-        return fallback_.isIntegral();
+        return fallback_.type == Fallback::Type::Int || fallback_.type == Fallback::Type::UInt;
     if (!has_)
         return false;
     const auto t = el_.type();
@@ -232,14 +300,15 @@ bool JsonIn::isIntegral() const
 bool JsonIn::isDouble() const
 {
     if (hasFallback_)
-        return fallback_.isDouble();
+        return fallback_.type == Fallback::Type::Double;
     return has_ && el_.type() == ET::DOUBLE;
 }
 
 bool JsonIn::isNumeric() const
 {
     if (hasFallback_)
-        return fallback_.isNumeric();
+        return fallback_.type == Fallback::Type::Int || fallback_.type == Fallback::Type::UInt ||
+               fallback_.type == Fallback::Type::Double;
     if (!has_)
         return false;
     const auto t = el_.type();
@@ -249,7 +318,10 @@ bool JsonIn::isNumeric() const
 bool JsonIn::isMember(const char *key) const
 {
     if (hasFallback_)
-        return key && fallback_.isMember(key);
+    {
+        (void)key;
+        return false;  // scalar fallbacks have no members
+    }
     if (!has_ || !key || el_.type() != ET::OBJECT)
         return false;
     simdjson::dom::object obj;
@@ -265,7 +337,7 @@ bool JsonIn::isMember(const char *key) const
 std::string JsonIn::asString() const
 {
     if (hasFallback_)
-        return fallback_.asString();
+        return fallbackAsString();
     if (!has_)
         return {};
     switch (el_.type())
@@ -283,14 +355,14 @@ std::string JsonIn::asString() const
         case ET::BOOL:
             return el_.get_bool().value_unsafe() ? "true" : "false";
         default:
-            throw Json::LogicError("Type is not convertible to string");
+            throw JsonInTypeError("Type is not convertible to string");
     }
 }
 
 long long JsonIn::asInt64() const
 {
     if (hasFallback_)
-        return fallback_.asInt64();
+        return fallbackAsInt64();
     if (!has_)
         return 0;
     switch (el_.type())
@@ -312,14 +384,19 @@ long long JsonIn::asInt64() const
         case ET::STRING:
             return strToInt64(stringOf(el_));
         default:
-            throw Json::LogicError("Type is not convertible to Int64");
+            throw JsonInTypeError("Type is not convertible to Int64");
     }
 }
 
 int JsonIn::asInt() const
 {
     if (hasFallback_)
-        return fallback_.asInt();
+    {
+        const long long v = fallbackAsInt64();
+        if (v > std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();
+        if (v < std::numeric_limits<int>::min()) return std::numeric_limits<int>::min();
+        return static_cast<int>(v);
+    }
     // Clamp instead of truncating: values >2^31 used to wrap silently.
     const long long v = asInt64();
     if (v > std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();
@@ -330,7 +407,7 @@ int JsonIn::asInt() const
 unsigned long long JsonIn::asUInt64() const
 {
     if (hasFallback_)
-        return fallback_.asUInt64();
+        return fallbackAsUInt64();
     if (!has_)
         return 0;
     switch (el_.type())
@@ -351,14 +428,14 @@ unsigned long long JsonIn::asUInt64() const
             return strToUInt64(stringOf(el_));
         }
         default:
-            throw Json::LogicError("Type is not convertible to UInt64");
+            throw JsonInTypeError("Type is not convertible to UInt64");
     }
 }
 
 double JsonIn::asDouble() const
 {
     if (hasFallback_)
-        return fallback_.asDouble();
+        return fallbackAsDouble();
     if (!has_)
         return 0.0;
     switch (el_.type())
@@ -376,14 +453,14 @@ double JsonIn::asDouble() const
         case ET::STRING:
             return strToDouble(stringOf(el_));
         default:
-            throw Json::LogicError("Type is not convertible to double");
+            throw JsonInTypeError("Type is not convertible to double");
     }
 }
 
 bool JsonIn::asBool() const
 {
     if (hasFallback_)
-        return fallback_.asBool();
+        return fallbackAsBool();
     if (!has_)
         return false;
     switch (el_.type())
@@ -401,19 +478,156 @@ bool JsonIn::asBool() const
         case ET::STRING:
             return !stringOf(el_).empty();
         default:
-            throw Json::LogicError("Value is not convertible to bool");
+            throw JsonInTypeError("Value is not convertible to bool");
     }
 }
 
-Json::Value JsonIn::toValue() const
+std::string JsonIn::asStringSafe() const
 {
+    try { return asString(); } catch (const JsonInTypeError&) { return {}; }
+}
+
+long long JsonIn::asInt64Safe() const
+{
+    try { return asInt64(); } catch (const JsonInTypeError&) { return 0; }
+}
+
+double JsonIn::asDoubleSafe() const
+{
+    try { return asDouble(); } catch (const JsonInTypeError&) { return 0.0; }
+}
+
+bool JsonIn::asBoolSafe() const
+{
+    try { return asBool(); } catch (const JsonInTypeError&) { return false; }
+}
+
+// Scalar fallback conversions, mirroring the element paths above exactly
+// (jsoncpp semantics for literal defaults supplied to get(key, literal)).
+std::string JsonIn::fallbackAsString() const
+{
+    switch (fallback_.type)
+    {
+        case Fallback::Type::String: return fallback_.str;
+        case Fallback::Type::Int: return std::to_string(fallback_.i64);
+        case Fallback::Type::UInt: return std::to_string(fallback_.u64);
+        case Fallback::Type::Double: return doubleToString(fallback_.dbl);
+        case Fallback::Type::Bool: return fallback_.b ? "true" : "false";
+        default: return {};
+    }
+}
+
+long long JsonIn::fallbackAsInt64() const
+{
+    switch (fallback_.type)
+    {
+        case Fallback::Type::Int: return fallback_.i64;
+        case Fallback::Type::UInt:
+            return fallback_.u64 > static_cast<unsigned long long>(std::numeric_limits<long long>::max())
+                       ? std::numeric_limits<long long>::max()
+                       : static_cast<long long>(fallback_.u64);
+        case Fallback::Type::Double: return doubleToInt64(fallback_.dbl);
+        case Fallback::Type::Bool: return fallback_.b ? 1 : 0;
+        case Fallback::Type::String: return strToInt64(fallback_.str);
+        default: return 0;
+    }
+}
+
+unsigned long long JsonIn::fallbackAsUInt64() const
+{
+    switch (fallback_.type)
+    {
+        case Fallback::Type::Int:
+            return fallback_.i64 < 0 ? 0ULL : static_cast<unsigned long long>(fallback_.i64);
+        case Fallback::Type::UInt: return fallback_.u64;
+        case Fallback::Type::Double: return doubleToUInt64(fallback_.dbl);
+        case Fallback::Type::Bool: return fallback_.b ? 1u : 0u;
+        case Fallback::Type::String: return strToUInt64(fallback_.str);
+        default: return 0;
+    }
+}
+
+double JsonIn::fallbackAsDouble() const
+{
+    switch (fallback_.type)
+    {
+        case Fallback::Type::Int: return static_cast<double>(fallback_.i64);
+        case Fallback::Type::UInt: return static_cast<double>(fallback_.u64);
+        case Fallback::Type::Double: return fallback_.dbl;
+        case Fallback::Type::Bool: return fallback_.b ? 1.0 : 0.0;
+        case Fallback::Type::String: return strToDouble(fallback_.str);
+        default: return 0.0;
+    }
+}
+
+bool JsonIn::fallbackAsBool() const
+{
+    switch (fallback_.type)
+    {
+        case Fallback::Type::Bool: return fallback_.b;
+        case Fallback::Type::Int: return fallback_.i64 != 0;
+        case Fallback::Type::UInt: return fallback_.u64 != 0;
+        case Fallback::Type::Double: return fallback_.dbl != 0.0;
+        case Fallback::Type::String: return !fallback_.str.empty();
+        default: return false;
+    }
+}
+
+std::string JsonIn::toJsonString() const
+{
+    std::string out;
     if (hasFallback_)
-        return fallback_;
-    Json::Value out(Json::nullValue);
-    if (!has_)
+    {
+        switch (fallback_.type)
+        {
+            case Fallback::Type::String:
+                out.push_back('"');
+                detail::appendEscaped(out, fallback_.str.data(), fallback_.str.size());
+                out.push_back('"');
+                break;
+            case Fallback::Type::Int:
+                detail::appendInteger(out, fallback_.i64);
+                break;
+            case Fallback::Type::UInt:
+                detail::appendInteger(out, fallback_.u64);
+                break;
+            case Fallback::Type::Double:
+                detail::appendNumber(out, fallback_.dbl);
+                break;
+            case Fallback::Type::Bool:
+                out.append(fallback_.b ? "true" : "false", fallback_.b ? 4 : 5);
+                break;
+            default:
+                out.append("null", 4);
+                break;
+        }
         return out;
-    if (!convertTo(el_, out))
-        return Json::Value(Json::nullValue);
+    }
+    if (!has_)
+    {
+        out.append("null", 4);
+        return out;
+    }
+    appendElementJson(out, el_);
+    return out;
+}
+
+std::vector<std::pair<std::string, JsonIn>> JsonIn::members() const
+{
+    std::vector<std::pair<std::string, JsonIn>> out;
+    if (hasFallback_) return out;  // scalar fallbacks have no members
+    if (!has_ || el_.type() != ET::OBJECT) return out;
+    simdjson::dom::object obj;
+    if (el_.get_object().get(obj) != simdjson::SUCCESS) return out;
+    out.reserve(obj.size());
+    for (auto kv : obj)
+    {
+        JsonIn v;
+        v.doc_ = doc_;
+        v.el_ = kv.value;
+        v.has_ = true;
+        out.emplace_back(std::string(kv.key), std::move(v));
+    }
     return out;
 }
 
@@ -425,7 +639,7 @@ JsonIn JsonIn::operator[](const char *key) const
     {
         JsonIn out;
         out.hasFallback_ = true;
-        out.fallback_ = key ? fallback_[key] : Json::Value(Json::nullValue);
+        // Scalar fallbacks have no members: chained access stays null.
         return out;
     }
     if (!has_ || !key || el_.type() != ET::OBJECT)
@@ -450,7 +664,7 @@ JsonIn JsonIn::operator[](int index) const
     {
         JsonIn out;
         out.hasFallback_ = true;
-        out.fallback_ = index >= 0 ? fallback_[index] : Json::Value(Json::nullValue);
+        // Scalar fallbacks have no elements: chained access stays null.
         return out;
     }
     if (!has_ || index < 0 || el_.type() != ET::ARRAY)
@@ -475,8 +689,7 @@ JsonIn JsonIn::get(const char *key) const
 
 JsonIn JsonIn::get(const char *key, const JsonIn &def) const
 {
-    if (hasFallback_)
-        return (key && fallback_.isMember(key)) ? (*this)[key] : def;
+    if (hasFallback_) return def;  // scalar fallbacks have no members
     if (has_ && key && el_.type() == ET::OBJECT && isMember(key))
         return (*this)[key];
     return def;
@@ -488,7 +701,8 @@ JsonIn JsonIn::get(const char *key, const char *def) const
     if (!v.has_ && !v.hasFallback_)
     {
         v.hasFallback_ = true;
-        v.fallback_ = Json::Value(def ? def : "");
+        v.fallback_.type = Fallback::Type::String;
+        v.fallback_.str = def ? def : "";
     }
     return v;
 }
@@ -499,7 +713,8 @@ JsonIn JsonIn::get(const char *key, const std::string &def) const
     if (!v.has_ && !v.hasFallback_)
     {
         v.hasFallback_ = true;
-        v.fallback_ = Json::Value(def);
+        v.fallback_.type = Fallback::Type::String;
+        v.fallback_.str = def;
     }
     return v;
 }
@@ -510,7 +725,8 @@ JsonIn JsonIn::get(const char *key, int def) const
     if (!v.has_ && !v.hasFallback_)
     {
         v.hasFallback_ = true;
-        v.fallback_ = Json::Value(def);
+        v.fallback_.type = Fallback::Type::Int;
+        v.fallback_.i64 = def;
     }
     return v;
 }
@@ -521,7 +737,8 @@ JsonIn JsonIn::get(const char *key, long long def) const
     if (!v.has_ && !v.hasFallback_)
     {
         v.hasFallback_ = true;
-        v.fallback_ = Json::Value(Json::Int64(def));
+        v.fallback_.type = Fallback::Type::Int;
+        v.fallback_.i64 = def;
     }
     return v;
 }
@@ -532,7 +749,8 @@ JsonIn JsonIn::get(const char *key, double def) const
     if (!v.has_ && !v.hasFallback_)
     {
         v.hasFallback_ = true;
-        v.fallback_ = Json::Value(def);
+        v.fallback_.type = Fallback::Type::Double;
+        v.fallback_.dbl = def;
     }
     return v;
 }
@@ -543,24 +761,16 @@ JsonIn JsonIn::get(const char *key, bool def) const
     if (!v.has_ && !v.hasFallback_)
     {
         v.hasFallback_ = true;
-        v.fallback_ = Json::Value(def);
+        v.fallback_.type = Fallback::Type::Bool;
+        v.fallback_.b = def;
     }
     return v;
-}
-
-Json::Value JsonIn::get(const char *key, const Json::Value &def) const
-{
-    if (hasFallback_)
-        return (key && fallback_.isMember(key)) ? fallback_[key] : def;
-    if (has_ && key && el_.type() == ET::OBJECT && isMember(key))
-        return (*this)[key].toValue();
-    return def;
 }
 
 std::size_t JsonIn::size() const
 {
     if (hasFallback_)
-        return fallback_.size();
+        return fallback_.type == Fallback::Type::String ? fallback_.str.size() : 0;
     if (!has_)
         return 0;
     switch (el_.type())
@@ -597,7 +807,12 @@ JsonIn JsonIn::iterator::operator*() const
     if (!doc_ || i_ >= n_)
         return out;
     out.doc_ = doc_;
-    if (isObject_)
+    if (hasIt_)
+    {
+        // O(1) dereference through the cached iterator (advanced by ++).
+        out.el_ = isObject_ ? (*objIt_).value : *arrIt_;
+    }
+    else if (isObject_)
     {
         auto it = obj_.begin();
         std::advance(it, static_cast<std::ptrdiff_t>(i_));
@@ -625,6 +840,8 @@ JsonIn::iterator JsonIn::begin() const
         if (el_.get_array().get(arr) != simdjson::SUCCESS)
             return it;
         it.arr_ = arr;
+        it.arrIt_ = arr.begin();
+        it.hasIt_ = true;
         it.n_ = arr.size();
     }
     else if (el_.type() == ET::OBJECT)
@@ -633,6 +850,8 @@ JsonIn::iterator JsonIn::begin() const
         if (el_.get_object().get(obj) != simdjson::SUCCESS)
             return it;
         it.obj_ = obj;
+        it.objIt_ = obj.begin();
+        it.hasIt_ = true;
         it.isObject_ = true;
         it.n_ = obj.size();
     }

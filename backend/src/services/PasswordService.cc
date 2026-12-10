@@ -58,19 +58,61 @@ std::string argon2idEncode(const std::string& salt, const std::string& hash) {
            "$" + base64Encode(reinterpret_cast<const unsigned char*>(payload.data()), static_cast<int>(payload.size()));
 }
 
-bool argon2idDecode(const std::string& stored, std::string& salt, std::string& hash) {
-    // Format: ARGON2ID$v=19$m=19456,t=1,p=1$<base64(salt+hash)>
+struct Argon2Params {
+    uint32_t m = 0;
+    uint32_t t = 0;
+    uint32_t p = 0;
+};
+
+bool parseStrictUint(const std::string& s, uint32_t& out) {
+    if (s.empty() || s.size() > 10) return false;
+    uint64_t v = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+        v = v * 10 + static_cast<uint64_t>(c - '0');
+        if (v > 0xFFFFFFFFULL) return false;
+    }
+    out = static_cast<uint32_t>(v);
+    return true;
+}
+
+// Exact parse of ARGON2ID$v=19$m=<uint>,t=<uint>,p=<uint>$<base64(salt+hash)>.
+// Substring searches ("m=19456" inside "m=194560") accepted malformed params,
+// and verification must use the STORED params so a future cost upgrade does
+// not invalidate existing hashes (needsRehash then migrates them).
+bool argon2idDecode(const std::string& stored, std::string& salt, std::string& hash, Argon2Params& params) {
     if (stored.rfind("ARGON2ID$", 0) != 0) return false;
-    std::string rest = stored.substr(9); // v=19$m=...,t=...,p=...$<base64>
-    // Skip the version and parameter segments; the salt+hash payload is after
-    // the LAST '$'.
+    const std::string rest = stored.substr(9);
     const auto lastDollar = rest.rfind('$');
     if (lastDollar == std::string::npos) return false;
-    std::string b64 = rest.substr(lastDollar + 1);
-    const std::string params = rest.substr(0, lastDollar);
-    if (params.find("m=" + std::to_string(kArgon2MemoryCost)) == std::string::npos) return false;
-    if (params.find("t=" + std::to_string(kArgon2TimeCost)) == std::string::npos) return false;
-    if (params.find("p=" + std::to_string(kArgon2Parallelism)) == std::string::npos) return false;
+    const std::string head = rest.substr(0, lastDollar);
+    const std::string b64 = rest.substr(lastDollar + 1);
+    const auto dollarPos = head.find('$');
+    if (dollarPos == std::string::npos) return false;
+    if (head.substr(0, dollarPos) != "v=19") return false;
+    const std::string paramSeg = head.substr(dollarPos + 1);
+    params = Argon2Params{};
+    std::size_t start = 0;
+    while (start <= paramSeg.size()) {
+        const auto comma = paramSeg.find(',', start);
+        const std::string seg = paramSeg.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        const auto eq = seg.find('=');
+        if (eq == std::string::npos || eq == 0 || eq + 1 >= seg.size()) return false;
+        uint32_t value = 0;
+        if (!parseStrictUint(seg.substr(eq + 1), value)) return false;
+        const std::string key = seg.substr(0, eq);
+        if (key == "m") { if (params.m != 0) return false; params.m = value; }
+        else if (key == "t") { if (params.t != 0) return false; params.t = value; }
+        else if (key == "p") { if (params.p != 0) return false; params.p = value; }
+        else return false;
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    // Sanity bounds: a crafted stored hash must not turn verify() into a
+    // memory/CPU bomb (m is KiB per lane).
+    if (params.m < 1024 || params.m > 1048576) return false;
+    if (params.t < 1 || params.t > 10) return false;
+    if (params.p < 1 || params.p > 16) return false;
     std::string decoded;
     if (!base64Decode(b64, decoded) || decoded.size() != kArgon2SaltSize + kArgon2HashSize) return false;
     salt = decoded.substr(0, kArgon2SaltSize);
@@ -139,9 +181,10 @@ bool PasswordService::verifyPbkdf2(const std::string& password, const std::strin
     if (storedHash.rfind("ARGON2ID$", 0) == 0) {
 #ifdef HAVE_ARGON2
         std::string salt, hash;
-        if (!argon2idDecode(storedHash, salt, hash)) return false;
+        Argon2Params params;
+        if (!argon2idDecode(storedHash, salt, hash, params)) return false;
         std::string computedHash(kArgon2HashSize, '\0');
-        int rc = argon2id_hash_raw(kArgon2TimeCost, kArgon2MemoryCost, kArgon2Parallelism,
+        int rc = argon2id_hash_raw(params.t, params.m, params.p,
                                    password.data(), password.size(),
                                    reinterpret_cast<const uint8_t*>(salt.data()), salt.size(),
                                    reinterpret_cast<uint8_t*>(computedHash.data()), computedHash.size());
@@ -161,11 +204,11 @@ bool PasswordService::verifyPbkdf2(const std::string& password, const std::strin
         std::string rest = storedHash.substr(7);
         auto dollarPos = rest.find('$');
         if (dollarPos != std::string::npos) {
-            try {
-                iterations = std::stoi(rest.substr(0, dollarPos));
-                if (iterations < 10000) iterations = 10000;
-                if (iterations > 2000000) iterations = 2000000;
-            } catch (...) { iterations = kPbkdf2Iterations; }
+            uint32_t parsed = 0;
+            if (!parseStrictUint(rest.substr(0, dollarPos), parsed)) return false;
+            iterations = static_cast<int>(parsed);
+            if (iterations < 10000) iterations = 10000;
+            if (iterations > 2000000) iterations = 2000000;
             b64 = rest.substr(dollarPos + 1);
         } else {
             iterations = 600000;
@@ -191,16 +234,22 @@ bool PasswordService::verifyPbkdf2(const std::string& password, const std::strin
 }
 
 bool PasswordService::needsRehash(const std::string& storedHash) {
-    // Argon2id hashes never need rehash (params are fixed and strong)
-    if (storedHash.rfind("ARGON2ID$", 0) == 0) return false;
+    // Argon2id hashes need a rehash only when their stored params differ
+    // from the current creation params (exact parse; malformed = rehash).
+    if (storedHash.rfind("ARGON2ID$", 0) == 0) {
+        std::string salt, hash;
+        Argon2Params params;
+        if (!argon2idDecode(storedHash, salt, hash, params)) return true;
+        return params.m != kArgon2MemoryCost || params.t != kArgon2TimeCost || params.p != kArgon2Parallelism;
+    }
     // PBKDF2 needs rehash if iterations < configured
     if (storedHash.rfind("PBKDF2$", 0) != 0) return true;
     const std::string rest = storedHash.substr(7);
     const auto dollarPos = rest.find('$');
     if (dollarPos == std::string::npos) return true;
-    int stored = 0;
-    try { stored = std::stoi(rest.substr(0, dollarPos)); } catch (...) { return true; }
-    return stored < configuredIterations();
+    uint32_t stored = 0;
+    if (!parseStrictUint(rest.substr(0, dollarPos), stored)) return true;
+    return static_cast<long long>(stored) < configuredIterations();
 }
 
 // New function: hash with Argon2id (preferred for new passwords)
@@ -232,12 +281,16 @@ bool PasswordService::hash(const std::string& password, std::string& outHash) {
 
 // Unified verify function - detects format and delegates appropriately
 bool PasswordService::verify(const std::string& password, const std::string& storedHash) {
+    // Hash creation caps passwords at kMaxPasswordBytes, so anything larger
+    // can never match; reject before the Argon2 branch hashes it (CPU DoS).
+    if (password.empty() || password.size() > kMaxPasswordBytes) return false;
     if (storedHash.rfind("ARGON2ID$", 0) == 0) {
 #ifdef HAVE_ARGON2
         std::string salt, hash;
-        if (!argon2idDecode(storedHash, salt, hash)) return false;
+        Argon2Params params;
+        if (!argon2idDecode(storedHash, salt, hash, params)) return false;
         std::string computedHash(kArgon2HashSize, '\0');
-        int rc = argon2id_hash_raw(kArgon2TimeCost, kArgon2MemoryCost, kArgon2Parallelism,
+        int rc = argon2id_hash_raw(params.t, params.m, params.p,
                                    password.data(), password.size(),
                                    reinterpret_cast<const uint8_t*>(salt.data()), salt.size(),
                                    reinterpret_cast<uint8_t*>(computedHash.data()), computedHash.size());

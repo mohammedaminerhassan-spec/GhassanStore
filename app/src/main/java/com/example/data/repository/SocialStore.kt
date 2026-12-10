@@ -16,7 +16,9 @@ class SocialStore(
     private val aiApiService: AiApiService,
     private val appScope: CoroutineScope,
     private val session: SessionState,
-    private val media: MediaStore
+    private val media: MediaStore,
+    // H5: single persisted likes/reactions truth (was duplicated in SessionState).
+    private val engagement: EngagementRepository
 ) {
     private val likeMutex = Mutex()
     fun getCommentsForReel(reelId: String): Flow<List<com.example.data.database.CommentEntity>> {
@@ -27,7 +29,9 @@ class SocialStore(
             val resp = aiApiService.getReelComments(reelId)
             if (!resp.isSuccessful) return
             val body = resp.body() ?: return
+            val serverIds = HashSet<String>(body.comments.size)
             for (dto in body.comments) {
+                if (dto.id.isNotBlank()) serverIds.add(dto.id)
                 val existing = shopDao.getCommentById(dto.id)
                 if (existing == null) {
                     shopDao.insertComment(
@@ -44,7 +48,99 @@ class SocialStore(
                     )
                 }
             }
+            // H3(b): reconcile server-side deletions for OTHER users'
+            // comments. Own comments absent from the page are pending
+            // outbox entries (retryPendingComments below) and are kept.
+            // Note: only this page (30) is authoritative — a comment older
+            // than the page window could be wrongly deleted if it falls
+            // off page 1 while still on the server. Guard: only delete
+            // rows NEWER than the oldest server comment on this page.
+            val myIdNow = session.currentUserValue()?.id
+            if (myIdNow != null && body.comments.isNotEmpty()) {
+                val oldestServerTs = body.comments.minOfOrNull { it.timestamp } ?: 0L
+                val localRows = try { shopDao.getCommentsForReel(reelId).first() } catch (_: Exception) { emptyList() }
+                for (stale in localRows) {
+                    if (stale.id in serverIds) continue
+                    if (stale.merchantId == myIdNow) continue
+                    if (oldestServerTs > 0L && stale.timestamp < oldestServerTs) continue
+                    try { shopDao.deleteCommentById(stale.id) } catch (_: Exception) {}
+                }
+            }
+            retryPendingComments(reelId, serverIds)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {}
+    }
+    private fun scheduleCommentRetry(reelId: String) {
+        appScope.launch(Dispatchers.IO) {
+            try {
+                kotlinx.coroutines.delay(30_000L)
+                syncCommentsFromServer(reelId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {}
+        }
+    }
+    // Local rows the server does not have yet are pending outbox entries
+    // (their client idempotency id makes the resend safe). Only the current
+    // user's recent comments qualify, so a moderator-deleted old comment is
+    // never resurrected by a later sync.
+    private suspend fun retryPendingComments(reelId: String, serverIds: Set<String>) {
+        val myId = session.currentUserValue()?.id ?: return
+        val local = try {
+            shopDao.getCommentsForReel(reelId).first()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        val now = System.currentTimeMillis()
+        for (pending in local) {
+            if (pending.id in serverIds) continue
+            if (pending.merchantId != myId) continue
+            // M10: 24h window (was 7d). A comment a moderator deleted
+            // server-side is indistinguishable from a never-acked pending
+            // comment; the wider the retry window, the longer a moderated
+            // comment can be resurrected by this loop. 24h bounds that
+            // while still covering realistic offline periods.
+            if (now - pending.timestamp > 24L * 60L * 60L * 1000L) continue
+            try {
+                val resp = aiApiService.addReelComment(
+                    reelId,
+                    com.example.data.ai.dto.ReelCommentRequestDto(
+                        id = pending.id,
+                        text = pending.commentText,
+                        image_url = pending.imageUrl
+                    )
+                )
+                if (resp.isSuccessful) {
+                    val body = resp.body()
+                    if (body != null && body.id.isNotBlank() && body.id != pending.id) {
+                        try { shopDao.deleteCommentById(pending.id) } catch (_: Exception) {}
+                        try {
+                            shopDao.insertComment(
+                                com.example.data.database.CommentEntity(
+                                    id = body.id,
+                                    reelId = body.reelId.ifBlank { reelId },
+                                    merchantId = body.merchantId.ifBlank { pending.merchantId },
+                                    merchantName = body.merchantName.ifBlank { pending.merchantName },
+                                    merchantAvatar = MediaUtils.resolveMediaUrl(body.merchantAvatar.ifBlank { pending.merchantAvatar }),
+                                    commentText = body.text.ifBlank { pending.commentText },
+                                    imageUrl = MediaUtils.resolveMediaUrl(body.imageUrl.ifBlank { pending.imageUrl }),
+                                    timestamp = if (body.timestamp != 0L) body.timestamp else pending.timestamp
+                                )
+                            )
+                        } catch (_: Exception) {
+                            try { shopDao.insertComment(pending) } catch (_: Exception) {}
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep the pending row for the next sync.
+            }
+        }
     }
     suspend fun addComment(reelId: String, commentText: String, imageUri: android.net.Uri? = null): com.example.data.database.CommentEntity {
         val user = session.currentUserValue()
@@ -58,6 +154,8 @@ class SocialStore(
                 if (uploadedImageUrl.isBlank()) {
                     android.util.Log.w("ShopRepo", "comment image upload failed (not a server URL) reel=$reelId")
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.w("ShopRepo", "comment image upload exception reel=$reelId", e)
                 uploadedImageUrl = ""
@@ -77,7 +175,7 @@ class SocialStore(
             try {
                 val resp = aiApiService.addReelComment(
                     reelId,
-                    com.example.data.ai.dto.ReelCommentRequestDto(text = commentText, image_url = uploadedImageUrl)
+                    com.example.data.ai.dto.ReelCommentRequestDto(id = commentId, text = commentText, image_url = uploadedImageUrl)
                 )
                 if (resp.isSuccessful) {
                     val body = resp.body()
@@ -101,16 +199,21 @@ class SocialStore(
                         }
                     } else {
                         android.util.Log.w("ShopRepo", "addReelComment parse failed (empty id) reel=$reelId")
-                        // Never leave the optimistic row looking like a sent comment.
-                        try { shopDao.deleteCommentById(commentId) } catch (_: Exception) {}
+                        // Keep the local row as a pending outbox entry: the
+                        // request may have committed server-side, and the
+                        // client id lets the retry dedupe instead of losing
+                        // the comment (the old delete-on-failure dropped it).
+                        scheduleCommentRetry(reelId)
                     }
                 } else {
                     android.util.Log.w("ShopRepo", "addReelComment HTTP ${resp.code()} reel=$reelId")
-                    try { shopDao.deleteCommentById(commentId) } catch (_: Exception) {}
+                    scheduleCommentRetry(reelId)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.w("ShopRepo", "addReelComment exception reel=$reelId", e)
-                try { shopDao.deleteCommentById(commentId) } catch (_: Exception) {}
+                scheduleCommentRetry(reelId)
             }
         }
         return comment
@@ -128,16 +231,23 @@ class SocialStore(
             aiApiService.deleteReelComment(reelId, commentId)
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
           catch (_: Exception) { null }
-        if (resp?.isSuccessful == true) {
+        if (resp?.isSuccessful == true || resp?.code() == 404) {
+            // 404: already gone server-side (or never reached it) — deleting
+            // locally must not wait forever behind the outbox retry.
             shopDao.deleteCommentById(commentId)
         }
     }
     suspend fun toggleReelLike(reelId: String, productId: String?, isLikedNow: Boolean? = null) {
         // Snapshot pre-toggle state so a failed server call can roll the
         // optimistic update back instead of diverging forever (offline/401).
-        val wasLiked = session.isReelLiked(reelId)
+        val wasLiked = engagement.likedReelIds.value.contains(reelId)
         val prevCount = shopDao.getReelById(reelId)?.likesCount
-        val liked: Boolean = session.applyLikeLocal(reelId, isLikedNow)
+        val liked: Boolean = if (isLikedNow != null) {
+            engagement.setLikedReel(reelId, isLikedNow)
+            isLikedNow
+        } else {
+            engagement.toggleLikedReel(reelId)
+        }
         val reel = shopDao.getReelById(reelId)
         if (reel != null) {
             val newCount = if (liked) reel.likesCount + 1 else (reel.likesCount - 1).coerceAtLeast(0)
@@ -145,7 +255,7 @@ class SocialStore(
         }
         appScope.launch(Dispatchers.IO) {
             val rollback: suspend () -> Unit = {
-                session.applyLikeLocal(reelId, wasLiked)
+                engagement.setLikedReel(reelId, wasLiked)
                 if (prevCount != null) shopDao.updateReelLikes(reelId, prevCount)
             }
             try {
@@ -168,13 +278,13 @@ class SocialStore(
             }
         }
     }
-    fun isReelLiked(reelId: String): Boolean = session.isReelLiked(reelId)
-    fun getLikedReelIds(): Flow<Set<String>> = session.likedReelIds()
-    fun getReelReactions(): Flow<Map<String, String>> = session.reelReactions()
+    fun isReelLiked(reelId: String): Boolean = engagement.likedReelIds.value.contains(reelId)
+    fun getLikedReelIds(): Flow<Set<String>> = engagement.likedReelIds
+    fun getReelReactions(): Flow<Map<String, String>> = engagement.reelReactions
     suspend fun setReelReaction(reelId: String, reaction: String?) {
-        session.setReelReaction(reelId, reaction)
+        engagement.setReaction(reelId, reaction)
     }
-    fun getReelReaction(reelId: String): String? = session.getReelReaction(reelId)
+    fun getReelReaction(reelId: String): String? = engagement.reelReactions.value[reelId]
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun getFollowingIds(): kotlinx.coroutines.flow.Flow<Set<String>> {
         return session.currentUser.flatMapLatest { user ->

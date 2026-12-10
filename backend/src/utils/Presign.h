@@ -1,4 +1,6 @@
 #pragma once
+#include <memory>
+#include <mutex>
 #include <string>
 
 namespace utils
@@ -77,12 +79,14 @@ class Presigner
 
     bool enabled() const
     {
-        return config_.enabled;
+        return snapshot()->enabled;
     }
 
-    const PresignConfig& config() const
+    // Copy of the current configuration (snapshot; safe to hold across a
+    // concurrent configureFromEnv()).
+    PresignConfig config() const
     {
-        return config_;
+        return *snapshot();
     }
 
     // Builds a presigned PUT URL for the given object key. Returns false and
@@ -115,6 +119,8 @@ class Presigner
     std::string keyFromPublicUrl(const std::string& url) const;
 
   private:
-    PresignConfig config_{};
+    std::shared_ptr<const PresignConfig> snapshot() const;
+    mutable std::mutex configMtx_;
+    std::shared_ptr<const PresignConfig> config_{std::make_shared<const PresignConfig>()};
 };
 }  // namespace utils

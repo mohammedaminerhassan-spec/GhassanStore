@@ -34,6 +34,13 @@ class RecommendationRepositoryImpl(
                 val feed = mapFeed(dto)
                 _feed.value = feed
                 Result.success(feed)
+            } else if (response.code() == 401 || response.code() == 429 || response.code() >= 500) {
+                // Auth/rate-limit/server failures must surface as failures:
+                // dressing the local fallback up as success hid expired
+                // sessions and outages behind plausible-looking content.
+                // (Genuine offline — no HTTP response at all — still falls
+                // back to local recommendations in the catch below.)
+                Result.failure(Exception("recommendations_http_${response.code()}"))
             } else {
                 Result.success(generateLocalRecommendations(effectiveProfile, types, limitPerSection))
             }
@@ -169,7 +176,7 @@ class RecommendationRepositoryImpl(
                         productId = p.id, title = p.title, price = p.price,
                         currency = p.currency, logoUri = p.logoUri,
                         merchantName = p.merchantName, category = p.category,
-                        confidenceScore = 0.6f,
+                        confidenceScore = 0f,
                         reasonCode = com.example.domain.model.ai.ReasonCode.SAME_CATEGORY,
                         reasonLabel = "منتج مميز"
                     )

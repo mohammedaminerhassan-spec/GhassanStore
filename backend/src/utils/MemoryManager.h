@@ -26,19 +26,6 @@ public:
         (void)force;
 #endif
     }
-
-    /// Attaches a periodic timer to the specified event loop to automatically reclaim heap
-    /// back to the OS every `intervalSeconds` (default 30s).
-    static void schedulePeriodicTrim(double intervalSeconds = 30.0) {
-        static std::atomic<bool> scheduled{false};
-        if (scheduled.exchange(true)) {
-            return;
-        }
-
-        drogon::app().getLoop()->runEvery(intervalSeconds, []() {
-            trim(false);
-        });
-    }
 };
 
 } // namespace utils

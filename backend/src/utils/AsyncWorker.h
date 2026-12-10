@@ -35,5 +35,8 @@ private:
     std::shared_ptr<State> state_;
     std::vector<std::thread> workers_;
     std::atomic<std::size_t> capacity_{2048};
+    // Serializes start()/stop() against each other (concurrent lifecycle
+    // calls otherwise race state_ creation and the workers_ vector).
+    std::mutex lifecycleMtx_;
 };
 }

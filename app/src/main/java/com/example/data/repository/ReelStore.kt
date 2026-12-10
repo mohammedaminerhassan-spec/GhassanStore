@@ -29,6 +29,8 @@ class ReelStore(
     private val session: SessionState,
     private val media: MediaStore
 ) {
+    // Single-flight guard for loadMoreReels (see ProductStore, H1).
+    private val loadMoreInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     suspend fun resumePendingUploadsForMerchant(merchantId: String) {
         if (merchantId.isBlank()) return
         val currentOwner = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
@@ -244,6 +246,8 @@ class ReelStore(
      */
     fun hasMoreReelsPages(): Boolean = session.getStoredCursor("reels") != null
     suspend fun loadMoreReels(): Boolean = withContext(Dispatchers.IO) {
+        if (!loadMoreInFlight.compareAndSet(false, true)) return@withContext false
+        try {
         val cursor = session.getStoredCursor("reels") ?: return@withContext false
         try {
             val response = aiApiService.getReels(page = null, limit = REEL_PAGE_SIZE, cursor = cursor)
@@ -267,6 +271,9 @@ class ReelStore(
         } catch (e: java.io.IOException) { false }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { false }
+        } finally {
+            loadMoreInFlight.set(false)
+        }
     }
 
     /**

@@ -269,7 +269,7 @@ private fun MerchantCard(
             ) {
                 if (coverUrl.isNotBlank()) {
                     AsyncImage(
-                        model = coverUrl,
+                        model = rememberThumbRequest(coverUrl, 720),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -302,7 +302,7 @@ private fun MerchantCard(
                     ) {
                         if (avatarUrl.isNotBlank()) {
                             AsyncImage(
-                                model = avatarUrl,
+                                model = rememberThumbRequest(avatarUrl, 192),
                                 contentDescription = merchant.name,
                                 modifier = Modifier.fillMaxSize().clip(CircleShape),
                                 contentScale = ContentScale.Crop

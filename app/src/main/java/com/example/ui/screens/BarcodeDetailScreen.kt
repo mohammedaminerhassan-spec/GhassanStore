@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.ui.theme.*
 import com.example.ui.components.PrimaryButton
+import com.example.ui.components.formatPrice
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.example.ui.viewmodel.ProductViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -148,7 +149,7 @@ fun BarcodeDetailScreen(
                     }
                     HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.3f))
                     InfoRow("الاسم", product.title)
-                    InfoRow("السعر", "${product.price} ${product.currency}")
+                    InfoRow("السعر", formatPrice(product.price, product.currency))
                     InfoRow("الفئة", product.category)
                     InfoRow("الكمية", "${product.quantity}")
                     if (product.barcodeValue.isNotBlank()) {

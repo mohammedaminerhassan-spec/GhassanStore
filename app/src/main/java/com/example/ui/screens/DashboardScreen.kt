@@ -56,6 +56,7 @@ import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.saveable.rememberSaveable
 import coil3.request.crossfade
 // Colours are read straight from MaterialTheme / LocalAppColors so the
 // dashboard follows light/dark mode like every other screen.
@@ -118,7 +119,9 @@ fun DashboardScreen(
     onOpenProduct: (String) -> Unit = {},
     onOpenReel: (String) -> Unit = {}
 ) {
-    val scrollState = rememberLazyListState()
+    val scrollState = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
     val dashboardState by dashboardViewModel.state.collectAsStateWithLifecycle()
     val dashboardOverview = dashboardState.overview
     val allProductsState by productViewModel.allProducts.collectAsStateWithLifecycle()
@@ -156,29 +159,7 @@ fun DashboardScreen(
     Column(
         modifier = modifier.fillMaxSize().background(LocalAppColors.current.background)
     ) {
-        val bannerCtx = androidx.compose.ui.platform.LocalContext.current
-        // A one-shot connectivity CHECK cached in a remember is not a network
-        // observation: the banner never appeared when the connection dropped
-        // while the screen was open and never cleared when it came back. This
-        // is the reactive pattern the rest of the app uses.
-        val isOfflineNow by produceState(
-            initialValue = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
-        ) {
-            val cm = bannerCtx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
-                as android.net.ConnectivityManager
-            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: android.net.Network) { value = false }
-                override fun onLost(network: android.net.Network) {
-                    value = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
-                }
-            }
-            try {
-                cm.registerDefaultNetworkCallback(cb)
-            } catch (_: Exception) {}
-            awaitDispose {
-                try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
-            }
-        }
+        val isOfflineNow by com.example.ui.components.rememberIsOffline()
         com.example.ui.components.OfflineBanner(
             isOffline = isOfflineNow,
             onRetry = { dashboardViewModel.refresh() }
@@ -453,6 +434,24 @@ private fun SingleChartWithRatio(
         ChartMetric.FAVORITES -> MaterialTheme.colorScheme.error
         ChartMetric.REVENUE -> LocalAppColors.current.success
     }
+    // Cache text layouts: measuring inside Canvas.draw re-ran on every
+    // frame of the 700ms entrance animation.
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current ==
+        androidx.compose.ui.unit.LayoutDirection.Rtl
+    val axisLayouts = remember(values, axisMax, metric, axisColor, density) {
+        (0..4).map { i ->
+            textMeasurer.measure(
+                text = formatAxisValue(axisMax * i / 4, metric),
+                style = TextStyle(fontSize = 10.sp, color = axisColor)
+            )
+        }
+    }
+    val xLabelLayouts = remember(data.labels, axisColor, density) {
+        data.labels.map { label ->
+            textMeasurer.measure(text = label, style = TextStyle(fontSize = 10.sp, color = axisColor))
+        }
+    }
     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -543,12 +542,13 @@ private fun SingleChartWithRatio(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(180.dp)
-                        .pointerInput(values.size, metric) {
+                        .pointerInput(values.size, metric, isRtl) {
                             detectTapGestures { offset ->
                                 val count = values.size
                                 if (count == 0) return@detectTapGestures
                                 val step = size.width / (count - 1).coerceAtLeast(1)
-                                val idx = (offset.x / step).roundToInt().coerceIn(0, count - 1)
+                                val tapX = if (isRtl) size.width - offset.x else offset.x
+                                val idx = (tapX / step).roundToInt().coerceIn(0, count - 1)
                                 selectedIndex = idx
                             }
                         }
@@ -561,6 +561,9 @@ private fun SingleChartWithRatio(
                     val h = size.height
                     val labelWidth = 42.dp.toPx()
                     val plotWidth = (w - labelWidth).coerceAtLeast(1f)
+                    // RTL: time axis mirrored, y-axis labels reserved on the left.
+                    val plotLeft = if (isRtl) labelWidth else 0f
+                    fun baseX(x: Float): Float = if (isRtl) plotLeft + (plotWidth - x) else x
                     // Reserve bottom room for x labels so they render INSIDE
                     // the canvas instead of clipping at its edge.
                     val plotHeight = (h - 20.dp.toPx()).coerceAtLeast(1f)
@@ -572,19 +575,15 @@ private fun SingleChartWithRatio(
                         val y = plotHeight - (i * (plotHeight / gridSteps))
                         drawLine(
                             color = gridColor,
-                            start = Offset(0f, y),
-                            end = Offset(plotWidth, y),
+                            start = Offset(baseX(0f), y),
+                            end = Offset(baseX(plotWidth), y),
                             strokeWidth = 1f
                         )
-                        val axisValue = axisMax * i / gridSteps
-                        val layout = textMeasurer.measure(
-                            text = formatAxisValue(axisValue, metric),
-                            style = TextStyle(fontSize = 10.sp, color = axisColor)
-                        )
+                        val layout = axisLayouts.getOrNull(i) ?: continue
                         drawText(
                             textLayoutResult = layout,
                             topLeft = Offset(
-                                x = plotWidth + 4.dp.toPx(),
+                                x = if (isRtl) 4.dp.toPx() else plotWidth + 4.dp.toPx(),
                                 y = (y - layout.size.height / 2f).coerceIn(0f, plotHeight - layout.size.height)
                             )
                         )
@@ -592,14 +591,12 @@ private fun SingleChartWithRatio(
 
                     // X labels, drawn INSIDE the canvas bounds.
                     val labelEvery = (values.size / 4).coerceAtLeast(1)
-                    data.labels.forEachIndexed { i, label ->
+                    data.labels.forEachIndexed { i, _ ->
                         if (i % labelEvery == 0 || i == data.labels.lastIndex) {
-                            val layout = textMeasurer.measure(
-                                text = label,
-                                style = TextStyle(fontSize = 10.sp, color = axisColor)
-                            )
-                            val x = (i * stepX - layout.size.width / 2f)
-                                .coerceIn(0f, (plotWidth - layout.size.width).coerceAtLeast(0f))
+                            val layout = xLabelLayouts.getOrNull(i) ?: return@forEachIndexed
+                            val centerX = baseX(i * stepX)
+                            val x = (centerX - layout.size.width / 2f)
+                                .coerceIn(0f, (w - layout.size.width).coerceAtLeast(0f))
                             drawText(
                                 textLayoutResult = layout,
                                 topLeft = Offset(x, plotHeight + 4.dp.toPx())
@@ -611,7 +608,7 @@ private fun SingleChartWithRatio(
                     val points = values.mapIndexed { i, v ->
                         val ratio = if (axisMax > 0) (v / axisMax).coerceIn(0.0, 1.0) else 0.0
                         Offset(
-                            x = i * stepX,
+                            x = baseX(i * stepX),
                             y = plotHeight - (ratio * plotHeight * animProgress.value).toFloat()
                         )
                     }

@@ -85,6 +85,11 @@ std::string MediaCleanup::storageMode() {
     return "local";
 }
 std::string MediaCleanup::uploadBase() {
+    // Explicit deployment override wins (absolute path); the fallbacks keep
+    // the Docker layout working without configuration.
+    if (const char* env = std::getenv("UPLOAD_BASE_DIR"); env && *env && env[0] == '/') {
+        return env;
+    }
     try {
         std::error_code ec;
         if (std::filesystem::is_directory("/app/uploads", ec) && !ec) return "/app/uploads";
@@ -242,12 +247,19 @@ bool MediaCleanup::deleteLocalFile(const std::string& urlOrPath) {
     try {
         std::error_code ec;
         if (!std::filesystem::exists(full, ec) || ec) return true;
+        // Never remove directories or special files that land under the
+        // upload tree by accident or race.
+        if (!std::filesystem::is_regular_file(full, ec) || ec) return false;
         std::filesystem::remove(full, ec);
         return !ec;
     } catch (...) {
         return false;
     }
 }
+// NOTE: accepts the private-media prefix too (legacy URLs may reference it).
+// Public contexts must use isAllowedPublicMediaUrl(), which additionally
+// requires isSafePublicMediaPath() -- this function alone is NOT a public
+// URL validator.
 bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     if (u.empty()) return allowEmpty;
     if (u.size() > 2048) return false;
@@ -537,8 +549,20 @@ bool MediaCleanup::registerUpload(const drogon::orm::DbClientPtr& db,
                                   long long byteSize,
                                   const std::string& mimeType) {
     if (!db) return false;
-    if (storage == StorageKind::Local && localPath.empty()) return false;
-    if (storage == StorageKind::Object && remotePublicId.empty()) return false;
+    if (storage == StorageKind::Local) {
+        // The sweep deletes by this path: require a safe leaf (same rule the
+        // URL validators use) so a bad caller cannot plant a traversal path
+        // that purge later honors.
+        if (localRelativePath(localPath).empty()) return false;
+    }
+    if (storage == StorageKind::Object) {
+        if (remotePublicId.empty() || remotePublicId.size() > 512 ||
+            remotePublicId.find("..") != std::string::npos ||
+            remotePublicId.find("//") != std::string::npos ||
+            remotePublicId.front() == '/' ||
+            remotePublicId.find('\r') != std::string::npos ||
+            remotePublicId.find('\n') != std::string::npos) return false;
+    }
     if (ownerId.empty() || ownerId.size() > 128) return false;
     try {
         db->execSqlSync(
@@ -548,7 +572,8 @@ bool MediaCleanup::registerUpload(const drogon::orm::DbClientPtr& db,
             std::string(assetKindName(kind)), std::to_string(byteSize < 0 ? 0 : byteSize), mimeType);
         return true;
     } catch (const std::exception& e) {
-        LOG_ERROR << "media: registerUpload failed for owner=" << ownerId << " path=" << localPath << " err=" << e.what();
+        LOG_ERROR << "media: registerUpload failed storage=" << storageKindName(storage)
+                  << " err=" << e.what();
         return false;
     }
 }
@@ -628,6 +653,11 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
             sharedWithLiveRow = !live.empty();
         } catch (...) {
             // Fail closed: if we cannot verify no live row shares these bytes, defer purge.
+            // Count the deferral so a permanently failing check cannot retry
+            // this row silently on every sweep forever.
+            try {
+                db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
+            } catch (...) {}
             continue;
         }
         bool done = false;

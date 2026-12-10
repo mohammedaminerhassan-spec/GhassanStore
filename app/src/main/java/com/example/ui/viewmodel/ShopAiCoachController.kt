@@ -6,6 +6,7 @@ import com.example.domain.usecase.ai.GetSalesCoachResponseUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import com.example.ui.state.userErrorString
 class ShopAiCoachController(
     private val scope: CoroutineScope,
     private val getSalesCoachResponse: GetSalesCoachResponseUseCase,
@@ -43,7 +44,7 @@ class ShopAiCoachController(
                     }
                 }
                 is Result.Error -> {
-                    onEvaluationResult(false, result.error.message ?: "خطأ في التحقق من المحتوى", "")
+                    onEvaluationResult(false, userErrorString(result.error, "تعذر التحقق من المحتوى، حاول مرة أخرى"), "")
                 }
                 is Result.Loading -> {}
             }
@@ -77,7 +78,7 @@ class ShopAiCoachController(
                     if (isConnectivityError(result.error)) {
                         onDecision(ShopViewModel.PublishModerationDecision.OfflineSkipped)
                     } else {
-                        val msg = result.error.message ?: "خطأ في التحقق من المحتوى"
+                        val msg = userErrorString(result.error, "تعذر التحقق من المحتوى، حاول مرة أخرى")
                         onDecision(ShopViewModel.PublishModerationDecision.Rejected(msg))
                     }
                 }

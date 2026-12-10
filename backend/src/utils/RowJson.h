@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 #include "JsonWrite.h"
 
 namespace utils
@@ -11,8 +12,8 @@ namespace utils
 // Direct-to-buffer JSON serialiser for database rows.
 //
 // The product and reel feeds used to be built by copying every column of
-// every row into a jsoncpp Json::Value tree and then serialising that tree
-// with Json::writeString. A 50 item page allocated roughly 4500 jsoncpp
+// every row into a value tree and then serialising that tree with a tree
+// writer. A 50 item page allocated roughly 4500 value-tree
 // nodes (one map entry plus one string copy per field) and then walked the
 // tree a second time to write it out. Writing straight from the row into the
 // response buffer removes the tree entirely.
@@ -27,27 +28,39 @@ class RowJson
     {
     }
 
+    // Separator state is a stack (like JsonBuilder): a nested begin/end
+    // must restore the outer container's first-flag, otherwise an outer
+    // key after a nested object loses its comma and corrupts the JSON.
     void beginArray()
     {
         out_.push_back('[');
-        firstItem_ = true;
+        itemStack_.push_back(true);
     }
     void endArray()
     {
         out_.push_back(']');
+        if (!itemStack_.empty()) itemStack_.pop_back();
     }
     void beginObject()
     {
         out_.push_back('{');
-        firstField_ = true;
+        fieldStack_.push_back(true);
     }
     void endObject()
     {
         out_.push_back('}');
+        if (!fieldStack_.empty()) fieldStack_.pop_back();
     }
     // Separator between two array elements.
     void nextItem()
     {
+        if (!itemStack_.empty())
+        {
+            if (!itemStack_.back())
+                out_.push_back(',');
+            itemStack_.back() = false;
+            return;
+        }
         if (!firstItem_)
             out_.push_back(',');
         firstItem_ = false;
@@ -55,9 +68,18 @@ class RowJson
 
     void key(const char *k)
     {
-        if (!firstField_)
-            out_.push_back(',');
-        firstField_ = false;
+        if (!fieldStack_.empty())
+        {
+            if (!fieldStack_.back())
+                out_.push_back(',');
+            fieldStack_.back() = false;
+        }
+        else
+        {
+            if (!firstField_)
+                out_.push_back(',');
+            firstField_ = false;
+        }
         detail::appendEscaped(out_, k, std::strlen(k));
         out_.push_back(':');
     }
@@ -192,7 +214,18 @@ class RowJson
         const auto &f = r[col];
         if (f.isNull())
             return;
-        const std::string &v = f.as<std::string>();
+        // Convert before emitting the key (mirrors optI64Field): a failed
+        // conversion (e.g. numeric column) omits the field instead of
+        // throwing and killing the whole feed page.
+        std::string v;
+        try
+        {
+            v = f.as<std::string>();
+        }
+        catch (...)
+        {
+            return;
+        }
         key(k);
         detail::appendEscaped(out_, v.data(), v.size());
     }
@@ -305,6 +338,18 @@ class RowJson
         }
     }
 
+    void boolField(const char *k, const drogon::orm::Row &r, const char *col, bool fallback)
+    {
+        const auto &f = r[col];
+        key(k);
+        bool v = fallback;
+        if (!f.isNull())
+        {
+            try { v = f.as<bool>(); } catch (...) { v = fallback; }
+        }
+        value(v);
+    }
+
     // The old code emitted the key only when the column was present, so a
     // missing date_added produced an object without that key at all.
     void boolField(const char *k, bool v)
@@ -317,5 +362,7 @@ class RowJson
     std::string &out_;
     bool firstItem_{true};
     bool firstField_{true};
+    std::vector<char> itemStack_;
+    std::vector<char> fieldStack_;
 };
 }  // namespace utils

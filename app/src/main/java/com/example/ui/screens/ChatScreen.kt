@@ -57,6 +57,8 @@ import com.example.core.localization.AppLanguage
 import com.example.core.util.GeoUtils
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.components.OsmMapView
+import com.example.ui.components.rememberThumbRequest
+import com.example.ui.components.formatPrice
 import com.example.data.media.VoiceRecorder
 import com.example.data.websocket.ChatMessageDto
 import com.example.data.websocket.ProductShareDto
@@ -104,7 +106,9 @@ fun ChatScreen(
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showProductPicker by remember { mutableStateOf(false) }
     var showLocationPicker by remember { mutableStateOf(false) }
-    val scrollState = rememberLazyListState()
+    val scrollState = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
     val voiceRecorder = remember { VoiceRecorder(context) }
     DisposableEffect(Unit) {
         onDispose { voiceRecorder.release() }
@@ -120,7 +124,9 @@ fun ChatScreen(
     var lastSendAtMs by remember { mutableLongStateOf(0L) }
     val emptyProductsFlow = remember { MutableStateFlow(emptyList<com.example.data.database.ProductEntity>()) }
     val allProductsState = productViewModel?.allProducts ?: emptyProductsFlow
-    val allProducts by allProductsState.collectAsStateWithLifecycle()
+    // Collected only inside the picker sheet (below) — collecting the
+    // 300-product snapshot at the root recomposed the whole chat on every
+    // catalogue change.
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             isRecording = true
@@ -134,17 +140,17 @@ fun ChatScreen(
     val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         val uri = pendingCameraUri
         if (success && uri != null) {
-            uploadAndSendFile(conversationId, uri, context, chatViewModel)
+            uploadAndSendFile(conversationId, uri, context, chatViewModel, scope)
         } else if (!success) {
             android.widget.Toast.makeText(context, "تعذر التقاط الصورة", android.widget.Toast.LENGTH_SHORT).show()
         }
         pendingCameraUri = null
     }
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let { uploadAndSendFile(conversationId, it, context, chatViewModel) }
+        uri?.let { uploadAndSendFile(conversationId, it, context, chatViewModel, scope) }
     }
     val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let { uploadAndSendFile(conversationId, it, context, chatViewModel) }
+        uri?.let { uploadAndSendFile(conversationId, it, context, chatViewModel, scope) }
     }
     LaunchedEffect(conversationId) {
         chatViewModel.ensureConnected()
@@ -162,6 +168,7 @@ fun ChatScreen(
         }
     }
     if (showProductPicker) {
+        val allProducts by allProductsState.collectAsStateWithLifecycle()
         ModalBottomSheet(
             onDismissRequest = { showProductPicker = false },
             containerColor = MaterialTheme.colorScheme.surface,
@@ -224,7 +231,7 @@ fun ChatScreen(
                             ) {
                                 if (imageUrl.isNotBlank() && imageUrl != "default_logo") {
                                     AsyncImage(
-                                        model = imageUrl,
+                                        model = rememberThumbRequest(imageUrl, 240),
                                         contentDescription = product.title,
                                         modifier = Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(8.dp)),
                                         contentScale = ContentScale.Crop
@@ -247,7 +254,7 @@ fun ChatScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    "${product.price} ${product.currency}",
+                                    formatPrice(product.price, product.currency),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
@@ -387,7 +394,7 @@ fun ChatScreen(
                         ) {
                             if (otherUserAvatar.isNotBlank()) {
                                 AsyncImage(
-                                    model = otherUserAvatar,
+                                    model = rememberThumbRequest(otherUserAvatar, 128),
                                     contentDescription = otherUserName,
                                     modifier = Modifier.fillMaxSize().clip(CircleShape),
                                     contentScale = ContentScale.Crop
@@ -450,15 +457,7 @@ fun ChatScreen(
                 .padding(padding)
                 .background(LocalAppColors.current.background)
         ) {
-            val isChatOffline by produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(context)) {
-                val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-                val cb = object : android.net.ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(n: android.net.Network) { value = false }
-                    override fun onLost(n: android.net.Network) { value = !com.example.core.util.ConnectivityUtil.isOnline(context) }
-                }
-                try { cm.registerDefaultNetworkCallback(cb) } catch (_: Exception) {}
-                awaitDispose { try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {} }
-            }
+            val isChatOffline by com.example.ui.components.rememberIsOffline()
             com.example.ui.components.OfflineBanner(
                 isOffline = isChatOffline,
                 onRetry = { chatViewModel.fetchMessages(conversationId) }
@@ -801,7 +800,7 @@ private fun ChatProductBubble(
         Column {
             if (msg.product?.image?.isNotEmpty() == true) {
                 AsyncImage(
-                    model = msg.product.image,
+                    model = rememberThumbRequest(msg.product.image, 480),
                     contentDescription = null,
                     modifier = Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)),
                     contentScale = ContentScale.Crop
@@ -1052,7 +1051,7 @@ private fun ChatFileBubble(
         ) {
             Column {
                 AsyncImage(
-                    model = msg.mediaUrl,
+                    model = rememberThumbRequest(msg.mediaUrl, 520),
                     contentDescription = msg.fileName,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 240.dp),
                     contentScale = ContentScale.Crop
@@ -1092,7 +1091,7 @@ private fun ChatFileBubble(
                     contentAlignment = Alignment.Center
                 ) {
                     AsyncImage(
-                        model = msg.mediaUrl,
+                        model = rememberThumbRequest(msg.mediaUrl, 1080),
                         contentDescription = null,
                         modifier = Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(12.dp)),
                         contentScale = ContentScale.Fit
@@ -1242,19 +1241,31 @@ private fun resolveChatFileName(context: android.content.Context, uri: Uri): Str
     if (seg.isNotBlank() && !seg.startsWith("image:") && !seg.startsWith("video:") && !seg.startsWith("audio:")) return seg.take(255)
     return "file_${System.currentTimeMillis()}"
 }
-private fun uploadAndSendFile(conversationId: String, uri: Uri, context: android.content.Context, chatViewModel: ChatViewModel) {
-    val fileName = resolveChatFileName(context, uri)
-    val mimeType = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
-        ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
-        ?: "application/octet-stream"
-    chatViewModel.uploadMedia(uri.toString(), mimeType, privateMedia = true) { cdnUrl ->
-        if (cdnUrl.isNullOrBlank()) {
-            android.widget.Toast.makeText(context, "فشل رفع الملف", android.widget.Toast.LENGTH_SHORT).show()
-            return@uploadMedia
+private fun uploadAndSendFile(
+    conversationId: String,
+    uri: Uri,
+    context: android.content.Context,
+    chatViewModel: ChatViewModel,
+    scope: kotlinx.coroutines.CoroutineScope,
+) {
+    // ContentResolver queries (name/type/size) off the main thread.
+    scope.launch {
+        val (fileName, mimeType, size) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val name = resolveChatFileName(context, uri)
+            val mime = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
+                ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+                ?: "application/octet-stream"
+            var sz = 0L
+            try { context.contentResolver.openFileDescriptor(uri, "r")?.use { sz = it.statSize } } catch (_: Exception) {}
+            Triple(name, mime, sz)
         }
-        var size = 0L
-        try { context.contentResolver.openFileDescriptor(uri, "r")?.use { size = it.statSize } } catch (_: Exception) {}
-        chatViewModel.sendFileMessage(conversationId, cdnUrl, fileName, size.coerceIn(0L, 16L * 1024L * 1024L), mimeType.take(128))
+        chatViewModel.uploadMedia(uri.toString(), mimeType, privateMedia = true) { cdnUrl ->
+            if (cdnUrl.isNullOrBlank()) {
+                android.widget.Toast.makeText(context, "فشل رفع الملف", android.widget.Toast.LENGTH_SHORT).show()
+                return@uploadMedia
+            }
+            chatViewModel.sendFileMessage(conversationId, cdnUrl, fileName, size.coerceIn(0L, 16L * 1024L * 1024L), mimeType.take(128))
+        }
     }
 }
 private fun uploadVoice(file: File, conversationId: String, duration: Int, context: android.content.Context, chatViewModel: ChatViewModel) {

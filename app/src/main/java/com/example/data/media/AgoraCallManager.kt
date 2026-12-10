@@ -7,6 +7,13 @@ import io.agora.rtc2.IRtcEngineEventHandler
 import io.agora.rtc2.RtcEngine
 import io.agora.rtc2.RtcEngineConfig
 import io.agora.rtc2.video.VideoCanvas
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 class AgoraCallManager(
     context: Context,
     private val appId: String,
@@ -24,6 +31,45 @@ class AgoraCallManager(
     private val appContext = context.applicationContext
     private var engine: RtcEngine? = null
     var listener: Listener? = null
+    // M8: token renewal. The backend token lives 3600s; without renewal a
+    // call past 1h silently loses media. The call screen wires this to
+    // CallRepository.fetchAgoraToken(channel)?.token (UI shard one-liner)
+    // and may call scheduleTokenRenewal(expires_in) right after join().
+    // The onTokenPrivilegeWillExpire handler below is the safety net when
+    // no proactive schedule was armed.
+    var tokenRefresher: (suspend (String) -> String?)? = null
+    private val renewalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var renewalJob: Job? = null
+    fun scheduleTokenRenewal(expiresInSeconds: Int) {
+        renewalJob?.cancel()
+        if (expiresInSeconds <= 0) return
+        val waitMs = (expiresInSeconds - 300).coerceAtLeast(60) * 1000L
+        renewalJob = renewalScope.launch {
+            delay(waitMs)
+            renewTokenNow()
+            // Re-arm lazily: the handler covers the next expiry if this
+            // one-shot ever drifts from the server-side TTL.
+        }
+    }
+    suspend fun renewTokenNow() {
+        val refresher = tokenRefresher ?: run {
+            android.util.Log.w("AgoraCallManager", "token expiring but no tokenRefresher wired; media will drop at expiry")
+            return
+        }
+        val fresh = try {
+            refresher(channel)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("AgoraCallManager", "token refresh fetch failed: ${e.message}")
+            return
+        }
+        if (fresh.isNullOrBlank()) return
+        val err = try { engine?.renewToken(fresh) } catch (e: Exception) { -1 }
+        if (err != null && err != 0) {
+            android.util.Log.w("AgoraCallManager", "renewToken failed err=$err")
+        }
+    }
 
     companion object {
         // RtcEngine.create() is a process-wide singleton: the FIRST config's
@@ -45,6 +91,12 @@ class AgoraCallManager(
             }
             override fun onError(err: Int) {
                 active?.listener?.onError(err)
+            }
+            override fun onTokenPrivilegeWillExpire(token: String) {
+                val mgr = active ?: return
+                mgr.renewalScope.launch {
+                    try { mgr.renewTokenNow() } catch (_: CancellationException) { } catch (_: Exception) { }
+                }
             }
         }
     }
@@ -110,6 +162,8 @@ class AgoraCallManager(
         engine?.switchCamera()
     }
     fun leave() {
+        renewalJob?.cancel()
+        renewalJob = null
         if (active === this) active = null
         val eng = engine
         engine = null

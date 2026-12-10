@@ -42,6 +42,8 @@ import com.example.ui.components.AppSpacing
 import com.example.ui.components.OsmMapView
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.SecondaryButton
+import com.example.ui.components.rememberThumbRequest
+import com.example.ui.components.formatPrice
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.ProductViewModel
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -49,6 +51,7 @@ import org.osmdroid.util.GeoPoint
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.state.userErrorString
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductDetailsScreen(
@@ -255,14 +258,14 @@ fun ProductDetailsScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             AsyncImage(
-                                model = images.firstOrNull(),
+                                model = rememberThumbRequest(images.firstOrNull(), 160),
                                 contentDescription = null,
                                 modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)),
                                 contentScale = ContentScale.Crop
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(product.title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text("${product.price} ${product.currency} • ${product.category}", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                                Text("${formatPrice(product.price, product.currency)} • ${product.category}", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                             }
                         }
                         Text(product.description.take(120), color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, lineHeight = 16.sp)
@@ -423,7 +426,7 @@ fun ProductDetailsScreen(
                             orderSnackbar.showSnackbar(
                                 result.fold(
                                     onSuccess = { "✓ تمت إضافة الطلب" },
-                                    onFailure = { "تعذر إنشاء الطلب: ${it.message ?: "خطأ غير معروف"}" }
+                                    onFailure = { "تعذر إنشاء الطلب. ${userErrorString(it)}" }
                                 )
                             )
                         }
@@ -469,7 +472,7 @@ fun ProductDetailsScreen(
                                         android.widget.Toast.makeText(context, "تعذر إنشاء المحادثة — حاول مرة أخرى", android.widget.Toast.LENGTH_SHORT).show()
                                     }
                                 } catch (e: Exception) {
-                                    android.widget.Toast.makeText(context, "خطأ: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, userErrorString(e, "تعذر إنشاء المحادثة، حاول مرة أخرى"), android.widget.Toast.LENGTH_SHORT).show()
                                 } finally {
                                     isChatting = false
                                 }
@@ -542,7 +545,7 @@ fun ProductDetailsScreen(
                     modifier = Modifier.fillMaxSize()
                 ) { page ->
                     AsyncImage(
-                        model = images[page],
+                        model = rememberThumbRequest(images[page], 1080),
                         contentDescription = "صورة المنتج",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -609,7 +612,7 @@ fun ProductDetailsScreen(
                     items(images.size) { index ->
                         val selected = pagerState.currentPage == index
                         AsyncImage(
-                            model = images[index],
+                            model = rememberThumbRequest(images[index], 160),
                             contentDescription = "صورة مصغرة ${index + 1}",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -641,7 +644,7 @@ fun ProductDetailsScreen(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "${product.price} ${product.currency}",
+                        text = formatPrice(product.price, product.currency),
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold
@@ -812,7 +815,7 @@ fun ProductDetailsScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         AsyncImage(
-                            model = product.barcodeImageUri,
+                            model = rememberThumbRequest(product.barcodeImageUri, 720),
                             contentDescription = "الباركود",
                             modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp, max = 180.dp),
                             contentScale = ContentScale.Fit
@@ -918,7 +921,7 @@ fun ProductDetailsScreen(
                         .padding(16.dp)
                 ) {
                     AsyncImage(
-                        model = product.logoUri.ifBlank { "default" },
+                        model = rememberThumbRequest(product.logoUri.ifBlank { "default" }, 160),
                         contentDescription = "الصورة الشخصية",
                         modifier = Modifier.size(48.dp).clip(CircleShape).border(1.dp, MaterialTheme.colorScheme.primary, CircleShape),
                         contentScale = ContentScale.Crop

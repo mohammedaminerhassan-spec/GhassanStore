@@ -291,7 +291,7 @@ fun ShareSheetModal(
                                 ) {
                                     if (person.avatar.isNotBlank()) {
                                         AsyncImage(
-                                            model = person.avatar,
+                                            model = rememberThumbRequest(person.avatar, 144),
                                             contentDescription = person.name,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()

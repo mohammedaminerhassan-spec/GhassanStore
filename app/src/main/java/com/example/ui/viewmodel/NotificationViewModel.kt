@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import dagger.hilt.android.lifecycle.HiltViewModel
+import com.example.ui.state.userErrorString
 @HiltViewModel
 class NotificationViewModel @Inject constructor(
     private val notificationRepository: NotificationRepositoryInterface
@@ -41,7 +42,7 @@ class NotificationViewModel @Inject constructor(
                         _notifications.value = result.data
                         _unreadCount.value = result.data.count { !it.isRead }
                     }
-                    is Result.Error -> _error.value = result.error.message ?: "تعذر تحميل الإشعارات"
+                    is Result.Error -> _error.value = userErrorString(result.error, "تعذر تحميل الإشعارات")
                     else -> {}
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -65,7 +66,7 @@ class NotificationViewModel @Inject constructor(
                             _notifications.value = updated
                             _unreadCount.value = updated.count { !it.isRead }
                         }
-                        is Result.Error -> _error.value = result.error.message ?: "تعذر تحديث الإشعار"
+                        is Result.Error -> _error.value = userErrorString(result.error, "تعذر تحديث الإشعار")
                         else -> {}
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -86,7 +87,7 @@ class NotificationViewModel @Inject constructor(
                             _notifications.value = updated
                             _unreadCount.value = 0
                         }
-                        is Result.Error -> _error.value = result.error.message ?: "تعذر تحديد الإشعارات كمقروءة"
+                        is Result.Error -> _error.value = userErrorString(result.error, "تعذر تحديد الإشعارات كمقروءة")
                         else -> {}
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -107,7 +108,7 @@ class NotificationViewModel @Inject constructor(
                         onResult?.invoke(true)
                     }
                     is Result.Error -> {
-                        _error.value = result.error.message ?: "تعذر حذف الإشعار"
+                        _error.value = userErrorString(result.error, "تعذر حذف الإشعار")
                         onResult?.invoke(false)
                     }
                     else -> onResult?.invoke(false)

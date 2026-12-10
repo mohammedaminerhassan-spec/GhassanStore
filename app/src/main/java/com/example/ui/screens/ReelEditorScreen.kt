@@ -57,6 +57,7 @@ import com.example.data.media.FFmpegEngine
 import com.example.data.media.MediaStorage
 import com.example.core.util.ConnectivityUtil
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.state.userErrorString
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ReelEditorScreen(
@@ -303,7 +304,7 @@ fun ReelEditorScreen(
                             context = context,
                             inputUri = Uri.parse(persistentVideo),
                             durationSeconds = prep.durationMs / 1000f
-                        ).getOrElse { throw IllegalStateException("فشل استخراج إطارات المراجعة: ${it.message}") }
+                        ).getOrElse { throw IllegalStateException("فشل استخراج إطارات المراجعة") }
                         val moderationFrameUrls = mutableListOf<String>()
                         try {
                             for (frame in sampledFrames) {
@@ -383,7 +384,7 @@ fun ReelEditorScreen(
                 viewModel.failReelUpload()
                 isPublishing = false
                 isCompressing = false
-                Toast.makeText(context, "فشل النشر: ${e.message ?: "خطأ غير معروف"}", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, userErrorString(e, "فشل النشر، حاول مرة أخرى"), Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -773,7 +774,7 @@ fun ReelEditorScreen(
                                             )
                                             Column {
                                                 Text(product.title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
-                                                Text("${product.price} ${product.currency}", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
+                                                Text(formatPrice(product.price, product.currency), color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
                                             }
                                         }
                                     },

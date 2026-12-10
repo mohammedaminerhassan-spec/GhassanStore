@@ -32,6 +32,8 @@ class CallRepository @Inject constructor(
         return try {
             val response = authApiService.createCall(CallCreateRequestDto(calleeId, callType))
             if (response.isSuccessful) response.body()?.call else null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -43,6 +45,8 @@ class CallRepository @Inject constructor(
                 CallRespondRequestDto(if (accept) "accept" else "decline")
             )
             response.isSuccessful
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             false
         }
@@ -50,12 +54,16 @@ class CallRepository @Inject constructor(
     suspend fun endCall(callId: Long) {
         try {
             authApiService.endCall(callId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {}
     }
     suspend fun fetchAgoraToken(channel: String): AgoraTokenResponseDto? {
         return try {
             val response = authApiService.agoraToken(AgoraTokenRequestDto(channel, 0))
             if (response.isSuccessful) response.body() else null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }

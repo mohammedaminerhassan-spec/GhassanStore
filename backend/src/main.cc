@@ -14,7 +14,8 @@
 #include "utils/Cache.h"
 #include "utils/MediaCleanup.h"
 #include "utils/Presign.h"
-#include "utils/FastJson.h"
+#include "utils/JsonIn.h"
+#include "utils/JsonWrite.h"
 #include "utils/Governor.h"
 #include "utils/MemoryManager.h"
 #include "utils/Config.h"
@@ -39,8 +40,9 @@
 #include <cstdio>
 #include <cstring>
 static bool envFlag(const char* name) {
-    const char* v = std::getenv(name);
-    return v != nullptr && *v != '\0';
+    // Presence is not truth: "0"/"false" used to count as enabled (RENDER /
+    // ORACLE_CLOUD prod detection, PAYPAL_FAKE_MODE guards). Parse strictly.
+    return ::utils::strictEnvBool(name);
 }
 static constexpr int kMaxDbConns = 32;
 static constexpr int kLogFloodWindowSec = 5;
@@ -176,7 +178,10 @@ void batchedPrune(const drogon::orm::DbClientPtr& db, const char* table, const c
 }
 }
 int main() {
-    setvbuf(stdout, nullptr, _IOLBF, 0);
+    // stdout is fully buffered so LogSink's manual 32KB batching actually
+    // batches (line buffering flushed at every embedded newline and
+    // defeated it); stderr stays line-buffered for immediate diagnostics.
+    setvbuf(stdout, nullptr, _IOFBF, 0);
     setvbuf(stderr, nullptr, _IOLBF, 0);
     {
         // Fast log flood guard with thread-local state to avoid mutex contention.
@@ -185,16 +190,16 @@ int main() {
         thread_local size_t threadLastHash = 0;
         thread_local unsigned long long threadDupes = 0;
         thread_local std::chrono::steady_clock::time_point threadLastAt;
-        static std::mutex logMx;
-        static std::string lastLine; // only used for summary message
+        // No global last-line copy: the suppressed-summary below carries only
+        // the count. (The previous per-line excerpt under a global mutex
+        // cost a lock + copy on every distinct line for cosmetic value.)
         
         auto writeSuppressed = [&](unsigned long long count) {
-            std::lock_guard<std::mutex> lk(logMx);
-            char buf[384];
-            std::snprintf(buf, sizeof(buf),
-                          "%.120s... [flood-guard] %llu identical lines suppressed\n",
-                          lastLine.c_str(), count);
-            logSink().write(buf, std::strlen(buf));
+            // LogSink serializes internally; no extra lock needed here.
+            char buf[128];
+            const int n = std::snprintf(buf, sizeof(buf),
+                          "[flood-guard] %llu identical lines suppressed\n", count);
+            if (n > 0) logSink().write(buf, static_cast<std::size_t>(n));
         };
         
         trantor::Logger::setOutputFunction(
@@ -226,13 +231,6 @@ int main() {
                 threadLastHash = hash;
                 threadLastAt = now;
                 
-                // Only copy string for summary on change
-                {
-                    std::lock_guard<std::mutex> lk(logMx);
-                    lastLine.assign(msg, trackLen);
-                    while (!lastLine.empty() && (lastLine.back() == '\n' || lastLine.back() == '\r'))
-                        lastLine.pop_back();
-                }
                 logSink().write(msg, static_cast<std::size_t>(len));
             },
             []() { logSink().flush(); });
@@ -307,19 +305,19 @@ int main() {
         return 1;
     }
     // PAYPAL_FAKE_MODE completes checkouts with no charge (dev/test unlock
-    // flow). It must never survive into a real deployment: refuse to start
-    // when live PayPal or a managed-cloud marker says money is real. The
-    // local compose stack sets ENV=prod with sandbox PayPal, so ENV alone
-    // cannot be the tripwire — live mode / cloud markers are.
+    // flow). It is allowed ONLY when ENV is exactly "dev" or "staging"
+    // (unset ENV defaults to "prod" above and refuses). Live PayPal mode
+    // and managed-cloud markers refuse even then, as defense in depth.
     {
         const char* fakeVal = std::getenv("PAYPAL_FAKE_MODE");
         const std::string fakeStr = fakeVal ? fakeVal : "";
         const bool fakeOn = (fakeStr == "1" || fakeStr == "true" || fakeStr == "TRUE");
         if (fakeOn) {
+            const bool envAllowsFake = (envStr == "dev" || envStr == "staging");
             const char* ppMode = std::getenv("PAYPAL_MODE");
             const bool liveMode = ppMode && std::string(ppMode) == "live";
-            if (liveMode || envFlag("RENDER") || envFlag("ORACLE_CLOUD")) {
-                LOG_FATAL << "PAYPAL_FAKE_MODE is enabled in a production-like environment — "
+            if (!envAllowsFake || liveMode || envFlag("RENDER") || envFlag("ORACLE_CLOUD")) {
+                LOG_FATAL << "PAYPAL_FAKE_MODE is enabled but ENV is not dev/staging — "
                              "refusing to start (checkouts would be free); set PAYPAL_FAKE_MODE=0";
                 return 1;
             }
@@ -397,16 +395,16 @@ int main() {
         // was the only one that ever matched - meaning the mismatch check was
         // skipped for exactly the files it was meant to protect.
         // The variable may hold either the JSON itself or a path to it.
-        Json::Value svc;
+        std::shared_ptr<::utils::JsonIn> svc = ::utils::JsonIn::parse(fcmJson);
         bool haveServiceAccount = false;
-        if (::utils::parseFast(fcmJson, svc) && svc.isObject()) {
+        if (svc && svc->isObject()) {
             haveServiceAccount = true;
         } else {
             std::ifstream f(fcmJson);
             if (f) {
                 std::string fileText((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-                Json::Value fromFile;
-                if (::utils::parseFast(fileText, fromFile) && fromFile.isObject()) {
+                auto fromFile = ::utils::JsonIn::parse(fileText);
+                if (fromFile && fromFile->isObject()) {
                     svc = fromFile;
                     haveServiceAccount = true;
                 }
@@ -417,7 +415,8 @@ int main() {
                       << "cannot verify it belongs to FCM_PROJECT_ID " << fcmProject;
             return 1;
         }
-        const std::string svcProject = svc.get("project_id", "").asString();
+        const std::string svcProject = (svc->isMember("project_id") && (*svc)["project_id"].isString())
+            ? (*svc)["project_id"].asString() : std::string{};
         if (svcProject.empty()) {
             LOG_FATAL << "FCM_SERVICE_ACCOUNT_JSON has no project_id — cannot verify it against FCM_PROJECT_ID "
                       << fcmProject;
@@ -486,6 +485,10 @@ int main() {
         std::string connInfo;
         if (dbUrlEnv && std::string(dbUrlEnv).size() > 10) {
             std::string url = dbUrlEnv;
+            if (url.rfind("postgres://", 0) != 0 && url.rfind("postgresql://", 0) != 0) {
+                LOG_FATAL << "DATABASE_URL must start with postgres:// or postgresql:// — refusing to start";
+                return 1;
+            }
             std::string query;
             auto qpos = url.find('?');
             if (qpos != std::string::npos) { query = url.substr(qpos+1); url = url.substr(0, qpos); }
@@ -525,13 +528,28 @@ int main() {
                 // libpq defaults to "prefer", which silently falls back to
                 // plaintext on a MITM. Require TLS for anything that is not a
                 // local/docker/private address; local Postgres has no cert.
+                // 172.16.0.0/12 only (172.16-172.31): a bare "172." prefix
+                // also matched public 172.32+ addresses and dropped TLS.
+                auto is172Private = [](const std::string& h) {
+                    if (h.rfind("172.", 0) != 0) return false;
+                    const auto dot = h.find('.', 4);
+                    if (dot == std::string::npos) return false;
+                    int octet = 0;
+                    for (size_t i = 4; i < dot; ++i) {
+                        if (h[i] < '0' || h[i] > '9') return false;
+                        octet = octet * 10 + (h[i] - '0');
+                    }
+                    return octet >= 16 && octet <= 31;
+                };
                 const bool localHost =
                     host == "localhost" || host == "127.0.0.1" || host == "::1" ||
                     host == "db" || host.rfind("10.", 0) == 0 ||
-                    host.rfind("192.168.", 0) == 0 || host.rfind("172.", 0) == 0;
+                    host.rfind("192.168.", 0) == 0 || is172Private(host);
                 if (!localHost) sslMode = "require";
             }
-            connInfo = "host=" + host + " port=" + port + " dbname=" + escapeConnArg(dbname) + " user=" + escapeConnArg(user) + " password=" + escapeConnArg(pass);
+            const bool portOk = !port.empty() && port.size() <= 5 &&
+                port.find_first_not_of("0123456789") == std::string::npos;
+            connInfo = "host=" + escapeConnArg(host) + " port=" + (portOk ? port : std::string("5432")) + " dbname=" + escapeConnArg(dbname) + " user=" + escapeConnArg(user) + " password=" + escapeConnArg(pass);
             if (!sslMode.empty()) connInfo += " sslmode=" + sslMode;
             connInfo += isNeon ? " connect_timeout=30 keepalives=1 keepalives_idle=30" : " connect_timeout=10";
             const bool isPooled = host.find("-pooler.") != std::string::npos || query.find("pgbouncer") != std::string::npos;
@@ -543,7 +561,7 @@ int main() {
                 LOG_FATAL << "DATABASE_URL is required (and POSTGRES_PASSWORD >=8 chars when falling back); refusing to start with baked-in credentials";
                 return 1;
             }
-            connInfo = "host=db port=5432 dbname=ghassanstore user=ghassan password=" + std::string(pw);
+            connInfo = "host=db port=5432 dbname=ghassanstore user=ghassan password=" + escapeConnArg(std::string(pw));
             LOG_WARN << "DATABASE_URL missing: using development-only local database credentials from POSTGRES_PASSWORD";
         }
         try {
@@ -638,19 +656,21 @@ int main() {
                 bool expected = false;
                 if (!flushQueued.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
                 const bool accepted = ::utils::WorkerPools::analyticsPool().enqueue([] {
+                    // RAII: release the single-flight flag on EVERY exit path.
+                    // The manual stores below missed any exception thrown
+                    // outside the inner try (e.g. pendingReelViewCount), which
+                    // wedged durable flushing for the process lifetime.
+                    struct FlushGuard {
+                        std::atomic<bool>& flag;
+                        ~FlushGuard() { flag.store(false, std::memory_order_release); }
+                    };
+                    [[maybe_unused]] FlushGuard guard{flushQueued};
                     // Adaptive: skip when no pending views to reduce Redis load (~80% reduction when idle)
                     auto& redis = ::utils::RedisCache::instance();
                     if (redis.isAvailable()) {
                         long long pending = redis.pendingReelViewCount();
                         if (pending <= 0) {
-                            // Release the in-flight flag on EVERY exit: the CAS
-                            // that admitted this task set it, and the next cycle
-                            // is rejected until it is cleared. Returning here
-                            // without clearing it stopped durable view flushing
-                            // for the rest of the process lifetime after the
-                            // first idle second.
-                            flushQueued.store(false, std::memory_order_release);
-                            return; // idle - skip this cycle
+                            return; // idle - skip this cycle (FlushGuard releases the flag)
                         }
                     }
                     try {
@@ -701,14 +721,15 @@ int main() {
                         }
 
                         if (!batch.empty()) {
-                            Json::Value payload(Json::arrayValue);
+                            ::utils::JsonBuilder payloadB;
+                            payloadB.beginArr();
                             for (const auto& item : batch) {
-                                Json::Value entry(Json::objectValue);
-                                entry["reel_id"] = item.reelId;
-                                entry["delta"] = Json::Int64(item.delta);
-                                entry["batch_sequence"] = Json::Int64(item.batchSequence);
-                                payload.append(std::move(entry));
+                                payloadB.beginObj().strField("reel_id", item.reelId)
+                                        .intField("delta", item.delta)
+                                        .intField("batch_sequence", item.batchSequence).endObj();
                             }
+                            payloadB.endArr();
+                            const std::string payload = payloadB.take();
                             // One bounded SQL update for up to 200 Reels. The
                             // per-Reel sequence predicate makes replay safe even
                             // if a previous commit succeeded but its Redis ack
@@ -725,7 +746,7 @@ int main() {
                                 "FROM deltas d "
                                 "WHERE r.id=d.reel_id AND r.is_deleted=false "
                                 "AND r.views_last_batch_seq < d.batch_sequence",
-                                ::utils::jsonString(payload));
+                                payload);
                             if (!redis.acknowledgePendingReelViews(batch)) {
                                 LOG_WARN << "Reel view batch acknowledgement deferred; "
                                          << batch.size() << " claimed items will be replayed safely";
@@ -736,7 +757,6 @@ int main() {
                     } catch (...) {
                         LOG_WARN << "durable Reel view flush deferred for retry: unknown error";
                     }
-                    flushQueued.store(false, std::memory_order_release);
                 });
                 if (!accepted) flushQueued.store(false, std::memory_order_release);
             });
@@ -747,7 +767,14 @@ int main() {
                     LOG_WARN << "main: media cleanup skipped (media queue full)";
             });
             drogon::app().getLoop()->runEvery(21600, [] {
-                if (!::utils::WorkerPools::analyticsPool().enqueue([] {
+                // Retention prunes are bulk DB work: shed them under overload
+                // instead of crowding the analytics pool with request work.
+                auto bulk = std::make_shared<::utils::Governor::Ticket>(::utils::Governor::Class::Bulk);
+                if (!bulk->admitted()) {
+                    LOG_WARN << "main: 6h retention job skipped (bulk governor saturated)";
+                    return;
+                }
+                if (!::utils::WorkerPools::analyticsPool().enqueue([bulk] {
                         // Batched: a single statement over a multi million row
                         // table blocks vacuum and floods the WAL.
                         batchedPrune(g_db, "analytics_events", "event_at", "18 months", 10000, 60);
@@ -773,7 +800,12 @@ int main() {
             // ever invoked the dispatcher — merchants.has_subscription never
             // expired. Tick hourly; per-job intervals are enforced in SQL.
             auto runMaintenanceJobs = [] {
-                if (!::utils::WorkerPools::analyticsPool().enqueue([] {
+                auto bulk = std::make_shared<::utils::Governor::Ticket>(::utils::Governor::Class::Bulk);
+                if (!bulk->admitted()) {
+                    LOG_WARN << "main: maintenance jobs skipped (bulk governor saturated)";
+                    return;
+                }
+                if (!::utils::WorkerPools::analyticsPool().enqueue([bulk] {
                         try {
                             if (g_db) g_db->execSqlSync("SELECT job,rows_affected,outcome FROM run_due_maintenance_jobs()");
                         } catch (const std::exception& e) {
@@ -804,6 +836,11 @@ int main() {
                << (::utils::RedisCache::instance().isAvailable() ? " + Redis L2" : " (in-memory only)");
     {
         const int pbkdf2Iters = services::PasswordService::configuredIterations();
+#ifdef HAVE_ARGON2
+        // New hashes are Argon2id; PBKDF2 only verifies legacy rows, so the
+        // iteration warning (and its CPU rationale) would be misleading.
+        LOG_INFO << "Argon2id password hashing enabled (legacy PBKDF2 iterations=" << pbkdf2Iters << ")";
+#else
         if (pbkdf2Iters < 600000) {
             LOG_WARN << "PBKDF2_ITERATIONS=" << pbkdf2Iters
                      << " is below the OWASP recommendation of 600000 for PBKDF2-HMAC-SHA256."
@@ -814,6 +851,7 @@ int main() {
         } else {
             LOG_INFO << "PBKDF2 iterations: " << pbkdf2Iters;
         }
+#endif
     }
     static const bool g_isDev = []{
         const char* v = std::getenv("ENV");
@@ -839,7 +877,9 @@ int main() {
     drogon::app().registerPostHandlingAdvice([](const drogon::HttpRequestPtr& req, const drogon::HttpResponsePtr& resp){
         std::string corr = req->getHeader("X-Correlation-ID");
         if (corr.empty()) corr = req->getHeader("X-Request-ID");
-        if (corr.empty() || corr.size() > 128 || corr.find('\r') != std::string::npos || corr.find('\n') != std::string::npos) {
+        const bool corrValid = !corr.empty() && corr.size() <= 128 &&
+            corr.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == std::string::npos;
+        if (!corrValid) {
             char buf[40];
             const auto seq = g_corrSeq.fetch_add(1, std::memory_order_relaxed);
             const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -921,7 +961,7 @@ int main() {
             if (allowed && methodOk) resp->setStatusCode(drogon::k204NoContent);
         }
     });
-    LOG_INFO << "GhassanStore Backend starting — JWT, FCM(libcurl), NVIDIA+Gemini AI, Agora only";
+    LOG_INFO << "GhassanStore Backend starting — JWT, FCM(drogon::HttpClient), NVIDIA+Gemini AI, Agora only";
     drogon::app().run();
     return 0;
 }

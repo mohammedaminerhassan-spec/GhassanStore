@@ -1,5 +1,4 @@
 #include "PaymentController.h"
-#include "../utils/FastJson.h"
 #include <drogon/drogon.h>
 #include "../utils/Globals.h"
 #include "../utils/AuthGuard.h"
@@ -9,7 +8,6 @@
 #include "../utils/RequestOffload.h"
 #include "../utils/WorkerPools.h"
 #include <drogon/utils/Utilities.h>
-#include <json/json.h>
 #include <openssl/evp.h>
 #include <cstdlib>
 #include <algorithm>
@@ -17,10 +15,10 @@
 #include <cstdio>
 #include <ctime>
 #include <mutex>
+#include <future>
 #include <limits>
 #include <condition_variable>
 #include <string>
-#include <sstream>
 #include <unordered_map>
 #include <vector>
 #include "../utils/JsonWrite.h"
@@ -36,11 +34,33 @@ std::string env(const char* k, const std::string& fallback = {}) {
 // is logged at WARN. NEVER set this in a real production deployment.
 bool paypalFakeMode() {
     const std::string v = env("PAYPAL_FAKE_MODE", "");
-    return v == "1" || v == "true" || v == "TRUE";
+    const bool fake = v == "1" || v == "true" || v == "TRUE";
+    if (!fake) return false;
+    // Defense in depth (main.cc also refuses to boot with this in prod):
+    // never simulate charges against the LIVE PayPal API host.
+    if (env("PAYPAL_BASE_URL", "").find("api-m.paypal.com") != std::string::npos) return false;
+    return true;
 }
 drogon::orm::DbClientPtr dbClient() {
     if (g_db) return g_db;
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
+}
+// Commits via Drogon's async commit and blocks the (worker) thread until
+// PostgreSQL confirms, so clients/PayPal are never told "done" before the
+// transaction is durable. Bounded wait; false on failure/timeout.
+bool commitAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
+    auto done = std::make_shared<std::promise<bool>>();
+    trx->setCommitCallback([done](bool ok) {
+        try { done->set_value(ok); } catch (...) {}
+    });
+    trx.reset();
+    try {
+        auto fut = done->get_future();
+        if (fut.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return false;
+        return fut.get();
+    } catch (...) {
+        return false;
+    }
 }
 std::string base64(const std::string& input) {
     std::string out;
@@ -182,16 +202,16 @@ std::string paypalAccessToken(::utils::HttpClient& http) {
                          "Authorization: Basic " + auth,
                          "Content-Type: application/x-www-form-urlencoded"});
                     if (r.code >= 200 && r.code < 300) {
-                        Json::Value j;
-                        if (::utils::parseFast(r.body, j)) {
-                            const std::string token = j.get("access_token", "").asString();
+                        if (const auto j = ::utils::JsonIn::parse(r.body)) {
+                            const std::string token = (*j).get("access_token", "").asString();
                             long expiresIn = 0;
                             try {
-                                if (j.isMember("expires_in")) {
-                                    if (j["expires_in"].isInt() || j["expires_in"].isUInt() || j["expires_in"].isInt64())
-                                        expiresIn = static_cast<long>(::utils::asInt64Clamped(j["expires_in"], 0, 0, 86400));
+                                if ((*j).isMember("expires_in")) {
+                                    const auto ev = (*j)["expires_in"];
+                                    if (ev.isIntegral())
+                                        expiresIn = static_cast<long>(::utils::asInt64Clamped(ev, 0, 0, 86400));
                                     else
-                                        expiresIn = std::stol(j["expires_in"].asString());
+                                        expiresIn = std::stol(ev.asString());
                                 }
                             } catch (...) { expiresIn = 0; }
                             if (expiresIn <= 0) expiresIn = 8 * 3600;
@@ -247,6 +267,29 @@ bool paypalTransmissionFresh(const std::string& isoUtc, long toleranceSec = 300)
     const long long diff = std::llabs(static_cast<long long>(now) - static_cast<long long>(t));
     return diff <= toleranceSec;
 }
+bool tryAdmit(std::function<void(const drogon::HttpResponsePtr&)>&cb, ::utils::Governor::Ticket& ticket) {
+    if (ticket.admitted()) return true;
+    auto r = ::utils::errorResponse(drogon::k503ServiceUnavailable, "overloaded");
+    r->addHeader("Retry-After", "2");
+    cb(r);
+    return false;
+}
+bool validPlanAmount(const std::string& price) {
+    if (price.empty() || price.size() > 16) return false;
+    size_t dots = 0;
+    for (char c : price) {
+        if (c == '.') {
+            if (++dots > 1) return false;
+        } else if (c < '0' || c > '9') {
+            return false;
+        }
+    }
+    try {
+        return std::stod(price) > 0;
+    } catch (...) {
+        return false;
+    }
+}
 std::string authUser(const drogon::HttpRequestPtr& req) {
     const auto h = req->getHeader("Authorization");
     if (h.rfind("Bearer ", 0) != 0 || !g_jwt) return {};
@@ -270,13 +313,7 @@ void PaymentController::plans(const drogon::HttpRequestPtr&, std::function<void(
     ::utils::JsonBuilder out;
     out.beginObj().key("plans").beginArr();
     auto add = [&](const char* id, const char* name, const std::string& price, const char* interval) {
-        bool valid = !price.empty() && price.size() <= 16;
-        size_t dots = 0;
-        for (char c : price) {
-            if (c == '.') { if (++dots > 1) { valid = false; break; } }
-            else if (c < '0' || c > '9') { valid = false; break; }
-        }
-        if (!valid) { LOG_ERROR << "Invalid PayPal amount for plan " << id; return; }
+        if (!validPlanAmount(price)) { LOG_ERROR << "Invalid PayPal amount for plan " << id; return; }
         double numericPrice = 0.0;
         try { numericPrice = std::stod(price); } catch (...) { LOG_ERROR << "Invalid PayPal numeric amount for plan " << id; return; }
         out.beginObj().strField("id", id).strField("name", name).numField("price", numericPrice).strField("currency", env("PAYPAL_CURRENCY", "USD")).strField("interval", interval)
@@ -288,14 +325,22 @@ void PaymentController::plans(const drogon::HttpRequestPtr&, std::function<void(
     cb(::utils::jsonResponse(std::move(out)));
 }
 void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string uid = authUser(req);
     if (uid.empty()) { cb(errorResponse(drogon::k401Unauthorized, "unauthorized")); return; }
     auto j = ::utils::JsonIn::parseBody(req);
-    const std::string plan = j ? (*j).get("plan_id", "").asString() : "";
+    const std::string plan = j ? (*j).get("plan_id", "").asStringSafe() : "";
     const std::string amount = planAmount(plan);
-    if (amount.empty()) { cb(errorResponse(drogon::k400BadRequest, "invalid_plan")); return; }
+    if (amount.empty() || !validPlanAmount(amount)) { cb(errorResponse(drogon::k400BadRequest, "invalid_plan")); return; }
     ::utils::offloadResponse(::utils::WorkerPools::webhookPool(), [uid, plan, amount]() {
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
+        {
+            long long hits = 0;
+            const bool counted = ::utils::RedisCache::instance().incrWithTtl("pay:create:" + uid, 3600, hits) ||
+                                 ::utils::RedisCache::instance().incrLocalWithTtl("pay:create:" + uid, 3600, hits);
+            if (!counted || hits > 20) return errorResponse(drogon::k429TooManyRequests, "paypal_rate_limited");
+        }
         const bool fakeMode = paypalFakeMode();
         ::utils::HttpClient http;
         const auto token = fakeMode ? std::string("fake") : paypalAccessToken(http);
@@ -315,20 +360,16 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
             .strField("cancel_url", env("PAYPAL_CANCEL_URL", joinUrl(env("BASE_URL", ""), "payment/cancel"))).endObj()
             .endObj();
         const std::string payloadStr = payloadB.take();
-        Json::Value body;
         std::string createdOrderId;
+        std::string statusStr = "CREATED";
+        std::string approval;
         if (fakeMode) {
             std::string uuidHex;
             for (char ch : drogon::utils::getUuid()) {
                 if (ch != '-') uuidHex.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
             }
             createdOrderId = "FAKE" + uuidHex;
-            body["id"] = createdOrderId;
-            body["status"] = "CREATED";
-            Json::Value link; link["rel"] = "approve";
-            link["href"] = "ghassanstore://payment/success?orderId=" + createdOrderId;
-            Json::Value links(Json::arrayValue); links.append(link);
-            body["links"] = links;
+            approval = "ghassanstore://payment/success?orderId=" + createdOrderId;
             LOG_WARN << "PAYPAL_FAKE_MODE: simulated PayPal order created (no charge)";
         } else {
             auto r = http.postJson(paypalBase() + "/v2/checkout/orders", payloadStr, token, true);
@@ -336,9 +377,18 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
                 try { LOG_ERROR << "PayPal create-order failed: HTTP " << r.code; } catch (...) {}
                 return errorResponse(drogon::k502BadGateway, "paypal_create_order_failed");
             }
-            if (!::utils::parseFast(r.body, body)) return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
-            createdOrderId = body.get("id", "").asString();
+            const auto doc = ::utils::JsonIn::parse(r.body);
+            if (!doc) return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
+            createdOrderId = (*doc).get("id", "").asString();
             if (!validPaypalOrderId(createdOrderId)) return errorResponse(drogon::k502BadGateway, "paypal_order_id_missing");
+            statusStr = (*doc).get("status", "CREATED").asString();
+            if (const auto links = (*doc).get("links"); links.isArray()) {
+                for (const auto& link : links) {
+                    if (link.get("rel", "").asString() == "approve") { approval = link.get("href", "").asString(); break; }
+                }
+            }
+            if (approval.empty())
+                return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
         }
         auto db = dbClient();
         if (!db) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
@@ -365,31 +415,38 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
                 try { trx->rollback(); } catch (...) {}
                 throw;
             }
-            trx.reset();
+            if (!commitAndWait(trx)) {
+                LOG_ERROR << "PayPal create commit FAILED order=" << createdOrderId << " (PayPal order may be orphaned; reconcile)";
+                return errorResponse(drogon::k503ServiceUnavailable, "commit_failed");
+            }
         } catch (const std::exception& e) {
-            try { LOG_ERROR << "PayPal subscription insert failed: " << e.what(); } catch (...) {}
+            try { LOG_ERROR << "PayPal subscription insert failed order=" << createdOrderId << ": " << e.what(); } catch (...) {}
             return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         } catch (...) {
             return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         }
-        std::string approval;
-        for (const auto& link : body.get("links", Json::Value(Json::arrayValue))) {
-            if (link.get("rel", "").asString() == "approve") { approval = link.get("href", "").asString(); break; }
-        }
         ::utils::JsonBuilder out;
-        out.beginObj().strField("order_id", createdOrderId).strField("status", body.get("status", "CREATED").asString()).strField("approval_url", approval).endObj();
+        out.beginObj().strField("order_id", createdOrderId).strField("status", statusStr).strField("approval_url", approval).endObj();
         return ::utils::jsonResponse(std::move(out));
-    }, std::move(cb), ::utils::Governor::Class::Heavy);
+    }, std::move(cb), std::move(admission));
 }
 void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string uid = authUser(req);
     if (uid.empty()) { cb(errorResponse(drogon::k401Unauthorized, "unauthorized")); return; }
     auto j = ::utils::JsonIn::parseBody(req);
-    const std::string orderId = j ? (*j).get("order_id", "").asString() : "";
+    const std::string orderId = j ? (*j).get("order_id", "").asStringSafe() : "";
     if (orderId.empty()) { cb(errorResponse(drogon::k400BadRequest, "missing_order_id")); return; }
     if (!validPaypalOrderId(orderId)) { cb(errorResponse(drogon::k400BadRequest, "invalid_order_id")); return; }
     ::utils::offloadResponse(::utils::WorkerPools::webhookPool(), [uid, orderId]() {
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
+        {
+            long long hits = 0;
+            const bool counted = ::utils::RedisCache::instance().incrWithTtl("pay:capture:" + uid, 3600, hits) ||
+                                 ::utils::RedisCache::instance().incrLocalWithTtl("pay:capture:" + uid, 3600, hits);
+            if (!counted || hits > 60) return errorResponse(drogon::k429TooManyRequests, "paypal_rate_limited");
+        }
         auto db = dbClient();
         if (!db) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         std::string planId;
@@ -419,9 +476,14 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                 out.beginObj().boolField("success", true).strField("status", "COMPLETED").boolField("authoritative", true).strField("message", "already_completed").strField("plan_id", planId).endObj();
                 return ::utils::jsonResponse(std::move(out));
             }
-        } catch (...) {}
+        } catch (...) {
+            // Do not fall through to a second PayPal capture on DB error:
+            // the order may already be completed, and PayPal would answer
+            // with a misleading capture failure instead of already_completed.
+            return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
+        }
         const bool fakeMode = paypalFakeMode();
-        Json::Value body;
+        std::shared_ptr<::utils::JsonIn> captureDoc;
         std::string status;
         long long capturedCents = -1;
         std::string capturedCurrency;
@@ -439,11 +501,13 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
         ::utils::HttpClient http;
         const auto token = paypalAccessToken(http);
         if (token.empty()) return errorResponse(drogon::k503ServiceUnavailable, "paypal_unavailable");
-        auto r = http.postJson(paypalBase() + "/v2/checkout/orders/" + orderId + "/capture", "{}", token, true);
+        auto r = http.postJsonWithHeaders(paypalBase() + "/v2/checkout/orders/" + orderId + "/capture", "{}",
+            {"Content-Type: application/json", "Authorization: Bearer " + token, "PayPal-Request-Id: capture-" + orderId});
         if (r.code < 200 || r.code >= 300) return errorResponse(drogon::k502BadGateway, "paypal_capture_failed");
-        if (!::utils::parseFast(r.body, body))
+        captureDoc = ::utils::JsonIn::parse(r.body);
+        if (!captureDoc)
             return errorResponse(drogon::k502BadGateway, "paypal_invalid_response");
-        status = body.get("status", "").asString();
+        status = (*captureDoc).get("status", "").asString();
         }
         auto makeCaptureOut = [&](bool success, const std::string& message, bool includePlan) {
             ::utils::JsonBuilder b;
@@ -461,9 +525,9 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             return r;
         }
         if (!fakeMode) try {
-            const auto& units = body["purchase_units"];
+            const auto units = (*captureDoc)["purchase_units"];
             if (units.isArray() && !units.empty()) {
-                const auto& pu = units[0];
+                const auto pu = units[0];
                 capturedCents = parseCents(pu["amount"].get("value", "").asString());
                 capturedCurrency = pu["amount"].get("currency_code", "").asString();
                 const std::string ref = pu["reference_id"].asString();
@@ -538,19 +602,46 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                     trx.reset();
                     return errorResponse(drogon::k409Conflict, "payment_conflict");
                 }
+                // Mirror the webhook's newer-subscription guard: supersede only
+                // subscriptions not newer than this order, and never create a
+                // second active row when a newer plan is already in force (a
+                // late capture for an older order must not wipe the plan the
+                // user bought afterwards, nor violate the one-active ux index).
+                long long orderSubCreatedMs = 0;
+                {
+                    auto subRow = trx->execSqlSync(
+                        "SELECT (EXTRACT(EPOCH FROM created_at)*1000)::bigint AS created_ms "
+                        "FROM subscriptions WHERE paypal_order_id=$1 ORDER BY created_at DESC LIMIT 1", orderId);
+                    if (!subRow.empty() && !subRow[0]["created_ms"].isNull())
+                        orderSubCreatedMs = subRow[0]["created_ms"].as<long long>();
+                }
                 trx->execSqlSync(
-                    "DELETE FROM subscriptions WHERE user_id=$1 AND status IN ('active','pending','cancelled')", uid);
-                trx->execSqlSync(
-                    "INSERT INTO subscriptions (id,user_id,plan_id,paypal_order_id,status,started_at,expires_at) "
-                    "VALUES ($1,$2,$3,$4,'active',NOW(),NOW()+make_interval(days=>$5))",
-                    drogon::utils::getUuid(), uid, planId, orderId, planDays(planId));
-                trx->execSqlSync(
-                    "UPDATE merchants SET has_subscription=true, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", uid);
+                    "DELETE FROM subscriptions WHERE user_id=$1 AND status IN ('active','pending') "
+                    "AND created_at <= to_timestamp($2/1000.0)",
+                    uid, orderSubCreatedMs);
+                auto newerActive = trx->execSqlSync(
+                    "SELECT 1 FROM subscriptions WHERE user_id=$1 AND status='active' LIMIT 1", uid);
+                if (newerActive.empty()) {
+                    trx->execSqlSync(
+                        "INSERT INTO subscriptions (id,user_id,plan_id,paypal_order_id,status,started_at,expires_at) "
+                        "VALUES ($1,$2,$3,$4,'active',NOW(),NOW()+make_interval(days=>$5))",
+                        drogon::utils::getUuid(), uid, planId, orderId, planDays(planId));
+                    trx->execSqlSync(
+                        "UPDATE merchants SET has_subscription=true, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", uid);
+                } else {
+                    LOG_WARN << "PayPal capture: order " << orderId
+                             << " completed but a newer active subscription exists; "
+                             << "payment recorded, access left to the newer plan (reconcile for possible double charge)";
+                }
             } catch (...) {
                 try { trx->rollback(); } catch (...) {}
                 throw;
             }
-            trx.reset();
+            if (!commitAndWait(trx)) {
+                auto r = makeCaptureOut(false, "activation_failed", false);
+                r->setStatusCode(k503ServiceUnavailable);
+                return r;
+            }
         } catch (const std::exception& e) {
             try { LOG_ERROR << "PayPal capture activation failed: " << e.what(); } catch (...) {}
             { auto r = makeCaptureOut(false, "activation_failed", false); r->setStatusCode(k503ServiceUnavailable); return r; }
@@ -558,9 +649,11 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             { auto r = makeCaptureOut(false, "activation_failed", false); r->setStatusCode(k503ServiceUnavailable); return r; }
         }
         return makeCaptureOut(true, "payment_completed", true);
-    }, std::move(cb), ::utils::Governor::Class::Heavy);
+    }, std::move(cb), std::move(admission));
 }
 void PaymentController::subscriptionStatus(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string uid = authUser(req);
     if (uid.empty()) { cb(errorResponse(drogon::k401Unauthorized, "unauthorized")); return; }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [uid]() {
@@ -588,9 +681,11 @@ void PaymentController::subscriptionStatus(const drogon::HttpRequestPtr& req, st
         } catch (...) {
             return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void PaymentController::cancelSubscription(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string uid = authUser(req);
     if (uid.empty()) { cb(errorResponse(drogon::k401Unauthorized, "unauthorized")); return; }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [uid]() {
@@ -612,7 +707,9 @@ void PaymentController::cancelSubscription(const drogon::HttpRequestPtr& req, st
                 try { trx->rollback(); } catch (...) {}
                 throw;
             }
-            trx.reset();
+            if (!commitAndWait(trx)) {
+                return errorResponse(drogon::k503ServiceUnavailable, "commit_failed");
+            }
         } catch (const std::exception& e) {
             try { LOG_ERROR << "payments/subscription/cancel failed: " << e.what(); } catch (...) {}
             return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
@@ -622,9 +719,11 @@ void PaymentController::cancelSubscription(const drogon::HttpRequestPtr& req, st
         ::utils::JsonBuilder out;
         out.beginObj().boolField("active", false).strField("status", "cancelled").strField("plan_id", "").endObj();
         return ::utils::jsonResponse(std::move(out));
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string payload = std::string(req->getBody());
     const std::string transmissionId = req->getHeader("PAYPAL-TRANSMISSION-ID");
     const std::string certUrl = req->getHeader("PAYPAL-CERT-URL");
@@ -650,42 +749,43 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
         cb(errorResponse(drogon::k400BadRequest, "stale_webhook"));
         return;
     }
-    if (!webhookRateLimit(req)) {
-        cb(errorResponse(drogon::k429TooManyRequests, "webhook_rate_limited"));
-        return;
-    }
-    ::utils::offloadResponse(::utils::WorkerPools::webhookPool(), [payload, transmissionId, certUrl, transmissionSig, transmissionTime, webhookId]() {
+    // Rate limiting (mutex + sweep) runs on the webhook worker, not the I/O thread.
+    ::utils::offloadResponse(::utils::WorkerPools::webhookPool(), [payload, transmissionId, certUrl, transmissionSig, transmissionTime, webhookId, req]() {
+        if (!webhookRateLimit(req)) return errorResponse(drogon::k429TooManyRequests, "webhook_rate_limited");
         ::utils::HttpClient http;
         const auto token = paypalAccessToken(http);
         if (token.empty()) return errorResponse(drogon::k503ServiceUnavailable, "paypal_unavailable");
-        Json::Value event;
-        if (!::utils::parseFast(payload, event) || !event.isObject())
+        const auto event = ::utils::JsonIn::parse(payload);
+        if (!event || !event->isObject())
             return errorResponse(drogon::k400BadRequest, "invalid_json");
-        Json::Value verify;
-        verify["auth_algo"] = "SHA256withRSA";
-        verify["cert_url"] = certUrl;
-        verify["transmission_id"] = transmissionId;
-        verify["transmission_sig"] = transmissionSig;
-        verify["transmission_time"] = transmissionTime;
-        verify["webhook_id"] = webhookId;
-        verify["webhook_event"] = event;
+        ::utils::JsonBuilder verifyB;
+        verifyB.beginObj().strField("auth_algo", "SHA256withRSA")
+            .strField("cert_url", certUrl)
+            .strField("transmission_id", transmissionId)
+            .strField("transmission_sig", transmissionSig)
+            .strField("transmission_time", transmissionTime)
+            .strField("webhook_id", webhookId)
+            // payload was just validated as a JSON object above; embed it
+            // verbatim instead of a sorted-key tree re-serialization.
+            .rawField("webhook_event", payload)
+            .endObj();
         auto vr = http.postJson(paypalBase() + "/v1/notifications/verify-webhook-signature",
-                                ::utils::jsonString(verify), token, true);
+                                verifyB.take(), token, true);
         if (vr.code < 200 || vr.code >= 300) {
             try { LOG_ERROR << "PayPal webhook verify transport failure: HTTP " << vr.code; } catch (...) {}
             return errorResponse(drogon::k502BadGateway, "webhook_verification_failed");
         }
-        Json::Value v;
-        if (!::utils::parseFast(vr.body, v) ||
-            v.get("verification_status", "").asString() != "SUCCESS") {
+        const auto vdoc = ::utils::JsonIn::parse(vr.body);
+        if (!vdoc ||
+            (*vdoc).get("verification_status", "").asString() != "SUCCESS") {
             try { LOG_ERROR << "PayPal webhook signature REJECTED transmission=" << transmissionId; } catch (...) {}
             return errorResponse(drogon::k401Unauthorized, "invalid_webhook_signature");
         }
-        const std::string eventId = event.get("id", "").asString();
+        const std::string eventId = (*event).get("id", "").asString();
         if (eventId.empty() || eventId.size() > 128) return errorResponse(drogon::k400BadRequest, "missing_event_id");
-        const std::string eventType = event.get("event_type", "").asString();
+        const std::string eventType = (*event).get("event_type", "").asString();
         std::string orderId;
-        const auto resource = event.get("resource", Json::Value(Json::objectValue));
+        const auto resource = (*event)["resource"];
         if (resource.isMember("supplementary_data") && resource["supplementary_data"].isMember("related_ids")) {
             orderId = resource["supplementary_data"]["related_ids"].get("order_id", "").asString();
         }
@@ -784,7 +884,9 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                         "VALUES ($1,$2,'0.00',$3,'paypal',$4,$5,$6) ON CONFLICT DO NOTHING",
                         drogon::utils::getUuid(), userId, env("PAYPAL_CURRENCY", "USD"), payStatus, eventId, orderId);
                 }
-                trx.reset();
+                if (!commitAndWait(trx)) {
+                    return errorResponse(drogon::k500InternalServerError, "webhook_processing_failed");
+                }
                 return ::utils::jsonResponseStr("{\"ok\":true}");
             }
             if (eventType != "PAYMENT.CAPTURE.COMPLETED" && eventType != "CHECKOUT.ORDER.COMPLETED") {
@@ -876,7 +978,9 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                 try { LOG_WARN << "PayPal webhook: order " << orderId << " completed but a newer active subscription exists; "
                                 << "payment recorded, access left to the newer plan (reconcile for possible double charge)"; } catch (...) {}
             }
-            trx.reset();
+            if (!commitAndWait(trx)) {
+                return errorResponse(drogon::k500InternalServerError, "webhook_processing_failed");
+            }
         } catch (const std::exception& e) {
             if (trx) { try { trx->rollback(); } catch (...) {} }
             try { LOG_ERROR << "PayPal webhook transaction failed: " << e.what(); } catch (...) {}
@@ -886,5 +990,5 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
             return errorResponse(drogon::k500InternalServerError, "webhook_processing_failed");
         }
         return drogon::HttpResponse::newHttpResponse();
-    }, std::move(cb), ::utils::Governor::Class::Heavy);
+    }, std::move(cb), std::move(admission));
 }

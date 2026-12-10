@@ -1,9 +1,9 @@
 #pragma once
-// JsonIn: a read-only, simdjson-backed view with the subset of the jsoncpp
-// Json::Value API that the request handlers actually use.
+// JsonIn: a read-only, simdjson-backed view with the subset of the old
+// jsoncpp value API that the request handlers actually use.
 //
 // Why: every POST/PATCH handler used to call req->getJsonObject(), which parses
-// the body with jsoncpp and materialises a full Json::Value tree (one heap
+// the body with jsoncpp and materialises a full value tree (one heap
 // allocation per object member, per array element and per string). JsonIn
 // parses once with simdjson (SIMD tokenizer, no per-field allocation) and then
 // answers field reads straight out of the parsed document.
@@ -12,19 +12,30 @@
 // replacing getJsonObject() with JsonIn::parseBody(req) cannot change behaviour
 // for missing keys, wrong types, numeric strings, booleans, etc.
 #include <drogon/HttpRequest.h>
-#include <json/json.h>
 #include <simdjson.h>
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "JsonWrite.h"
 
 namespace utils
 {
+// Thrown by JsonIn conversions on type mismatch (mirrors the old jsoncpp
+// LogicError behaviour callers caught); keeps jsoncpp out of the API.
+class JsonInTypeError : public std::runtime_error
+{
+  public:
+    explicit JsonInTypeError(const char *msg) : std::runtime_error(msg) {}
+};
 struct JsonDoc;  // defined in JsonIn.cc (owns the padded buffer + parser)
 
 class JsonIn
@@ -57,9 +68,19 @@ class JsonIn
     unsigned long long asUInt64() const;
     double asDouble() const;
     bool asBool() const;
-    // Materialises this value as a Json::Value. Used only where the existing
-    // code really needs a jsoncpp tree (e.g. a default argument).
-    Json::Value toValue() const;
+    // Non-throwing variants for I/O-thread parse sites (e.g. WS frames):
+    // return ""/0/false instead of throwing JsonInTypeError on
+    // object/array values. The throwing APIs above are unchanged.
+    std::string asStringSafe() const;
+    long long asInt64Safe() const;
+    double asDoubleSafe() const;
+    bool asBoolSafe() const;
+    // Serializes this value straight from the simdjson document (insertion
+    // key order) with no intermediate value tree.
+    std::string toJsonString() const;
+    // Object members as (key, value) pairs in document order (empty for
+    // non-objects): the tree-free replacement for getMemberNames()+[].
+    std::vector<std::pair<std::string, JsonIn>> members() const;
 
     // --- container access ------------------------------------------------
     JsonIn operator[](const char *key) const;
@@ -72,7 +93,6 @@ class JsonIn
     JsonIn get(const char *key, long long def) const;
     JsonIn get(const char *key, double def) const;
     JsonIn get(const char *key, bool def) const;
-    Json::Value get(const char *key, const Json::Value &def) const;
     std::size_t size() const;
     bool empty() const;
 
@@ -91,6 +111,12 @@ class JsonIn
         iterator &operator++()
         {
             ++i_;
+            // Advance the cached simdjson iterator in lockstep (see below).
+            if (hasIt_ && doc_ && i_ <= n_)
+            {
+                if (isObject_) ++objIt_;
+                else ++arrIt_;
+            }
             return *this;
         }
         iterator operator++(int)
@@ -107,6 +133,13 @@ class JsonIn
         std::shared_ptr<JsonDoc> doc_;
         simdjson::dom::array arr_{};
         simdjson::dom::object obj_{};
+        // Cached simdjson iterators, set by begin(): operator* used to
+        // re-advance from begin() on every dereference, making range-for
+        // over an array O(n^2) -- an attacker-sized array iterated on a
+        // worker thread could pin it indefinitely.
+        simdjson::dom::array::iterator arrIt_{};
+        simdjson::dom::object::iterator objIt_{};
+        bool hasIt_ = false;
         std::size_t i_ = 0;
         std::size_t n_ = 0;
         bool isObject_ = false;
@@ -120,13 +153,30 @@ class JsonIn
     bool has_ = false;
     // Default-argument fallback: get(key, literal) keeps the exact jsoncpp
     // behaviour (including isString()/asBool() on the default) without
-    // allocating a simdjson document for a constant.
+    // allocating a simdjson document for a constant. Fallbacks are only
+    // ever scalar literals (string/int/uint/double/bool/null) supplied by
+    // the get(key, literal) overloads, so a small tagged struct replaces
+    // what used to be a heap value member.
+    struct Fallback {
+        enum class Type { Null, String, Int, UInt, Double, Bool };
+        Type type{Type::Null};
+        std::string str;
+        long long i64{0};
+        unsigned long long u64{0};
+        double dbl{0.0};
+        bool b{false};
+    };
     bool hasFallback_ = false;
-    Json::Value fallback_;
+    Fallback fallback_;
+    std::string fallbackAsString() const;
+    long long fallbackAsInt64() const;
+    unsigned long long fallbackAsUInt64() const;
+    double fallbackAsDouble() const;
+    bool fallbackAsBool() const;
 };
 
 // ── JsonWrite numeric helpers, for values read straight out of a request ──
-// Same clamping/validation rules as the Json::Value overloads in JsonWrite.h.
+// Same clamping/validation rules as the former tree-based overloads.
 inline int asIntClamped(const JsonIn &v, int fallback, int lo, int hi)
 {
     if (v.isNull() || !v.isNumeric())
@@ -230,11 +280,25 @@ inline long long asInt64Exact(const JsonIn &v, long long fallback, long long lo,
         return n;
     }
     const double d = v.asDouble();
-    if (!std::isfinite(d) || d < static_cast<double>(lo) || d > static_cast<double>(hi))
+    // (double)LLONG_MAX rounds up to 2^63, so hi=LLONG_MAX needs the explicit
+    // upper-bound check: casting 2^63 to long long would be UB.
+    if (!std::isfinite(d) || d < static_cast<double>(lo) || d > static_cast<double>(hi) ||
+        d >= 9223372036854775808.0)
     {
         valid = false;
         return fallback;
     }
     return static_cast<long long>(d);
+}
+
+// First present of two aliased keys (camelCase/snake_case), mirroring
+// nested get(k1, get(k2, null)) without materializing a tree:
+// returns k1's value when k1 is a member (even if JSON null), else k2's
+// when present, else a null JsonIn.
+inline JsonIn firstOf(const JsonIn &obj, const char *k1, const char *k2)
+{
+    if (obj.isMember(k1)) return obj[k1];
+    if (obj.isMember(k2)) return obj[k2];
+    return JsonIn{};
 }
 }  // namespace utils

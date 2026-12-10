@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
 fun ReelTrackingScreen(
     reelId: String,
     viewModel: ShopViewModel,
-    reelViewModel: ReelViewModel,
+    reelViewModel: ReelViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     onDone: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -305,7 +305,7 @@ private fun ReelPreviewInfoCard(reel: com.example.data.database.ReelEntity) {
     ) {
         Box(modifier = Modifier.size(72.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1A1A2E)), contentAlignment = Alignment.Center) {
             if (reel.thumbnailUri.isNotBlank()) {
-                AsyncImage(model = reel.thumbnailUri, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                AsyncImage(model = rememberThumbRequest(reel.thumbnailUri, 240), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
                 Icon(Icons.Default.VideoLibrary, null, tint = BrandLight, modifier = Modifier.size(30.dp))
             }

@@ -5,7 +5,6 @@
 #include <string>
 #include <vector>
 #include <unordered_set>
-#include <json/json.h>
 #include "JsonWrite.h"
 #include "Presign.h"
 namespace utils {
@@ -112,52 +111,8 @@ public:
         }
         return true;
     }
-    template <typename Exec>
-    static void attachUrl(const Exec& exec,
-                          AssetKind kind,
-                          const std::string& ownerId,
-                          const std::string& refTable,
-                          const std::string& refId,
-                          const std::string& url) {
-        if (url.empty() || url.size() > 2048) return;
-        if (refTable.empty() || refId.empty() || refId.size() > 128 || refTable.size() > 64) return;
-        if (ownerId.empty() || ownerId.size() > 128) return;
-        const std::string local = localRelativePath(url);
-        const bool localHit = !local.empty();
-        const std::string objectKey = localHit ? std::string() : objectKeyOf(url);
-        if (!localHit && objectKey.empty()) return;
-        const std::string storage = storageKindName(
-            localHit ? StorageKind::Local : StorageKind::Object);
-        const long long size = fileSizeOf(url);
-        const std::string mime = mimeForExtension(extensionOf(url));
-        const std::string kindName = assetKindName(kind);
-        {
-            drogon::orm::Result bound;
-            if (runOptionalInto(exec, bound,
-                "UPDATE media_assets SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
-                "deleted_at=NULL, purged_at=NULL, byte_size=$5::bigint, mime_type=$6, public_url=$10 "
-                "WHERE storage_kind=$7 AND local_path=$8 AND remote_public_id=$9 AND object_key=$11 "
-                "AND owner_id=$4 AND ref_table='' AND ref_id=''",
-                refTable, refId, kindName, ownerId, std::to_string(size), mime,
-                storage, local, "", url, objectKey)) {
-                if (!bound.empty()) return;
-            }
-        }
-        runOptional(exec,
-            "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
-            "SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::bigint,$11 "
-            "WHERE NOT EXISTS ("
-            "  SELECT 1 FROM media_assets e "
-            "  WHERE e.storage_kind=$1 AND e.local_path=$2 AND e.remote_public_id=$3 AND e.object_key=$4 "
-            "    AND e.owner_id IS NOT NULL AND e.owner_id <> $6) "
-            "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
-            "deleted_at=NULL, purged_at=NULL, byte_size=COALESCE(NULLIF(EXCLUDED.byte_size,0), media_assets.byte_size), "
-            "mime_type=EXCLUDED.mime_type, public_url=EXCLUDED.public_url",
-            storage, local, "", objectKey, url, ownerId, kindName,
-            refTable, refId, std::to_string(size), mime);
-    }
-
-    // Batched variant of attachUrl().
+    // Batched attach (the former per-URL attachUrl() was removed: zero
+    // callers, and its two-statements-per-URL shape held transactions open).
     //
     // attachUrl() issues two statements per media URL. A product with twelve
     // images therefore performed up to thirty round-trips to PostgreSQL while
@@ -193,6 +148,14 @@ public:
         std::string batch;
         batch.reserve(urls.size() * 160 + 2);
         batch.push_back('[');
+        const auto quoted = [](const std::string& s) {
+            std::string o;
+            o.reserve(s.size() + 2);
+            o.push_back('"');
+            ::utils::detail::appendEscaped(o, s.data(), s.size());
+            o.push_back('"');
+            return o;
+        };
         bool first = true;
         std::unordered_set<std::string> seenKeys;
         for (const auto& url : urls) {
@@ -210,19 +173,19 @@ public:
             if (!first) batch.push_back(',');
             first = false;
             batch += "{\"storage_kind\":";
-            batch += ::utils::jsonString(Json::Value(storage));
+            batch += quoted(storage);
             batch += ",\"local_path\":";
-            batch += ::utils::jsonString(Json::Value(local));
+            batch += quoted(local);
             batch += ",\"remote_public_id\":";
-            batch += ::utils::jsonString(Json::Value(""));
+            batch += quoted("");
             batch += ",\"object_key\":";
-            batch += ::utils::jsonString(Json::Value(objectKey));
+            batch += quoted(objectKey);
             batch += ",\"public_url\":";
-            batch += ::utils::jsonString(Json::Value(url));
+            batch += quoted(url);
             batch += ",\"byte_size\":";
             batch += std::to_string(size < 0 ? 0 : size);
             batch += ",\"mime_type\":";
-            batch += ::utils::jsonString(Json::Value(mime));
+            batch += quoted(mime);
             batch += "}";
         }
         batch.push_back(']');

@@ -29,6 +29,9 @@ data class UserDto(
     @Json(name = "cover_uri") val coverUri: String = "",
     @Json(name = "auth_provider") val authProvider: String = "",
     @Json(name = "is_google_account") val isGoogleAccount: Boolean = false,
+    @Json(name = "is_verified") val isVerified: Boolean = false,
+    @Json(name = "has_subscription") val hasSubscription: Boolean = false,
+    @Json(name = "is_banned") val isBanned: Boolean = false,
     @Json(name = "account_type") val accountType: String = "personal",
     @Json(name = "store_description") val storeDescription: String = "",
     @Json(name = "store_address") val storeAddress: String = ""
@@ -64,11 +67,6 @@ data class GoogleLoginRequestDto(
     @Json(name = "email") val email: String = "",
     @Json(name = "name") val name: String = "",
     @Json(name = "avatar") val avatar: String = ""
-)
-
-@JsonClass(generateAdapter = true)
-data class FacebookLoginRequestDto(
-    @Json(name = "access_token") val access_token: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -136,9 +134,11 @@ data class CallStatusResponseDto(
     @Json(name = "status") val status: String = ""
 )
 
+// GET /auth/me returns {"user": {...}} only (no token fields by design);
+// typing it as LoginResponseDto invited accidental token reliance.
 @JsonClass(generateAdapter = true)
-data class CallsHistoryResponseDto(
-    @Json(name = "calls") val calls: List<CallDto> = emptyList()
+data class MeResponseDto(
+    @Json(name = "user") val user: UserDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -171,7 +171,12 @@ data class PasswordResetRequestDto(
 @JsonClass(generateAdapter = true)
 data class PasswordResetResponseDto(
     @Json(name = "message") val message: String = "",
-    @Json(name = "code") val code: String = ""
+    @Json(name = "code") val code: String = "",
+    // verify-reset-code returns {valid:true}; reset-password returns
+    // {message, ok:true}. Without these the verify step was indistinguishable
+    // from a failed call (message/code both empty).
+    @Json(name = "valid") val valid: Boolean = false,
+    @Json(name = "ok") val ok: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -210,12 +215,6 @@ data class ActivateProfessionalModeResponseDto(
     @Json(name = "user") val user: UserDto? = null
 )
 
-@JsonClass(generateAdapter = true)
-data class SubscriptionStatusDto(
-    @Json(name = "premium") val premium: Boolean = false,
-    @Json(name = "plan") val plan: String = "",
-    @Json(name = "expires_at") val expires_at: String = ""
-)
 interface AuthApiService {
     @POST("api/v1/auth/login")
     suspend fun login(@Body request: LoginRequestDto): Response<LoginResponseDto>
@@ -223,12 +222,10 @@ interface AuthApiService {
     suspend fun register(@Body request: RegisterRequestDto): Response<RegisterResponseDto>
     @POST("api/v1/auth/google-login")
     suspend fun googleLogin(@Body request: GoogleLoginRequestDto): Response<LoginResponseDto>
-    @POST("api/v1/auth/facebook-login")
-    suspend fun facebookLogin(@Body request: FacebookLoginRequestDto): Response<LoginResponseDto>
     @POST("api/v1/auth/firebase-login")
     suspend fun firebaseLogin(@Body request: FirebaseLoginRequestDto): Response<LoginResponseDto>
     @GET("api/v1/auth/me")
-    suspend fun getMe(@Header("Authorization") auth: String): Response<LoginResponseDto>
+    suspend fun getMe(@Header("Authorization") auth: String): Response<MeResponseDto>
     @POST("api/v1/auth/professional-mode")
     suspend fun activateProfessionalMode(@Body request: ActivateProfessionalModeRequestDto): Response<ActivateProfessionalModeResponseDto>
     @PUT("api/v1/auth/profile")
@@ -254,8 +251,6 @@ interface AuthApiService {
     suspend fun respondCall(@Path("id") callId: Long, @Body request: CallRespondRequestDto): Response<CallStatusResponseDto>
     @POST("api/v1/calls/{id}/end")
     suspend fun endCall(@Path("id") callId: Long): Response<CallStatusResponseDto>
-    @GET("api/v1/calls/history")
-    suspend fun callHistory(): Response<CallsHistoryResponseDto>
     @POST("api/v1/auth/refresh")
     suspend fun refreshToken(@Body request: RefreshTokenRequestDto): Response<RefreshTokenResponseDto>
     @POST("api/v1/auth/request-password-reset")

@@ -1,4 +1,4 @@
-﻿package com.example.ui.components
+package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -244,26 +244,6 @@ fun GsIconButton(
                 )
             }
         }
-    }
-}
-@Composable
-fun GsFab(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    icon: ImageVector,
-    contentDescription: String,
-    containerColor: Color = Brand,
-    contentColor: Color = Color.White,
-    shape: Shape = RoundedCornerShape(16.dp)
-) {
-    FloatingActionButton(
-        onClick = onClick,
-        modifier = modifier,
-        containerColor = containerColor,
-        contentColor = contentColor,
-        shape = shape
-    ) {
-        Icon(imageVector = icon, contentDescription = contentDescription, modifier = Modifier.size(24.dp))
     }
 }
 @OptIn(ExperimentalMaterial3Api::class)

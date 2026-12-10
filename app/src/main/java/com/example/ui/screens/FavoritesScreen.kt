@@ -44,11 +44,8 @@ fun FavoritesScreen(
     val favoriteProducts by viewModel.favoriteProducts.collectAsStateWithLifecycle()
     val savedReels by viewModel.savedReels.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableIntStateOf(0) }
-    var shimmerDone by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(500)
-        shimmerDone = true
-    }
+    // No artificial skeleton delay: show empty state directly once the
+    // (local Room) lists emit empty; data is local so this is near-instant.
     val tabs = listOf(
         Localization.getString("products", lang),
         Localization.getString("reels", lang)
@@ -107,9 +104,7 @@ fun FavoritesScreen(
         }
         when (selectedTab) {
             0 -> {
-                if (!shimmerDone) {
-                    FavoritesSkeleton()
-                } else if (favoriteProducts.isEmpty()) {
+                if (favoriteProducts.isEmpty()) {
                     EmptyFavoritesState(
                         icon = Icons.Outlined.FavoriteBorder,
                         message = Localization.getString("no_favorites", lang)
@@ -131,9 +126,7 @@ fun FavoritesScreen(
                 }
             }
             1 -> {
-                if (!shimmerDone) {
-                    FavoritesSkeleton()
-                } else if (savedReels.isEmpty()) {
+                if (savedReels.isEmpty()) {
                     EmptyFavoritesState(
                         icon = Icons.Outlined.BookmarkBorder,
                         message = Localization.getString("no_saved_reels", lang)
@@ -179,7 +172,7 @@ private fun FavoriteProductCard(
             horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)
         ) {
             AsyncImage(
-                model = product.logoUri,
+                model = rememberThumbRequest(product.logoUri, 240),
                 contentDescription = product.title,
                 modifier = Modifier
                     .size(70.dp)
@@ -196,7 +189,7 @@ private fun FavoriteProductCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${product.price} ${product.currency}",
+                    text = formatPrice(product.price, product.currency),
                     style = MaterialTheme.typography.bodyMedium,
                     color = BrandLight,
                     fontWeight = FontWeight.Bold
@@ -250,7 +243,7 @@ private fun SavedReelCard(
             ) {
                 if (reel.thumbnailUri.isNotBlank()) {
                     AsyncImage(
-                        model = reel.thumbnailUri,
+                        model = rememberThumbRequest(reel.thumbnailUri, 240),
                         contentDescription = reel.description,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -325,62 +318,6 @@ private fun SavedReelCard(
                     tint = BrandLight,
                     modifier = Modifier.size(22.dp)
                 )
-            }
-        }
-    }
-}
-@Composable
-private fun FavoritesSkeleton() {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(AppSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
-    ) {
-        items(5) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(AppRadius.lg),
-                colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(AppSpacing.md),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(70.dp)
-                            .clip(RoundedCornerShape(AppRadius.md))
-                            .shimmerEffect()
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.7f)
-                                .height(14.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .shimmerEffect()
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.4f)
-                                .height(12.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .shimmerEffect()
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.3f)
-                                .height(10.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .shimmerEffect()
-                        )
-                    }
-                }
             }
         }
     }

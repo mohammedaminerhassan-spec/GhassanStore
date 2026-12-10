@@ -1,6 +1,5 @@
 #pragma once
 #include <drogon/HttpResponse.h>
-#include <json/json.h>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -143,116 +142,9 @@ inline void appendInteger(std::string &out, T v)
     else
         appendNumber(out, static_cast<double>(v));
 }
-inline void appendAny(std::string &out, const Json::Value &v)
-{
-    switch (v.type())
-    {
-        case Json::nullValue:
-            out.append("null", 4);
-            return;
-        case Json::stringValue:
-        {
-            const char *s = v.asCString();
-            appendEscaped(out, s, std::strlen(s));
-            return;
-        }
-        case Json::booleanValue:
-            if (v.asBool())
-                out.append("true", 4);
-            else
-                out.append("false", 5);
-            return;
-        case Json::intValue:
-            appendInteger<decltype(v.asLargestInt())>(out, v.asLargestInt());
-            return;
-        case Json::uintValue:
-            appendInteger<decltype(v.asLargestUInt())>(out, v.asLargestUInt());
-            return;
-        case Json::realValue:
-            appendNumber(out, v.asDouble());
-            return;
-        case Json::arrayValue:
-        {
-            out.push_back('[');
-            auto it = v.begin();
-            auto end = v.end();
-            if (it != end)
-            {
-                appendAny(out, *it);
-                ++it;
-                while (it != end)
-                {
-                    out.push_back(',');
-                    appendAny(out, *it);
-                    ++it;
-                }
-            }
-            out.push_back(']');
-            return;
-        }
-        case Json::objectValue:
-        {
-            out.push_back('{');
-            auto it = v.begin();
-            auto end = v.end();
-            if (it != end)
-            {
-                char const *nameEnd = nullptr;
-                char const *name = it.memberName(&nameEnd);
-                appendEscaped(out, name, static_cast<size_t>(nameEnd - name));
-                out.push_back(':');
-                appendAny(out, *it);
-                ++it;
-                while (it != end)
-                {
-                    out.push_back(',');
-                    nameEnd = nullptr;
-                    name = it.memberName(&nameEnd);
-                    appendEscaped(out, name, static_cast<size_t>(nameEnd - name));
-                    out.push_back(':');
-                    appendAny(out, *it);
-                    ++it;
-                }
-            }
-            out.push_back('}');
-            return;
-        }
-        default:
-            out.append("null", 4);
-            return;
-    }
 }
-}
-inline void appendJson(std::string &out, const Json::Value &v)
-{
-    detail::appendAny(out, v);
-}
-// Rough size estimate for a JSON value, used to size the output buffer up
-// front. Reserving 512 bytes for an object or an array forced the buffer to
-// be reallocated and copied a dozen times for a 50-item product page.
-inline std::size_t jsonSizeHint(const Json::Value &v)
-{
-    if (!v.isObject() && !v.isArray())
-        return 64;
-    const auto n = v.size();
-    if (n == 0)
-        return 256;
-    // ~128 bytes per element covers a typical product/reel/card object.
-    std::size_t hint = 256 + static_cast<std::size_t>(n) * 128;
-    if (hint > (4u * 1024u * 1024u))
-        hint = 4u * 1024u * 1024u;
-    return hint;
-}
-inline std::string jsonString(const Json::Value &v)
-{
-    std::string out;
-    out.reserve(jsonSizeHint(v));
-    detail::appendAny(out, v);
-    return out;
-}
-
 // Streaming JSON writer: builds the response body directly into one string
-// with NO Json::Value tree (no per-field std::string copies, no map nodes).
+// with no intermediate value tree (no per-field std::string copies, no map nodes).
 // This is the write-side counterpart of the simdjson request parser
 // (JsonIn/FastDoc): simdjson itself is parse-only, so outbound JSON is
 // produced here with the same table-driven escaping + to_chars numbers as
@@ -319,12 +211,6 @@ public:
         detail::appendInteger(out_, v);
         return *this;
     }
-    JsonBuilder &uinteger(unsigned long long v)
-    {
-        beforeValue();
-        detail::appendInteger(out_, v);
-        return *this;
-    }
     JsonBuilder &boolean(bool v)
     {
         beforeValue();
@@ -347,15 +233,18 @@ public:
     JsonBuilder &valueless(std::string_view json)
     {
         out_.append(json);
+        // A value was emitted for the pending key: clear afterKey so the
+        // next key()/beforeValue() emits the separating comma. Leaving it
+        // set made rawField() followed by any other field produce invalid
+        // JSON (missing comma) at Conversion/Conversation/Ai/ChatWs sites.
+        if (!stack_.empty() && stack_.back().isObj) stack_.back().afterKey = false;
         return *this;
     }
     // Named field shortcuts (object context).
     JsonBuilder &strField(std::string_view k, std::string_view v) { key(k); return str(v); }
     JsonBuilder &intField(std::string_view k, long long v) { key(k); return integer(v); }
-    JsonBuilder &uintField(std::string_view k, unsigned long long v) { key(k); return uinteger(v); }
     JsonBuilder &numField(std::string_view k, double v) { key(k); return num(v); }
     JsonBuilder &boolField(std::string_view k, bool v) { key(k); return boolean(v); }
-    JsonBuilder &nullField(std::string_view k) { key(k); return nullval(); }
     JsonBuilder &rawField(std::string_view k, std::string_view json) { key(k); return valueless(json); }
 
     const std::string &str() const { return out_; }
@@ -384,120 +273,6 @@ private:
     std::string out_;
     std::vector<Ctx> stack_;
 };
-inline int asIntClamped(const Json::Value &v, int fallback, int lo, int hi)
-{
-    if (v.isNull() || !v.isNumeric())
-        return fallback;
-    double d = v.asDouble();
-    if (!(d >= static_cast<double>(lo)))
-        return fallback;
-    if (d >= static_cast<double>(hi))
-        return hi;
-    if (d <= static_cast<double>(lo))
-        return lo;
-    return static_cast<int>(d);
-}
-inline int asIntStrict(const Json::Value &v, int fallback, int lo, int hi, bool &valid)
-{
-    valid = true;
-    if (v.isNull())
-        return fallback;
-    if (!v.isNumeric())
-    {
-        valid = false;
-        return fallback;
-    }
-    const double d = v.asDouble();
-    if (!std::isfinite(d))
-    {
-        valid = false;
-        return fallback;
-    }
-    if (d >= static_cast<double>(hi))
-        return hi;
-    if (d <= static_cast<double>(lo))
-        return lo;
-    return static_cast<int>(d);
-}
-inline long long asInt64Clamped(const Json::Value &v, long long fallback, long long lo, long long hi)
-{
-    if (v.isNull() || !v.isNumeric())
-        return fallback;
-    if (v.isIntegral())
-    {
-        const auto n = v.asLargestInt();
-        if (n < lo)
-            return lo;
-        if (n > hi)
-            return hi;
-        return static_cast<long long>(n);
-    }
-    double d = v.asDouble();
-    if (!(d >= static_cast<double>(lo)))
-        return fallback;
-    if (d >= static_cast<double>(hi))
-        return hi;
-    if (d <= static_cast<double>(lo))
-        return lo;
-    return static_cast<long long>(d);
-}
-inline long long asInt64Strict(const Json::Value &v, long long fallback, long long lo, long long hi,
-                               bool &valid)
-{
-    valid = true;
-    if (v.isNull())
-        return fallback;
-    if (!v.isNumeric())
-    {
-        valid = false;
-        return fallback;
-    }
-    if (v.isIntegral())
-    {
-        const auto n = v.asLargestInt();
-        return n < lo ? lo : (n > hi ? hi : static_cast<long long>(n));
-    }
-    const double d = v.asDouble();
-    if (!std::isfinite(d))
-    {
-        valid = false;
-        return fallback;
-    }
-    if (d >= static_cast<double>(hi))
-        return hi;
-    if (d <= static_cast<double>(lo))
-        return lo;
-    return static_cast<long long>(d);
-}
-inline long long asInt64Exact(const Json::Value &v, long long fallback, long long lo, long long hi,
-                              bool &valid)
-{
-    valid = true;
-    if (v.isNull())
-        return fallback;
-    if (!v.isNumeric())
-    {
-        valid = false;
-        return fallback;
-    }
-    if (v.isIntegral())
-    {
-        const auto n = v.asLargestInt();
-        if (n < lo || n > hi)
-        {
-            valid = false;
-            return fallback;
-        }
-        return static_cast<long long>(n);
-    }
-    const double d = v.asDouble();
-    if (!std::isfinite(d) || d < static_cast<double>(lo) || d > static_cast<double>(hi))
-    {
-        valid = false;
-        return fallback;
-    }
-    return static_cast<long long>(d);
-}
 inline void setContentType(const drogon::HttpResponsePtr &resp, const std::string &mime)
 {
     resp->removeHeader("content-type");
@@ -506,16 +281,6 @@ inline void setContentType(const drogon::HttpResponsePtr &resp, const std::strin
 inline void markJson(const drogon::HttpResponsePtr &resp)
 {
     setContentType(resp, "application/json");
-}
-inline drogon::HttpResponsePtr jsonResponse(const Json::Value &v)
-{
-    std::string body;
-    body.reserve(jsonSizeHint(v));
-    detail::appendAny(body, v);
-    auto resp = drogon::HttpResponse::newHttpResponse();
-    resp->setBody(std::move(body));
-    markJson(resp);
-    return resp;
 }
 // Streaming-builder counterpart: body is already serialized JSON text.
 inline drogon::HttpResponsePtr jsonResponseStr(std::string body)
@@ -529,7 +294,7 @@ inline drogon::HttpResponsePtr jsonResponse(JsonBuilder &&b)
 {
     return jsonResponseStr(b.take());
 }
-// {"error":"..."} response without building a Json::Value tree.
+// {"error":"..."} response without building a value tree.
 inline drogon::HttpResponsePtr jsonError(std::string_view msg)
 {
     JsonBuilder b;

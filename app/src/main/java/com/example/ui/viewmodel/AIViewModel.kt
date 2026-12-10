@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import com.example.ui.state.userErrorString
 @HiltViewModel
 class AIViewModel @Inject constructor(
     application: Application,
@@ -74,159 +75,6 @@ class AIViewModel @Inject constructor(
     val isGettingPrice: StateFlow<Boolean> = _isGettingPrice.asStateFlow()
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
-    fun analyzeProduct(product: ProductEntity) {
-        _isAnalyzing.value = true
-        _error.value = null
-        viewModelScope.launch {
-            try {
-                val result = analyzeProductUseCase(product)
-                result.onSuccess { _analysisResult.value = it }
-                    .onFailure { _error.value = it.message }
-            } finally {
-                _isAnalyzing.value = false
-            }
-        }
-    }
-    fun moderateContent(title: String, category: String, description: String, videoUrl: String?) {
-        _isModerating.value = true
-        viewModelScope.launch {
-            try {
-                when (val result = moderateContentUseCase(title, category, description, videoUrl)) {
-                    is AppResult.Success -> _moderationResult.value = result.data
-                    is AppResult.Error -> _error.value = result.error.message
-                    else -> {}
-                }
-            } finally {
-                _isModerating.value = false
-            }
-        }
-    }
-    fun analyzeReelVideo(videoUrl: String, title: String, description: String) {
-        _isModerating.value = true
-        viewModelScope.launch {
-            try {
-                when (val result = analyzeReelVideoUseCase(videoUrl, title, description)) {
-                    is AppResult.Success -> _moderationResult.value = result.data
-                    is AppResult.Error -> _error.value = result.error.message
-                    else -> {}
-                }
-            } finally {
-                _isModerating.value = false
-            }
-        }
-    }
-    fun analyzeProductImages(imageUrls: List<String>, title: String, description: String) {
-        _isModerating.value = true
-        viewModelScope.launch {
-            try {
-                when (val result = analyzeProductImagesUseCase(imageUrls, title, description)) {
-                    is AppResult.Success -> _moderationResult.value = result.data
-                    is AppResult.Error -> _error.value = result.error.message
-                    else -> {}
-                }
-            } finally {
-                _isModerating.value = false
-            }
-        }
-    }
-    fun getRecommendations(userId: String) {
-        viewModelScope.launch {
-            val result = getRecommendationsUseCase(userId)
-            result.onSuccess { feed ->
-                val products = feed.sections.flatMap { section ->
-                    section.items.map { item ->
-                        ProductEntity(
-                            id = item.productId,
-                            title = item.title,
-                            description = item.reasonLabel,
-                            category = item.category,
-                            quantity = 0,
-                            price = item.price,
-                            currency = item.currency,
-                            logoUri = item.logoUri,
-                            imagesUris = "",
-                            reelsUri = "",
-                            merchantId = "",
-                            merchantName = item.merchantName,
-                            merchantPhone = ""
-                        ).resolved()
-                    }
-                }
-                _recommendations.value = products
-            }.onFailure { _error.value = it.message }
-        }
-    }
-    fun semanticSearch(query: String, category: String? = null) {
-        if (query.isBlank()) return
-        _isSearching.value = true
-        viewModelScope.launch {
-            try {
-                val request = SemanticSearchRequest(query = query, categoryFilter = category)
-                val result = semanticSearchUseCase(request)
-                result.onSuccess { searchResult ->
-                    val products = searchResult.results.map { hit ->
-                        ProductEntity(
-                            id = hit.productId,
-                            title = hit.title,
-                            description = hit.description,
-                            category = hit.category,
-                            quantity = 0,
-                            price = hit.price,
-                            currency = hit.currency,
-                            logoUri = hit.logoUri,
-                            imagesUris = "",
-                            reelsUri = "",
-                            merchantId = "",
-                            merchantName = hit.merchantName,
-                            merchantPhone = ""
-                        ).resolved()
-                    }
-                    _searchResults.value = products
-                }.onFailure { _error.value = it.message }
-            } finally {
-                _isSearching.value = false
-            }
-        }
-    }
-    fun rankFeed() {
-        viewModelScope.launch {
-            val products = shopRepository.getAllProducts().first()
-            val result = rankProductFeedUseCase(products)
-            result.onFailure { _error.value = it.message }
-        }
-    }
-    fun getMarketplaceAnalytics(type: String = "WEEKLY") {
-        _isLoadingAnalytics.value = true
-        viewModelScope.launch {
-            try {
-                val reportType = when (type) {
-                    "DAILY" -> ReportType.DAILY
-                    "WEEKLY" -> ReportType.WEEKLY
-                    "MONTHLY" -> ReportType.MONTHLY
-                    else -> ReportType.WEEKLY
-                }
-                val result = getMarketplaceAnalyticsUseCase(reportType)
-                result.onSuccess { report ->
-                    // Store the real report, not a placeholder string.
-                    _analyticsReport.value = report.toString()
-                }.onFailure { _error.value = it.message }
-            } finally {
-                _isLoadingAnalytics.value = false
-            }
-        }
-    }
-    fun generateSmartNotification(userId: String) {
-        viewModelScope.launch {
-            generateSmartNotificationUseCase(userId)
-        }
-    }
-    fun analyzeImage(imageUrl: String) {
-        viewModelScope.launch {
-            val uri = Uri.parse(imageUrl)
-            val result = analyzeImageUseCase(uri)
-            result.onFailure { _error.value = it.message }
-        }
-    }
     fun sendCoachMessage(
         message: String,
         merchantName: String,
@@ -265,7 +113,7 @@ class AIViewModel @Inject constructor(
                 )
                 val responseText = when (response) {
                     is AppResult.Success -> response.data
-                    is AppResult.Error -> "عذراً، حدث خطأ: ${response.error.message}"
+                    is AppResult.Error -> "عذراً، حدث خطأ. ${userErrorString(response.error)}"
                     is AppResult.Loading -> ""
                 }
                 val updatedHistory = _coachMessages.value.toMutableList()
@@ -292,7 +140,7 @@ class AIViewModel @Inject constructor(
                 )
                 _priceSuggestion.value = when (suggestion) {
                     is AppResult.Success -> suggestion.data
-                    is AppResult.Error -> "خطأ: ${suggestion.error.message}"
+                    is AppResult.Error -> userErrorString(suggestion.error)
                     is AppResult.Loading -> null
                 }
             } finally {

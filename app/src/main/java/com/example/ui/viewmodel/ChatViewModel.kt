@@ -276,11 +276,16 @@ class ChatViewModel @Inject constructor(
                 messageRepository.syncMessagesFromServer(conversationId, 100)
                 _isLoading.value = false
                 messageRepository.getMessages(conversationId).collect { msgs ->
-                    val fresh = msgs.sortedByDescending { it.timestamp }.map { msg ->
+                    // Snapshot myId once (SecureStorage read) instead of per
+                    // row, and sort/map/JSON-parse OFF the main thread:
+                    // Room re-emits the whole list on every insert.
+                    val resolvedMyId = myId
+                    val fresh = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        msgs.sortedByDescending { it.timestamp }.map { msg ->
                         com.example.data.websocket.ChatMessageDto(
                             id = msg.id,
                             senderId = msg.senderId,
-                            senderName = otherName(msg.senderId),
+                            senderName = if (msg.senderId == resolvedMyId) "أنا" else "—",
                             senderAvatar = "",
                             text = msg.messageText,
                             messageType = msg.messageType,
@@ -293,7 +298,7 @@ class ChatViewModel @Inject constructor(
                             conversationSeq = msg.conversationSeq,
                             isRead = msg.isRead,
                             createdAt = formatTime(msg.timestamp),
-                            isMine = msg.senderId == myId,
+                            isMine = msg.senderId == resolvedMyId,
                             product = if (msg.productJson.isNotBlank()) {
                                 try {
                                     val p = org.json.JSONObject(msg.productJson)
@@ -327,7 +332,8 @@ class ChatViewModel @Inject constructor(
                                     } else null
                                 } catch (_: Exception) { null }
                             } else null
-                    )
+                        )
+                        }
                     }
                     val pending = _messages.value.filter { tmp ->
                         tmp.id.startsWith("temp_") && fresh.none { f ->
@@ -346,7 +352,7 @@ class ChatViewModel @Inject constructor(
             }
         }
     }
-    private val pendingIdempotencyKeys = java.util.concurrent.ConcurrentHashMap<String, String>()
+    // No in-memory key map: keys are derived deterministically below.
     /**
      * Mint ONE idempotency key per logical send and reuse it across retries.
      * MessagingStore previously generated a fresh UUID per attempt, so the
@@ -355,9 +361,14 @@ class ChatViewModel @Inject constructor(
      * produced a duplicate message in the database on retry.
      */
     private fun idempotencyKeyFor(conversationId: String, tempId: String): String =
-        pendingIdempotencyKeys.getOrPut("$conversationId:$tempId") { java.util.UUID.randomUUID().toString() }
+        // Deterministic per logical (optimistic) message: every retry of the
+        // same tempId derives the identical key without process-local state,
+        // so a ViewModel recreation mid-retry still dedupes server-side.
+        // (Process death discards the optimistic message itself; retyping is
+        // a new logical send by definition.)
+        java.util.UUID.nameUUIDFromBytes("$conversationId:$tempId".toByteArray(Charsets.UTF_8)).toString()
     private fun clearIdempotencyKey(conversationId: String, tempId: String) {
-        pendingIdempotencyKeys.remove("$conversationId:$tempId")
+        // Deterministic keys need no cleanup; kept for call-site symmetry.
     }
     fun sendTextMessage(conversationId: String, text: String) {
         val clean = text.trim()

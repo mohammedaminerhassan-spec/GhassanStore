@@ -57,18 +57,41 @@ object GeoUtils {
             .readTimeout(8, TimeUnit.SECONDS)
             .build()
     }
-    suspend fun reverseGeocode(lat: Double, lng: Double): String? = suspendCancellableCoroutine { cont ->
+    // ~0.001° (≈100m) grid cache: location shares/picks repeat the same
+    // coordinates across screens; uncached, each was a Nominatim HTTP call
+    // (also their 1 req/s usage policy). Nulls are cached too (sentinel
+    // key presence distinguishes "looked up, failed" from "not looked up").
+    private val geocodeCache = java.util.concurrent.ConcurrentHashMap<String, String?>()
+    private fun geocodeKey(lat: Double, lng: Double): String =
+        "${kotlin.math.round(lat * 1000.0).toLong()}:${kotlin.math.round(lng * 1000.0).toLong()}"
+    suspend fun reverseGeocode(lat: Double, lng: Double): String? {
+        val key = geocodeKey(lat, lng)
+        if (geocodeCache.containsKey(key)) return geocodeCache[key]
+        val result = reverseGeocodeUncached(lat, lng)
+        if (geocodeCache.size > 256) geocodeCache.clear()
+        geocodeCache[key] = result
+        return result
+    }
+    private suspend fun reverseGeocodeUncached(lat: Double, lng: Double): String? = suspendCancellableCoroutine { cont ->
+        fun resumeUnlessCancelled(value: String?) {
+            if (cont.isActive) cont.resume(value)
+        }
         try {
             val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lng&accept-language=ar,fr&zoom=18"
             val request = Request.Builder().url(url).header("User-Agent", "GhassanStoreApp/1.0").build()
-            httpClient.newCall(request).enqueue(object : okhttp3.Callback {
+            val call = httpClient.newCall(request)
+            // Cancellation wiring: abandoning the coroutine cancels the HTTP
+            // call instead of letting it run (and resume into a dead
+            // continuation, which throws) up to the 8s timeout.
+            cont.invokeOnCancellation { try { call.cancel() } catch (_: Exception) {} }
+            call.enqueue(object : okhttp3.Callback {
                 override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
-                    cont.resume(null)
+                    resumeUnlessCancelled(null)
                 }
                 override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                     response.use {
                         if (!response.isSuccessful) {
-                            cont.resume(null)
+                            resumeUnlessCancelled(null)
                             return
                         }
                         try {
@@ -87,15 +110,15 @@ object GeoUtils {
                                 if (!city.isNullOrBlank()) add(city)
                                 if (!displayName.isNullOrBlank()) add(displayName)
                             }.distinct().joinToString("، ")
-                            cont.resume(result.ifBlank { null })
+                            resumeUnlessCancelled(result.ifBlank { null })
                         } catch (e: Exception) {
-                            cont.resume(null)
+                            resumeUnlessCancelled(null)
                         }
                     }
                 }
             })
         } catch (e: Exception) {
-            cont.resume(null)
+            resumeUnlessCancelled(null)
         }
     }
     fun hasLocationPermission(context: Context): Boolean {
@@ -110,16 +133,19 @@ object GeoUtils {
     suspend fun getCurrentLocation(context: Context): Location? {
         if (!hasLocationPermission(context)) return null
         return suspendCancellableCoroutine { cont ->
+            fun resumeUnlessCancelled(value: Location?) {
+                if (cont.isActive) cont.resume(value)
+            }
             try {
                 val client: FusedLocationProviderClient =
                     LocationServices.getFusedLocationProviderClient(context)
                 client.lastLocation
-                    .addOnSuccessListener { location: Location? -> cont.resume(location) }
-                    .addOnFailureListener { cont.resume(null) }
+                    .addOnSuccessListener { location: Location? -> resumeUnlessCancelled(location) }
+                    .addOnFailureListener { resumeUnlessCancelled(null) }
             } catch (_: SecurityException) {
-                cont.resume(null)
+                resumeUnlessCancelled(null)
             } catch (_: Exception) {
-                cont.resume(null)
+                resumeUnlessCancelled(null)
             }
         }
     }

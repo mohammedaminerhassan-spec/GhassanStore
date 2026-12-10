@@ -8,8 +8,8 @@
 #include "../utils/MediaCleanup.h"
 #include "../utils/JwtUtil.h"
 #include "../utils/Cache.h"
-#include <json/json.h>
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <vector>
 #include <unordered_map>
@@ -22,11 +22,6 @@
 #include "../utils/TextUtil.h"
 using namespace drogon;
 namespace {
-bool requireAuth(const HttpRequestPtr& req) {
-    std::string auth = req->getHeader("Authorization");
-    if (auth.rfind("Bearer ", 0) != 0 || !g_jwt) return false;
-    return !g_jwt->verifyAccessToken(auth.substr(7)).empty();
-}
 std::string userIdOf(const HttpRequestPtr& req) {
     std::string auth = req->getHeader("Authorization");
     if (auth.rfind("Bearer ", 0) != 0 || !g_jwt) return {};
@@ -41,10 +36,9 @@ public:
         std::lock_guard<std::mutex> lk(mtx_);
         if (counts_.size() >= 50000) {
             purgeLocked(day);
-            if (counts_.size() >= 50000)
-                counts_.erase(counts_.begin(),
-                              std::next(counts_.begin(),
-                                        static_cast<long>(counts_.size() / 4)));
+            // Fail closed when still full: erasing live counters let a flood
+            // of distinct users reset everyone's quota.
+            if (counts_.size() >= 50000) return false;
         }
         auto& e = counts_[userId];
         if (e.day != day) { e.day = day; e.n = 0; }
@@ -67,12 +61,17 @@ private:
 // from inside an offload callback, where the argument is a temporary built
 // from the worker's lambda. A non-const lvalue reference cannot bind to
 // that temporary, which is what broke the build.
-bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)> cb,
+bool aiQuotaAllow(const std::string& uid, std::function<void(const HttpResponsePtr&)> cb,
                   int cap = 200, const std::string& endpoint = "chat") {
     static AiQuota quota;
     long long n = 0;
-    const std::string uid = userIdOf(req);
-    if (!uid.empty() && !::utils::callerActive(uid)) {
+    if (uid.empty()) {
+        auto r = ::utils::jsonError("unauthorized");
+        r->setStatusCode(k401Unauthorized);
+        cb(r);
+        return false;
+    }
+    if (!::utils::callerActive(uid)) {
         cb(::utils::accountSuspendedResponse());
         return false;
     }
@@ -95,15 +94,15 @@ bool aiQuotaAllow(const HttpRequestPtr& req, std::function<void(const HttpRespon
 }
 }
 void ModerationController::check(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    if (!requireAuth(req)) {
+    const std::string uid = userIdOf(req);
+    if (uid.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
-        [req](auto&& workerCb){ checkBlocking(req, std::move(workerCb)); },
+        [req, uid](auto&& workerCb){ checkBlocking(req, std::move(workerCb), uid); },
         std::move(cb), ::utils::Governor::Class::Heavy);
 }
-void ModerationController::checkBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    if (!aiQuotaAllow(req, cb, 60, "check")) return;
+void ModerationController::checkBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string uid) {
     std::string title = req->getParameter("title");
     std::string cat = req->getParameter("category");
     std::string desc = req->getParameter("description");
@@ -123,12 +122,12 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     if (title.size() > 500) title = ::utils::truncateUtf8(title, 500);
     if (cat.size() > 200) cat = ::utils::truncateUtf8(cat, 200);
     if (desc.size() > 4000) desc = ::utils::truncateUtf8(desc, 4000);
+    if (!aiQuotaAllow(uid, cb, 60, "check")) return;
     if (!g_ai) {
         auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
         cb(r); return;
     }
-    services::ModerationResult r;
-    if (g_ai) r = g_ai->moderate(title, cat, desc, lang);
+    auto r = g_ai->moderate(title, cat, desc, lang);
     ::utils::JsonBuilder out;
     out.beginObj().boolField("evaluated", !r.providerFailed);
     if (r.providerFailed) {
@@ -143,15 +142,15 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     cb(::utils::jsonResponse(std::move(out)));
 }
 void ModerationController::salesCoach(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    if (!requireAuth(req)) {
+    const std::string uid = userIdOf(req);
+    if (uid.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(),
-        [req](auto&& workerCb){ salesCoachBlocking(req, std::move(workerCb)); },
+        [req, uid](auto&& workerCb){ salesCoachBlocking(req, std::move(workerCb), uid); },
         std::move(cb), ::utils::Governor::Class::Heavy);
 }
-void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    if (!aiQuotaAllow(req, cb, 200, "chat")) return;
+void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string uid) {
     auto j = ::utils::JsonIn::parseBody(req);
     std::string merchant = j?(*j)["merchant_name"].asString():"";
     int products = j?::utils::asIntClamped((*j)["products_count"], 0, 0, 1000000000):0;
@@ -164,13 +163,17 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     if (merchant.size() > 200) merchant = ::utils::truncateUtf8(merchant, 200);
     if (msg.size() > 4000) msg = ::utils::truncateUtf8(msg, 4000);
     if (language.size() > 60) language = ::utils::truncateUtf8(language, 60);
+    if (msg.empty()) {
+        auto r = ::utils::jsonError("message_required"); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    if (!aiQuotaAllow(uid, cb, 200, "chat")) return;
     ::utils::JsonBuilder aiHistB;
     aiHistB.beginArr();
     if (j && (*j).isMember("history") && (*j)["history"].isArray()) {
         const auto& h = (*j)["history"];
         const size_t start = h.size() > 12 ? h.size() - 12 : 0;
         for (size_t i = start; i < h.size(); ++i) {
-            const auto& turn = h[(Json::ArrayIndex)i];
+            const auto& turn = h[static_cast<int>(i)];
             std::string sender = turn.get("sender","user").asString();
             std::string content = turn.get("message","").asString();
             if (content.size() > 1000) content = ::utils::truncateUtf8(content, 1000);
@@ -195,8 +198,8 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
         if (!arr.isArray()) return;
         std::string s = std::string(" ") + label + ":";
         int n = 0;
-        for (Json::ArrayIndex i = 0; i < arr.size() && n < maxItems; ++i) {
-            const auto& it = arr[i];
+        for (std::size_t i = 0; i < arr.size() && n < maxItems; ++i) {
+            const auto& it = arr[static_cast<int>(i)];
             std::string t = it.get("title", it.get("description", "")).asString();
             if (t.empty()) continue;
             if (t.size() > 80) t = ::utils::truncateUtf8(t, 80);
@@ -223,8 +226,7 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     // Enrich AI context directly from PostgreSQL based on account_type
     // (professional_merchant vs personal_shopper) so the model reads live store/marketplace data.
     try {
-        const std::string uid = userIdOf(req);
-        auto db = g_db ? g_db : drogon::app().getDbClient();
+        auto db = ::utils::resolveDb();
         if (!uid.empty() && db) {
             auto ures = db->execSqlSync(
                 "SELECT name, COALESCE(account_type,'personal') AS account_type, "
@@ -241,39 +243,43 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
                     dbCtx += " | store_name=" + urow["name"].as<std::string>();
                     const std::string desc = urow["store_description"].as<std::string>();
                     const std::string addr = urow["store_address"].as<std::string>();
-                    if (!desc.empty()) dbCtx += " | store_desc=" + desc.substr(0, 200);
-                    if (!addr.empty()) dbCtx += " | store_addr=" + addr.substr(0, 120);
-                    auto prods = db->execSqlSync(
-                        "SELECT title, price, currency, category, quantity "
-                        "FROM products WHERE merchant_id=$1 AND is_deleted=false "
-                        "ORDER BY date_added DESC LIMIT 12", uid);
-                    if (!prods.empty()) {
-                        dbCtx += " | MyProducts:";
-                        for (const auto& pr : prods) {
-                            dbCtx += " [" + pr["title"].as<std::string>().substr(0, 50) + " "
-                                  + std::to_string(pr["price"].as<double>()) + pr["currency"].as<std::string>()
-                                  + " qty:" + std::to_string(pr["quantity"].as<int>()) + "]";
+                    if (!desc.empty()) dbCtx += " | store_desc=" + ::utils::truncateUtf8(desc, 200);
+                    if (!addr.empty()) dbCtx += " | store_addr=" + ::utils::truncateUtf8(addr, 120);
+                    // One round-trip for products + reels + order totals
+                    // (was three sequential queries on the aiPool thread).
+                    auto agg = db->execSqlSync(
+                        "SELECT "
+                        "(SELECT COALESCE(jsonb_agg(jsonb_build_object('title',title,'price',price,'currency',currency,'quantity',quantity) ORDER BY date_added DESC),'[]'::jsonb) FROM (SELECT title,price,currency,quantity,date_added FROM products WHERE merchant_id=$1 AND is_deleted=false ORDER BY date_added DESC LIMIT 12) s) AS prods_json, "
+                        "(SELECT COALESCE(jsonb_agg(jsonb_build_object('description',description,'views_count',views_count,'likes_count',likes_count) ORDER BY date_added DESC),'[]'::jsonb) FROM (SELECT description,views_count,likes_count,date_added FROM reels WHERE merchant_id=$1 AND is_deleted=false ORDER BY date_added DESC LIMIT 8) s) AS reels_json, "
+                        "(SELECT COUNT(*) FROM orders WHERE merchant_id=$1) AS cnt, "
+                        "(SELECT COALESCE(SUM(total_price),0) FROM orders WHERE merchant_id=$1) AS rev", uid);
+                    if (!agg.empty()) {
+                        const auto& arow = agg[0];
+                        if (const auto pj = ::utils::JsonIn::parse(arow["prods_json"].isNull() ? std::string{} : arow["prods_json"].as<std::string>()); pj && pj->isArray() && !pj->empty()) {
+                            dbCtx += " | MyProducts:";
+                            for (const auto& pr : *pj) {
+                                const std::string t = pr["title"].isString() ? ::utils::truncateUtf8(pr["title"].asString(), 50) : std::string{};
+                                const std::string cur = pr["currency"].isString() ? pr["currency"].asString() : std::string{};
+                                dbCtx += " [" + t + " "
+                                      + ::utils::centsToStr(std::llround(pr["price"].isNumeric() ? pr["price"].asDouble() * 100.0 : 0.0)) + cur
+                                      + " qty:" + std::to_string(pr["quantity"].isNumeric() ? pr["quantity"].asInt64() : 0) + "]";
+                            }
                         }
+                        if (const auto rj = ::utils::JsonIn::parse(arow["reels_json"].isNull() ? std::string{} : arow["reels_json"].as<std::string>()); rj && rj->isArray() && !rj->empty()) {
+                            dbCtx += " | MyReels:";
+                            for (const auto& rl : *rj) {
+                                const std::string d = rl["description"].isString() ? ::utils::truncateUtf8(rl["description"].asString(), 50) : std::string{};
+                                dbCtx += " [" + d
+                                      + " v:" + std::to_string(rl["views_count"].isNumeric() ? rl["views_count"].asInt64() : 0)
+                                      + " l:" + std::to_string(rl["likes_count"].isNumeric() ? rl["likes_count"].asInt64() : 0) + "]";
+                            }
+                        }
+                        long long cnt = 0;
+                        try { cnt = arow["cnt"].as<long long>(); } catch (...) {}
+                        double rev = 0.0;
+                        try { rev = arow["rev"].as<double>(); } catch (...) {}
+                        dbCtx += " | Orders:" + std::to_string(cnt) + " Rev:" + ::utils::centsToStr(std::llround(rev * 100.0));
                     }
-                    auto rls = db->execSqlSync(
-                        "SELECT description, views_count, likes_count FROM reels WHERE merchant_id=$1 AND is_deleted=false "
-                        "ORDER BY date_added DESC LIMIT 8", uid);
-                    if (!rls.empty()) {
-                        dbCtx += " | MyReels:";
-                        for (const auto& rl : rls) {
-                            dbCtx += " [" + rl["description"].as<std::string>().substr(0, 50)
-                                  + " v:" + std::to_string(rl["views_count"].as<long long>())
-                                  + " l:" + std::to_string(rl["likes_count"].as<int>()) + "]";
-                        }
-                    }
-                    try {
-                        auto ords = db->execSqlSync(
-                            "SELECT COUNT(*) AS cnt, COALESCE(SUM(total_price),0) AS rev FROM orders WHERE merchant_id=$1", uid);
-                        if (!ords.empty()) {
-                            dbCtx += " | Orders:" + std::to_string(ords[0]["cnt"].as<long long>())
-                                  + " Rev:" + std::to_string(ords[0]["rev"].as<double>());
-                        }
-                    } catch (...) {}
                 } else {
                     auto topProds = db->execSqlSync(
                         "SELECT title, price, currency, category, merchant_name "
@@ -282,9 +288,9 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
                     if (!topProds.empty()) {
                         dbCtx += " | MarketplaceProducts:";
                         for (const auto& pr : topProds) {
-                            dbCtx += " [" + pr["title"].as<std::string>().substr(0, 45)
-                                  + " " + std::to_string(pr["price"].as<double>()) + pr["currency"].as<std::string>()
-                                  + " by " + pr["merchant_name"].as<std::string>().substr(0, 30) + "]";
+                            dbCtx += " [" + ::utils::truncateUtf8(pr["title"].as<std::string>(), 45)
+                                  + " " + ::utils::centsToStr(std::llround(pr["price"].as<double>() * 100.0)) + pr["currency"].as<std::string>()
+                                  + " by " + ::utils::truncateUtf8(pr["merchant_name"].as<std::string>(), 30) + "]";
                         }
                     }
                 }
@@ -292,9 +298,10 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
                 storeCtx = dbCtx + " | " + storeCtx;
             }
         }
-    } catch (...) {}
-    if (msg.empty()) {
-        auto r = ::utils::jsonError("message_required"); r->setStatusCode(k400BadRequest); cb(r); return;
+    } catch (const std::exception& e) {
+        LOG_WARN << "salesCoach DB enrich failed: " << e.what();
+    } catch (...) {
+        LOG_WARN << "salesCoach DB enrich failed: unknown exception";
     }
     std::string reply;
     bool is_plan = false;
@@ -324,13 +331,13 @@ void ModerationController::moderateContentCompat(const HttpRequestPtr& req, std:
     check(req, std::move(cb));
 }
 void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    if (!requireAuth(req)) {
+    const std::string uid = userIdOf(req);
+    if (uid.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     // URL-based vision keeps image bytes out of backend RAM. Admission is heavy
     // because up to 12 images may require four provider calls.
-    ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [req](auto&& done) {
-        if (!aiQuotaAllow(req, done, 60, "analyze_images")) return;
+    ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [req, uid](auto&& done) {
         const auto j = ::utils::JsonIn::parseBody(req);
         if (!j || !j->isObject()) {
             auto r = ::utils::jsonError("invalid_json"); r->setStatusCode(k400BadRequest); done(r); return;
@@ -339,6 +346,8 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         std::string title = (*j).get("title", "").asString();
         std::string category = (*j).get("category", "").asString();
         std::string description = (*j).get("description", "").asString();
+        std::string lang = (*j).get("language", "ar").asString();
+        if (lang.empty() || lang.size() > 16) lang = "ar";
         if (title.size() > 500) title = ::utils::truncateUtf8(title, 500);
         if (category.size() > 200) category = ::utils::truncateUtf8(category, 200);
         if (description.size() > 4000) description = ::utils::truncateUtf8(description, 4000);
@@ -352,11 +361,11 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
             if (supplied.size() > 12) {
                 auto r = ::utils::jsonError("too_many_images"); r->setStatusCode(k413RequestEntityTooLarge); done(r); return;
             }
-            for (Json::ArrayIndex i = 0; i < supplied.size(); ++i) {
-                if (!supplied[i].isString()) {
+            for (std::size_t i = 0; i < supplied.size(); ++i) {
+                if (!supplied[static_cast<int>(i)].isString()) {
                     auto r = ::utils::jsonError("invalid_image_url"); r->setStatusCode(k400BadRequest); done(r); return;
                 }
-                std::string imageUrl = supplied[i].asString();
+                std::string imageUrl = supplied[static_cast<int>(i)].asString();
                 if (imageUrl.empty()) continue;
                 if (!::utils::MediaCleanup::isAllowedPublicMediaUrl(imageUrl, false)) {
                     auto r = ::utils::jsonError("invalid_image_url"); r->setStatusCode(k400BadRequest); done(r); return;
@@ -379,6 +388,18 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
             }
         }
 
+        // Charge per provider batch, not per request: up to 12 images make
+        // up to 4 Gemini vision calls below, and a 1-unit charge let one
+        // request buy four calls at the price of one (M-10). Text-only
+        // requests (no images) charge the single base unit.
+        {
+            const int units = imageUrls.empty()
+                ? 1
+                : static_cast<int>((imageUrls.size() + 2) / 3);
+            for (int u = 0; u < units; ++u) {
+                if (!aiQuotaAllow(uid, done, 60, "analyze_images")) return;
+            }
+        }
         if (!g_ai) {
             auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
             r->addHeader("Retry-After", "30"); done(r); return;
@@ -388,7 +409,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         // moderation. The client distinguishes this from a completed image scan
         // using image_count=0 and images_analyzed=false.
         if (imageUrls.empty()) {
-            const auto result = g_ai->moderate(title, category, description, "ar", 8L);
+            const auto result = g_ai->moderate(title, category, description, lang, 8L);
             if (result.providerFailed) {
                 auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
                 r->addHeader("Retry-After", "30"); done(r); return;
@@ -416,7 +437,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
             const std::size_t end = std::min(imageUrls.size(), start + 3);
             const std::vector<std::string> batch(imageUrls.begin() + static_cast<std::ptrdiff_t>(start),
                                                   imageUrls.begin() + static_cast<std::ptrdiff_t>(end));
-            const auto result = g_ai->moderateImages(batch, title, category, description, "ar", 8L);
+            const auto result = g_ai->moderateImages(batch, title, category, description, lang, 8L);
             if (result.providerFailed) {
                 auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
                 r->addHeader("Retry-After", "30"); done(r); return;
@@ -434,6 +455,8 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
                 if (std::find(seenViolations.begin(), seenViolations.end(), violation) != seenViolations.end()) continue;
                 seenViolations.push_back(violation);
             }
+            // First unsafe batch decides: remaining batches only burn quota.
+            if (!allSafe) break;
         }
 
         ::utils::JsonBuilder out;

@@ -16,6 +16,7 @@ AsyncWorker& WorkerPools::readPool() { static AsyncWorker readWorker; return rea
 AsyncWorker& WorkerPools::chatPool() { static AsyncWorker chatWorker; return chatWorker; }
 AsyncWorker& WorkerPools::notificationPool() { static AsyncWorker notificationWorker; return notificationWorker; }
 AsyncWorker& WorkerPools::mediaPool() { static AsyncWorker mediaWorker; return mediaWorker; }
+AsyncWorker& WorkerPools::verifyPool() { static AsyncWorker verifyWorker; return verifyWorker; }
 AsyncWorker& WorkerPools::webhookPool() { static AsyncWorker webhookWorker; return webhookWorker; }
 AsyncWorker& WorkerPools::moderationPool() { static AsyncWorker moderationWorker; return moderationWorker; }
 AsyncWorker& WorkerPools::aiPool() { static AsyncWorker aiWorker; return aiWorker; }
@@ -97,7 +98,7 @@ void WorkerPools::startAll() {
     // Reserve a small, explicit thread budget for the host. Each logical pool
     // retains one worker for isolation, while lower-priority queues give up extra
     // threads first when a small VM cannot support the configured totals.
-    const int totalBudget = std::max(18, static_cast<int>(effCores) * 5);
+    const int totalBudget = std::max(24, static_cast<int>(effCores) * 8);
     // The read pool is the only pool whose throughput is bounded by the
     // DATABASE connection pool: every cache miss performs a blocking
     // execSqlSync, so a read thread can only ever have one query in flight.
@@ -105,7 +106,7 @@ void WorkerPools::startAll() {
     // idle and the read path artificially serialised.
     const int dbSlots = dbConnSlots();
     const int readDefault = std::max(2, std::min(dbSlots, 8));
-    int t[15] = {
+    int t[16] = {
         envThreads("CPU_THREADS", 2, poolCeiling),
         envThreads("CRITICAL_THREADS", 3, poolCeiling),        envThreads("CALL_THREADS", 1, poolCeiling),
         envThreads("ADMIN_THREADS", 1, poolCeiling),
@@ -120,6 +121,7 @@ void WorkerPools::startAll() {
         envThreads("AUTH_THREADS", 1, poolCeiling),
         envThreads("ANALYTICS_THREADS", 1, poolCeiling),
         envThreads("METRICS_THREADS", 1, poolCeiling),
+        envThreads("VERIFY_THREADS", 1, poolCeiling),
     };
     // I/O-wait pools (notif/media/webhook/moderation/ai: indices 7,8,9,10,11)
     // spend their threads blocked on provider/DB HTTP, not burning CPU, so
@@ -128,20 +130,38 @@ void WorkerPools::startAll() {
     // on the 2-OCPU VM, serializing all Gemini/NVIDIA/FCM calls process-wide.
     t[7] = std::max(t[7], 2);   // notif
     t[8] = std::max(t[8], 2);   // media
+    t[9] = std::max(t[9], 1);   // webhook (floor: payment/call signaling)
     t[10] = std::max(t[10], 3); // moderation
     t[11] = std::max(t[11], 2); // ai
+    // Exempt pools are still bounded in aggregate: env misconfiguration must
+    // not be able to spawn 5x poolCeiling provider-waiting threads.
+    {
+        constexpr int kExemptIdx[] = {11, 10, 8, 7, 9, 15};
+        constexpr int kExemptFloor[] = {2, 3, 2, 2, 1, 1};
+        const int exemptCap = std::max(20, static_cast<int>(effCores) * 10);
+        int exemptTotal = t[7] + t[8] + t[9] + t[10] + t[11] + t[15];
+        for (int k = 0; k < 6 && exemptTotal > exemptCap; ++k) {
+            const int idx = kExemptIdx[k];
+            while (t[idx] > kExemptFloor[k] && exemptTotal > exemptCap) {
+                --t[idx];
+                --exemptTotal;
+            }
+        }
+    }
     // Keep one worker per logical queue and bound aggregate threads. Forcing
     // two in every pool created 30+ workers even on the 2-vCPU free VM.
     int total = 0;
-    for (int i = 0; i < 15; ++i) {
-        if (i == 7 || i == 8 || i == 9 || i == 10 || i == 11) continue;
+    for (int i = 0; i < 16; ++i) {
+        if (i == 7 || i == 8 || i == 9 || i == 10 || i == 11 || i == 15) continue;
         total += t[i];
     }
     if (total > totalBudget) {
         LOG_WARN << "[WorkerPools] worker thread total " << total
                  << " exceeds budget " << totalBudget << " for " << hw
                  << " cores; scaling low-priority pools first";
-        constexpr int kReductionOrder[] = {14, 13, 4, 3, 12, 2, 6, 0, 1, 5};
+        // Reduce low-priority pools first; protect cpu (PBKDF2 hashing would
+        // serialize at 1 thread) and read (DB-connection-bound) until last.
+        constexpr int kReductionOrder[] = {14, 13, 4, 3, 2, 6, 1, 12, 0, 5};
         while (total > totalBudget) {
             bool reduced = false;
             for (const int idx : kReductionOrder) {
@@ -163,22 +183,23 @@ void WorkerPools::startAll() {
              << " admin=" << t[3] << " health=" << t[4] << " read=" << t[5] << " chat=" << t[6]
              << " notif=" << t[7] << " media=" << t[8] << " webhook=" << t[9]
              << " moderation=" << t[10] << " ai=" << t[11] << " auth=" << t[12]
-             << " analytics=" << t[13] << " metrics=" << t[14]
+             << " analytics=" << t[13] << " metrics=" << t[14] << " verify=" << t[15]
              << " | fixed threads: drogon_io + heartbeat + metrics_collector + redis_subscriber";
     cpuPool().start(t[0], readCap("CPU_QUEUE_CAPACITY", 128, 16384));
     criticalPool().start(t[1], readCap("CRITICAL_QUEUE_CAPACITY", 128, 16384));
     callPool().start(t[2], readCap("CALL_QUEUE_CAPACITY", 32, 8192));
     adminPool().start(t[3], readCap("ADMIN_QUEUE_CAPACITY", 16, 4096));
     healthPool().start(t[4], readCap("HEALTH_QUEUE_CAPACITY", 8, 2048));
-    readPool().start(t[5], readCap("READ_QUEUE_CAPACITY", 128, 32768));
-    chatPool().start(t[6], readCap("CHAT_QUEUE_CAPACITY", 128, 16384));
-    notificationPool().start(t[7], readCap("NOTIF_QUEUE_CAPACITY", 128, 32768));
+    readPool().start(t[5], readCap("READ_QUEUE_CAPACITY", 128, 4096));
+    chatPool().start(t[6], readCap("CHAT_QUEUE_CAPACITY", 128, 8192));
+    notificationPool().start(t[7], readCap("NOTIF_QUEUE_CAPACITY", 128, 4096));
     mediaPool().start(t[8], readCap("MEDIA_QUEUE_CAPACITY", 16, 8192));
+    verifyPool().start(t[15], readCap("VERIFY_QUEUE_CAPACITY", 64, 4096));
     webhookPool().start(t[9], readCap("WEBHOOK_QUEUE_CAPACITY", 64, 8192));
     moderationPool().start(t[10], readCap("MODERATION_QUEUE_CAPACITY", 32, 8192));
     aiPool().start(t[11], readCap("AI_QUEUE_CAPACITY", 32, 8192));
     authPool().start(t[12], readCap("AUTH_QUEUE_CAPACITY", 32, 8192));
-    analyticsPool().start(t[13], readCap("ANALYTICS_QUEUE_CAPACITY", 64, 16384));
+    analyticsPool().start(t[13], readCap("ANALYTICS_QUEUE_CAPACITY", 64, 4096));
     metricsPool().start(t[14], readCap("METRICS_QUEUE_CAPACITY", 64, 8192));
 }
 void WorkerPools::stopAll() {
@@ -203,6 +224,7 @@ void WorkerPools::stopAll() {
     chatPool().stop(fastDl);
     notificationPool().stop(fastDl);
     mediaPool().stop(normalDl);
+    verifyPool().stop(normalDl);
     webhookPool().stop(fastDl);
     moderationPool().stop(normalDl);
     aiPool().stop(normalDl);

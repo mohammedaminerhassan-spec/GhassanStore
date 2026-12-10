@@ -49,8 +49,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContentManagementScreen(
-    productViewModel: ProductViewModel,
-    reelViewModel: ReelViewModel,
+    productViewModel: ProductViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
+    reelViewModel: ReelViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     onBack: () -> Unit,
     onNavigateToReelEditor: () -> Unit,
     initialOpenAddProduct: Boolean = false,
@@ -287,7 +287,7 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(product.title, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${product.price} ${product.currency}", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(formatPrice(product.price, product.currency), color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text("${product.category} · المخزون: ${product.quantity}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
                 if (!product.isVisible || product.moderationStatus != "approved") {
                     val statusLabel = when (product.moderationStatus) {

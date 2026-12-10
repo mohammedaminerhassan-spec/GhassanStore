@@ -124,6 +124,7 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
     queue("read", ::utils::WorkerPools::readPool().queueSize());
     queue("chat", ::utils::WorkerPools::chatPool().queueSize());
     queue("media", ::utils::WorkerPools::mediaPool().queueSize());
+    queue("verify", ::utils::WorkerPools::verifyPool().queueSize());
     queue("webhook", ::utils::WorkerPools::webhookPool().queueSize());
     queue("ai", ::utils::WorkerPools::aiPool().queueSize());
     queue("auth", ::utils::WorkerPools::authPool().queueSize());
@@ -203,9 +204,9 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
         line("# TYPE ghassanstore_governor_rejected_total counter");
         line("ghassanstore_governor_rejected_total " + std::to_string(g.rejected));
         static const char* kClassNames[] = {"light", "normal", "heavy", "bulk"};
+        line("# HELP ghassanstore_governor_in_flight Requests currently running, per class.");
+        line("# TYPE ghassanstore_governor_in_flight gauge");
         for (int i = 0; i < 4; ++i) {
-            line("# HELP ghassanstore_governor_in_flight Requests currently running, per class.");
-            line("# TYPE ghassanstore_governor_in_flight gauge");
             line("ghassanstore_governor_in_flight{class=\"" + std::string(kClassNames[i]) + "\"} " +
                  std::to_string(g.inFlight[i]));
         }
@@ -247,5 +248,5 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
     resp->addHeader("Cache-Control", "no-store");
     workerCb(resp);
         },
-        std::move(cb));
+        std::move(cb), ::utils::Governor::Class::Light);
 }

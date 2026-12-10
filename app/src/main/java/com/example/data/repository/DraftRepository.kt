@@ -69,16 +69,23 @@ class DraftRepository @Inject constructor(
         secureStorage.remove(StorageKeys.DRAFT_DESCRIPTION)
         secureStorage.remove(StorageKeys.DRAFT_CATEGORY_INDEX)
     }
-    fun flush() {
+    // Suspending flush: cancels the debounced write and persists NOW on IO,
+    // so callers that must not lose the draft (app backgrounding, submit)
+    // can await completion instead of racing the 400ms debounce + launch.
+    // (The previous flush() only launched another async write and returned.)
+    suspend fun flush() {
         persistJob?.cancel()
+        persistJob = null
         val snapshot = _draftState.value
-        persistJob = persistScope.launch {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 secureStorage.putString(StorageKeys.DRAFT_TITLE, snapshot.title)
                 secureStorage.putString(StorageKeys.DRAFT_PRICE, snapshot.price)
                 secureStorage.putString(StorageKeys.DRAFT_VIDEO_URL, snapshot.videoUrl)
                 secureStorage.putString(StorageKeys.DRAFT_DESCRIPTION, snapshot.description)
                 secureStorage.putInt(StorageKeys.DRAFT_CATEGORY_INDEX, snapshot.categoryIndex)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {}
         }
     }

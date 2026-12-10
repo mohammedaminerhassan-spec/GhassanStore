@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.example.ui.state.userErrorString
 @HiltViewModel
 class ReelViewModel @Inject constructor(
     application: Application,
@@ -52,7 +53,7 @@ class ReelViewModel @Inject constructor(
             reelRepository.getRecentVisibleReels(limit = 300)
                 .catch { e ->
                     // A Room/IO failure must not crash the app.
-                    _error.value = e.message
+                    _error.value = userErrorString(e)
                     _isLoading.value = false
                 }
                 .collect { reelList ->
@@ -68,7 +69,7 @@ class ReelViewModel @Inject constructor(
         merchantReelsJob = viewModelScope.launch {
             reelRepository.getRecentOwnerReelsByMerchant(merchantId, limit = 100)
                 .catch { e ->
-                    _error.value = e.message
+                    _error.value = userErrorString(e)
                     _isLoading.value = false
                 }
                 .collect { reelList ->
@@ -93,13 +94,13 @@ class ReelViewModel @Inject constructor(
                 val result = reelRepository.addReel(productId, videoUri, description)
                 when (result) {
                     is Result.Success -> loadReels()
-                    is Result.Error -> _error.value = result.error.message
+                    is Result.Error -> _error.value = userErrorString(result.error)
                     else -> {}
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _error.value = e.message
+                _error.value = userErrorString(e)
             } finally {
                 _isLoading.value = false
             }
@@ -111,13 +112,13 @@ class ReelViewModel @Inject constructor(
             try {
                 when (val result = reelRepository.addReelDirectly(productId, videoUri, description)) {
                     is Result.Success -> loadReels()
-                    is Result.Error -> _error.value = result.error.message
+                    is Result.Error -> _error.value = userErrorString(result.error)
                     else -> {}
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _error.value = e.message
+                _error.value = userErrorString(e)
             } finally {
                 _isLoading.value = false
             }

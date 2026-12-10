@@ -1,4 +1,5 @@
 #include "Coalescer.h"
+#include <trantor/utils/Logger.h>
 #include <chrono>
 #include <unordered_map>
 #include <mutex>
@@ -46,6 +47,30 @@ std::chrono::steady_clock::time_point& lastSweepTime()
     static std::chrono::steady_clock::time_point t{};
     return t;
 }
+
+// Evicts completed flights past the grace window. Caller must hold mutex().
+// Called from join() and inFlight() so completed payloads (40-100KB each)
+// do not stay resident indefinitely after a burst ends.
+void sweepCompletedFlights(std::chrono::steady_clock::time_point now)
+{
+    auto& lastSweep = lastSweepTime();
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSweep).count() < kCompletedGraceMs)
+        return;
+    lastSweep = now;
+    auto& table = flights();
+    for (auto it = table.begin(); it != table.end();) {
+        if (it->second.completed) {
+            const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 now - it->second.completedAt)
+                                 .count();
+            if (age > kCompletedGraceMs) {
+                it = table.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
+}
 }  // namespace
 
 Coalescer::JoinResult Coalescer::join(const std::string& key, Sink sink)
@@ -59,29 +84,7 @@ Coalescer::JoinResult Coalescer::join(const std::string& key, Sink sink)
     auto& table = flights();
     const auto now = std::chrono::steady_clock::now();
 
-    // FIX #4: unconditional time-based sweep — removed the table.size() > 64 guard.
-    // On low-traffic servers the table never grew past 64 keys, so completed flights
-    // holding 40-100 KB payload strings were never evicted from the heap. The sweep
-    // now fires whenever kCompletedGraceMs have elapsed since the last sweep regardless
-    // of current table cardinality, bounding memory growth correctly.
-    {
-        auto& lastSweep = lastSweepTime();
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSweep).count() >= kCompletedGraceMs) {
-            lastSweep = now;
-            for (auto it = table.begin(); it != table.end();) {
-                if (it->second.completed) {
-                    const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                         now - it->second.completedAt)
-                                         .count();
-                    if (age > kCompletedGraceMs) {
-                        it = table.erase(it);
-                        continue;
-                    }
-                }
-                ++it;
-            }
-        }
-    }
+    sweepCompletedFlights(now);
 
     auto it = table.find(key);
     if (it == table.end()) {
@@ -137,6 +140,10 @@ void Coalescer::complete(const std::string& key, const std::string& payload, boo
         auto it = table.find(key);
         if (it == table.end())
             return;
+        // Exactly-once publish: a second complete() (e.g. FlightGuard dtor
+        // racing publish()) must not overwrite the delivered payload.
+        if (it->second.completed)
+            return;
         sinks = std::move(it->second.sinks);
         it->second.sinks.clear();
         it->second.waiters = 0;
@@ -151,7 +158,10 @@ void Coalescer::complete(const std::string& key, const std::string& payload, boo
     for (auto& sink : sinks) {
         try {
             sink(payload, ok);
+        } catch (const std::exception& e) {
+            LOG_WARN << "Coalescer sink failed: " << e.what();
         } catch (...) {
+            LOG_WARN << "Coalescer sink failed: unknown exception";
         }
     }
 }
@@ -159,6 +169,7 @@ void Coalescer::complete(const std::string& key, const std::string& payload, boo
 std::size_t Coalescer::inFlight()
 {
     std::lock_guard<std::mutex> lk(mutex());
+    sweepCompletedFlights(std::chrono::steady_clock::now());
     std::size_t n = 0;
     for (const auto& kv : flights()) {
         if (!kv.second.completed)

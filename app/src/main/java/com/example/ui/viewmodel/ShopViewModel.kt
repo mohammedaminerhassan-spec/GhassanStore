@@ -198,8 +198,10 @@ class ShopViewModel @Inject constructor(
     }
     private val _reelsLoading = MutableStateFlow(true)
     val reelsLoading: StateFlow<Boolean> = _reelsLoading.asStateFlow()
-    private val _notifications = MutableStateFlow<List<InAppNotification>>(emptyList())
-    val notifications: StateFlow<List<InAppNotification>> = _notifications.asStateFlow()
+    // Dead local-notification list removed: it had zero UI collectors
+    // (real notifications live in NotificationViewModel). InAppNotification
+    // data class below is kept — NotificationsScreen/AppNavigation use it
+    // as their mapped UI model.
     val favoriteProductIds: StateFlow<Set<String>> = engagementRepository.favoriteProductIds
     val likedReelIds: StateFlow<Set<String>> = engagementRepository.likedReelIds
     val savedReelIds: StateFlow<Set<String>> = engagementRepository.savedReelIds
@@ -313,6 +315,8 @@ class ShopViewModel @Inject constructor(
         paypal.checkSubscriptionStatus(onSuccess)
     fun deepLinkCapturePayPal(orderId: String) = paypal.deepLinkCapturePayPal(orderId)
     fun cancelSubscription(onDone: ((Boolean) -> Unit)? = null) = paypal.cancelSubscription(onDone)
+    val subscriptionPlans: StateFlow<List<com.example.data.ai.dto.SubscriptionPlan>> = paypal.plans
+    fun loadSubscriptionPlans() = paypal.loadPlans()
     fun inspectAndGenerateAd(
         title: String,
         category: String,
@@ -385,15 +389,6 @@ class ShopViewModel @Inject constructor(
                 }
             }
             repository.toggleReelLike(reelId, productId, isLikedNow)
-            if (isLikedNow) {
-                val matchedReel = repository.getReelById(reelId)
-                val textMsg = if (matchedReel != null) {
-                    "لقد حظي المنتج ${matchedReel.description.take(15)} بإعجاب جديد"
-                } else {
-                    "لقد تلقى مقطع الريلز الخاص بك إعجاباً جديداً"
-                }
-                addNotification(textMsg)
-            }
         }
     }
     fun toggleFavoriteProduct(productId: String) {
@@ -401,29 +396,6 @@ class ShopViewModel @Inject constructor(
     }
     fun toggleSavedReel(reelId: String) {
         viewModelScope.launch { engagementRepository.toggleSavedReel(reelId) }
-    }
-    private fun addNotification(text: String, type: String? = null) {
-        val inferred = type ?: when {
-            text.contains("إعجاب") || text.contains("أعجب") -> "like"
-            text.contains("تعليق") -> "comment"
-            text.contains("شراء") || text.contains("طلب") -> "order"
-            text.contains("تابع") -> "follow"
-            text.contains("رسالة") || text.contains("مرفق") -> "message"
-            else -> "follow"
-        }
-        val nextNotif = InAppNotification(
-            id = java.util.UUID.randomUUID().toString(),
-            text = text,
-            type = inferred
-        )
-        _notifications.value = listOf(nextNotif) + _notifications.value
-    }
-    fun deleteNotification(id: String) {
-        _notifications.value = _notifications.value.filterNot { it.id == id }
-    }
-    fun markAllNotificationsAsRead() {
-        val updated = _notifications.value.map { it.copy(isRead = true) }
-        _notifications.value = updated
     }
     fun getCommentsForReel(reelId: String): Flow<List<CommentEntity>> {
         return repository.getCommentsForReel(reelId)
@@ -448,7 +420,6 @@ class ShopViewModel @Inject constructor(
                 if (imageUri != null && newlyCreated.imageUrl.isBlank()) {
                     android.widget.Toast.makeText(getApplication(), "تم إرسال النص بدون الصورة (تعذر رفعها)", android.widget.Toast.LENGTH_LONG).show()
                 }
-                addNotification("تعليق جديد: ${newlyCreated.commentText.take(15)} من ${newlyCreated.merchantName}")
                 onComplete()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

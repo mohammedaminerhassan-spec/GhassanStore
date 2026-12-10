@@ -1,4 +1,4 @@
-package com.example.ui.screens
+﻿package com.example.ui.screens
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -74,10 +74,8 @@ fun EmailVerificationScreen(
         Box(
             modifier = Modifier
                 .size(360.dp)
-                // Static ambient glow: a 6s infinite animation here would keep
-                // rendering while the screen is idle or in the background.
+                // Static ambient glow (no blur render layer â€” expensive).
                 .offset(x = (-35).dp, y = 80.dp)
-                .blur(64.dp)
                 .background(
                     Brush.radialGradient(listOf(Color(0xFF7C3AED).copy(alpha = 0.22f), Color.Transparent)),
                     CircleShape
@@ -93,10 +91,10 @@ fun EmailVerificationScreen(
             Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.06f))
-                        .clickable(interactionSource = backInteractionSource, indication = null) { onBack() }
+                        .clickable { onBack() }
                         .semantics {
                             contentDescription = Localization.getString("back_to_login", lang)
                             role = Role.Button
@@ -196,8 +194,6 @@ fun EmailVerificationScreen(
                     fontSize = 13.sp,
                     fontWeight = if (canResend) FontWeight.Bold else FontWeight.Normal,
                     modifier = if (canResend) Modifier.clickable(
-                        interactionSource = resendInteractionSource,
-                        indication = null
                     ) {
                         canResend = false
                         resendTimer = 60
@@ -206,7 +202,7 @@ fun EmailVerificationScreen(
                             error = if (!ok) {
                                 Localization.getString("resend_failed", lang)
                                     .takeIf { it != "resend_failed" }
-                                    ?: "تعذر إرسال الرمز، حاول مجدداً"
+                                    ?: "ØªØ¹Ø°Ø± Ø¥Ø±Ø³Ø§Ù„ Ø§Ù„Ø±Ù…Ø²ØŒ Ø­Ø§ÙˆÙ„ Ù…Ø¬Ø¯Ø¯Ø§Ù‹"
                             } else null
                         }
                     } else Modifier
@@ -218,8 +214,6 @@ fun EmailVerificationScreen(
                 color = Color(0xFF8E8EA8),
                 fontSize = 13.sp,
                 modifier = Modifier.clickable(
-                    interactionSource = backToLoginInteractionSource,
-                    indication = null
                 ) { onBack() }
             )
         }

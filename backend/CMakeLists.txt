@@ -40,8 +40,6 @@ if(USE_MIMALLOC)
 endif()
 find_package(Drogon CONFIG REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(JSONCPP REQUIRED jsoncpp)
-pkg_check_modules(LIBCURL REQUIRED libcurl)
 pkg_check_modules(FMT REQUIRED fmt)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
@@ -58,7 +56,7 @@ if(HIREDIS_LIB AND REDIS_PLUS_PLUS_LIB)
     message(STATUS "hiredis and redis++ found: -> Redis L2 enabled")
     add_compile_definitions(HAVE_HIREDIS)
 else()
-    message(STATUS "hiredis/redis++ not found -> Redis L2 disabled")
+    message(WARNING "hiredis/redis++ not found -> Redis L2 DISABLED (in-process fallbacks only; production Docker builds install both)")
 endif()
 find_library(XXHASH_LIB xxhash)
 if(XXHASH_LIB)
@@ -67,11 +65,13 @@ else()
     message(STATUS "xxhash not found -> falling back to std::hash (no functional impact)")
 endif()
 find_library(SIMDJSON_LIB simdjson REQUIRED)
+find_path(SIMDJSON_INCLUDE_DIR simdjson.h REQUIRED)
 # simdjson is now the request parser (utils/JsonIn.h), so it is a hard
 # dependency rather than an optional accelerator.
 add_compile_definitions(GS_HAVE_SIMDJSON)
 message(STATUS "simdjson: ${SIMDJSON_LIB} -> request JSON parsing")
-find_library(PQ_LIB pq)
+find_library(PQ_LIB pq REQUIRED)
+find_library(UUID_LIB uuid REQUIRED)
 file(GLOB_RECURSE SRC CONFIGURE_DEPENDS
     src/*.cc
     src/controllers/*.cc
@@ -84,19 +84,16 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     src/controllers
     src/services
     src/utils
-    ${JSONCPP_INCLUDE_DIRS}
-    ${LIBCURL_INCLUDE_DIRS}
+    ${SIMDJSON_INCLUDE_DIR}
 )
 target_link_libraries(${PROJECT_NAME} PRIVATE
     Drogon::Drogon
-    ${JSONCPP_LIBRARIES}
-    ${LIBCURL_LIBRARIES}
     ${FMT_LIBRARIES}
     OpenSSL::SSL OpenSSL::Crypto
     ${PQ_LIB}
     ${SIMDJSON_LIB}
     Threads::Threads
-    uuid
+    ${UUID_LIB}
 )
 if(ARGON2_LIB)
     target_link_libraries(${PROJECT_NAME} PRIVATE ${ARGON2_LIB})
@@ -119,11 +116,8 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
     ${CONFIG_JSON_SRC} $<TARGET_FILE_DIR:${PROJECT_NAME}>/config.json
 )
-add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    ${CMAKE_BINARY_DIR}/compile_commands.json
-    ${CMAKE_SOURCE_DIR}/compile_commands.json
-)
+# NOTE: compile_commands.json is intentionally NOT copied into the source
+# tree (read-only checkouts / containers must build cleanly).
 
 # Utility unit tests are opt-in so normal production builds stay lean.
 # Skipped automatically when the test source is not part of the checkout.
@@ -145,16 +139,16 @@ if(GS_BUILD_TESTS AND EXISTS ${CMAKE_SOURCE_DIR}/tests/BackendUnitTests.cc)
         src/controllers
         src/services
         src/utils
-        ${JSONCPP_INCLUDE_DIRS}
     )
     target_link_libraries(ghassanstore_backend_unit_tests PRIVATE
         Drogon::Drogon
-        ${JSONCPP_LIBRARIES}
         OpenSSL::SSL OpenSSL::Crypto
         ${SIMDJSON_LIB}
-        ${ARGON2_LIB}
         Threads::Threads
     )
+    if(ARGON2_LIB)
+        target_link_libraries(ghassanstore_backend_unit_tests PRIVATE ${ARGON2_LIB})
+    endif()
     add_test(NAME backend_unit_tests COMMAND ghassanstore_backend_unit_tests)
     set_tests_properties(backend_unit_tests PROPERTIES
         ENVIRONMENT "PBKDF2_ITERATIONS=100000"

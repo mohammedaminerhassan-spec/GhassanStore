@@ -105,6 +105,7 @@ fun ReelViewScreen(
             isLoadingReel = false
         }
     }
+    val sharedReelPlayer = rememberSharedReelPlayer()
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         if (currentReel != null) {
             ReelFullScreenItem(
@@ -119,7 +120,8 @@ fun ReelViewScreen(
                 isFollowingMerchant = currentReel.merchantId in followingIds,
                 onCommentsClick = { showComments = true },
                 onNavigateToProfile = onNavigateToProfile,
-                onProductClick = onProductClick
+                onProductClick = onProductClick,
+                sharedPlayer = sharedReelPlayer
             )
         } else if (isLoadingReel) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

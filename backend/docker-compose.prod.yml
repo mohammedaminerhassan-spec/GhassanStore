@@ -16,12 +16,14 @@
 #     `container_name` as the base `cloudflare` service, which makes Compose
 #     fail with a duplicate-container-name error.
 #
-# Why there is no 80/443 and no certificate handling:
-#   Production traffic arrives through the Cloudflare Tunnel (`cloudflare`
-#   service, profile `cloudflare-tunnel` in docker-compose.yml). Cloudflare
-#   terminates TLS and forwards plain HTTP to nginx:80 over the private Docker
-#   network. Publishing 80/443 on the VM would expose two ports that nothing
-#   uses and would require certificate renewal on a 2-OCPU free instance.
+# Why there is still no certificate handling in the base stack:
+#   Cloudflare Tunnel is NOT used in production anymore. By default nginx
+#   publishes plain HTTP on a loopback bind only (HTTP_BIND/HTTPS_BIND in
+#   docker-compose.yml). To serve publicly without a tunnel: bind
+#   0.0.0.0, drop fullchain.pem/privkey.pem into ./certs, and mount
+#   ./nginx-tls.conf:/etc/nginx/conf.d/tls.conf:ro via an override — see
+#   the nginx service comments in docker-compose.yml. Nothing changes by
+#   default, so a cert-less host still starts exactly as before.
 #
 # Why the worker pools are smaller than a 4-core tuning:
 #   Oracle's Always Free A1.Flex shape is 2 OCPU / 12 GB (reduced from 4/24 in
@@ -35,11 +37,12 @@ services:
   backend:
     # Pin the CPU ceiling here, in the override, so a server-side .env cannot
     # silently re-raise it. Oracle Always Free A1.Flex is 2 OCPU / 12 GB; the
-    # backend may use half of it, and Postgres owns the rest.
+    # backend may use 1.5 of it. Production Postgres is remote (Neon), so no
+    # local core is reserved for it; nginx/Redis share the remaining 0.5.
     deploy:
       resources:
         limits:
-          cpus: "1.0"
+          cpus: "1.5"
           memory: 2G
     environment:
       # --- Event loops and worker pools ------------------------------------
@@ -47,19 +50,20 @@ services:
       # adds context switching.
       - DROGON_THREADS=2
       - CPU_THREADS=1
-      - CRITICAL_THREADS=2
+      - CRITICAL_THREADS=3
       - CALL_THREADS=1
       - ADMIN_THREADS=1
       - HEALTH_THREADS=1
-      # The read pool is the busiest one. Four loops on two cores still keeps
-      # the queue moving while leaving CPU for the Drogon I/O loops.
-      - READ_THREADS=4
-      - CHAT_THREADS=1
-      - NOTIF_THREADS=2
-      - MEDIA_THREADS=2
+      # The read pool is the busiest one. Eight threads mostly block on Neon
+      # RTTs (one query in flight each), so they overlap waits instead of
+      # burning CPU; DB_CONNS=16 (base file) is the matching connection cap.
+      - READ_THREADS=8
+      - CHAT_THREADS=3
+      - NOTIF_THREADS=3
+      - MEDIA_THREADS=3
       - WEBHOOK_THREADS=1
-      - AI_THREADS=1
-      - MODERATION_THREADS=1
+      - AI_THREADS=4
+      - MODERATION_THREADS=6
       # Password hashing runs at 600k PBKDF2 iterations (see base file); one
       # auth loop is enough and prevents logins from eating a whole core.
       - AUTH_THREADS=1
@@ -72,8 +76,8 @@ services:
       # proportional to the matching pool size above.
       - CPU_QUEUE_CAPACITY=64
       - CRITICAL_QUEUE_CAPACITY=32
-      - READ_QUEUE_CAPACITY=32
-      - CHAT_QUEUE_CAPACITY=32
+      - READ_QUEUE_CAPACITY=128
+      - CHAT_QUEUE_CAPACITY=256
       - NOTIF_QUEUE_CAPACITY=32
       - MEDIA_QUEUE_CAPACITY=8
       - WEBHOOK_QUEUE_CAPACITY=32
@@ -81,7 +85,7 @@ services:
       - AUTH_QUEUE_CAPACITY=16
       - ANALYTICS_QUEUE_CAPACITY=32
       - METRICS_QUEUE_CAPACITY=32
-      - MODERATION_QUEUE_CAPACITY=8
+      - MODERATION_QUEUE_CAPACITY=64
       - ADMIN_QUEUE_CAPACITY=8
       - CALL_QUEUE_CAPACITY=16
       - HEALTH_QUEUE_CAPACITY=8

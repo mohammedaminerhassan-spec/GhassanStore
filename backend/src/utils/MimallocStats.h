@@ -39,7 +39,10 @@ public:
             current_commit, peak_commit, page_faults
         );
         if (len <= 0) return {};
-        return std::string(buffer, static_cast<size_t>(len));
+        const size_t n = static_cast<size_t>(len) < sizeof(buffer) - 1
+                             ? static_cast<size_t>(len)
+                             : sizeof(buffer) - 1;
+        return std::string(buffer, n);
 #else
         return "mimalloc not enabled\n";
 #endif

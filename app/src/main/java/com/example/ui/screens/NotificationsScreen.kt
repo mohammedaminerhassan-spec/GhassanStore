@@ -75,7 +75,8 @@ fun NotificationsScreen(
             )
         }
     }
-    LaunchedEffect(Unit) { notificationViewModel.fetchNotifications() }
+    // No screen-level fetch: NotificationViewModel fetches on init and
+    // AppNavigation re-fetches on session change (was a triple fetch).
     val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
     var selectedFilter by remember { mutableStateOf("الكل") }
     val filters = listOf("الكل", "متابعات", "إعجابات", "تعليقات", "رسائل", "طلبات")
@@ -153,7 +154,7 @@ fun NotificationsScreen(
                 .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
             horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
         ) {
-            items(filters) { filter ->
+            items(filters, key = { it }) { filter ->
                 val isSelected = selectedFilter == filter
                 Box(
                     modifier = Modifier
@@ -374,11 +375,9 @@ private fun NotificationCard(notification: InAppNotification, onClick: () -> Uni
             }
         }
     }
-    AnimatedVisibility(
-        visible = true,
-        enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 })
-    ) {
-        Card(
+    // No entrance animation: AnimatedVisibility(visible=true) replayed
+    // slide/fade on every scroll-into-view of every card.
+    Card(
             onClick = onClick,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(AppRadius.md),
@@ -433,7 +432,6 @@ private fun NotificationCard(notification: InAppNotification, onClick: () -> Uni
                     )
                 }
             }
-        }
     }
 }
 @Composable

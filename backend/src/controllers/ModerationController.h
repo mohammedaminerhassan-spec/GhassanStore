@@ -13,6 +13,6 @@ public:
     void salesCoach(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void moderateContentCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
     void analyzeImagesCompat(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    static void checkBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
-    static void salesCoachBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);
+    static void checkBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string uid);
+    static void salesCoachBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string uid);
 };

@@ -115,6 +115,10 @@ class ReelUploadWorker @AssistedInject constructor(
             val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
             if (token.isNullOrEmpty()) {
                 Log.w(TAG, "No auth token — will retry later")
+                if (attempts + 1 >= MAX_RETRIES) {
+                    shopDao.markReelOutboxFailed(reelId, "missing_auth_token")
+                    return Result.failure()
+                }
                 shopDao.markReelOutboxRetryable(reelId, "missing_auth_token")
                 return Result.retry()
             }
@@ -143,6 +147,8 @@ class ReelUploadWorker @AssistedInject constructor(
                         runCatching { if (thumbFile.exists()) thumbFile.delete() }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Thumbnail gen/upload failed for reel=$reelId: ${e.message}")
             }
@@ -244,8 +250,13 @@ class ReelUploadWorker @AssistedInject constructor(
                         Result.failure()
                     }
                     else -> {
-                        shopDao.markReelOutboxRetryable(reelId, "server_error_$code")
-                        Result.retry()
+                        if (attempts + 1 >= MAX_RETRIES) {
+                            shopDao.markReelOutboxFailed(reelId, "server_error_$code")
+                            Result.failure()
+                        } else {
+                            shopDao.markReelOutboxRetryable(reelId, "server_error_$code")
+                            Result.retry()
+                        }
                     }
                 }
             }

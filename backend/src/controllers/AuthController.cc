@@ -1,6 +1,5 @@
 #include "AuthController.h"
 #include <drogon/drogon.h>
-#include <json/json.h>
 #include "../utils/JwtUtil.h"
 #include "../utils/Globals.h"
 #include "../utils/WorkerPools.h"
@@ -20,10 +19,28 @@
 #include <unordered_map>
 #include <mutex>
 #include <chrono>
+#include <future>
 #include <vector>
 #include "../utils/JsonWrite.h"
 using namespace drogon;
 namespace {
+// Commits via Drogon's async commit and blocks the (worker) thread until
+// PostgreSQL confirms, so clients are never told "done" before the
+// transaction is durable (same pattern as OrderController). Bounded wait.
+bool commitAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
+    auto done = std::make_shared<std::promise<bool>>();
+    trx->setCommitCallback([done](bool ok) {
+        try { done->set_value(ok); } catch (...) {}
+    });
+    trx.reset();
+    try {
+        auto fut = done->get_future();
+        if (fut.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return false;
+        return fut.get();
+    } catch (...) {
+        return false;
+    }
+}
 // All social-login failures used to become 401. A suspended account, a DB
 // outage or a conflicting identity then looked like bad credentials to the
 // client, which cleared the local session and logged the user out.
@@ -49,7 +66,7 @@ static HttpResponsePtr socialLoginErrorResponse(std::string error, const char* f
     r->setStatusCode(k401Unauthorized);
     return r;
 }
-// Streaming user object (same fields/semantics as the old Json::Value
+// Streaming user object (same fields/semantics as the old
 // builders in me/professional-mode/profile): optional text fields are
 // omitted when the column read throws; booleans default false;
 // account_type falls back when null/unreadable.
@@ -63,10 +80,10 @@ static void appendUserJson(::utils::JsonBuilder& u, const drogon::orm::Row& row,
     u.strField("avatar_url", avatarUri);
     try { u.strField("cover_uri", row["cover_uri"].as<std::string>()); } catch (...) {}
     bool isVerified = false, hasSub = false, isBanned = false, isGoogle = false;
-    try { isVerified = !row["is_verified"].isNull() && row["is_verified"].as<bool>(); } catch (...) { isVerified = false; }
-    try { hasSub = !row["has_subscription"].isNull() && row["has_subscription"].as<bool>(); } catch (...) { hasSub = false; }
-    try { isBanned = !row["is_banned"].isNull() && row["is_banned"].as<bool>(); } catch (...) { isBanned = false; }
-    try { isGoogle = !row["is_google_account"].isNull() && row["is_google_account"].as<bool>(); } catch (...) { isGoogle = false; }
+    { bool k = false; isVerified = ::utils::parsePgBool(row["is_verified"], k) && k; }
+    { bool k = false; hasSub = ::utils::parsePgBool(row["has_subscription"], k) && k; }
+    { bool k = false; isBanned = ::utils::parsePgBool(row["is_banned"], k) && k; }
+    { bool k = false; isGoogle = ::utils::parsePgBool(row["is_google_account"], k) && k; }
     u.boolField("is_verified", isVerified).boolField("has_subscription", hasSub)
      .boolField("is_banned", isBanned).boolField("is_google_account", isGoogle);
     try { u.strField("account_type", row["account_type"].isNull() ? acctFallback : row["account_type"].as<std::string>()); } catch (...) { u.strField("account_type", acctFallback); }
@@ -79,7 +96,7 @@ static void appendUserJson(::utils::JsonBuilder& u, const drogon::orm::Row& row,
 static HttpResponsePtr sessionOkResponse(const services::AuthResult& res) {
     ::utils::JsonBuilder b;
     b.beginObj().strField("token", res.accessToken).strField("access_token", res.accessToken)
-     .strField("refresh_token", res.refreshToken).rawField("user", ::utils::jsonString(res.userJson)).endObj();
+     .strField("refresh_token", res.refreshToken).rawField("user", res.userJson).endObj();
     return ::utils::jsonResponse(std::move(b));
 }
 class AuthRateLimiter {
@@ -187,6 +204,23 @@ HttpResponsePtr tooManyRequests() {
     r->addHeader("Retry-After", "60");
     return r;
 }
+// Pre-admission: acquire the Governor ticket at handler entry, BEFORE any
+// body parse or token verification on the I/O thread, and move it into the
+// offload call so the slot is held across queue + execution. A flood is
+// shed here in microseconds instead of burning HMAC/parse CPU first.
+bool tryAdmit(std::function<void(const HttpResponsePtr&)>& cb, ::utils::Governor::Ticket& ticket) {
+    if (ticket.admitted()) return true;
+    auto r = ::utils::jsonError("overloaded");
+    r->setStatusCode(k503ServiceUnavailable);
+    r->addHeader("Retry-After", "2");
+    cb(r);
+    return false;
+}
+HttpResponsePtr serviceUnavailable() {
+    auto r = ::utils::jsonError("service_unavailable");
+    r->setStatusCode(k503ServiceUnavailable);
+    return r;
+}
 bool rateLimitedIp(const std::string& ip, AuthRateLimiter& limiter) {
     if (ip.empty()) return false;
     return !limiter.allow(ip);
@@ -224,9 +258,9 @@ inline bool constantTimeEq(const std::string& a, const std::string& b) {
 std::string extractIdentifier(const ::utils::JsonIn* json, const HttpRequestPtr& req) {
     std::string v;
     if (json) {
-        v = (*json).get("identifier", "").asString();
-        if (v.empty()) v = (*json).get("email", "").asString();
-        if (v.empty()) v = (*json).get("phone", "").asString();
+        v = (*json).get("identifier", "").asStringSafe();
+        if (v.empty()) v = (*json).get("email", "").asStringSafe();
+        if (v.empty()) v = (*json).get("phone", "").asStringSafe();
     }
     if (v.empty()) v = req->getParameter("identifier");
     if (v.empty()) v = req->getParameter("email");
@@ -245,7 +279,7 @@ std::string randomSixDigitCode() {
 }
 std::string codeHash(const std::string& code) {
     if (!g_jwt) return {};
-    const std::string raw = g_jwt->hmacSha256(g_jwt->getSecret() + "|email-verify", code);
+    const std::string raw = g_jwt->hmacWithSecretSuffix("|email-verify", code);
     static const char* hexd = "0123456789abcdef";
     std::string out; out.reserve(raw.size() * 2);
     for (unsigned char c : raw) { out.push_back(hexd[c >> 4]); out.push_back(hexd[c & 15]); }
@@ -258,7 +292,7 @@ bool isDevEnvironment() {
 void queueVerificationEmail(const std::string& userId, const std::string& email) {
     const bool accepted = ::utils::WorkerPools::notificationPool().enqueue([userId, email]() {
         try {
-            auto db = g_db ? g_db : drogon::app().getDbClient();
+            auto db = ::utils::resolveDb();
             if (!db || email.empty()) return;
             const std::string code = randomSixDigitCode();
             const std::string hash = codeHash(code);
@@ -292,22 +326,25 @@ void queueVerificationEmail(const std::string& userId, const std::string& email)
 }
 }
 void AuthController::login(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     auto json = ::utils::JsonIn::parseBody(req);
     std::string identifier;
     if (json) {
-        identifier = (*json).get("identifier", "").asString();
-        if (identifier.empty()) identifier = (*json).get("email", "").asString();
-        if (identifier.empty()) identifier = (*json).get("phone", "").asString();
+        identifier = (*json).get("identifier", "").asStringSafe();
+        if (identifier.empty()) identifier = (*json).get("email", "").asStringSafe();
+        if (identifier.empty()) identifier = (*json).get("phone", "").asStringSafe();
     }
-    std::string password = json ? (*json)["password"].asString() : "";
+    std::string password = json ? (*json)["password"].asStringSafe() : "";
     if (password.size() > 256) {
         OPENSSL_cleanse(password.data(), password.size());
         auto r = ::utils::jsonError("invalid_credentials"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [ip, identifier, password = std::move(password)]() mutable {
-        if (rateLimitedIp(ip, loginLimiter)) return tooManyRequests();
-        if (!identifier.empty() && rateLimitedIdentifier(identifier)) return tooManyRequests();
+        if (rateLimitedIp(ip, loginLimiter)) { OPENSSL_cleanse(password.data(), password.size()); return tooManyRequests(); }
+        if (!identifier.empty() && rateLimitedIdentifier(identifier)) { OPENSSL_cleanse(password.data(), password.size()); return tooManyRequests(); }
+        if (!g_authService) { OPENSSL_cleanse(password.data(), password.size()); return serviceUnavailable(); }
         auto res = g_authService->loginNormal(identifier, password);
         OPENSSL_cleanse(password.data(), password.size());
         if (res.ok) {
@@ -329,24 +366,27 @@ void AuthController::login(const HttpRequestPtr& req, std::function<void(const H
         auto response = ::utils::jsonError("invalid_credentials");
         response->setStatusCode(k401Unauthorized);
         return response;
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     auto json = ::utils::JsonIn::parseBody(req);
-    const std::string email = json ? (*json)["email"].asString() : "";
-    const std::string name = json ? (*json)["name"].asString() : "";
-    const std::string phone = json ? (*json)["phone"].asString() : "";
-    std::string password = json ? (*json)["password"].asString() : "";
+    const std::string email = json ? (*json)["email"].asStringSafe() : "";
+    const std::string name = json ? (*json)["name"].asStringSafe() : "";
+    const std::string phone = json ? (*json)["phone"].asStringSafe() : "";
+    std::string password = json ? (*json)["password"].asStringSafe() : "";
     ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [ip, email, name, phone, password = std::move(password)]() mutable {
-        if (rateLimitedIp(ip, registerLimiter)) return tooManyRequests();
+        if (rateLimitedIp(ip, registerLimiter)) { OPENSSL_cleanse(password.data(), password.size()); return tooManyRequests(); }
+        if (!g_authService) { OPENSSL_cleanse(password.data(), password.size()); return serviceUnavailable(); }
         auto res = g_authService->signupNormal(email, name, phone, password);
         OPENSSL_cleanse(password.data(), password.size());
         if (res.ok) {
             auto response = sessionOkResponse(res);
             response->setStatusCode(k201Created);
-            if (!res.userJson.get("email", "").asString().empty()) {
-                queueVerificationEmail(res.userId, res.userJson["email"].asString());
+            if (!res.userEmail.empty()) {
+                queueVerificationEmail(res.userId, res.userEmail);
             }
             return response;
         }
@@ -355,74 +395,85 @@ void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(
         auto response = ::utils::jsonError(regError);
         response->setStatusCode(k400BadRequest);
         return response;
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::googleLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     auto json = ::utils::JsonIn::parseBody(req);
-    const std::string idToken = json ? (json->isMember("id_token") ? (*json)["id_token"].asString() : (*json)["idToken"].asString()) : "";
-    const std::string email = json ? (*json)["email"].asString() : "";
-    const std::string name = json ? (*json)["name"].asString() : "";
-    const std::string avatar = json ? (*json)["avatar"].asString() : "";
+    const std::string idToken = json ? (json->isMember("id_token") ? (*json)["id_token"].asStringSafe() : (*json)["idToken"].asStringSafe()) : "";
+    const std::string email = json ? (*json)["email"].asStringSafe() : "";
+    const std::string name = json ? (*json)["name"].asStringSafe() : "";
+    const std::string avatar = json ? (*json)["avatar"].asStringSafe() : "";
     ::utils::offloadResponse(::utils::WorkerPools::authPool(), [ip, idToken, email, name, avatar]() {
         if (rateLimitedIp(ip, providerLimiter)) return tooManyRequests();
+        if (!g_authService) return serviceUnavailable();
         auto res = g_authService->loginGoogle(idToken, email, name, avatar);
         if (res.ok) {
             return sessionOkResponse(res);
         }
         LOG_WARN << "google-login failed: " << res.error;
         return socialLoginErrorResponse(res.error, "invalid_google_identity");
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::facebookLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     auto json = ::utils::JsonIn::parseBody(req);
     std::string accessToken;
     if (json) {
-        if (json->isMember("access_token")) accessToken = (*json)["access_token"].asString();
-        else if (json->isMember("accessToken")) accessToken = (*json)["accessToken"].asString();
-        else if (json->isMember("token")) accessToken = (*json)["token"].asString();
-        else if (json->isMember("fb_token")) accessToken = (*json)["fb_token"].asString();
+        if (json->isMember("access_token")) accessToken = (*json)["access_token"].asStringSafe();
+        else if (json->isMember("accessToken")) accessToken = (*json)["accessToken"].asStringSafe();
+        else if (json->isMember("token")) accessToken = (*json)["token"].asStringSafe();
+        else if (json->isMember("fb_token")) accessToken = (*json)["fb_token"].asStringSafe();
     }
     ::utils::offloadResponse(::utils::WorkerPools::authPool(), [ip, accessToken]() {
         if (rateLimitedIp(ip, providerLimiter)) return tooManyRequests();
+        if (!g_authService) return serviceUnavailable();
         auto res = g_authService->loginFacebook(accessToken);
         if (res.ok) {
             return sessionOkResponse(res);
         }
         return socialLoginErrorResponse(res.error, "facebook_auth_failed");
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::firebaseLogin(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     auto json = ::utils::JsonIn::parseBody(req);
     std::string idToken;
     if (json) {
-        if (json->isMember("id_token") && (*json)["id_token"].isString()) idToken = (*json)["id_token"].asString();
-        else if (json->isMember("idToken") && (*json)["idToken"].isString()) idToken = (*json)["idToken"].asString();
-        else if (json->isMember("token") && (*json)["token"].isString()) idToken = (*json)["token"].asString();
+        if (json->isMember("id_token") && (*json)["id_token"].isString()) idToken = (*json)["id_token"].asStringSafe();
+        else if (json->isMember("idToken") && (*json)["idToken"].isString()) idToken = (*json)["idToken"].asStringSafe();
+        else if (json->isMember("token") && (*json)["token"].isString()) idToken = (*json)["token"].asStringSafe();
     }
     if (idToken.empty() || idToken.size() > 8192) {
         auto r = ::utils::jsonError("invalid_firebase_token"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     ::utils::offloadResponse(::utils::WorkerPools::authPool(), [ip, idToken]() {
         if (rateLimitedIp(ip, providerLimiter)) return tooManyRequests();
+        if (!g_authService) return serviceUnavailable();
         auto res = g_authService->loginFirebase(idToken);
         if (res.ok) {
             return sessionOkResponse(res);
         }
         LOG_WARN << "firebase-login failed: " << res.error;
         return socialLoginErrorResponse(res.error, "firebase_auth_failed");
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::logout(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const auto json = ::utils::JsonIn::parseBody(req);
-    const std::string refresh = json ? (*json).get("refresh_token", "").asString() : "";
+    const std::string refresh = json ? (*json).get("refresh_token", "").asStringSafe() : "";
     std::string pushToken;
     if (json) {
-        if ((*json).isMember("push_token") && (*json)["push_token"].isString()) pushToken = (*json)["push_token"].asString();
-        else if ((*json).isMember("token") && (*json)["token"].isString()) pushToken = (*json)["token"].asString();
-        else if ((*json).isMember("fcm_token") && (*json)["fcm_token"].isString()) pushToken = (*json)["fcm_token"].asString();
+        if ((*json).isMember("push_token") && (*json)["push_token"].isString()) pushToken = (*json)["push_token"].asStringSafe();
+        else if ((*json).isMember("token") && (*json)["token"].isString()) pushToken = (*json)["token"].asStringSafe();
+        else if ((*json).isMember("fcm_token") && (*json)["fcm_token"].isString()) pushToken = (*json)["fcm_token"].asStringSafe();
     }
     // The caller identity comes from the access token, never from the body.
     // push_tokens.token is UNIQUE across all users, so deleting by token
@@ -437,25 +488,28 @@ void AuthController::logout(const HttpRequestPtr& req, std::function<void(const 
         if (!refresh.empty() && g_authService) g_authService->revokeRefreshToken(refresh);
         if (!pushToken.empty() && !callerId.empty()) {
             try {
-                auto db = g_db ? g_db : drogon::app().getDbClient();
+                auto db = ::utils::resolveDb();
                 if (db) db->execSqlSync("DELETE FROM push_tokens WHERE token=$1 AND user_id=$2", pushToken, callerId);
             } catch (...) {}
         }
         ::utils::JsonBuilder outB;
         outB.beginObj().strField("message", "logged out").endObj();
         return ::utils::jsonResponse(std::move(outB));
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     auto json = ::utils::JsonIn::parseBody(req);
     const std::string ip = requestIp(req);
     std::string refresh;
     if (json) {
-        if ((*json).isMember("refresh_token") && (*json)["refresh_token"].isString()) refresh = (*json)["refresh_token"].asString();
-        else if ((*json).isMember("refreshToken") && (*json)["refreshToken"].isString()) refresh = (*json)["refreshToken"].asString();
+        if ((*json).isMember("refresh_token") && (*json)["refresh_token"].isString()) refresh = (*json)["refresh_token"].asStringSafe();
+        else if ((*json).isMember("refreshToken") && (*json)["refreshToken"].isString()) refresh = (*json)["refreshToken"].asStringSafe();
     }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [ip, refresh]() {
         if (rateLimitedIp(ip, refreshLimiter)) return tooManyRequests();
+        if (!g_authService) return serviceUnavailable();
         auto res = g_authService->refreshAccessRotating(refresh);
         if (res.ok && !res.accessToken.empty()) {
             ::utils::JsonBuilder out;
@@ -465,11 +519,13 @@ void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const
                 // re-verify the token we just minted. Throttle the write:
                 // push-token liveness only needs day-level freshness.
                 if (!res.userId.empty()) {
-                    auto db = g_db ? g_db : drogon::app().getDbClient();
+                    auto db = ::utils::resolveDb();
                     if (db) {
                         db->execSqlSync("UPDATE push_tokens SET last_seen_at=NOW() WHERE user_id=$1 AND last_seen_at < NOW() - INTERVAL '1 day'", res.userId);
                     }
                 }
+            } catch (const std::exception& e) {
+                LOG_WARN << "refresh push_tokens touch failed: " << e.what();
             } catch (...) {}
             out.endObj();
             return ::utils::jsonResponse(std::move(out));
@@ -477,9 +533,11 @@ void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const
         auto response = ::utils::jsonError("invalid_refresh");
         response->setStatusCode(k401Unauthorized);
         return response;
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::me(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     std::string auth = req->getHeader("Authorization");
     std::string userId;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
@@ -487,7 +545,7 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId]() {
-        auto db = g_db ? g_db : drogon::app().getDbClient();
+        auto db = ::utils::resolveDb();
         if (!db) {
             auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
         }
@@ -504,11 +562,12 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
                 auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); return r;
             }
             auto row = res[0];
-            bool meBanned = false;
-            try { meBanned = !row["is_banned"].isNull() && row["is_banned"].as<bool>(); } catch (...) { meBanned = false; }
+            bool meKnown = false;
+            const bool meParsed = ::utils::parsePgBool(row["is_banned"], meKnown);
+            const bool meBanned = !meKnown || meParsed;  // unknown fails closed
             if (meBanned) {
                 ::utils::JsonBuilder out;
-                out.beginObj().strField("error", "Account suspended").key("user");
+                out.beginObj().strField("error", "account_suspended").key("user");
                 appendUserJson(out, row, "personal");
                 out.endObj();
                 auto r = ::utils::jsonResponse(std::move(out));
@@ -527,11 +586,14 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
             out.endObj();
             return ::utils::jsonResponse(std::move(out));
         } catch (const std::exception& e) {
+            LOG_ERROR << "me failed: " << e.what();
             auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); return r;
         }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     std::string auth = req->getHeader("Authorization");
     std::string userId;
@@ -541,13 +603,13 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
     }
     std::string providedPassword;
     if (auto j = ::utils::JsonIn::parseBody(req)) {
-        providedPassword = (*j).get("password", "").asString();
+        providedPassword = (*j).get("password", "").asStringSafe();
     }
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId, ip, providedPassword]() {
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId, ip, providedPassword]() mutable {
         // Blocking Redis round-trip - must stay off the Drogon I/O thread.
-        if (rateLimitedIp(ip, accountLimiter)) return tooManyRequests();
-        if (rateLimitedIp("user:" + userId, accountLimiter)) return tooManyRequests();
-        auto db = g_db ? g_db : drogon::app().getDbClient();
+        if (rateLimitedIp(ip, accountLimiter)) { OPENSSL_cleanse(providedPassword.data(), providedPassword.size()); return tooManyRequests(); }
+        if (rateLimitedIp("user:" + userId, accountLimiter)) { OPENSSL_cleanse(providedPassword.data(), providedPassword.size()); return tooManyRequests(); }
+        auto db = ::utils::resolveDb();
         if (!db) {
             auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
         }
@@ -564,7 +626,9 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
                 if (providedPassword.empty()) {
                     auto r = ::utils::jsonError("password_required"); r->setStatusCode(k403Forbidden); return r;
                 }
-                if (!services::PasswordService::verify(providedPassword, storedHash)) {
+                const bool pwOk = services::PasswordService::verify(providedPassword, storedHash);
+                OPENSSL_cleanse(providedPassword.data(), providedPassword.size());
+                if (!pwOk) {
                     auto r = ::utils::jsonError("invalid_password"); r->setStatusCode(k401Unauthorized); return r;
                 }
             }
@@ -583,22 +647,26 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
                 trx->rollback();
                 auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); return r;
             }
-            trx.reset();
+            if (!commitAndWait(trx)) {
+                auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
+            }
             ::utils::LruCache::incrementProductVersion();
             ::utils::LruCache::incrementReelVersion();
             // Invalidate the ban cache under the shared key so that both the
             // HTTP guard and the WebSocket guard observe the deletion.
-            try { ::utils::LruCache::instance().del(::utils::banCacheKey(userId)); } catch (...) {}
-            try { ::utils::RedisCache::instance().del(::utils::banCacheKey(userId)); } catch (...) {}
+            ::utils::invalidateBanCache(userId);
             ::utils::JsonBuilder outB;
             outB.beginObj().strField("message", "deleted").endObj();
             return ::utils::jsonResponse(std::move(outB));
         } catch (const std::exception& e) {
+            LOG_ERROR << "deleteAccount failed: " << e.what();
             auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); return r;
         }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     std::string email = normalizeEmail(req->getParameter("email"));
     if (email.empty() || email.size() > 320) {
@@ -612,7 +680,7 @@ void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(co
         if (rateLimitedIp("target:" + email, checkEmailTargetLimiter)) return tooManyRequests();
         bool exists = false;
         try {
-            auto db = g_db ? g_db : drogon::app().getDbClient();
+            auto db = ::utils::resolveDb();
             if (!db) { auto r = ::utils::jsonResponseStr("{}"); r->setStatusCode(k503ServiceUnavailable); return r; }
             auto res = db->execSqlSync("SELECT 1 FROM merchants WHERE lower(email)=$1", email);
             exists = !res.empty();
@@ -625,13 +693,15 @@ void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(co
         ::utils::JsonBuilder outB;
         outB.beginObj().boolField("exists", exists).endObj();
         return ::utils::jsonResponse(std::move(outB));
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     auto json = ::utils::JsonIn::parseBody(req);
-    std::string email = json ? (*json).get("email", "").asString() : req->getParameter("email");
-    std::string code = json ? (*json).get("code", "").asString() : req->getParameter("code");
+    std::string email = json ? (*json).get("email", "").asStringSafe() : req->getParameter("email");
+    std::string code = json ? (*json).get("code", "").asStringSafe() : req->getParameter("code");
     email = normalizeEmail(email);
     if (email.empty() || email.size() > 320 || code.size() > 32) {
         auto r = ::utils::jsonError("invalid_request"); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -643,7 +713,7 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
                 // Per-address bucket: the per-IP limit alone lets a botnet mail
                 // a victim repeatedly and invalidate their outstanding code.
                 if (rateLimitedIp("target:" + email, verifyEmailTargetLimiter)) return;
-                auto db = g_db ? g_db : drogon::app().getDbClient();
+                auto db = ::utils::resolveDb();
                 if (!db) return;
                 auto users = db->execSqlSync("SELECT id FROM merchants WHERE lower(email)=$1 LIMIT 1", email);
                 if (users.empty()) return;
@@ -658,7 +728,7 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
     }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [ip, email, code]() {
         if (rateLimitedIp(ip, verifyEmailLimiter)) return tooManyRequests();
-        auto db = g_db ? g_db : drogon::app().getDbClient();
+        auto db = ::utils::resolveDb();
         if (!db || !g_jwt) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r; }
         const std::string hash = codeHash(code);
         // Declared outside the try: Drogon COMMITS a transaction destroyed
@@ -694,7 +764,9 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
             }
             const std::string userId = rows[0]["user_id"].as<std::string>();
             trx->execSqlSync("UPDATE merchants SET is_verified=true, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", userId);
-            trx.reset();  // explicit commit before responding
+            if (!commitAndWait(trx)) {
+                auto r = ::utils::jsonError("verification_failed"); r->setStatusCode(k503ServiceUnavailable); return r;
+            }
             ::utils::JsonBuilder outB;
             outB.beginObj().boolField("verified", true).endObj();
             return ::utils::jsonResponse(std::move(outB));
@@ -702,9 +774,11 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
             if (trx) { try { trx->rollback(); } catch (...) {} }
             auto r = ::utils::jsonError("verification_failed"); r->setStatusCode(k503ServiceUnavailable); return r;
         }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     auto json = ::utils::JsonIn::parseBody(req);
     const std::string rawIdent = extractIdentifier(json ? json.get() : nullptr, req);
@@ -718,7 +792,7 @@ void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::functi
     ::utils::offloadResponse(::utils::WorkerPools::notificationPool(), [ip, rawIdent, normEmail, normPhone, wantEmail]() {
         if (rateLimitedIp(ip, resetRequestLimiter)) return tooManyRequests();
         if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) return tooManyRequests();
-        auto db = g_db ? g_db : drogon::app().getDbClient();
+        auto db = ::utils::resolveDb();
         ::utils::JsonBuilder outB;
         outB.beginObj().strField("message", "If the account exists, a reset code has been sent.").endObj();
         if (!db || !g_jwt) return ::utils::jsonResponse(std::move(outB));
@@ -736,26 +810,41 @@ void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::functi
                 const std::string code = randomSixDigitCode();
                 const std::string hash = codeHash(code);
                 if (!code.empty() && !hash.empty() && !userEmail.empty()) {
-                    db->execSqlSync("DELETE FROM password_reset_tokens WHERE user_id=$1 AND used_at IS NULL", userId);
-                    db->execSqlSync(
-                        "INSERT INTO password_reset_tokens(user_id,email,code_hash,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '10 minutes')",
+                    // Insert the new code BEFORE sending and retire the old
+                    // ones only after the provider accepted the mail (same
+                    // pattern as queueVerificationEmail): deleting first left
+                    // the user with NO valid code when the send failed.
+                    auto ins = db->execSqlSync(
+                        "INSERT INTO password_reset_tokens(user_id,email,code_hash,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '10 minutes') RETURNING id",
                         userId, userEmail, hash);
-                    const bool sent = services::EmailService::send(
-                        userEmail, "Ghassanstore — استعادة كلمة المرور",
-                        "رمز استعادة كلمة المرور هو: " + code + "\n\nينتهي الرمز خلال 10 دقائق.");
-                    if (!sent) LOG_WARN << "Password reset email provider unavailable for user=" << userId;
+                    if (!ins.empty()) {
+                        const std::string newTokenId = ins[0]["id"].as<std::string>();
+                        const bool sent = services::EmailService::send(
+                            userEmail, "Ghassanstore — استعادة كلمة المرور",
+                            "رمز استعادة كلمة المرور هو: " + code + "\n\nينتهي الرمز خلال 10 دقائق.");
+                        if (sent) {
+                            db->execSqlSync(
+                                "DELETE FROM password_reset_tokens WHERE user_id=$1 AND used_at IS NULL AND id<>$2",
+                                userId, newTokenId);
+                        } else {
+                            db->execSqlSync("DELETE FROM password_reset_tokens WHERE id=$1", newTokenId);
+                            LOG_WARN << "Password reset email provider unavailable for user=" << userId;
+                        }
+                    }
                     LOG_INFO << "Password reset code issued for user=" << userId;
                 }
             }
         } catch (const std::exception& e) { LOG_WARN << "Password reset request failed: " << e.what(); }
         auto r = ::utils::jsonResponse(std::move(outB)); r->setStatusCode(k202Accepted); return r;
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::verifyResetCode(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     auto json=::utils::JsonIn::parseBody(req);
     const std::string rawIdent = extractIdentifier(json ? json.get() : nullptr, req);
-    std::string code=json ? (*json).get("code","").asString() : req->getParameter("code");
+    std::string code=json ? (*json).get("code","").asStringSafe() : req->getParameter("code");
     if (rawIdent.empty() || rawIdent.size() > 320 || code.size()!=6) { auto r = ::utils::jsonError("invalid_code"); r->setStatusCode(k400BadRequest); cb(r); return; }
     const bool wantEmail = isEmailIdent(rawIdent);
     const std::string normEmail = wantEmail ? normalizeEmail(rawIdent) : std::string{};
@@ -766,7 +855,7 @@ void AuthController::verifyResetCode(const HttpRequestPtr& req, std::function<vo
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [ip, rawIdent, normEmail, normPhone, wantEmail, code]() {
         if (rateLimitedIp(ip, resetVerifyLimiter)) return tooManyRequests();
         if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) return tooManyRequests();
-        auto db=g_db ? g_db : drogon::app().getDbClient();
+        auto db = ::utils::resolveDb();
         if (!db || !g_jwt) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r; }
         try {
             drogon::orm::Result users{nullptr};
@@ -809,17 +898,19 @@ void AuthController::verifyResetCode(const HttpRequestPtr& req, std::function<vo
                 throw;
             }
         } catch (...) { auto r = ::utils::jsonError("verification_failed"); r->setStatusCode(k503ServiceUnavailable); return r; }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     auto json=::utils::JsonIn::parseBody(req);
     const std::string rawIdent = extractIdentifier(json ? json.get() : nullptr, req);
-    const std::string code=json ? (*json).get("code","").asString() : req->getParameter("code");
+    const std::string code=json ? (*json).get("code","").asStringSafe() : req->getParameter("code");
     std::string newPassword;
     if (json) {
-        newPassword = (*json).get("new_password", "").asString();
-        if (newPassword.empty()) newPassword = (*json).get("newPassword", "").asString();
+        newPassword = (*json).get("new_password", "").asStringSafe();
+        if (newPassword.empty()) newPassword = (*json).get("newPassword", "").asStringSafe();
     }
     if (newPassword.empty()) newPassword = req->getParameter("new_password");
     if (rawIdent.empty() || rawIdent.size() > 320 || code.size()!=6 || newPassword.size()<8 || newPassword.size()>256) { auto r = ::utils::jsonError("invalid_request"); r->setStatusCode(k400BadRequest); cb(r); return; }
@@ -830,9 +921,9 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
         auto r = ::utils::jsonError("invalid_request"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [ip, rawIdent, normEmail, normPhone, wantEmail, code, newPassword = std::move(newPassword)]() mutable {
-        if (rateLimitedIp(ip, resetApplyLimiter)) return tooManyRequests();
-        if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) return tooManyRequests();
-        auto db=g_db ? g_db : drogon::app().getDbClient();
+        if (rateLimitedIp(ip, resetApplyLimiter)) { OPENSSL_cleanse(newPassword.data(), newPassword.size()); return tooManyRequests(); }
+        if (!rawIdent.empty() && rateLimitedIdentifier(rawIdent)) { OPENSSL_cleanse(newPassword.data(), newPassword.size()); return tooManyRequests(); }
+        auto db = ::utils::resolveDb();
         if (!db || !g_jwt) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r; }
         std::string userId;
         try {
@@ -852,7 +943,7 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
             if (preHash.empty() || !constantTimeEq(preHash, stored)) {
                 try {
                     db->execSqlSync(
-                        "UPDATE password_reset_tokens SET attempts=attempts+1, "
+                        "UPDATE password_reset_tokens SET attempts=LEAST(attempts+1,5), "
                         "used_at = CASE WHEN attempts + 1 >= 5 THEN NOW() ELSE used_at END "
                         "WHERE user_id=$1 AND used_at IS NULL AND expires_at>NOW()", userId);
                 } catch (...) {}
@@ -881,7 +972,9 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
                 trx->execSqlSync("UPDATE merchants SET password_hash=$1, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$2", hash, userId);
                 trx->execSqlSync("UPDATE password_reset_tokens SET used_at=NOW() WHERE id=$1", tokenId);
                 trx->execSqlSync("DELETE FROM refresh_tokens WHERE user_id=$1", userId);
-                trx.reset();
+                if (!commitAndWait(trx)) {
+                    auto r = ::utils::jsonError("reset_failed"); r->setStatusCode(k503ServiceUnavailable); return r;
+                }
                 ::utils::JsonBuilder outB;
                 outB.beginObj().strField("message", "password_reset_success").boolField("ok", true).endObj();
                 return ::utils::jsonResponse(std::move(outB));
@@ -890,23 +983,31 @@ void AuthController::resetPassword(const HttpRequestPtr& req, std::function<void
                 throw;
             }
         } catch (const std::exception& e) { LOG_WARN << "Password reset commit failed: " << e.what(); auto r = ::utils::jsonError("reset_failed"); r->setStatusCode(k503ServiceUnavailable); return r; }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     const auto json = ::utils::JsonIn::parseBody(req);
     const std::string token = [&]() {
         if (!json) return std::string{};
-        const auto direct = (*json).get("token", "").asString();
-        return direct.empty() ? (*json).get("fcm_token", "").asString() : direct;
+        const auto direct = (*json).get("token", "").asStringSafe();
+        return direct.empty() ? (*json).get("fcm_token", "").asStringSafe() : direct;
     }();
     const std::string auth = req->getHeader("Authorization");
     std::string userId;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) userId = g_jwt->verifyAccessToken(auth.substr(7));
-    if (userId.empty() || token.empty() || token.size() > 4096) {
+    // Unauthenticated must be 401 (not 400) so the Android OkHttp
+    // authenticator refreshes the token and retries; 400 is only for a
+    // missing/oversized push token from an authenticated caller.
+    if (userId.empty()) {
+        auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
+    }
+    if (token.empty() || token.size() > 4096) {
         auto r = ::utils::jsonError("invalid_push_registration"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    std::string platform = json ? (*json).get("platform", "android").asString() : "android";
+    std::string platform = json ? (*json).get("platform", "android").asStringSafe() : "android";
     if (platform.size() > 32) platform = "android";
     ::utils::offloadResponse(::utils::WorkerPools::notificationPool(), [userId, token, platform, ip]() {
         if (!::utils::callerActive(userId)) return ::utils::accountSuspendedResponse();
@@ -914,7 +1015,7 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
         // It must never run on a Drogon I/O thread, so it lives here and not
         // before offloadResponse.
         if (rateLimitedIp(ip, pushLimiter)) return tooManyRequests();
-        auto db = g_db ? g_db : drogon::app().getDbClient();
+        auto db = ::utils::resolveDb();
         if (!db) {
             auto rr = ::utils::jsonError("database_unavailable");
             rr->setStatusCode(k503ServiceUnavailable);
@@ -931,9 +1032,11 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
         } catch (...) {
             auto rr = ::utils::jsonError("registration_unavailable"); rr->setStatusCode(k503ServiceUnavailable); return rr;
         }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     const std::string ip = requestIp(req);
     std::string auth = req->getHeader("Authorization");
     std::string uidStr;
@@ -942,9 +1045,9 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
     auto json = ::utils::JsonIn::parseBody(req);
     std::string channel;
     if (json) {
-        channel = (*json).get("channel", "").asString();
-        if (channel.empty()) channel = (*json).get("channel_name", "").asString();
-        if (channel.empty()) channel = (*json).get("channelName", "").asString();
+        channel = (*json).get("channel", "").asStringSafe();
+        if (channel.empty()) channel = (*json).get("channel_name", "").asStringSafe();
+        if (channel.empty()) channel = (*json).get("channelName", "").asStringSafe();
     }
     if (channel.empty()) channel = req->getParameter("channel");
     if (channel.empty()) channel = req->getParameter("channel_name");
@@ -958,7 +1061,8 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
     // request's uid field is contract-compatible.
     int uid = 0;
     {
-        const std::string digest = ::utils::JwtUtil::hmacSha256("agora-uid", uidStr);
+        const std::string digest = g_jwt ? g_jwt->hmacWithSecretSuffix("|agora-uid", uidStr) : std::string{};
+        if (digest.size() < 4) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         uint32_t raw = (static_cast<uint32_t>(static_cast<unsigned char>(digest[0])) << 24) |
                        (static_cast<uint32_t>(static_cast<unsigned char>(digest[1])) << 16) |
                        (static_cast<uint32_t>(static_cast<unsigned char>(digest[2])) << 8) |
@@ -969,11 +1073,13 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
         if (!::utils::callerActive(uidStr)) return ::utils::accountSuspendedResponse();
         if (rateLimitedIp(ip, agoraLimiter)) return tooManyRequests();
         long long agoraHits = 0;
-        if (::utils::RedisCache::instance().incrWithTtl("agora:tok:" + uidStr, 60, agoraHits) && agoraHits > 10) {
+        const bool agoraCounted = ::utils::RedisCache::instance().incrWithTtl("agora:tok:" + uidStr, 60, agoraHits) ||
+                                  ::utils::RedisCache::instance().incrLocalWithTtl("agora:tok:" + uidStr, 60, agoraHits);
+        if (agoraCounted && agoraHits > 10) {
             auto r = ::utils::jsonError("too_many_agora_tokens"); r->setStatusCode(k429TooManyRequests); return r;
         }
         try {
-            auto db = g_db ? g_db : drogon::app().getDbClient();
+            auto db = ::utils::resolveDb();
             if (!db || !g_agora) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r; }
             const auto chk = db->execSqlSync(
                 "SELECT 1 FROM calls WHERE channel=$1 AND (caller_id=$2 OR callee_id=$2) AND status IN ('ringing','accepted')",
@@ -985,11 +1091,14 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
             outB.beginObj().strField("token", token).strField("app_id", g_agora->getAppId()).strField("channel", channel).strField("channel_name", channel).intField("uid", uid).intField("expires_in", 3600).endObj();
             return ::utils::jsonResponse(std::move(outB));
         } catch (const std::exception& e) {
+            LOG_ERROR << "agoraToken failed: " << e.what();
             auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); return r;
         }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     std::string auth = req->getHeader("Authorization");
     std::string userId;
     if (auth.rfind("Bearer ", 0) == 0 && auth.size() > 7 && g_jwt) {
@@ -998,10 +1107,9 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
     if (userId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-    {
-        const std::string ip = requestIp(req);
-        if (rateLimitedIp(ip, accountLimiter) || rateLimitedIp("user:" + userId, accountLimiter)) { cb(tooManyRequests()); return; }
-    }
+    // Rate limiting does a synchronous Redis round-trip: it must run on the
+    // worker pool (below), never on this I/O thread.
+    const std::string ip = requestIp(req);
     auto json = ::utils::JsonIn::parseBody(req);
     if (!json || !json->isObject()) {
         auto r = ::utils::jsonError("invalid_json"); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -1012,36 +1120,46 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
         const auto l = s.find_last_not_of(" \t\n\r");
         return s.substr(f, l - f + 1);
     };
-    std::string storeName = trimCopy((*json).get("store_name", (*json).get("name", "")).asString());
-    std::string storeDesc = trimCopy((*json).get("store_description", "").asString());
-    std::string storeAddress = trimCopy((*json).get("store_address", "").asString());
-    std::string avatarUri = trimCopy((*json).get("avatar_uri", "").asString());
-    std::string coverUri = trimCopy((*json).get("cover_uri", "").asString());
+    std::string storeName = trimCopy((*json).get("store_name", (*json).get("name", "")).asStringSafe());
+    std::string storeDesc = trimCopy((*json).get("store_description", "").asStringSafe());
+    std::string storeAddress = trimCopy((*json).get("store_address", "").asStringSafe());
+    std::string avatarUri = trimCopy((*json).get("avatar_uri", "").asStringSafe());
+    std::string coverUri = trimCopy((*json).get("cover_uri", "").asStringSafe());
     if (storeName.size() < 2 || storeName.size() > 120) {
         auto r = ::utils::jsonError("invalid_store_name"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     if (storeDesc.size() > 1000) storeDesc = ::utils::truncateUtf8(storeDesc, 1000);
     if (storeAddress.size() > 300) storeAddress = ::utils::truncateUtf8(storeAddress, 300);
-    if (avatarUri.size() > 2048 || coverUri.size() > 2048) {
+    if (avatarUri.size() > 2048 || coverUri.size() > 2048 ||
+        (!avatarUri.empty() && !::utils::MediaCleanup::isAllowedPublicMediaReference(avatarUri, false)) ||
+        (!coverUri.empty() && !::utils::MediaCleanup::isAllowedPublicMediaReference(coverUri, false))) {
         auto r = ::utils::jsonError("invalid_media_uri"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(),
-        [userId, storeName, storeDesc, storeAddress, avatarUri, coverUri]() {
-        auto db = g_db ? g_db : drogon::app().getDbClient();
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [userId, ip, storeName, storeDesc, storeAddress, avatarUri, coverUri](auto&& done) {
+        if (rateLimitedIp(ip, accountLimiter) || rateLimitedIp("user:" + userId, accountLimiter)) { done(tooManyRequests()); return; }
+        if (!::utils::callerActive(userId)) { done(::utils::accountSuspendedResponse()); return; }
+        auto db = ::utils::resolveDb();
         if (!db) {
-            auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
+            auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); done(r); return;
         }
+        std::shared_ptr<drogon::orm::Transaction> trx;
         try {
-            auto chk = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
+            trx = db->newTransaction();
+            if (!trx) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); done(r); return; }
+            auto chk = trx->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
             if (chk.empty()) {
-                auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); return r;
+                try { trx->rollback(); } catch (...) {}
+                auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); done(r); return;
             }
-            bool banned = false;
-            try { banned = !chk[0]["is_banned"].isNull() && chk[0]["is_banned"].as<bool>(); } catch (...) {}
+            bool banKnown = false;
+            const bool banParsed = ::utils::parsePgBool(chk[0]["is_banned"], banKnown);
+            const bool banned = !banKnown || banParsed;  // unknown fails closed
             if (banned) {
-                auto r = ::utils::jsonError("Account suspended"); r->setStatusCode(k403Forbidden); return r;
+                try { trx->rollback(); } catch (...) {}
+                auto r = ::utils::jsonError("account_suspended"); r->setStatusCode(k403Forbidden); done(r); return;
             }
-            auto res = db->execSqlSync(
+            auto res = trx->execSqlSync(
                 "UPDATE merchants SET "
                 "account_type='professional', "
                 "name=$2, "
@@ -1060,27 +1178,41 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
                 "COALESCE(store_address,'') AS store_address",
                 userId, storeName, storeDesc, storeAddress, avatarUri, coverUri);
             if (res.empty()) {
-                auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); return r;
+                try { trx->rollback(); } catch (...) {}
+                auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); done(r); return;
             }
-            try {
-                db->execSqlSync("UPDATE products SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", storeName, userId);
-                db->execSqlSync("UPDATE reels SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", storeName, userId);
-                ::utils::LruCache::incrementProductVersion();
-                ::utils::LruCache::incrementReelVersion();
-            } catch (...) {}
+            // Rename fan-out in the SAME transaction (previously an
+            // autocommitted merchant UPDATE plus a swallowed fan-out could
+            // leave stale merchant_name values while answering 200).
+            trx->execSqlSync("UPDATE products SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", storeName, userId);
+            trx->execSqlSync("UPDATE reels SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", storeName, userId);
             const auto& row = res[0];
             ::utils::JsonBuilder out;
             out.beginObj().boolField("ok", true).key("user");
             appendUserJson(out, row, "professional");
             out.endObj();
-            return ::utils::jsonResponse(std::move(out));
+            auto response = ::utils::jsonResponse(std::move(out));
+            trx->setCommitCallback([done, response, userId](bool ok) {
+                if (!ok) {
+                    LOG_ERROR << "activateProfessionalMode commit FAILED for user " << userId;
+                    auto r = ::utils::jsonError("commit_failed"); r->setStatusCode(k503ServiceUnavailable); done(r); return;
+                }
+                ::utils::LruCache::incrementProductVersion();
+                ::utils::LruCache::incrementReelVersion();
+                done(response);
+            });
+            trx.reset();
+            return;
         } catch (const std::exception& e) {
+            if (trx) { try { trx->rollback(); } catch (...) {} }
             LOG_ERROR << "activateProfessionalMode failed: " << e.what();
-            auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); return r;
+            auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); done(r);
         }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal};
+    if (!tryAdmit(cb, admission)) return;
     std::string auth = req->getHeader("Authorization");
     std::string userId;
     if (auth.rfind("Bearer ", 0) == 0 && auth.size() > 7 && g_jwt) {
@@ -1089,12 +1221,10 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
     if (userId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-    {
-        // Profile renames fan out to product/reel merchant_name UPDATEs;
-        // without a budget a script can loop this into a write storm.
-        const std::string ip = requestIp(req);
-        if (rateLimitedIp(ip, accountLimiter) || rateLimitedIp("user:" + userId, accountLimiter)) { cb(tooManyRequests()); return; }
-    }
+    // Profile renames fan out to product/reel merchant_name UPDATEs;
+    // without a budget a script can loop this into a write storm. The
+    // Redis-backed check itself runs on the worker pool below, not here.
+    const std::string ip = requestIp(req);
     auto json = ::utils::JsonIn::parseBody(req);
     if (!json || !json->isObject()) {
         auto r = ::utils::jsonError("invalid_json"); r->setStatusCode(k400BadRequest); cb(r); return;
@@ -1110,8 +1240,8 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
     const bool hasAvatar = (*json).isMember("avatar_uri") || (*json).isMember("avatarUri");
     const bool hasCover = (*json).isMember("cover_uri") || (*json).isMember("coverUri");
     auto getStr = [&](const char* snake, const char* camel) {
-        if ((*json).isMember(snake)) return trimCopy((*json).get(snake, "").asString());
-        if (camel && (*json).isMember(camel)) return trimCopy((*json).get(camel, "").asString());
+        if ((*json).isMember(snake)) return trimCopy((*json).get(snake, "").asStringSafe());
+        if (camel && (*json).isMember(camel)) return trimCopy((*json).get(camel, "").asStringSafe());
         return std::string{};
     };
     const std::string name = getStr("name", nullptr);
@@ -1129,24 +1259,32 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
         (hasCover && !coverUri.empty() && !::utils::MediaCleanup::isAllowedPublicMediaReference(coverUri, false))) {
         auto r = ::utils::jsonError("invalid_media_uri"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(),
-        [userId, hasName, name, hasPhone, phone, hasAvatar, avatarUri, hasCover, coverUri]() {
-        auto db = g_db ? g_db : drogon::app().getDbClient();
+    ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
+        [userId, ip, hasName, name, hasPhone, phone, hasAvatar, avatarUri, hasCover, coverUri](auto&& done) {
+        if (rateLimitedIp(ip, accountLimiter) || rateLimitedIp("user:" + userId, accountLimiter)) { done(tooManyRequests()); return; }
+        if (!::utils::callerActive(userId)) { done(::utils::accountSuspendedResponse()); return; }
+        auto db = ::utils::resolveDb();
         if (!db) {
-            auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
+            auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); done(r); return;
         }
+        std::shared_ptr<drogon::orm::Transaction> trx;
         try {
-            auto chk = db->execSqlSync(
+            trx = db->newTransaction();
+            if (!trx) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); done(r); return; }
+            auto chk = trx->execSqlSync(
                 "SELECT is_banned, COALESCE(name,'') AS name, COALESCE(phone,'') AS phone, "
                 "COALESCE(avatar_uri,'') AS avatar_uri, COALESCE(cover_uri,'') AS cover_uri "
                 "FROM merchants WHERE id=$1 LIMIT 1", userId);
             if (chk.empty()) {
-                auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); return r;
+                try { trx->rollback(); } catch (...) {}
+                auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); done(r); return;
             }
-            bool banned = false;
-            try { banned = !chk[0]["is_banned"].isNull() && chk[0]["is_banned"].as<bool>(); } catch (...) {}
+            bool banKnown = false;
+            const bool banParsed = ::utils::parsePgBool(chk[0]["is_banned"], banKnown);
+            const bool banned = !banKnown || banParsed;  // unknown fails closed
             if (banned) {
-                auto r = ::utils::jsonError("Account suspended"); r->setStatusCode(k403Forbidden); return r;
+                try { trx->rollback(); } catch (...) {}
+                auto r = ::utils::jsonError("account_suspended"); r->setStatusCode(k403Forbidden); done(r); return;
             }
             const auto& cur = chk[0];
             const std::string curName = cur["name"].isNull() ? "" : cur["name"].as<std::string>();
@@ -1156,7 +1294,7 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
                 : (cur["avatar_uri"].isNull() ? "" : cur["avatar_uri"].as<std::string>());
             const std::string newCover = (hasCover && !coverUri.empty()) ? coverUri
                 : (cur["cover_uri"].isNull() ? "" : cur["cover_uri"].as<std::string>());
-            auto res = db->execSqlSync(
+            auto res = trx->execSqlSync(
                 "UPDATE merchants SET name=$2, phone=$3, avatar_uri=$4, cover_uri=$5, "
                 "updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1 "
                 "RETURNING id,email,name,phone,COALESCE(avatar_uri,'') AS avatar_uri,"
@@ -1167,32 +1305,47 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
                 "COALESCE(store_address,'') AS store_address",
                 userId, newName, newPhone, newAvatar, newCover);
             if (res.empty()) {
-                auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); return r;
+                try { trx->rollback(); } catch (...) {}
+                auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); done(r); return;
             }
-            if (hasName && newName != curName) {
-                try {
-                    db->execSqlSync("UPDATE products SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", newName, userId);
-                    db->execSqlSync("UPDATE reels SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", newName, userId);
-                    ::utils::LruCache::incrementProductVersion();
-                    ::utils::LruCache::incrementReelVersion();
-                } catch (...) {}
+            // Rename fan-out inside the same transaction (previously an
+            // autocommitted UPDATE plus a swallowed fan-out silently left
+            // stale merchant_name values on failure).
+            const bool fanoutDone = hasName && newName != curName;
+            if (fanoutDone) {
+                trx->execSqlSync("UPDATE products SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", newName, userId);
+                trx->execSqlSync("UPDATE reels SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", newName, userId);
             }
             const auto& row = res[0];
             ::utils::JsonBuilder out;
             out.beginObj().boolField("ok", true).key("user");
             appendUserJson(out, row, "personal");
             out.endObj();
-            return ::utils::jsonResponse(std::move(out));
+            auto response = ::utils::jsonResponse(std::move(out));
+            trx->setCommitCallback([done, response, userId, fanoutDone](bool ok) {
+                if (!ok) {
+                    LOG_ERROR << "updateProfile commit FAILED for user " << userId;
+                    auto r = ::utils::jsonError("commit_failed"); r->setStatusCode(k503ServiceUnavailable); done(r); return;
+                }
+                if (fanoutDone) {
+                    ::utils::LruCache::incrementProductVersion();
+                    ::utils::LruCache::incrementReelVersion();
+                }
+                done(response);
+            });
+            trx.reset();
+            return;
         } catch (const std::exception& e) {
+            if (trx) { try { trx->rollback(); } catch (...) {} }
             const std::string what = e.what();
             if (what.find("phone") != std::string::npos &&
                 (what.find("unique") != std::string::npos || what.find("duplicate") != std::string::npos)) {
-                auto r = ::utils::jsonError("phone_in_use"); r->setStatusCode(k409Conflict); return r;
+                auto r = ::utils::jsonError("phone_in_use"); r->setStatusCode(k409Conflict); done(r); return;
             }
             LOG_ERROR << "updateProfile failed: " << e.what();
-            auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); return r;
+            auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); done(r);
         }
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
 void AuthController::periodicCleanup() {
     for (auto* limiter : allLimiters()) {

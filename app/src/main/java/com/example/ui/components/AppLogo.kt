@@ -41,12 +41,6 @@ fun AppLogo(
             .fillMaxWidth()
             .widthIn(max = maxWidth)
             .aspectRatio(1f)
-            .shadow(
-                elevation = 24.dp,
-                shape = RoundedCornerShape(corner),
-                spotColor = BrandLight.copy(alpha = 0.45f),
-                ambientColor = Color.Black.copy(alpha = 0.6f)
-            )
             .border(width = 2.dp, brush = LogoFrame, shape = RoundedCornerShape(corner))
             .clip(RoundedCornerShape(corner)),
         contentAlignment = Alignment.Center
@@ -69,11 +63,6 @@ fun AppLogoMini(
     Box(
         modifier = modifier
             .size(size)
-            .shadow(
-                elevation = 8.dp,
-                shape = RoundedCornerShape(corner),
-                spotColor = BrandLight.copy(alpha = 0.4f)
-            )
             .border(width = 1.dp, brush = LogoFrame, shape = RoundedCornerShape(corner))
             .clip(RoundedCornerShape(corner)),
         contentAlignment = Alignment.Center

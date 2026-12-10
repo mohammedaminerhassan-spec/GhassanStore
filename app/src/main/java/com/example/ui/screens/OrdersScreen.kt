@@ -55,30 +55,8 @@ fun OrdersScreen(
         }
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            val bannerCtx = androidx.compose.ui.platform.LocalContext.current
-            var retryTick by remember { mutableIntStateOf(0) }
-            // Mirror HomeScreen: observe connectivity changes instead of
-            // sampling it once per recomposition. Retry re-evaluates it.
-            val isOfflineNow by produceState(
-                initialValue = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx),
-                retryTick
-            ) {
-                value = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
-                val cm = bannerCtx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-                val cb = object : android.net.ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: android.net.Network) { value = false }
-                    override fun onLost(network: android.net.Network) {
-                        value = !com.example.core.util.ConnectivityUtil.isOnline(bannerCtx)
-                    }
-                }
-                try {
-                    cm.registerDefaultNetworkCallback(cb)
-                } catch (_: Exception) { }
-                awaitDispose {
-                    try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
-                }
-            }
-            com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { retryTick++ })
+            val isOfflineNow by com.example.ui.components.rememberIsOffline()
+            com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { ordersViewModel.refresh() })
             if (isLoading && orders.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     androidx.compose.material3.CircularProgressIndicator(color = Brand)
@@ -175,7 +153,7 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
             verticalAlignment = Alignment.CenterVertically
         ) {
             AsyncImage(
-                model = order.product.logoUri.ifBlank { order.product.barcodeImageUri },
+                model = rememberThumbRequest(order.product.logoUri.ifBlank { order.product.barcodeImageUri }, 192),
                 contentDescription = order.product.title,
                 modifier = Modifier
                     .size(60.dp)
@@ -220,11 +198,15 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
                     )
                 }
             }
-            TextButton(
-                onClick = onRemove,
-                colors = ButtonDefaults.textButtonColors(contentColor = Error)
-            ) {
-                Text("حذف", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            // Cancel is only meaningful before fulfillment; delivered,
+            // shipped and already-cancelled orders offer no destructive action.
+            if (order.status == "confirmed" || order.status == "pending_sync") {
+                TextButton(
+                    onClick = onRemove,
+                    colors = ButtonDefaults.textButtonColors(contentColor = Error)
+                ) {
+                    Text("حذف", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

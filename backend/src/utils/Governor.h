@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -13,7 +14,9 @@ namespace utils
 // The problem this solves
 // ----------------------
 // Drogon gives every request to a thread, and this backend runs inside a
-// container limited to 1.5 CPUs. When a burst of expensive work lands (a
+// CPU-limited container (BACKEND_CPUS in docker-compose.yml; production
+// Postgres is remote Neon, so local CPU serves only this process). When a
+// burst of expensive work lands (a
 // reel upload, an AI call, a moderation sweep), the worker queues fill up,
 // the threads block on the database, and the cheap reads that arrive in
 // parallel end up queued behind them.
@@ -61,11 +64,13 @@ class Governor
         kClassCount = 4
     };
 
+    // Built-in defaults must match the GOVERNOR_*_LIMIT defaults in
+    // docker-compose.yml so env-less runs and compose runs cannot diverge.
     struct Limits
     {
-        int light{256};
+        int light{1024};
         int normal{64};
-        int heavy{4};
+        int heavy{12};
         int bulk{1};
     };
 
@@ -119,9 +124,8 @@ class Governor
                 return;
             }
         }
-        if (current < 0) {
-            inFlight_[idx].store(0, std::memory_order_relaxed);
-        }
+        // current == 0: nothing held to release. Never store(0) here: that
+        // could clobber a concurrent admit() increment racing this loop.
     }
 
     // RAII helper: reserves a slot on construction and gives it back on
@@ -164,29 +168,25 @@ class Governor
         bool held_;
     };
 
-    // Configures limits dynamically from environment variables
+    // Configures limits from environment variables. Startup-only (called
+    // once from main before workers start); limits_ is read lock-free by
+    // admit(), so it must never be reconfigured at runtime.
     void configureFromEnv()
     {
         Limits l = limits_;
         if (const char* e = std::getenv("GOVERNOR_LIGHT_LIMIT")) {
-            try { int v = std::stoi(e); if (v > 0) l.light = v; } catch (...) {}
+            try { int v = std::stoi(e); if (v > 0) l.light = std::min(v, 100000); } catch (...) {}
         }
         if (const char* e = std::getenv("GOVERNOR_NORMAL_LIMIT")) {
-            try { int v = std::stoi(e); if (v > 0) l.normal = v; } catch (...) {}
+            try { int v = std::stoi(e); if (v > 0) l.normal = std::min(v, 10000); } catch (...) {}
         }
         if (const char* e = std::getenv("GOVERNOR_HEAVY_LIMIT")) {
-            try { int v = std::stoi(e); if (v > 0) l.heavy = v; } catch (...) {}
+            try { int v = std::stoi(e); if (v > 0) l.heavy = std::min(v, 1000); } catch (...) {}
         }
         if (const char* e = std::getenv("GOVERNOR_BULK_LIMIT")) {
-            try { int v = std::stoi(e); if (v > 0) l.bulk = v; } catch (...) {}
+            try { int v = std::stoi(e); if (v > 0) l.bulk = std::min(v, 100); } catch (...) {}
         }
         limits_ = l;
-    }
-
-    // Overrides the defaults. Called once at startup from the environment.
-    void configure(const Limits& limits)
-    {
-        limits_ = limits;
     }
 
     Limits limits() const

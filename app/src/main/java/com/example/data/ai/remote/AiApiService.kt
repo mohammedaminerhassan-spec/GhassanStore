@@ -3,8 +3,6 @@ import com.example.data.ai.dto.*
 import retrofit2.Response
 import retrofit2.http.*
 interface AiApiService {
-    @GET("api/v1/health")
-    suspend fun getHealth(): Response<HealthResponseDto>
     @POST("api/v1/moderation/check")
     suspend fun moderateContentJson(
         @Body request: com.example.data.ai.dto.ModerationCheckRequest
@@ -112,15 +110,6 @@ interface AiApiService {
     suspend fun getOrCreateConversation(
         @Path("userId") targetUserId: String
     ): Response<ConversationCreateResponseDto>
-    @POST("api/v1/calls/initiate")
-    suspend fun initiateCall(
-        @Body request: InitiateCallRequestDto
-    ): Response<InitiateCallEnvelopeDto>
-    @POST("api/v1/calls/{callId}/end")
-    suspend fun endCall(
-        @Path("callId") callId: String,
-        @Body request: EndCallRequestDto
-    ): Response<CallActionResponseDto>
     @POST("api/v1/ai/salescoach/chat")
     suspend fun chatWithSalesCoach(
         @Body request: SalesCoachRequestDto
@@ -129,18 +118,6 @@ interface AiApiService {
     suspend fun suggestPriceRange(
         @Body request: PriceRangeRequestDto
     ): Response<PriceRangeResponseDto>
-    @POST("api/v1/payments/subscription/cancel")
-    suspend fun cancelSubscription(): Response<com.example.data.ai.dto.SubscriptionStatusResponse>
-    @GET("api/v1/payments/subscription/status")
-    suspend fun getSubscriptionStatus(): Response<com.example.data.ai.dto.SubscriptionStatusResponse>
-    @POST("api/v1/payments/create-order")
-    suspend fun createPayPalOrder(
-        @Body request: com.example.data.ai.dto.PayPalCreateOrderRequest
-    ): Response<com.example.data.ai.dto.PayPalCreateOrderResponse>
-    @POST("api/v1/payments/capture-order")
-    suspend fun capturePayPalOrder(
-        @Body request: com.example.data.ai.dto.PayPalCaptureRequest
-    ): Response<com.example.data.ai.dto.PayPalCaptureResponse>
     @POST("api/v1/notifications/read-all")
     suspend fun markAllNotificationsRead(): Response<OkResponseDto>
     @GET("api/v1/products")
@@ -184,10 +161,12 @@ interface AiApiService {
     suspend fun createReelOnServer(
         @Body request: com.example.data.ai.dto.CreateReelRequest
     ): Response<CreateReelResponseDto>
+    // Body (not query): the OTP must not land in URLs/logs/caches. The
+    // backend reads the JSON body first (query is only its fallback).
+    // NOTE: EmailVerificationViewModel (UI shard) must pass the DTO.
     @POST("api/v1/auth/verify-email")
     suspend fun verifyEmail(
-        @Query("email") email: String,
-        @Query("code") code: String
+        @Body request: VerifyEmailRequestDto
     ): Response<VerifyEmailResponseDto>
     @GET("api/v1/users")
     suspend fun getMerchants(

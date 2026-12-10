@@ -13,6 +13,7 @@ public:
     static AsyncWorker& chatPool();
     static AsyncWorker& notificationPool();
     static AsyncWorker& mediaPool();
+    static AsyncWorker& verifyPool();
     static AsyncWorker& webhookPool();
     static AsyncWorker& moderationPool();
     static AsyncWorker& aiPool();

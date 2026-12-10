@@ -1,12 +1,12 @@
 #include "MediaController.h"
 #include <drogon/drogon.h>
 #include <drogon/MultiPart.h>
-#include <json/json.h>
 #include <filesystem>
 #include <exception>
 #include <fstream>
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -50,7 +50,19 @@ bool allowUploadBurst(const std::string& uid, int maxPerWindow, long long window
         }
     }
     if (g_rlBuckets.find(uid) == g_rlBuckets.end() && g_rlBuckets.size() >= kMaxLocalBuckets) {
-        return false;
+        // At cap: sweep expired windows, then evict the stalest bucket
+        // instead of failing closed for every new uploader until restart.
+        for (auto it = g_rlBuckets.begin(); it != g_rlBuckets.end();) {
+            if (now - it->second.windowStart > windowSec * 4) it = g_rlBuckets.erase(it);
+            else ++it;
+        }
+        if (g_rlBuckets.size() >= kMaxLocalBuckets) {
+            auto stalest = g_rlBuckets.begin();
+            for (auto it = g_rlBuckets.begin(); it != g_rlBuckets.end(); ++it) {
+                if (it->second.windowStart < stalest->second.windowStart) stalest = it;
+            }
+            g_rlBuckets.erase(stalest);
+        }
     }
     auto& b = g_rlBuckets[uid];
     if (now - b.windowStart >= windowSec) { b.windowStart = now; b.count = 0; }
@@ -58,9 +70,10 @@ bool allowUploadBurst(const std::string& uid, int maxPerWindow, long long window
     ++b.count;
     return true;
 }
-bool redisUploadBurst(const std::string& uid, int maxPerWindow, long long windowSec) {
+bool redisUploadBurst(const std::string& uid, int maxPerWindow, long long windowSec,
+                      const std::string& keyPrefix = "rl:upload:") {
     long long n = 0;
-    const std::string key = "rl:upload:" + uid;
+    const std::string key = keyPrefix + uid;
     if (::utils::RedisCache::instance().incrWithTtl(key, static_cast<int>(windowSec), n)) {
         return n <= maxPerWindow;
     }
@@ -158,13 +171,12 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     {
         const std::string cl = req->getHeader("Content-Length");
         if (!cl.empty()) {
-            try {
-                const auto v = static_cast<std::size_t>(std::stoull(cl));
-                constexpr std::size_t kMaxWire = 17u * 1024u * 1024u;
-                if (v > kMaxWire) {
-                    auto r = ::utils::jsonError("file too large (16M max)"); r->setStatusCode(k413RequestEntityTooLarge); cb(r); return;
-                }
-            } catch (...) {}
+            unsigned long long v = 0;
+            const auto res = std::from_chars(cl.data(), cl.data() + cl.size(), v);
+            constexpr unsigned long long kMaxWire = 17ULL * 1024ULL * 1024ULL;
+            if (res.ec == std::errc() && res.ptr == cl.data() + cl.size() && v > kMaxWire) {
+                auto r = ::utils::jsonError("file too large (16M max)"); r->setStatusCode(k413RequestEntityTooLarge); cb(r); return;
+            }
         }
     }
     drogon::MultiPartParser parser;
@@ -230,12 +242,18 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
         }
 
         const long long quotaMb = envQuotaMb();
-        auto quotaDb = g_db ? g_db : drogon::app().getDbClient();
+        auto quotaDb = ::utils::resolveDb();
         bool quotaReserved = false;
         long long reservedBytes = 0;
         auto releaseQuota = [&]() {
             if (!quotaReserved || !quotaDb || reservedBytes <= 0) return;
-            try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(reservedBytes)); } catch (...) {}
+            try {
+                quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(reservedBytes));
+            } catch (const std::exception& e) {
+                LOG_ERROR << "media: quota release failed uid=" << uid << " bytes=" << reservedBytes << ": " << e.what();
+            } catch (...) {
+                LOG_ERROR << "media: quota release failed uid=" << uid << " bytes=" << reservedBytes;
+            }
             quotaReserved = false;
             reservedBytes = 0;
         };
@@ -276,7 +294,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             sizeOk = byteSize > 0;
         } catch (...) { sizeOk = false; }
         if (!sizeOk) {
-            std::filesystem::remove(savePath); releaseQuota();
+            releaseQuota(); std::filesystem::remove(savePath);
             auto r = ::utils::jsonError("upload failed"); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
         if (byteSize != fileLen && quotaReserved) {
@@ -291,7 +309,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
                     else { reservedBytes = byteSize; }
                 } catch (...) { overQuota = true; }
                 if (overQuota) {
-                    std::filesystem::remove(savePath); releaseQuota();
+                    releaseQuota(); std::filesystem::remove(savePath);
                     auto r = ::utils::jsonError("quota_exceeded"); r->setStatusCode(k429TooManyRequests); cb(r); return;
                 }
             } else {
@@ -300,13 +318,13 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             }
         }
         if (!::utils::MediaCleanup::validateFileSignature(savePath, ext, byteSize)) {
-            std::filesystem::remove(savePath); releaseQuota();
+            releaseQuota(); std::filesystem::remove(savePath);
             auto r = ::utils::jsonError("invalid file content"); r->setStatusCode(k400BadRequest); cb(r); return;
         }
         mimeType = ::utils::MediaCleanup::mimeForExtension(ext);
         cdnUrl = isPrivate ? ::utils::MediaCleanup::privateUrlFor(newName) : ::utils::MediaCleanup::publicUrlFor(newName);
         if (!::utils::MediaCleanup::registerUpload(quotaDb, ::utils::StorageKind::Local, assetKind, uid, newName, "", byteSize, mimeType)) {
-            std::filesystem::remove(savePath); releaseQuota();
+            releaseQuota(); std::filesystem::remove(savePath);
             auto r = ::utils::jsonError("upload failed"); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
         break;
@@ -410,7 +428,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
         cb(r);
         return;
     }
-    auto quotaDb = g_db ? g_db : drogon::app().getDbClient();
+    auto quotaDb = ::utils::resolveDb();
     if (!quotaDb) {
         auto r = ::utils::jsonError("storage_unavailable");
         r->setStatusCode(k503ServiceUnavailable);
@@ -491,10 +509,12 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     cb(r);
 }
 void MediaController::completeUpload(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    ::utils::offloadCallback(::utils::WorkerPools::mediaPool(),
+    // Dedicated verify pool: completion makes 3-5 signed HTTP calls and must
+    // not starve media uploads sharing mediaPool.
+    ::utils::offloadCallback(::utils::WorkerPools::verifyPool(),
         [req](auto&& workerCb) { completeBlocking(req, std::move(workerCb)); },
         std::move(cb),
-        ::utils::Governor::Class::Normal);
+        ::utils::Governor::Class::Heavy);
 }
 void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     std::string auth = req->getHeader("Authorization");
@@ -507,6 +527,13 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         return;
     }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
+    if (!redisUploadBurst(uid, 30, kBurstWindowSec, "rl:complete:")) {
+        auto r = ::utils::jsonError("too_many_completions");
+        r->setStatusCode(k429TooManyRequests);
+        r->addHeader("Retry-After", std::to_string(kBurstWindowSec));
+        cb(r);
+        return;
+    }
     auto j = ::utils::JsonIn::parseBody(req);
     if (!j) {
         auto r = ::utils::jsonError("invalid json");
@@ -536,7 +563,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         cb(r);
         return;
     }
-    auto db = g_db ? g_db : drogon::app().getDbClient();
+    auto db = ::utils::resolveDb();
     if (!db) {
         auto r = ::utils::jsonError("storage_unavailable");
         r->setStatusCode(k503ServiceUnavailable);
@@ -751,6 +778,14 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
     }
 }
 void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string filename) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Light};
+    if (!admission.admitted()) {
+        auto r = ::utils::jsonError("overloaded");
+        r->setStatusCode(k503ServiceUnavailable);
+        r->addHeader("Retry-After", "2");
+        cb(r);
+        return;
+    }
     std::string auth = req->getHeader("Authorization");
     std::string uid;
     if (auth.rfind("Bearer ", 0) == 0 && g_jwt) uid = g_jwt->verifyAccessToken(auth.substr(7));
@@ -765,33 +800,35 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
     }
     const std::string mediaUrl = ::utils::MediaCleanup::privateUrlFor(filename);
     const std::string filePath = ::utils::MediaCleanup::uploadBase() + "/private/" + relative;
-    ::utils::offloadResponse(::utils::WorkerPools::mediaPool(), [uid, mediaUrl, filePath, filename]() {
+    ::utils::offloadResponse(::utils::WorkerPools::mediaPool(), [uid, mediaUrl, filePath, filename, relative]() {
         // Ban check does Redis/DB work: keep it off the I/O loop (like every
         // other controller) instead of blocking the event loop here.
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
-        auto db = g_db ? g_db : drogon::app().getDbClient();
+        auto db = ::utils::resolveDb();
         if (!db) {
             auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
         }
-        if (!std::filesystem::exists(filePath)) {
-            auto r = ::utils::jsonError("file_not_found"); r->setStatusCode(k404NotFound); return r;
-        }
+        // Authorization first, uniform 404: neither file existence nor
+        // conversation membership is leaked to non-participants.
         try {
             auto access = db->execSqlSync(
                 "SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id "
                 "WHERE (m.media_url=$1 OR m.thumbnail_url=$1) AND (c.user1_id=$2 OR c.user2_id=$2) LIMIT 1", mediaUrl, uid);
             if (access.empty()) {
-                auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); return r;
+                auto r = ::utils::jsonError("file_not_found"); r->setStatusCode(k404NotFound); return r;
             }
         } catch (...) {
             auto r = ::utils::jsonError("authorization_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
         }
+        if (!std::filesystem::exists(filePath)) {
+            auto r = ::utils::jsonError("file_not_found"); r->setStatusCode(k404NotFound); return r;
+        }
         auto resp = HttpResponse::newHttpResponse();
         resp->setStatusCode(k200OK);
         ::utils::setContentType(resp, "application/octet-stream");
-        resp->addHeader("X-Accel-Redirect", "/internal_private_media/" + filename);
+        resp->addHeader("X-Accel-Redirect", "/internal_private_media/" + relative);
         resp->addHeader("Cache-Control", "private, no-cache, no-store, must-revalidate");
         resp->addHeader("X-Content-Type-Options", "nosniff");
         return resp;
-    }, std::move(cb));
+    }, std::move(cb), std::move(admission));
 }
