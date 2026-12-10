@@ -17,6 +17,13 @@ if [[ "${ALLOW_LOCAL_DB:-0}" != "1" ]]; then
       exit 1 ;;
   esac
 fi
+# DDL (and especially CREATE INDEX CONCURRENTLY / \gexec files) requires a
+# direct/session endpoint, never a transaction pooler.
+case "$DATABASE_URL" in
+  *-pooler.*|*"pgbouncer"*)
+    echo "ERROR: DATABASE_URL looks like a pooler endpoint (-pooler.); DDL requires the direct endpoint." >&2
+    exit 1 ;;
+esac
 SQL=""
 if [[ "${1:-}" == "--file" ]]; then
   SQL=$(cat "${2:?file required}")

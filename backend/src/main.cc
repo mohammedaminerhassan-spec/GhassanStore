@@ -543,6 +543,7 @@ int main() {
                 };
                 const bool localHost =
                     host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+                    host == "host.docker.internal" || host == "host.containers.internal" ||
                     host == "db" || host.rfind("10.", 0) == 0 ||
                     host.rfind("192.168.", 0) == 0 || is172Private(host);
                 if (!localHost) sslMode = "require";

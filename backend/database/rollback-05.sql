@@ -1,5 +1,11 @@
 -- rollback-05.sql
 --
+-- OPERATOR PRECONDITIONS (read before running):
+--   * Stop the backend first (no live writers).
+--   * Take a fresh pg_dump backup (direct endpoint) before running.
+--   * Run with psql -v ON_ERROR_STOP=1 so a failure cannot leave a
+--     half-rolled state with ledgers cleared but objects present.
+--
 -- Rollback scope (unchanged intent): remove everything migration 05 created
 -- (orders table, its updated_at trigger/function) and clear BOTH migration
 -- ledgers for every migration that creates or alters objects on orders, so

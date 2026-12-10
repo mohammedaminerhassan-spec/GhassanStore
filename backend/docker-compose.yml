@@ -98,6 +98,12 @@ services:
       - ./database/52_rating_default_zero.sql:/docker-entrypoint-initdb.d/52-rating-default-zero.sql:ro
       - ./database/53_audit_hardening.sql:/docker-entrypoint-initdb.d/53-audit-hardening.sql:ro
       - ./database/54_perf_indexes_cleanup.sql:/docker-entrypoint-initdb.d/54-perf-indexes-cleanup.sql:ro
+      - ./database/55_platform_drop_duplicate_indexes.sql:/docker-entrypoint-initdb.d/55-platform-drop-duplicate-indexes.sql:ro
+      - ./database/56_platform_drop_dead_columns.sql:/docker-entrypoint-initdb.d/56-platform-drop-dead-columns.sql:ro
+      - ./database/57_platform_drop_likes_indexes.sql:/docker-entrypoint-initdb.d/57-platform-drop-likes-indexes.sql:ro
+      - ./database/58_catalog_sync_denormalized_merchant_fields.sql:/docker-entrypoint-initdb.d/58-catalog-sync-denormalized-merchant-fields.sql:ro
+      - ./database/59_chat_drop_conversation_presence_columns.sql:/docker-entrypoint-initdb.d/59-chat-drop-conversation-presence-columns.sql:ro
+      - ./database/60_identity_add_store_info_fields.sql:/docker-entrypoint-initdb.d/60-identity-add-store-info-fields.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s

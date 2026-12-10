@@ -40,6 +40,13 @@ else
   esac
 fi
 command -v pg_dump >/dev/null 2>&1 || { echo "[backup] FATAL: pg_dump not found." >&2; exit 1; }
+command -v pg_restore >/dev/null 2>&1 || { echo "[backup] FATAL: pg_restore not found (needed to verify the dump)." >&2; exit 1; }
+case "$DATABASE_URL" in
+  *-pooler.*|*"pgbouncer"*)
+    echo "[backup] FATAL: DATABASE_URL looks like a Neon TRANSACTION POOLER endpoint (-pooler.)." >&2
+    echo "[backup] pg_dump requires the DIRECT endpoint — remove '-pooler' from the host and retry." >&2
+    exit 1 ;;
+esac
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 BACKUP_DIR="${BACKUP_DIR:-$SCRIPT_DIR/backups}"
@@ -48,7 +55,7 @@ RETENTION="${RETENTION:-14}"
 # RETENTION=0 would make the tail below delete EVERY dump including the one
 # just written; refuse anything that is not a positive integer.
 case "$RETENTION" in
-  ''|*[!0-9]*|0) echo "[backup] FATAL: RETENTION must be a positive integer (got '$RETENTION')." >&2; exit 1 ;;
+  ''|*[!0-9]*|0|0[0-9]*) echo "[backup] FATAL: RETENTION must be a positive integer without leading zeros (got '$RETENTION')." >&2; exit 1 ;;
 esac
 mkdir -p "$BACKUP_DIR"
 DB_SHAPE=$(printf '%s' "$DATABASE_URL" | sed -e 's#://[^@]*@#://***@#' -e 's#?.*$##')

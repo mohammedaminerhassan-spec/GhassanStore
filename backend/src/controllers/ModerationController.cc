@@ -1,4 +1,4 @@
-﻿#include "ModerationController.h"
+#include "ModerationController.h"
 #include <drogon/drogon.h>
 #include "../services/AiService.h"
 #include "../utils/WorkerPools.h"

@@ -1,4 +1,4 @@
-﻿#include "AiController.h"
+#include "AiController.h"
 #include "../utils/Cache.h"
 #include "../utils/Globals.h"
 #include "../utils/AiQuota.h"
