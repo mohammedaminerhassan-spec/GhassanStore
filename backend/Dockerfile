@@ -2,7 +2,7 @@ ARG DROGON_VERSION=v1.9.14
 ARG USE_MIMALLOC=ON
 ARG BUILD_JOBS=2
 ARG REDIS_PLUS_PLUS_VERSION=1.3.15
-FROM ubuntu:24.04 AS drogon-builder
+FROM ubuntu:26.04 AS drogon-builder
 ARG DROGON_VERSION
 ARG USE_MIMALLOC
 ARG BUILD_JOBS
@@ -52,7 +52,7 @@ RUN mkdir build && cd build \
  && make -j"$(j="$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')"; if [ -z "$j" ] || [ "$j" -lt 1 ]; then j=2; fi; printf '%s' "$j")" \
  && cp ghassanstore_backend ghassanstore_backend.debug \
  && strip ghassanstore_backend
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 ARG USE_MIMALLOC
 ENV USE_MIMALLOC=${USE_MIMALLOC}
 ENV DEBIAN_FRONTEND=noninteractive
