@@ -20,6 +20,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.logging.HttpLoggingInterceptor
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -377,10 +378,17 @@ object NetworkModule {
                 maxRequestsPerHost = 24
             })
             .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
-            // Split-source-set logging factory: debug adds HEADERS logging
-            // (Authorization redacted), release adds nothing. Main source
-            // set never references HttpLoggingInterceptor directly.
-            .apply { LoggingInterceptors.create()?.let { addInterceptor(it) } }
+            // HTTP logging in debug builds only (HEADERS, Authorization
+            // redacted). BuildConfig.DEBUG is a compile-time constant, so
+            // release builds dead-strip this branch.
+            .apply {
+                if (BuildConfig.DEBUG) {
+                    addInterceptor(HttpLoggingInterceptor().apply {
+                        level = HttpLoggingInterceptor.Level.HEADERS
+                        redactHeader("Authorization")
+                    })
+                }
+            }
             .addInterceptor { chain ->
                 val original = chain.request()
                 val host = original.url.host.lowercase()

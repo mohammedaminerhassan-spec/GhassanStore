@@ -335,9 +335,9 @@ dependencies {
   implementation(libs.converter.moshi)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  // Debug-only: release builds get the no-op factory from the release
-  // source set (LoggingInterceptors); the interceptor itself ships debug-only.
-  debugImplementation(libs.logging.interceptor)
+  // Only referenced under BuildConfig.DEBUG (NetworkModule); release
+  // builds dead-strip the branch, so no variant source sets are needed.
+  implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.retrofit)
