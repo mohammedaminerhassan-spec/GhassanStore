@@ -1,7 +1,4 @@
 ## Summary
-
-<!-- What changed and why. Link the issue: Fixes #123 -->
-
 ## Type of change
 
 - [ ] Bug fix
@@ -19,19 +16,7 @@
 - [ ] Documentation or community files
 
 ## Testing performed
-
-<!--
-Describe exactly what you ran, e.g.:
-- ./gradlew :app:testDebugUnitTest — pass
-- ./gradlew :app:lint — pass
-- Backend image builds; GET /api/v1/health/live — pass
-Remove lines that do not apply. If something could not be run, say why.
--->
-
 ## Screenshots (UI changes only)
-
-<!-- Before/after screenshots or recordings, with test data only. -->
-
 ## Checklist
 
 - [ ] Commits follow the prefixes in [CONTRIBUTING.md](CONTRIBUTING.md) (e.g. `fix(android): …`)
